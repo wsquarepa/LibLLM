@@ -7,8 +7,8 @@ use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
-    Content, IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportFile,
-    ImportRow, ImportView, RowState, collision_label, collision_select_selector,
+    IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportFile, ImportRow,
+    ImportView, Row, RowState, State, collision_label, collision_select_selector,
     kind_select_selector,
 };
 use crate::dialog_controls::CONTROL_SIZE;
@@ -68,30 +68,20 @@ impl ImportView {
     }
 
     /// The choice for a taken name while choices can change, and what was chosen otherwise.
-    fn collision_control(
-        &self,
-        index: usize,
-        item: usize,
-        row: &ImportRow,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let item_at = match &self.files[index].content {
-            Content::Read(items) => items.get(item),
-            Content::Reading | Content::Unreadable(_) => None,
-        };
-        match (row.collision, item_at, self.phase == super::Phase::Choosing) {
+    fn collision_control(&self, row: &Row, shown: &ImportRow, cx: &Context<Self>) -> AnyElement {
+        match (shown.collision, &row.state) {
             // The label names the item's own name, the one that is taken, not the name a
             // Rename would store it under.
-            (Some(_), Some(item_at), true) => select_box(
-                collision_select_selector(index, item),
-                Select::new(&item_at.choice_select)
-                    .accessibility_label(format!("{} is taken", item_at.name))
+            (Some(_), State::Ready(pending)) => select_box(
+                collision_select_selector(row.id.file, row.id.item),
+                Select::new(&pending.choice_select)
+                    .accessibility_label(format!("{} is taken", row.name))
                     .h(CONTROL_SIZE)
                     .py_0()
                     .text_base(),
             )
             .into_any_element(),
-            (Some(choice), _, _) => div()
+            (Some(choice), _) => div()
                 .w(SELECT_WIDTH)
                 .flex_shrink_0()
                 .when(choice == CollisionChoice::Replace, |label| {
@@ -99,25 +89,21 @@ impl ImportView {
                 })
                 .child(collision_label(choice))
                 .into_any_element(),
-            (None, _, _) => div().w(SELECT_WIDTH).flex_shrink_0().into_any_element(),
+            (None, _) => div().w(SELECT_WIDTH).flex_shrink_0().into_any_element(),
         }
     }
 
-    fn row(
-        &self,
-        index: usize,
-        item: usize,
-        row: &ImportRow,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn row(&self, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.shown(row);
+        let (index, item) = (row.id.file, row.id.item);
         let theme = cx.theme();
-        let failed = matches!(row.state, RowState::Unreadable(_) | RowState::Failed(_));
-        let detail: SharedString = if row.preview.is_empty() {
-            row.file.clone().into()
+        let failed = matches!(shown.state, RowState::Unreadable(_) | RowState::Failed(_));
+        let detail: SharedString = if shown.preview.is_empty() {
+            shown.file.clone().into()
         } else {
-            format!("{} · {}", row.file, row.preview).into()
+            format!("{} · {}", shown.file, shown.preview).into()
         };
-        let label: SharedString = format!("{}, {detail}", row.name).into();
+        let label: SharedString = format!("{}, {detail}", shown.name).into();
         h_flex()
             .id(SharedString::from(format!("import-row-{index}-{item}")))
             .role(Role::Row)
@@ -131,7 +117,7 @@ impl ImportView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_medium().truncate().child(row.name.clone()))
+                    .child(div().font_medium().truncate().child(shown.name.clone()))
                     .child(
                         div()
                             .text_sm()
@@ -140,8 +126,8 @@ impl ImportView {
                             .child(detail),
                     ),
             )
-            .child(self.kind_control(index, &self.files[index], row, item == 0))
-            .child(self.collision_control(index, item, row, cx))
+            .child(self.kind_control(index, &self.files[index], &shown, item == 0))
+            .child(self.collision_control(row, &shown, cx))
             .child(
                 div()
                     .w(STATE_WIDTH)
@@ -152,22 +138,16 @@ impl ImportView {
                     } else {
                         theme.muted_foreground
                     })
-                    .children(state_text(&row.state)),
+                    .children(state_text(&shown.state)),
             )
     }
 
     fn rows_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let rows = self.rows();
-        let mut shown = rows.iter();
-        let mut elements = Vec::new();
-        for (index, file) in self.files.iter().enumerate() {
-            let count = file.items().len().max(1);
-            for item in 0..count {
-                if let Some(row) = shown.next() {
-                    elements.push(self.row(index, item, row, cx).into_any_element());
-                }
-            }
-        }
+        let elements: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| self.row(row, cx).into_any_element())
+            .collect();
         v_flex()
             .id("import-rows")
             .flex_1()

@@ -25,7 +25,6 @@ use gpui::{
 pub use self::drop::IMPORT_DROP_OVERLAY_SELECTOR;
 pub(crate) use self::drop::{drop_overlay, file_drop_layer};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
-use crate::theme::InvalidTheme;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
@@ -146,7 +145,7 @@ pub struct ImportRow {
     pub state: RowState,
 }
 
-/// Identifies an item: its file's position, then its own within the file.
+/// Identifies a row: its file's position, then its own within the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ItemId {
     file: usize,
@@ -179,36 +178,99 @@ enum Phase {
     Finished,
 }
 
-/// How a row's commit went.
+/// How a row's commit ended.
 enum Outcome {
     Skipped,
-    Importing,
     Imported,
     Failed(String),
 }
 
-struct Item {
-    kind: ImportKind,
-    name: String,
-    preview: String,
+/// An item that can be stored, with what the user decided for it.
+struct Pending {
     /// What a commit stores, kept so that a commit that stored nothing can be tried again.
     content: ImportItem,
-    /// Why the item cannot be stored, when it fails its kind's checks. It takes no name and is
-    /// never committed.
-    refused: Option<Box<InvalidTheme>>,
     choice: CollisionChoice,
+    /// What committing would do with the item: `None` until the stored names arrive, kept
+    /// current by `resolve` while the user chooses, and frozen once the commit has begun.
+    resolution: Option<Resolution>,
     choice_select: ChoiceSelect<CollisionChoice>,
     /// Whether `choice_select` lists Replace.
-    offers_replace: bool,
-    /// What the commit decided and how it went, once it has begun.
-    committed: Option<(Resolution, Outcome)>,
+    lists_replace: bool,
     _subscription: Subscription,
 }
 
-enum Content {
+/// Where a row stands. An item that can be stored keeps its [`Pending`] through the commit, so
+/// that a commit that aborts can hand the rows back to be chosen again.
+enum State {
     Reading,
+    /// The file, or this item of it, cannot be stored, for this reason. It takes no name and is
+    /// never committed.
     Unreadable(String),
-    Read(Vec<Item>),
+    Ready(Pending),
+    Committing(Pending),
+    Done(Pending, Outcome),
+}
+
+impl State {
+    fn pending(&self) -> Option<&Pending> {
+        match self {
+            Self::Ready(pending) | Self::Committing(pending) | Self::Done(pending, _) => {
+                Some(pending)
+            }
+            Self::Reading | Self::Unreadable(_) => None,
+        }
+    }
+
+    /// Replaces the state with what `next` makes of it.
+    fn transition(&mut self, next: impl FnOnce(Self) -> Self) {
+        *self = next(std::mem::replace(self, Self::Reading));
+    }
+
+    fn row_state(&self) -> RowState {
+        match self {
+            Self::Reading => RowState::Reading,
+            Self::Unreadable(reason) => RowState::Unreadable(reason.clone()),
+            Self::Ready(Pending {
+                resolution: Some(Resolution::Skip { .. }),
+                ..
+            })
+            | Self::Done(_, Outcome::Skipped) => RowState::Skipped,
+            Self::Ready(_) => RowState::Ready,
+            Self::Committing(_) => RowState::Importing,
+            Self::Done(_, Outcome::Imported) => RowState::Imported,
+            Self::Done(_, Outcome::Failed(reason)) => RowState::Failed(reason.clone()),
+        }
+    }
+}
+
+/// One row: an item of a file, or the file itself while it is read or when it cannot be read.
+struct Row {
+    id: ItemId,
+    /// The kind the item is stored as, once the file has been read as one.
+    kind: Option<ImportKind>,
+    /// The item's own name, or the file's name for a file that was not read.
+    name: String,
+    preview: String,
+    state: State,
+}
+
+impl Row {
+    fn of_file(id: ItemId, path: &Path, state: State) -> Self {
+        Self {
+            id,
+            kind: None,
+            name: file_name(path),
+            preview: String::new(),
+            state,
+        }
+    }
+
+    fn ready(&self) -> Option<&Pending> {
+        match &self.state {
+            State::Ready(pending) => Some(pending),
+            _ => None,
+        }
+    }
 }
 
 struct ImportFile {
@@ -216,31 +278,16 @@ struct ImportFile {
     kinds: Vec<ImportKind>,
     /// The kind the file is read as without detection: preset by an Import… button, or chosen.
     forced: Option<ImportKind>,
-    content: Content,
     kind_select: Option<ChoiceSelect<ImportKind>>,
     /// Replacing it drops the read before, so an older read never shows over a newer one.
     reading: Option<Task<()>>,
     _kind_subscription: Option<Subscription>,
 }
 
-impl ImportFile {
-    fn name(&self) -> String {
-        self.path.file_name().map_or_else(
-            || self.path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    }
-
-    fn items(&self) -> &[Item] {
-        match &self.content {
-            Content::Read(items) => items,
-            Content::Reading | Content::Unreadable(_) => &[],
-        }
-    }
-}
-
 pub struct ImportView {
     files: Vec<ImportFile>,
+    /// One per item of each file in order, or one for a file that was not read, grouped by file.
+    rows: Vec<Row>,
     /// The stored names, or why they could not be read; `None` until they arrive.
     stored: Option<Result<Arc<StoredNames>, String>>,
     phase: Phase,
@@ -269,6 +316,7 @@ impl ImportView {
     ) -> Self {
         let mut view = Self {
             files: Vec::new(),
+            rows: Vec::new(),
             stored: None,
             phase: Phase::Choosing,
             refusal: None,
@@ -301,7 +349,6 @@ impl ImportView {
                 path,
                 kinds,
                 forced,
-                content: Content::Reading,
                 kind_select,
                 reading: None,
                 _kind_subscription: kind_subscription,
@@ -315,91 +362,47 @@ impl ImportView {
     pub fn is_reading(&self) -> bool {
         self.stored.is_none()
             || self
-                .files
+                .rows
                 .iter()
-                .any(|file| matches!(file.content, Content::Reading))
+                .any(|row| matches!(row.state, State::Reading))
     }
 
     pub(crate) fn is_committing(&self) -> bool {
         self.phase == Phase::Committing
     }
 
-    /// The rows, one per item of each file in order, or one for a file without items.
+    /// The rows, one per item of each file in order, or one for a file that was not read.
     pub fn rows(&self) -> Vec<ImportRow> {
-        let mut resolutions = self.resolutions().into_iter();
-        let mut rows = Vec::new();
-        for file in &self.files {
-            let row = |kind, name: String, preview: String, collision, state| ImportRow {
-                file: file.name(),
-                kinds: file.kinds.clone(),
-                kind,
-                name,
-                preview,
-                collision,
-                state,
-            };
-            match &file.content {
-                Content::Reading => rows.push(row(
-                    None,
-                    file.name(),
-                    String::new(),
-                    None,
-                    RowState::Reading,
-                )),
-                Content::Unreadable(reason) => rows.push(row(
-                    None,
-                    file.name(),
-                    String::new(),
-                    None,
-                    RowState::Unreadable(reason.clone()),
-                )),
-                Content::Read(items) => {
-                    for item in items {
-                        let live = resolutions.next().flatten();
-                        if let Some(reason) = &item.refused {
-                            // A theme without a name is titled by its file.
-                            let name = if item.name.is_empty() {
-                                file.name()
-                            } else {
-                                item.name.clone()
-                            };
-                            rows.push(row(
-                                Some(item.kind),
-                                name,
-                                item.preview.clone(),
-                                None,
-                                RowState::Unreadable(error_chain(reason.as_ref())),
-                            ));
-                            continue;
-                        }
-                        let (resolution, outcome) = match &item.committed {
-                            Some((resolution, outcome)) => (Some(resolution), Some(outcome)),
-                            None => (live.as_ref(), None),
-                        };
-                        let (name, collision) = shown_name(item, resolution);
-                        rows.push(row(
-                            Some(item.kind),
-                            name,
-                            item.preview.clone(),
-                            collision,
-                            row_state(resolution, outcome),
-                        ));
-                    }
-                }
-            }
+        self.rows.iter().map(|row| self.shown(row)).collect()
+    }
+
+    /// `row` as the user sees it.
+    fn shown(&self, row: &Row) -> ImportRow {
+        let file = &self.files[row.id.file];
+        let (name, collision) = match row.state.pending() {
+            Some(pending) => shown_name(&row.name, pending.resolution.as_ref()),
+            None => (row.name.clone(), None),
+        };
+        ImportRow {
+            file: file_name(&file.path),
+            kinds: file.kinds.clone(),
+            kind: row.kind,
+            name,
+            preview: row.preview.clone(),
+            collision,
+            state: row.state.row_state(),
         }
-        rows
     }
 
     /// How many rows "Import N" stores: those neither skipped nor unreadable.
     pub fn ready_count(&self) -> usize {
-        self.resolutions()
+        self.rows
             .iter()
-            .flatten()
-            .filter(|resolution| {
+            .filter_map(Row::ready)
+            .filter(|pending| {
                 matches!(
-                    resolution,
-                    Resolution::Store { .. } | Resolution::Replace { .. }
+                    pending.resolution,
+                    Some(Resolution::Store { .. } | Resolution::Replace { .. })
                 )
             })
             .count()
@@ -433,26 +436,22 @@ impl ImportView {
     /// The rows the commit stored, the rows it has finished, and the rows it set out to store.
     pub(crate) fn commit_counts(&self) -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
-        for (_, outcome) in self.committed_items() {
-            match outcome {
-                Outcome::Skipped => continue,
-                Outcome::Importing => {}
-                Outcome::Imported => {
+        for row in &self.rows {
+            match &row.state {
+                State::Committing(_) => {}
+                State::Done(_, Outcome::Imported) => {
                     counts.0 += 1;
                     counts.1 += 1;
                 }
-                Outcome::Failed(_) => counts.1 += 1,
+                State::Done(_, Outcome::Failed(_)) => counts.1 += 1,
+                State::Reading
+                | State::Unreadable(_)
+                | State::Ready(_)
+                | State::Done(_, Outcome::Skipped) => continue,
             }
             counts.2 += 1;
         }
         counts
-    }
-
-    fn committed_items(&self) -> impl Iterator<Item = &(Resolution, Outcome)> {
-        self.files
-            .iter()
-            .flat_map(ImportFile::items)
-            .filter_map(|item| item.committed.as_ref())
     }
 
     /// Whether every row is settled and at least one would be stored.
@@ -470,42 +469,15 @@ impl ImportView {
         let Some(Ok(stored)) = &self.stored else {
             return None;
         };
-        self.files
+        self.rows
             .iter()
-            .flat_map(ImportFile::items)
-            .filter(|item| item.refused.is_none())
-            .find_map(|item| stored.unreadable(item.kind))
+            .filter_map(Row::ready)
+            .find_map(|pending| stored.unreadable(pending.content.kind()))
     }
 
     /// Whether "Import N" can start now, with no other data operation running.
     fn can_commit(&self) -> bool {
         self.ready_to_commit() && self.data_operations.running().is_none()
-    }
-
-    /// What committing would do with each item that was read, in row order: `None` for an item
-    /// that is refused. Empty until the stored names arrive.
-    fn resolutions(&self) -> Vec<Option<Resolution>> {
-        let Some(Ok(stored)) = &self.stored else {
-            return Vec::new();
-        };
-        let items: Vec<&Item> = self.files.iter().flat_map(ImportFile::items).collect();
-        let entries: Vec<BatchEntry<'_>> = items
-            .iter()
-            .filter(|item| item.refused.is_none())
-            .map(|item| BatchEntry {
-                kind: item.kind,
-                name: &item.name,
-                choice: item.choice,
-            })
-            .collect();
-        let mut resolved = import::resolve(&entries, stored).into_iter();
-        items
-            .iter()
-            .map(|item| match item.refused {
-                Some(_) => None,
-                None => resolved.next(),
-            })
-            .collect()
     }
 
     /// Shows the stored names the collision rules compare against, or why they are missing.
@@ -516,46 +488,33 @@ impl ImportView {
         cx: &mut Context<Self>,
     ) {
         self.stored = Some(stored.map(Arc::new).map_err(|error| format!("{error:#}")));
-        self.sync_choices(window, cx);
+        self.resolve(window, cx);
         cx.notify();
     }
 
-    /// Offers Replace on exactly the items whose name a stored item has, and moves an item whose
-    /// Replace no longer applies, because an earlier item now replaces the same stored item, back
-    /// to Rename, so a destructive choice never returns without being confirmed again.
-    fn sync_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut resolutions = self.resolutions().into_iter();
-        for (file_index, file) in self.files.iter_mut().enumerate() {
-            let Content::Read(items) = &mut file.content else {
+    /// Settles what committing would do with every ready row, and offers Replace on exactly the
+    /// rows whose name a stored item has. Runs after each change to the rows or the stored names.
+    fn resolve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(stored)) = &self.stored else {
+            return;
+        };
+        resolve_rows(&mut self.rows, stored);
+        for row in &mut self.rows {
+            let State::Ready(pending) = &mut row.state else {
                 continue;
             };
-            for (item_index, item) in items.iter_mut().enumerate() {
-                let Some(resolution) = resolutions.next() else {
-                    return;
-                };
-                let Some(resolution) = resolution else {
-                    continue;
-                };
-                let offers_replace = resolution.offers_replace();
-                if item.offers_replace != offers_replace {
-                    item.offers_replace = offers_replace;
-                    let choices = collision_choices(
-                        ItemId {
-                            file: file_index,
-                            item: item_index,
-                        },
-                        offers_replace,
-                    );
-                    item.choice_select
-                        .update(cx, |select, cx| select.set_items(choices, window, cx));
-                }
-                if item.choice == CollisionChoice::Replace
-                    && !matches!(resolution, Resolution::Replace { .. })
-                {
-                    item.choice = CollisionChoice::Rename;
-                }
-                show_choice(&item.choice_select, &item.choice, window, cx);
+            let lists_replace = pending
+                .resolution
+                .as_ref()
+                .is_some_and(Resolution::offers_replace);
+            if pending.lists_replace != lists_replace {
+                pending.lists_replace = lists_replace;
+                let choices = collision_choices(row.id, lists_replace);
+                pending
+                    .choice_select
+                    .update(cx, |select, cx| select.set_items(choices, window, cx));
             }
+            show_choice(&pending.choice_select, &pending.choice, window, cx);
         }
     }
 
@@ -574,9 +533,7 @@ impl ImportView {
             return;
         }
         file.forced = Some(kind);
-        file.content = Content::Reading;
         self.refusal = None;
-        self.sync_choices(window, cx);
         self.read(index, window, cx);
     }
 
@@ -586,8 +543,9 @@ impl ImportView {
             return;
         };
         let (path, forced) = (file.path.clone(), file.forced);
-        let reading = tokio_bridge::spawn_blocking(cx, move || {
-            import::read_file(&path, forced, ImportSurface::DesktopApp)
+        let reading = tokio_bridge::spawn_blocking(cx, {
+            let path = path.clone();
+            move || import::read_file(&path, forced, ImportSurface::DesktopApp)
         });
         file.reading = Some(cx.spawn_in(window, async move |view, cx| {
             let read = reading.await;
@@ -596,6 +554,16 @@ impl ImportView {
             })
             .ok();
         }));
+        let row = Row::of_file(
+            ItemId {
+                file: index,
+                item: 0,
+            },
+            &path,
+            State::Reading,
+        );
+        self.replace_rows(index, vec![row]);
+        self.resolve(window, cx);
         cx.notify();
     }
 
@@ -615,7 +583,7 @@ impl ImportView {
             Err(error) => Err(error_chain(&error)),
         };
         let mut master_export = false;
-        let content = match read {
+        let rows = match read {
             Ok(parsed) => {
                 match (&file.kind_select, parsed.kind()) {
                     (Some(select), Some(kind)) => show_choice(select, &kind, window, cx),
@@ -624,57 +592,79 @@ impl ImportView {
                     (_, None) => master_export = true,
                     (None, Some(_)) => {}
                 }
-                Content::Read(
-                    parsed
-                        .into_items()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(position, item)| {
-                            self.item(
-                                ItemId {
-                                    file: index,
-                                    item: position,
-                                },
-                                &path,
-                                item,
-                                window,
-                                cx,
-                            )
-                        })
-                        .collect(),
-                )
+                parsed
+                    .into_items()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, item)| {
+                        let id = ItemId {
+                            file: index,
+                            item: position,
+                        };
+                        self.item_row(id, &path, item, window, cx)
+                    })
+                    .collect()
             }
             Err(reason) => {
                 tracing::debug!(path = %path.display(), reason = %reason, "import_view.unreadable");
-                Content::Unreadable(reason)
+                vec![Row::of_file(
+                    ItemId {
+                        file: index,
+                        item: 0,
+                    },
+                    &path,
+                    State::Unreadable(reason),
+                )]
             }
         };
+        self.replace_rows(index, rows);
         if let Some(file) = self.files.get_mut(index) {
-            file.content = content;
             file.reading = None;
             if master_export {
                 file.kind_select = None;
                 file._kind_subscription = None;
             }
         }
-        self.sync_choices(window, cx);
+        self.resolve(window, cx);
         cx.notify();
+    }
+
+    /// Replaces the rows of the `file`th file with `rows`, keeping the files in order.
+    fn replace_rows(&mut self, file: usize, rows: Vec<Row>) {
+        let start = self.rows.partition_point(|row| row.id.file < file);
+        let end = self.rows.partition_point(|row| row.id.file <= file);
+        self.rows.splice(start..end, rows);
     }
 
     /// The row of `item`, read from the file at `path`. A theme is checked here, since its
     /// colours are checked against the toolkit's grammar, which only the desktop app knows.
-    fn item(
+    fn item_row(
         &self,
         id: ItemId,
         path: &Path,
         item: ImportItem,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Item {
+    ) -> Row {
         let refused = match &item {
             ImportItem::Theme(theme) => crate::theme::check_import(path, id.item, theme, cx).err(),
             _ => None,
         };
+        let mut row = Row {
+            id,
+            kind: Some(item.kind()),
+            name: item.name().to_owned(),
+            preview: item.preview(),
+            state: State::Reading,
+        };
+        if let Some(reason) = refused {
+            // A theme without a name is titled by its file.
+            if row.name.is_empty() {
+                row.name = file_name(path);
+            }
+            row.state = State::Unreadable(error_chain(reason.as_ref()));
+            return row;
+        }
         let (choice_select, subscription) = choice_select(
             collision_choices(id, false),
             window,
@@ -684,39 +674,29 @@ impl ImportView {
             },
         );
         show_choice(&choice_select, &CollisionChoice::default(), window, cx);
-        Item {
-            kind: item.kind(),
-            name: item.name().to_owned(),
-            preview: item.preview(),
+        row.state = State::Ready(Pending {
             content: item,
-            refused,
             choice: CollisionChoice::default(),
+            resolution: None,
             choice_select,
-            offers_replace: false,
-            committed: None,
+            lists_replace: false,
             _subscription: subscription,
-        }
+        });
+        row
     }
 
-    fn item_mut(&mut self, id: ItemId) -> Option<&mut Item> {
-        match &mut self.files.get_mut(id.file)?.content {
-            Content::Read(items) => items.get_mut(id.item),
-            Content::Reading | Content::Unreadable(_) => None,
-        }
+    fn row_mut(&mut self, id: ItemId) -> Option<&mut Row> {
+        self.rows.iter_mut().find(|row| row.id == id)
     }
 
-    /// What committing now would do with the item `id`.
-    fn resolution_of(&self, id: ItemId) -> Option<Resolution> {
-        let mut resolutions = self.resolutions().into_iter();
-        for (file_index, file) in self.files.iter().enumerate() {
-            for item_index in 0..file.items().len() {
-                let resolution = resolutions.next()?;
-                if (file_index, item_index) == (id.file, id.item) {
-                    return resolution;
-                }
-            }
-        }
-        None
+    /// Whether the ready row `id` has the name of a stored item no earlier row replaces.
+    fn offers_replace(&mut self, id: ItemId) -> bool {
+        self.phase == Phase::Choosing
+            && self
+                .row_mut(id)
+                .and_then(|row| row.ready())
+                .and_then(|pending| pending.resolution.as_ref())
+                .is_some_and(Resolution::offers_replace)
     }
 
     /// Records the user's choice for a taken name. Replace is only asked for: the select keeps
@@ -731,21 +711,23 @@ impl ImportView {
         if self.phase != Phase::Choosing {
             return;
         }
-        let Some(item) = self.item_mut(id) else {
+        let Some(Row {
+            name,
+            state: State::Ready(pending),
+            ..
+        }) = self.row_mut(id)
+        else {
             return;
         };
         if choice != CollisionChoice::Replace {
-            item.choice = choice;
-            self.sync_choices(window, cx);
+            pending.choice = choice;
+            self.resolve(window, cx);
             cx.notify();
             return;
         }
-        show_choice(&item.choice_select, &item.choice, window, cx);
-        let (kind, name) = (item.kind, item.name.clone());
-        if self
-            .resolution_of(id)
-            .is_some_and(|resolution| resolution.offers_replace())
-        {
+        show_choice(&pending.choice_select, &pending.choice, window, cx);
+        let (kind, name) = (pending.content.kind(), name.clone());
+        if self.offers_replace(id) {
             cx.emit(ImportViewEvent::ConfirmReplace { id, kind, name });
         }
     }
@@ -758,17 +740,17 @@ impl ImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let offered = self.phase == Phase::Choosing
-            && self
-                .resolution_of(id)
-                .is_some_and(|resolution| resolution.offers_replace());
-        if !offered {
+        if !self.offers_replace(id) {
             return;
         }
-        if let Some(item) = self.item_mut(id) {
-            item.choice = CollisionChoice::Replace;
+        if let Some(Row {
+            state: State::Ready(pending),
+            ..
+        }) = self.row_mut(id)
+        {
+            pending.choice = CollisionChoice::Replace;
         }
-        self.sync_choices(window, cx);
+        self.resolve(window, cx);
         cx.notify();
     }
 
@@ -791,47 +773,34 @@ impl ImportView {
         if !self.ready_to_commit() {
             return Vec::new();
         }
-        let mut resolutions = self.resolutions().into_iter();
         let mut stored = Vec::new();
-        for (file_index, file) in self.files.iter_mut().enumerate() {
-            let Content::Read(items) = &mut file.content else {
-                continue;
-            };
-            for (item_index, item) in items.iter_mut().enumerate() {
-                let Some(Some(resolution)) = resolutions.next() else {
-                    continue;
+        for row in &mut self.rows {
+            let id = row.id;
+            row.state.transition(|state| {
+                let State::Ready(pending) = state else {
+                    return state;
                 };
-                let id = ItemId {
-                    file: file_index,
-                    item: item_index,
+                let Some(resolution) = pending.resolution.clone() else {
+                    return State::Ready(pending);
                 };
-                let outcome = match &resolution {
+                let (content, replaces) = match resolution {
                     Resolution::Store { name, .. } => {
-                        let mut content = item.content.clone();
-                        content.set_name(name.clone());
-                        stored.push(CommitItem {
-                            id,
-                            row: CommitRow {
-                                item: content,
-                                replaces: false,
-                            },
-                        });
-                        Outcome::Importing
+                        let mut content = pending.content.clone();
+                        content.set_name(name);
+                        (content, false)
                     }
-                    Resolution::Replace { .. } => {
-                        stored.push(CommitItem {
-                            id,
-                            row: CommitRow {
-                                item: item.content.clone(),
-                                replaces: true,
-                            },
-                        });
-                        Outcome::Importing
-                    }
-                    Resolution::Skip { .. } => Outcome::Skipped,
+                    Resolution::Replace { .. } => (pending.content.clone(), true),
+                    Resolution::Skip { .. } => return State::Done(pending, Outcome::Skipped),
                 };
-                item.committed = Some((resolution, outcome));
-            }
+                stored.push(CommitItem {
+                    id,
+                    row: CommitRow {
+                        item: content,
+                        replaces,
+                    },
+                });
+                State::Committing(pending)
+            });
         }
         self.phase = Phase::Committing;
         self.refusal = None;
@@ -846,13 +815,20 @@ impl ImportView {
         outcome: Result<(), ImportError>,
         cx: &mut Context<Self>,
     ) {
-        if let Some((_, shown)) = self.item_mut(id).and_then(|item| item.committed.as_mut()) {
-            *shown = match outcome {
-                Ok(()) => Outcome::Imported,
-                Err(error) => Outcome::Failed(error_chain(&error)),
-            };
-            cx.notify();
-        }
+        let Some(row) = self.row_mut(id) else {
+            return;
+        };
+        row.state.transition(|state| match state {
+            State::Committing(pending) => State::Done(
+                pending,
+                match outcome {
+                    Ok(()) => Outcome::Imported,
+                    Err(error) => Outcome::Failed(error_chain(&error)),
+                },
+            ),
+            other => other,
+        });
+        cx.notify();
     }
 
     /// Ends the commit. Rows it never reached fail with `unreached`, why its worker did not
@@ -866,28 +842,25 @@ impl ImportView {
             || "The import stopped before this item.".to_owned(),
             |error| error_chain(&error),
         );
-        for file in &mut self.files {
-            if let Content::Read(items) = &mut file.content {
-                for item in items {
-                    if let Some((_, outcome @ Outcome::Importing)) = &mut item.committed {
-                        *outcome = Outcome::Failed(reason.clone());
-                    }
-                }
-            }
+        for row in &mut self.rows {
+            row.state.transition(|state| match state {
+                State::Committing(pending) => State::Done(pending, Outcome::Failed(reason.clone())),
+                other => other,
+            });
         }
         self.phase = Phase::Finished;
         cx.notify();
     }
 
     /// Ends a commit that stopped before storing anything, saying why under the rows. The rows
-    /// go back to their choices, so that "Import N" can try again.
+    /// go back to their choices, so that "Import N" can try again. Nothing changes what they
+    /// resolve to while a commit runs, so their frozen resolutions are still current.
     pub(crate) fn abort_commit(&mut self, reason: &anyhow::Error, cx: &mut Context<Self>) {
-        for file in &mut self.files {
-            if let Content::Read(items) = &mut file.content {
-                for item in items {
-                    item.committed = None;
-                }
-            }
+        for row in &mut self.rows {
+            row.state.transition(|state| match state {
+                State::Committing(pending) | State::Done(pending, _) => State::Ready(pending),
+                other => other,
+            });
         }
         self.refusal = Some(format!("{reason:#}").into());
         self.phase = Phase::Choosing;
@@ -895,8 +868,38 @@ impl ImportView {
     }
 }
 
+/// Settles the ready rows as one batch in row order: what committing would do with each, and
+/// Rename in place of a Replace the batch no longer allows, because an earlier row now replaces
+/// the same stored item, so a destructive choice never returns without being confirmed again.
+fn resolve_rows(rows: &mut [Row], stored: &StoredNames) {
+    let mut ready: Vec<&mut Pending> = rows
+        .iter_mut()
+        .filter_map(|row| match &mut row.state {
+            State::Ready(pending) => Some(pending),
+            _ => None,
+        })
+        .collect();
+    let entries: Vec<BatchEntry<'_>> = ready
+        .iter()
+        .map(|pending| BatchEntry {
+            kind: pending.content.kind(),
+            name: pending.content.name(),
+            choice: pending.choice,
+        })
+        .collect();
+    let resolved = import::resolve(&entries, stored);
+    for (pending, resolution) in ready.iter_mut().zip(resolved) {
+        if pending.choice == CollisionChoice::Replace
+            && !matches!(resolution, Resolution::Replace { .. })
+        {
+            pending.choice = CollisionChoice::Rename;
+        }
+        pending.resolution = Some(resolution);
+    }
+}
+
 /// The name a row shows and the choice it shows for a taken name.
-fn shown_name(item: &Item, resolution: Option<&Resolution>) -> (String, Option<CollisionChoice>) {
+fn shown_name(own: &str, resolution: Option<&Resolution>) -> (String, Option<CollisionChoice>) {
     match resolution {
         Some(Resolution::Store {
             name,
@@ -904,21 +907,16 @@ fn shown_name(item: &Item, resolution: Option<&Resolution>) -> (String, Option<C
         }) => (name.clone(), Some(CollisionChoice::Rename)),
         Some(Resolution::Store { name, taken: None }) => (name.clone(), None),
         Some(Resolution::Replace { name }) => (name.clone(), Some(CollisionChoice::Replace)),
-        Some(Resolution::Skip { .. }) => (item.name.clone(), Some(CollisionChoice::Skip)),
-        None => (item.name.clone(), None),
+        Some(Resolution::Skip { .. }) => (own.to_owned(), Some(CollisionChoice::Skip)),
+        None => (own.to_owned(), None),
     }
 }
 
-fn row_state(resolution: Option<&Resolution>, outcome: Option<&Outcome>) -> RowState {
-    match (resolution, outcome) {
-        (_, Some(Outcome::Importing)) => RowState::Importing,
-        (_, Some(Outcome::Imported)) => RowState::Imported,
-        (_, Some(Outcome::Failed(reason))) => RowState::Failed(reason.clone()),
-        (Some(Resolution::Skip { .. }), _) | (_, Some(Outcome::Skipped)) => RowState::Skipped,
-        (Some(Resolution::Store { .. } | Resolution::Replace { .. }), None) | (None, None) => {
-            RowState::Ready
-        }
-    }
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// The reason a file's row shows when the file cannot be imported as it was read.

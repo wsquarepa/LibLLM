@@ -9,14 +9,16 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::regex_rules::Target;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{
-    AppView, OPEN_SETTINGS_KEYS, REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    AppView, LOAN_PROGRESS_SELECTOR, OPEN_SETTINGS_KEYS, REGEX_RULES_SKIPPED_SELECTOR,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
     WORLD_BOOKS_CHIP_SELECTOR,
 };
 use adamantine_gui::confirm::{
-    UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
+    CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
+    UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::edit_group::EDIT_GROUP_CLOSE_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -30,7 +32,7 @@ use adamantine_gui::new_chat::{
 };
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR as SETTINGS_CLOSE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Section,
-    section_selector,
+    restore_selector, section_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -38,6 +40,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
+use crate::background_work::ask_for_a_session;
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::edit_group::open_edit_group_by_key;
 use crate::late_answers::{
@@ -548,5 +551,80 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
             assert!(discard_changes(&mut visual), "{name}");
         }
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
+}
+
+/// The restore has covered the window and waits for a write before it takes the database.
+#[gpui::test]
+async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(store_a_skipped_rule);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    let held = hold_write_lock();
+    ask_for_a_session(&view, &mut visual);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| input_blocked(&view, visual));
+
+    click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+
+    let covered = rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some();
+    let open = view.read_with(&visual, |view, _| {
+        (view.library().is_some(), view.settings_modal().is_some())
+    });
+    store_what_waits(held, &mut visual);
+    assert!(covered, "the cover is gone while the restore waits");
+    assert_eq!(open, (false, true));
+}
+
+/// What happens to a modal, or to what asks for one, while a file that the app reads is held.
+#[cfg(unix)]
+mod while_held {
+    use adamantine_config::config_path;
+    
+    use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
+    
+
+    use super::*;
+    use crate::background_work::ask_for_a_passkey_change;
+
+    #[gpui::test]
+    async fn no_modal_takes_the_place_of_a_passkey_change_that_waits(cx: &mut TestAppContext) {
+        let _data_dir = isolated_data_dir();
+        let startup = encrypted_dir_startup();
+        store_a_skipped_rule(&mut unlocked_database(derived_keys(PASSKEY).db_key()));
+        std::fs::write(config_path(), "").expect("the config is written");
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+        allow_library_reads(&visual);
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        ask_for_a_passkey_change(&mut visual);
+        let settings = std::fs::read(config_path()).expect("the config reads");
+        let mut held = HeldFile::new(config_path());
+        click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
+        wait_until(&mut visual, |_| held.has_reader());
+
+        click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+
+        let waits = view.read_with(&visual, |view, cx| {
+            view.library().is_none() && view.passkey_dialog(cx).is_some()
+        });
+        // The held file can be read once, and the change goes on to read the config again.
+        std::fs::remove_file(config_path()).expect("the file is taken away");
+        std::fs::write(config_path(), settings).expect("the config is back");
+        held.release();
+        settle_stored_work(&mut visual);
+        assert!(waits, "the change was dropped for the Library");
+        wait_until(&mut visual, |visual| {
+            view.read_with(visual, |view, cx| view.passkey_dialog(cx).is_none())
+        });
+        let changed = derived_keys(NEW_PASSKEY);
+        unlocked_database(changed.db_key());
     }
 }

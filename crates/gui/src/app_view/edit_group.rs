@@ -148,13 +148,17 @@ impl AppView {
     }
 
     /// Whether the unsaved-changes guard asks about a change in Edit group… first, and goes on to
-    /// `next` itself. See [`EditGroupDialog::asks_before`].
+    /// `next` itself. See [`EditGroupDialog::asks_before`]. It never asks while
+    /// [`Self::holds_screen`]: the question would be over what must not be dismissed.
     pub(super) fn group_asks_before(
         &self,
         next: Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.holds_screen(cx) {
+            return false;
+        }
         self.edit_group_dialog().is_some_and(|dialog| {
             dialog.update(cx, |dialog, cx| dialog.asks_before(Some(next), window, cx))
         })

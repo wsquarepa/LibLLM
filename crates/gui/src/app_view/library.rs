@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::characters::CardWrite;
 use super::global_presets::PendingEditor;
-use super::modals::Modal;
+use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
 use super::{AppView, feedback, system_prompts};
 use crate::library::{
@@ -323,10 +323,8 @@ impl AppView {
         if self.library().is_some() || self.session.open.is_none() {
             return;
         }
-        let returns_focus = if self.new_chat_wizard().is_some() {
-            self.focus_after_modal(window, cx)
-        } else {
-            self.make_way(window, cx)
+        let Some(returns_focus) = self.make_way(Newcomer::Library, window, cx) else {
+            return;
         };
         let reads = start.reads_before_opening();
         let operations = self.data_operations.clone();

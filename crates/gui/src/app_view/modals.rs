@@ -76,6 +76,13 @@ enum Place {
     Dialog(DialogId),
 }
 
+/// A modal that opens whatever else is open. The others open only over the main screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Newcomer {
+    Library,
+    Settings,
+}
+
 pub(super) struct OpenModal {
     modal: Modal,
     place: Place,
@@ -211,16 +218,37 @@ impl AppView {
         self.pending_discard = None;
     }
 
-    /// Closes what is open for another modal to take its place, and returns what gets the focus
-    /// back when that one closes.
-    pub(super) fn make_way(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
-        let replaces_dialog = window.has_active_dialog(cx);
-        self.close_every_dialog(window, cx);
-        if replaces_dialog {
+    /// Whether what is on screen must not be dismissed: the cover over a database that is lent, or
+    /// a passkey change asked for.
+    pub(super) fn holds_screen(&self, cx: &App) -> bool {
+        self.input_blocked()
+            || self
+                .settings_modal()
+                .is_some_and(|settings| settings.read(cx).is_changing_passkey(cx))
+    }
+
+    /// Closes what is open for `newcomer` to take its place, except the wizard that the Library
+    /// opens over, and returns what gets the focus back when that one closes. `None`, with nothing
+    /// closed, while [`Self::holds_screen`].
+    pub(super) fn make_way(
+        &mut self,
+        newcomer: Newcomer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        if self.holds_screen(cx) {
+            return None;
+        }
+        let follows_dialog = window.has_active_dialog(cx);
+        let over_wizard = newcomer == Newcomer::Library && self.new_chat_wizard().is_some();
+        if !over_wizard {
+            self.close_every_dialog(window, cx);
+        }
+        Some(if follows_dialog {
             self.focus_or_composer(window, cx)
         } else {
             self.focus_after_modal(window, cx)
-        }
+        })
     }
 
     /// Ends what `modal`, which is no longer on screen, had under way, and shows what it may have

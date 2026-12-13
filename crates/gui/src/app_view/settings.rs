@@ -13,7 +13,7 @@ use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::library::{CardStart, LibraryStart};
-use super::modals::Modal;
+use super::modals::{Modal, Newcomer};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
@@ -408,7 +408,9 @@ impl AppView {
             });
             return;
         }
-        let returns_focus = self.make_way(window, cx);
+        let Some(returns_focus) = self.make_way(Newcomer::Settings, window, cx) else {
+            return;
+        };
         let about = About {
             version: self.update_check.version.clone(),
             channel: self.update_check.channel.clone(),

@@ -181,7 +181,7 @@ fn encrypted_startup() -> Startup {
 
 /// Lets the app run while the write lock is held, long enough for work that does not wait for
 /// the write to have gone ahead.
-fn run_while_held(visual: &mut VisualTestContext) {
+pub(crate) fn run_while_held(visual: &mut VisualTestContext) {
     let started = Instant::now();
     while started.elapsed() < HELD_FOR {
         visual.run_until_parked();
@@ -318,7 +318,7 @@ async fn a_restore_waits_for_a_session_write_asked_for_while_its_dialog_is_open(
     assert_eq!(session_count(&stored_database()), 1);
 }
 
-fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     let new_chat = COMMANDS
         .iter()
         .find(|command| command.action == Action::NewChat)
@@ -371,7 +371,7 @@ async fn replacing_the_database_waits_for_a_write_so_the_backup_holds_it(cx: &mu
 }
 
 /// Fills in the passkey form of Settings, up to the button that changes the passkey.
-fn ask_for_a_passkey_change(visual: &mut VisualTestContext) {
+pub(crate) fn ask_for_a_passkey_change(visual: &mut VisualTestContext) {
     show_data_security(visual);
     click_unsettled(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {

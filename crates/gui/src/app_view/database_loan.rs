@@ -13,6 +13,7 @@ use std::path::Path;
 
 use adamantine_app::data_dir::{self, DataDirError};
 use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
@@ -135,6 +136,7 @@ impl AppView {
             directory,
             database,
             keys,
+            file_summaries: _,
         }) = self.session.open.take()
         else {
             drop(operation);
@@ -159,6 +161,7 @@ impl AppView {
                             directory,
                             database: opened.database,
                             keys,
+                            file_summaries: SummariesInFlight::default(),
                         },
                         library,
                         rejected_presets: opened.rejected_presets,

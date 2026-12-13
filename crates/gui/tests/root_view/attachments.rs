@@ -16,7 +16,10 @@ use adamantine_gui::chat_view::{
     RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
     thumbnail_selector,
 };
-use adamantine_gui::settings_modal::{SHOW_THINKING_SELECTOR, number_selector, prompt_selector};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::settings_modal::{
+    SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
+};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Focusable as _, Keystroke, Modifiers,
     Point, TestAppContext, VisualTestContext, point, px,
@@ -1181,6 +1184,40 @@ async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppC
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
     assert!(viewed(&view, &visual).is_some_and(|viewed| !viewed.regenerating));
     assert_eq!(held.prompts().len(), 1);
+}
+
+#[gpui::test]
+async fn a_restored_database_asks_for_its_own_summary_while_one_for_the_old_is_under_way(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let held = HeldSummaries::start(&runtime);
+    let (view, mut visual, id, _server) =
+        open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let summarize = |visual: &mut VisualTestContext| {
+        open_stored_viewer(&view, visual);
+        wait_for_summary(&view, visual, NOT_SUMMARIZED);
+        click(visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    };
+    summarize(&mut visual);
+    wait_until(&mut visual, |_| held.prompts().len() == 1);
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    summarize(&mut visual);
+
+    wait_until(&mut visual, |_| held.prompts().len() == 2);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
+    assert_eq!(stored_file_summary(&id, STORED_TEXT), Some(done(SUMMARY)));
 }
 
 #[gpui::test]

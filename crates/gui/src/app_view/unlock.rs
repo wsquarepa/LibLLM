@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
+use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
 use adamantine_app::remembered_device::RememberedDeviceError;
 use adamantine_config::ConfigError;
@@ -262,6 +263,7 @@ impl AppView {
             directory,
             database,
             keys,
+            file_summaries: SummariesInFlight::default(),
         });
         self.session.library = Some(library);
         self.save_window(cx);

@@ -18,110 +18,94 @@ const MAX_QUOTED_BYTES: usize = 500;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyFailure {
     pub kind: FailureKind,
+    /// Where the request went, as [`ApiClient::shown_completions_url`] renders it.
+    pub url: String,
     /// The error with its causes and the server's answer as they came, for who wants to look
     /// further than the words. It can quote the chat, so it is never logged.
     pub details: String,
 }
 
-/// What went wrong. A `url` is shown as [`ApiClient::shown_completions_url`] renders it.
+/// What went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailureKind {
-    /// The configured login cannot be sent, so nothing was.
-    Login(UnusableLogin),
-    /// No server answered.
-    NotReached { url: String, cause: NotReached },
+    /// The login cannot be sent for its header name, so nothing was.
+    LoginHeaderName,
+    /// The login cannot be sent for its header value or bearer token, so nothing was.
+    LoginValue,
+    /// The server's URL is not one a request can go to.
+    NotAnAddress,
+    NothingListening,
+    /// The server was reached and no TLS session came about.
+    NotSecure,
+    NoAnswer,
     /// The server answered, with a status that refuses the request. `said` is empty when it gave
     /// no reason that reads as a sentence.
     Refused {
-        url: String,
         status: u16,
         said: String,
     },
     /// The server accepted the request and reported an error in place of the rest of the reply.
-    ServerError { said: String },
+    ServerError {
+        said: String,
+    },
     /// The connection ended before the reply did.
-    ConnectionLost { url: String },
+    ConnectionLost,
     /// What the server sent is not a reply.
-    Unreadable { url: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnusableLogin {
-    HeaderName,
-    /// A header value or a bearer token.
-    HeaderValue,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotReached {
-    NotAnAddress,
-    NothingListening,
-    NotSecure,
-    NoAnswer,
+    Unreadable,
 }
 
 impl ReplyFailure {
     /// The failure of a completion request of `client` that ended in `error`.
     pub(crate) fn new(client: &ApiClient, error: &ApiError) -> Self {
         Self {
-            kind: kind(client.shown_completions_url(), error),
+            kind: kind(error),
+            url: client.shown_completions_url(),
             details: user_text(error),
         }
     }
 }
 
-fn kind(url: String, error: &ApiError) -> FailureKind {
+fn kind(error: &ApiError) -> FailureKind {
     match error {
-        ApiError::Auth(AuthError::InvalidHeaderName(_)) => {
-            FailureKind::Login(UnusableLogin::HeaderName)
-        }
-        ApiError::Auth(AuthError::InvalidHeaderValue(_)) => {
-            FailureKind::Login(UnusableLogin::HeaderValue)
-        }
-        ApiError::Request(error) if error.is_builder() => FailureKind::NotReached {
-            url,
-            cause: NotReached::NotAnAddress,
-        },
-        ApiError::Request(error) if error.is_connect() => FailureKind::NotReached {
-            url,
-            cause: connect_cause(error),
-        },
-        ApiError::Request(error) if error.is_redirect() => FailureKind::Unreadable { url },
-        ApiError::Request(_) | ApiError::ReplyCutOff => FailureKind::ConnectionLost { url },
+        ApiError::Auth(AuthError::InvalidHeaderName(_)) => FailureKind::LoginHeaderName,
+        ApiError::Auth(AuthError::InvalidHeaderValue(_)) => FailureKind::LoginValue,
+        ApiError::Request(error) if error.is_builder() => FailureKind::NotAnAddress,
+        ApiError::Request(error) if error.is_connect() => connect_cause(error),
+        ApiError::Request(error) if error.is_redirect() => FailureKind::Unreadable,
         ApiError::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
-            FailureKind::Unreadable { url }
+            FailureKind::Unreadable
         }
-        ApiError::Io(_) => FailureKind::ConnectionLost { url },
+        ApiError::Request(_) | ApiError::Io(_) | ApiError::ReplyCutOff => {
+            FailureKind::ConnectionLost
+        }
         ApiError::HttpStatus { status, body } => FailureKind::Refused {
-            url,
             status: *status,
             said: quoted(&refusal_reason(body)),
         },
         ApiError::Completion { message } => FailureKind::ServerError {
             said: quoted(message),
         },
+        // Only `InvalidCompletion` comes from a completion request.
         ApiError::InvalidCompletion
         | ApiError::MissingField { .. }
         | ApiError::PropsTooLarge { .. }
-        | ApiError::InvalidProps(_) => FailureKind::Unreadable { url },
-        ApiError::Timeout(_) | ApiError::TokenizerUnavailable => FailureKind::NotReached {
-            url,
-            cause: NotReached::NoAnswer,
-        },
+        | ApiError::InvalidProps(_)
+        | ApiError::Timeout(_)
+        | ApiError::TokenizerUnavailable => FailureKind::Unreadable,
     }
 }
 
 /// Why no connection was made. The operating system and the TLS library report theirs as
 /// [`io::Error`]s somewhere below `error`.
-fn connect_cause(error: &(dyn Error + 'static)) -> NotReached {
+fn connect_cause(error: &(dyn Error + 'static)) -> FailureKind {
     std::iter::successors(Some(error), |&cause| next_cause(cause))
         .filter_map(|cause| cause.downcast_ref::<io::Error>())
         .find_map(|cause| match cause.kind() {
-            io::ErrorKind::ConnectionRefused => Some(NotReached::NothingListening),
-            io::ErrorKind::InvalidData => Some(NotReached::NotSecure),
+            io::ErrorKind::ConnectionRefused => Some(FailureKind::NothingListening),
+            io::ErrorKind::InvalidData => Some(FailureKind::NotSecure),
             _ => None,
         })
-        .unwrap_or(NotReached::NoAnswer)
+        .unwrap_or(FailureKind::NoAnswer)
 }
 
 /// The error right below `error`. The `source` of an [`io::Error`] skips the error it wraps and
@@ -165,60 +149,53 @@ fn because(said: &str) -> String {
 
 impl fmt::Display for ReplyFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)
-    }
-}
-
-impl fmt::Display for FailureKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Login(UnusableLogin::HeaderName) => f.write_str(
+        let url = &self.url;
+        match &self.kind {
+            FailureKind::LoginHeaderName => f.write_str(
                 "The login could not be sent: its header name is empty or has a character that \
                  header names cannot have. Correct it in the connection settings.",
             ),
-            Self::Login(UnusableLogin::HeaderValue) => f.write_str(
+            FailureKind::LoginValue => f.write_str(
                 "The login could not be sent: its value or token has a character, such as a line \
                  break, that cannot be sent. Correct it in the connection settings.",
             ),
-            Self::NotReached { url, cause } => match cause {
-                NotReached::NotAnAddress => write!(
-                    f,
-                    "Could not reach {url}: it is not a whole http or https address. Correct it \
-                     in the connection settings."
-                ),
-                NotReached::NothingListening => write!(
-                    f,
-                    "Could not reach {url}: no server is running there. Start the server, or \
-                     correct the address in the connection settings."
-                ),
-                NotReached::NotSecure => write!(
-                    f,
-                    "Could not make a secure connection to {url}. Check that the server uses \
-                     https and that its certificate is valid."
-                ),
-                NotReached::NoAnswer => write!(
-                    f,
-                    "Could not reach {url}: there was no answer. Check the address and your \
-                     network connection."
-                ),
-            },
-            Self::Refused { url, status, said } => write!(
+            FailureKind::NotAnAddress => write!(
+                f,
+                "Could not reach {url}: it is not a whole http or https address. Correct it \
+                 in the connection settings."
+            ),
+            FailureKind::NothingListening => write!(
+                f,
+                "Could not reach {url}: no server is running there. Start the server, or \
+                 correct the address in the connection settings."
+            ),
+            FailureKind::NotSecure => write!(
+                f,
+                "Could not make a secure connection to {url}. Check that the server uses \
+                 https and that its certificate is valid."
+            ),
+            FailureKind::NoAnswer => write!(
+                f,
+                "Could not reach {url}: there was no answer. Check the address and your \
+                 network connection."
+            ),
+            FailureKind::Refused { status, said } => write!(
                 f,
                 "The server answered with HTTP status {status}{} ({url}). {}",
                 because(said),
                 refusal_advice(*status)
             ),
-            Self::ServerError { said } => write!(
+            FailureKind::ServerError { said } => write!(
                 f,
                 "The server stopped with an error{}. Try again, or look in the server's log.",
                 because(said)
             ),
-            Self::ConnectionLost { url } => write!(
+            FailureKind::ConnectionLost => write!(
                 f,
                 "The connection was lost before the reply ended. Check that the server at {url} \
                  is still running, then try again."
             ),
-            Self::Unreadable { url } => write!(
+            FailureKind::Unreadable => write!(
                 f,
                 "The server's answer could not be read as a reply. Check that {url} is the \
                  address of a completions API."
@@ -270,8 +247,10 @@ mod tests {
         )
     }
 
-    async fn failure(base_url: &str, auth: Auth) -> ReplyFailure {
-        let client = ApiClient::new(base_url, false, auth);
+    /// Asserts that the failure of a request to `base_url` with `login` says `words`, in which
+    /// `ADDRESS` stands for `address`.
+    async fn assert_words(base_url: &str, login: Auth, address: &str, words: &str) {
+        let client = ApiClient::new(base_url, false, login);
         let read = async {
             client
                 .stream_completion_tokens("Hi", &[], &SamplingParams::default())
@@ -279,13 +258,7 @@ mod tests {
                 .try_collect::<String>()
                 .await
         };
-        ReplyFailure::new(&client, &read.await.unwrap_err())
-    }
-
-    /// Asserts that the failure of a request to `base_url` says `words`, in which `ADDRESS`
-    /// stands for `address`.
-    async fn assert_words(base_url: &str, address: &str, words: &str) {
-        let failure = failure(base_url, Auth::None).await;
+        let failure = ReplyFailure::new(&client, &read.await.unwrap_err());
         assert_eq!(
             failure.to_string().replace(address, "ADDRESS"),
             words,
@@ -350,7 +323,13 @@ mod tests {
             ),
         ] {
             let address = answering(answer).await;
-            assert_words(&format!("http://ann:hunter2@{address}/v1"), &address, words).await;
+            assert_words(
+                &format!("http://ann:hunter2@{address}/v1"),
+                Auth::None,
+                &address,
+                words,
+            )
+            .await;
         }
     }
 
@@ -361,6 +340,7 @@ mod tests {
         drop(unused);
         assert_words(
             &format!("http://ann:hunter2@{closed}/v1"),
+            Auth::None,
             &closed,
             "Could not reach http://ADDRESS/v1/completions: no server is running there. Start \
              the server, or correct the address in the connection settings.",
@@ -369,6 +349,7 @@ mod tests {
         let plain = answering(refusal(400, "")).await;
         assert_words(
             &format!("https://ann:hunter2@{plain}/v1"),
+            Auth::None,
             &plain,
             "Could not make a secure connection to https://ADDRESS/v1/completions. Check that the \
              server uses https and that its certificate is valid.",
@@ -376,6 +357,7 @@ mod tests {
         .await;
         assert_words(
             "ann:hunter2@h:1/v1",
+            Auth::None,
             "h:1",
             "Could not reach the configured URL: it is not a whole http or https address. \
              Correct it in the connection settings.",
@@ -385,27 +367,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_login_that_cannot_be_sent_is_not_blamed_on_the_server() {
-        for (auth, part) in [
+        for (login, words) in [
             (
                 Auth::Header {
                     name: String::new(),
                     value: "hunter2".to_owned(),
                 },
-                "header name is empty",
+                "The login could not be sent: its header name is empty or has a character that \
+                 header names cannot have. Correct it in the connection settings.",
             ),
             (
                 Auth::Bearer {
                     token: "hunter2\n".to_owned(),
                 },
-                "value or token has a character",
+                "The login could not be sent: its value or token has a character, such as a line \
+                 break, that cannot be sent. Correct it in the connection settings.",
             ),
         ] {
-            let failure = failure("http://127.0.0.1:9/v1", auth).await;
-
-            let words = failure.to_string();
-            assert!(words.starts_with("The login could not be sent"), "{words}");
-            assert!(words.contains(part), "{words}");
-            assert!(!format!("{failure:?}").contains("hunter2"), "{failure:?}");
+            assert_words("http://h:1/v1", login, "h:1", words).await;
         }
     }
 

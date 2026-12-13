@@ -14,13 +14,12 @@ use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
 use adamantine_app::settings::{self, Environment, SettingChange};
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use anyhow::{Context, bail};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 use uuid::Uuid;
@@ -70,22 +69,18 @@ pub(crate) async fn dispatch(command: &PresetCommand, db: &mut Database) -> anyh
             duplicate(library(*kind).as_ref(), db, name)?;
         }
         PresetCommand::Delete { kind, name } => delete(library(*kind).as_ref(), db, name)?,
-        PresetCommand::Restore {
-            kind,
-            name: Some(name),
-            ..
-        } => restore(
-            global_library(*kind, NotGlobal::NoBuiltIns)?.as_ref(),
-            db,
-            name,
-        )?,
-        PresetCommand::Restore {
-            kind, name: None, ..
-        } => restore_deleted(global_library(*kind, NotGlobal::NoBuiltIns)?.as_ref(), db)?,
+        PresetCommand::Restore { kind, name, .. } => {
+            let name = name.as_deref();
+            match kind.global().ok_or(NotGlobal::NoBuiltIns)? {
+                PresetKind::Instruct => restore::<InstructPreset>(db, name)?,
+                PresetKind::Context => restore::<ContextPreset>(db, name)?,
+                PresetKind::Reasoning => restore::<ReasoningPreset>(db, name)?,
+            }
+        }
         PresetCommand::Edit { kind, name } => edit(library(*kind).as_ref(), db, name).await?,
         PresetCommand::Default { kind, name } => {
-            let library = global_library(*kind, NotGlobal::NoSettingsDefault)?;
-            set_default(library.as_ref(), db, name)?;
+            let kind = kind.global().ok_or(NotGlobal::NoSettingsDefault)?;
+            set_default(kind, db, name)?;
         }
     }
     Ok(())
@@ -132,17 +127,6 @@ trait Library {
     fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize>;
 }
 
-/// An instruct, context or reasoning preset kind: one with built-ins to restore and a Settings
-/// default.
-trait GlobalLibrary: Library {
-    /// Resets built-in preset `id` to the bundled copy and returns the name it has again.
-    fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String>;
-    /// Stores every missing built-in again.
-    fn restore_deleted(&self, db: &Database) -> anyhow::Result<DeletedRestore>;
-    /// Makes preset `id` the Settings default.
-    fn set_default(&self, id: Uuid) -> anyhow::Result<()>;
-}
-
 /// Why a command that only global preset kinds have was refused for sampling presets.
 #[derive(Debug, Error)]
 enum NotGlobal {
@@ -163,19 +147,6 @@ fn library(kind: PresetKindArg) -> Box<dyn Library> {
         PresetKindArg::Instruct => Box::new(Global::<InstructPreset>::new()),
         PresetKindArg::Context => Box::new(Global::<ContextPreset>::new()),
         PresetKindArg::Reasoning => Box::new(Global::<ReasoningPreset>::new()),
-    }
-}
-
-/// The global preset kind `kind`. Errors with `refusal` for sampling presets.
-fn global_library(
-    kind: PresetKindArg,
-    refusal: NotGlobal,
-) -> Result<Box<dyn GlobalLibrary>, NotGlobal> {
-    match kind {
-        PresetKindArg::Sampling => Err(refusal),
-        PresetKindArg::Instruct => Ok(Box::new(Global::<InstructPreset>::new())),
-        PresetKindArg::Context => Ok(Box::new(Global::<ContextPreset>::new())),
-        PresetKindArg::Reasoning => Ok(Box::new(Global::<ReasoningPreset>::new())),
     }
 }
 
@@ -264,25 +235,35 @@ fn delete(library: &dyn Library, db: &mut Database, name: &str) -> anyhow::Resul
     Ok(())
 }
 
-fn restore(library: &dyn GlobalLibrary, db: &Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?.id;
+/// Resets the built-in preset named `name` to the bundled copy, or stores every missing built-in
+/// again when no name is given.
+fn restore<T: GlobalPreset + DeserializeOwned>(
+    db: &Database,
+    name: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(name) = name else {
+        return report_restored(T::KIND, &preset_store::restore_deleted::<T>(db)?);
+    };
+    let library = Global::<T>::new();
+    let id = resolve(&library, db, name)?.id;
+    preset_store::restore::<T>(db, id)?;
     println!(
         "Restored the {} preset \"{}\".",
-        library.kind(),
-        library.restore(db, id)?
+        T::KIND,
+        library.name(db, id)?
     );
     Ok(())
 }
 
-fn restore_deleted(library: &dyn GlobalLibrary, db: &Database) -> anyhow::Result<()> {
-    let DeletedRestore { restored, refused } = library.restore_deleted(db)?;
-    for name in &restored {
-        println!("Restored the {} preset \"{name}\".", library.kind());
+fn report_restored(kind: PresetKind, restore: &DeletedRestore) -> anyhow::Result<()> {
+    let DeletedRestore { restored, refused } = restore;
+    for name in restored {
+        println!("Restored the {kind} preset \"{name}\".");
     }
     if restored.is_empty() && refused.is_empty() {
-        println!("No built-in {} presets are missing.", library.kind());
+        println!("No built-in {kind} presets are missing.");
     }
-    for refusal in &refused {
+    for refusal in refused {
         eprintln!("{refusal}");
     }
     if !refused.is_empty() {
@@ -291,11 +272,7 @@ fn restore_deleted(library: &dyn GlobalLibrary, db: &Database) -> anyhow::Result
         } else {
             "presets were"
         };
-        bail!(
-            "{} built-in {} {presets} not restored",
-            refused.len(),
-            library.kind()
-        );
+        bail!("{} built-in {kind} {presets} not restored", refused.len());
     }
     Ok(())
 }
@@ -325,13 +302,14 @@ async fn edit(library: &dyn Library, db: &Database, name: &str) -> anyhow::Resul
     Ok(())
 }
 
-fn set_default(library: &dyn GlobalLibrary, db: &Database, name: &str) -> anyhow::Result<()> {
-    let id = resolve(library, db, name)?.id;
-    library.set_default(id)?;
-    println!(
-        "The {} preset \"{name}\" is now the Settings default.",
-        library.kind()
-    );
+fn set_default(kind: PresetKind, db: &Database, name: &str) -> anyhow::Result<()> {
+    let id = resolve(library(kind.into()).as_ref(), db, name)?.id;
+    settings::write_settings(
+        &adamantine_config::config_path(),
+        &Environment::from_process(),
+        &[SettingChange::DefaultPreset(kind, id)],
+    )?;
+    println!("The {kind} preset \"{name}\" is now the Settings default.");
     Ok(())
 }
 
@@ -344,7 +322,7 @@ impl<T> Global<T> {
     }
 }
 
-impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
+impl<T: GlobalPreset + DeserializeOwned> Library for Global<T> {
     fn kind(&self) -> PresetKindArg {
         T::KIND.into()
     }
@@ -399,25 +377,6 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
     fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize> {
         preset_store::delete::<T>(db, &adamantine_config::config_path(), id)?;
         Ok(0)
-    }
-}
-
-impl<T: GlobalPreset + Serialize + DeserializeOwned> GlobalLibrary for Global<T> {
-    fn restore(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        preset_store::restore::<T>(db, id)?;
-        self.name(db, id)
-    }
-
-    fn restore_deleted(&self, db: &Database) -> anyhow::Result<DeletedRestore> {
-        Ok(preset_store::restore_deleted::<T>(db)?)
-    }
-
-    fn set_default(&self, id: Uuid) -> anyhow::Result<()> {
-        Ok(settings::write_settings(
-            &adamantine_config::config_path(),
-            &Environment::from_process(),
-            &[SettingChange::DefaultPreset(T::KIND, id)],
-        )?)
     }
 }
 

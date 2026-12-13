@@ -11,6 +11,7 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::{Environment, resolve_connection};
 use adamantine_app::writer_lock::WriterLock;
+use adamantine_backup::index::backup_file_ids;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session;
@@ -136,6 +137,12 @@ pub async fn run() -> anyhow::Result<()> {
 
     let writes_data = writes_data(&args, debug_action, crate::interactive::is_interactive());
     let (data_dir, origin) = match &args.data {
+        Some(path)
+            if matches!(args.command, Some(cli::Command::Recover { .. }))
+                && has_backup_files(path) =>
+        {
+            (path.clone(), DataDirOrigin::ExplicitWithBackups)
+        }
         Some(path) => (path.clone(), DataDirOrigin::Explicit),
         None => (adamantine_config::data_dir(), DataDirOrigin::Default),
     };
@@ -157,9 +164,14 @@ pub async fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    if origin == DataDirOrigin::Explicit
-        && validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
-    {
+    let holds_data = match origin {
+        DataDirOrigin::Default => false,
+        DataDirOrigin::Explicit => {
+            validate_data_dir(&data_dir, args.no_encrypt)? == DataDirContents::Existing
+        }
+        DataDirOrigin::ExplicitWithBackups => true,
+    };
+    if holds_data {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
 
@@ -421,10 +433,19 @@ fn given_arguments(command: &clap::Command, matches: &ArgMatches) -> Vec<String>
 enum DataDirOrigin {
     Default,
     Explicit,
+    /// Given to `recover` and holding backup files. They are enough to recover from, also in a
+    /// plaintext directory that lost the database it is otherwise known by.
+    ExplicitWithBackups,
+}
+
+/// Whether `data_dir` has backup files. One that cannot be read has none here, and is then refused
+/// by its validation, which gives the reason.
+fn has_backup_files(data_dir: &Path) -> bool {
+    backup_file_ids(&data_dir.join("backups")).is_ok_and(|ids| !ids.is_empty())
 }
 
 fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
-    if origin == DataDirOrigin::Explicit {
+    if origin != DataDirOrigin::Default {
         adamantine_config::set_data_dir(data_dir.to_path_buf())?;
     }
     adamantine_config::ensure_dirs()?;

@@ -240,6 +240,43 @@ fn list_shows_the_points_of_a_pending_passkey_change_without_settling_it() {
 }
 
 #[test]
+fn a_plaintext_directory_that_lost_its_database_lists_and_restores_its_backups() {
+    let dir = common::temp_dir();
+    let db_path = dir.path().join("data.db");
+    let alice = common::seed_persona_db(&db_path);
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    let point = load_index(&dir.path().join("backups/index.json"))
+        .unwrap()
+        .entries[0]
+        .id
+        .clone();
+    std::fs::remove_file(&db_path).unwrap();
+
+    for arguments in [&["list"][..], &["restore", &point, "--yes"]] {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--no-encrypt", "recover"])
+            .args(arguments)
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(&point),
+            "{output:?}"
+        );
+    }
+    assert_eq!(
+        Database::open(&db_path, None)
+            .unwrap()
+            .list_personas()
+            .unwrap(),
+        [(alice, "alice".to_owned())]
+    );
+}
+
+#[test]
 fn a_rebuild_replaces_an_index_that_does_not_parse_after_copying_it_aside() {
     let dir = common::temp_dir();
     common::seed_persona_db(&dir.path().join("data.db"));

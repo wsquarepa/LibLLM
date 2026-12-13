@@ -181,7 +181,7 @@ fn encrypted_startup() -> Startup {
 
 /// Lets the app run while the write lock is held, long enough for work that does not wait for
 /// the write to have gone ahead.
-pub(crate) fn run_while_held(visual: &mut VisualTestContext) {
+fn run_while_held(visual: &mut VisualTestContext) {
     let started = Instant::now();
     while started.elapsed() < HELD_FOR {
         visual.run_until_parked();

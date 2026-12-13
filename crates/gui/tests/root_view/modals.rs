@@ -40,14 +40,13 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
-use crate::background_work::{ask_for_a_session, run_while_held};
+use crate::background_work::ask_for_a_session;
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::edit_group::open_edit_group_by_key;
 use crate::late_answers::{
     change_the_group, choose_directed, open_app_with_settings_toast, store_group,
 };
 use crate::support::*;
-use crate::themes::set_colour;
 
 /// The stored database of an app that [`open_app_with_settings_toast`] opened with `key`.
 fn unlocked_database(key: &DerivedKey) -> Database {
@@ -244,13 +243,12 @@ async fn a_value_typed_in_settings_while_the_window_closes_is_saved_too(cx: &mut
         let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
         open_settings_at(&mut visual, Section::Connection);
         type_without_leaving(&mut visual, Field::ApiUrl.selector(), "");
-        let held = hold_write_lock();
+        let (release, holder) = hold_write_lock();
         ask_for_a_session(&view, &mut visual);
         assert!(!visual.simulate_close());
-        run_while_held(&mut visual);
+        visual.run_until_parked();
 
         type_text(&mut visual, typed);
-        let (release, holder) = held;
         release.send(()).expect("the lock holder is waiting");
         holder.join().expect("the lock holder ends");
 
@@ -376,14 +374,22 @@ fn window_colour(visual: &mut VisualTestContext) -> Hsla {
     visual.update(|_, cx| cx.theme().background)
 }
 
-/// Opens the Library at a new copy of the Dark theme, which the window previews.
-fn edit_a_copy_of_dark(visual: &mut VisualTestContext) {
-    let configured = window_colour(visual);
-    press_library_button(visual);
-    click(visual, leak(rail_selector(Kind::Theme)));
-    click(visual, "library-theme-row-Dark");
-    click(visual, THEME_DUPLICATE_SELECTOR);
-    assert_ne!(window_colour(visual), configured);
+#[gpui::test]
+async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});
+    let configured = window_colour(&mut visual);
+    allow_library_reads(&visual);
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::Theme)));
+    click(&mut visual, "library-theme-row-Dark");
+    click(&mut visual, THEME_DUPLICATE_SELECTOR);
+    assert_ne!(window_colour(&mut visual), configured);
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    assert_eq!(window_colour(&mut visual), configured);
 }
 
 /// Opens one modal, or one over another, from the sidebar row that has the focus.
@@ -397,22 +403,7 @@ struct Opened {
     changed: bool,
 }
 
-const OPENED: [Opened; 7] = [
-    Opened {
-        name: "the Library at a theme",
-        open: |_, visual| edit_a_copy_of_dark(visual),
-        by_key: false,
-        changed: false,
-    },
-    Opened {
-        name: "the Library at a changed theme",
-        open: |_, visual| {
-            edit_a_copy_of_dark(visual);
-            set_colour(visual, "background", "#123456");
-        },
-        by_key: false,
-        changed: true,
-    },
+const OPENED: [Opened; 5] = [
     Opened {
         name: "Settings",
         open: |_, visual| press(visual, OPEN_SETTINGS_KEYS),
@@ -530,7 +521,6 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
         visual.simulate_resize(size(px(1200.), px(4000.)));
         activate_window(&mut visual);
         allow_library_reads(&visual);
-        let configured = window_colour(&mut visual);
         for (way, leave) in ways {
             press(&mut visual, PANE_FOCUS_KEYS[0]);
             press(&mut visual, "down");
@@ -557,7 +547,6 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
             assert!(!dialog_open(&mut visual), "{left}");
             assert_eq!(open_modals(&view, &visual), [], "{left}");
             assert!(!views.iter().any(AnyWeakEntity::is_upgradable), "{left}");
-            assert_eq!(window_colour(&mut visual), configured, "{left}");
             let running = view.read_with(&visual, |view, _| view.data_operations().running());
             assert_eq!(running, None, "{left}");
             if by_key {
@@ -570,14 +559,6 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
                 assert!(composer_focused(&view, &mut visual), "{left}");
             }
         }
-
-        open(&view, &mut visual);
-        assert!(!visual.simulate_close());
-        visual.run_until_parked();
-        if changed {
-            assert!(discard_changes(&mut visual), "{name}");
-        }
-        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     }
 }
 

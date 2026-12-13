@@ -10,6 +10,7 @@ use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{Action, COMMANDS};
 use adamantine_core::config::Config;
+use adamantine_core::macros::Macro;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::{Message, Session, generate_session_id};
 use adamantine_gui::app_view::{
@@ -28,6 +29,7 @@ use adamantine_gui::settings_modal::{
 };
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 use crate::support::*;
@@ -376,7 +378,7 @@ pub(crate) fn ask_for_a_passkey_change(visual: &mut VisualTestContext) {
     click_unsettled(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {
         type_into_focus(visual, text);
-        keys(visual, "tab");
+        press_unsettled(visual, "tab");
     }
 }
 
@@ -449,6 +451,49 @@ async fn a_passkey_change_waits_for_a_write_asked_for_as_it_begins(cx: &mut Test
     settle_stored_work(&mut visual);
 
     assert!(!began, "the change began before the write was stored");
+}
+
+/// A Macro looked up as the form opened sends its message under the form.
+#[gpui::test]
+async fn a_passkey_change_is_refused_while_a_reply_that_began_under_its_form_streams(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![vec!["Half a".to_owned()]]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_startup();
+    Database::open(
+        &adamantine_config::data_dir().join("data.db"),
+        Some(derived_keys(PASSKEY).db_key()),
+    )
+    .expect("the database opens")
+    .insert_macro(&Macro {
+        name: "greet".to_owned(),
+        template: "Hello {{1}}!".to_owned(),
+    })
+    .expect("the macro is stored");
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    paste_into_composer(&mut visual, "/macro greet Ada");
+    let hold = view.update(&mut visual, |view, _| view.hold_macro_lookups());
+    press_enter(&mut visual);
+    ask_for_a_passkey_change(&mut visual);
+    drop(hold);
+    wait_until(&mut visual, |visual| is_generating(&view, visual));
+
+    click_unsettled(&mut visual, CHANGE_PASSKEY_SELECTOR);
+    run_while_held(&mut visual);
+
+    let form = view
+        .read_with(&visual, |view, cx| view.passkey_dialog(cx).cloned())
+        .expect("the form is open");
+    assert_eq!(
+        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
+        Some("Wait for the reply to finish before changing the passkey.".to_owned())
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

@@ -116,11 +116,21 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The database is re-keyed in place, so nothing else may write to the directory meanwhile.
-        let operation = match self.data_operations.begin(DataOperation::PasskeyChange) {
+        // A Macro looked up before the form opened can have begun a reply under it, and the change
+        // would wait for all of it.
+        let begun = if self.chat.read(cx).is_generating() {
+            Err(PASSKEY_WHILE_GENERATING_NOTE.to_owned())
+        } else {
+            // The database is re-keyed in place, so nothing else may write to the directory
+            // meanwhile.
+            self.data_operations
+                .begin(DataOperation::PasskeyChange)
+                .map_err(|busy| busy.to_string())
+        };
+        let operation = match begun {
             Ok(operation) => operation,
-            Err(busy) => {
-                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
+            Err(note) => {
+                form.update(cx, |form, cx| form.fail(note, window, cx));
                 return;
             }
         };

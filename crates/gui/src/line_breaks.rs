@@ -5,15 +5,12 @@
 //! model or the user wrote. [`keep_line_breaks`] turns the newlines that CommonMark would join
 //! into hard breaks and leaves every other construct as written.
 //!
-//! Outside HTML blocks, this is a line scanner. Its ceiling: it recognises fenced code,
-//! indented code, block quotes, list items, headings, thematic breaks, setext underlines and
-//! table rows by their first characters only, so a link reference definition can get trailing
-//! spaces on a line, which markdown ignores. It never changes a line inside a code block,
-//! including one inside a block quote or a list item.
-//! Upgrade path: take the paragraph spans from the markdown parser's AST.
+//! The newlines come from the parsed syntax tree: a newline inside a `Text` node is a soft
+//! break, because a hard break is a `Break` node, and code, HTML blocks, tables and the line
+//! boundaries between blocks hold no `Text` newline. A newline inside an inline tag that is
+//! shown as written is a soft break too, since the tag is part of a paragraph.
 
 use std::borrow::Cow;
-use std::iter;
 use std::ops::Range;
 
 use markdown::mdast::Node;
@@ -21,14 +18,25 @@ use markdown::mdast::Node;
 use crate::markdown::literal_markdown;
 
 const HARD_BREAK: &str = "  ";
+/// A line indented this far is not a block quote marker's line start, but code.
 const INDENTED_CODE_COLUMNS: usize = 4;
-const TAB_COLUMNS: usize = 4;
-const MIN_FENCE_LEN: usize = 3;
-const MIN_THEMATIC_BREAK_LEN: usize = 3;
-const MAX_ATX_LEVEL: usize = 6;
-/// The most spaces after a list marker that still belong to the marker; more than this starts
-/// indented code inside the item, and the item's content starts one column after the marker.
-const MAX_MARKER_PADDING: usize = 4;
+
+/// A change to the text, at a byte offset or over a byte range of it.
+enum Edit {
+    /// Ends the line that ends at this offset with a hard break.
+    HardBreak(usize),
+    /// Escapes the range so that it renders as written.
+    Literal(Range<usize>),
+}
+
+impl Edit {
+    fn start(&self) -> usize {
+        match self {
+            Self::HardBreak(at) => *at,
+            Self::Literal(range) => range.start,
+        }
+    }
+}
 
 /// `text` with each newline that CommonMark would render as a space inside a paragraph made a
 /// hard break. Line endings come out as `\n` whatever they were; fenced and indented code (also
@@ -36,333 +44,122 @@ const MAX_MARKER_PADDING: usize = 4;
 /// table rows keep their lines. A line that already ends in a hard break is not given another.
 ///
 /// `root` is the syntax tree of `text` that `markdown::parse` reads, or `None` when it could
-/// not be parsed, which leaves HTML blocks to the line scanner. `literal` holds byte ranges of
-/// `text`, in order and apart, whose ASCII punctuation is escaped so that they render as
-/// written. The block quote markers that start a line inside a range are left as they are.
+/// not be parsed, which returns `text` as it is: the renderer then shows the source as plain
+/// text with its line breaks. `literal` holds byte ranges of `text`, in order and apart, whose
+/// ASCII punctuation is escaped so that they render as written. The block quote markers that
+/// start a line inside a range are left as they are.
 pub fn keep_line_breaks<'a>(
     text: &'a str,
     root: Option<&Node>,
     literal: &[Range<usize>],
 ) -> Cow<'a, str> {
+    let Some(root) = root else {
+        return Cow::Borrowed(text);
+    };
     if !text.contains('\n') && literal.is_empty() {
         return Cow::Borrowed(text);
     }
-    let lines: Vec<Line<'_>> = text
-        .split('\n')
-        .map(|line| Line::new(line.strip_suffix('\r').unwrap_or(line)))
-        .collect();
-    let mut html_blocks = html_block_ranges(root).into_iter().peekable();
-    let line_ends = text
-        .match_indices('\n')
-        .map(|(offset, _)| text[..offset].strip_suffix('\r').map_or(offset, str::len))
-        .chain(iter::once(text.len()));
-    let line_starts = iter::once(0).chain(text.match_indices('\n').map(|(offset, _)| offset + 1));
-    let mut output = String::with_capacity(text.len() + lines.len() * HARD_BREAK.len());
-    let mut scan = Scan::default();
-    for (index, ((line, line_start), line_end)) in
-        lines.iter().zip(line_starts).zip(line_ends).enumerate()
-    {
-        if index > 0 {
-            output.push('\n');
-        }
-        push_line(&mut output, line, line_start, literal);
-        while html_blocks.peek().is_some_and(|block| block.end < line_end) {
-            html_blocks.next();
-        }
-        let in_html = html_blocks
-            .peek()
-            .is_some_and(|block| block.start <= line_end);
-        if scan.takes_break(line, lines.get(index + 1)) && !in_html {
-            output.push_str(HARD_BREAK);
-        }
-    }
-    Cow::Owned(output)
-}
-
-/// Writes `line`, which starts at byte `start` of the text, escaping what of it falls inside
-/// `literal` after its block quote markers.
-fn push_line(output: &mut String, line: &Line<'_>, start: usize, literal: &[Range<usize>]) {
-    let content_start = start + line.whole.len() - line.content.len();
-    let end = start + line.whole.len();
-    let mut written = start;
+    let mut edits = Vec::new();
+    collect_text_breaks(text, root, &mut edits);
     for span in literal {
-        let from = span.start.max(content_start).max(written);
-        let to = span.end.min(end);
-        if from >= to {
-            continue;
-        }
-        output.push_str(&line.whole[written - start..from - start]);
-        output.push_str(&literal_markdown(&line.whole[from - start..to - start]));
-        written = to;
+        collect_literal(text, span, &mut edits);
     }
-    output.push_str(&line.whole[written - start..]);
-}
+    edits.sort_by_key(Edit::start);
 
-fn html_block_ranges(root: Option<&Node>) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    if let Some(root) = root {
-        collect_html_blocks(root, &mut ranges);
-    }
-    ranges
-}
-
-fn collect_html_blocks(node: &Node, ranges: &mut Vec<Range<usize>>) {
-    match node {
-        Node::Html(html) => {
-            if let Some(position) = &html.position {
-                ranges.push(position.start.offset..position.end.offset);
+    let mut output = String::with_capacity(text.len() + edits.len() * HARD_BREAK.len());
+    let mut written = 0;
+    for edit in &edits {
+        match edit {
+            Edit::HardBreak(at) => {
+                output.push_str(&text[written..*at]);
+                output.push_str(HARD_BREAK);
+                written = *at;
+            }
+            Edit::Literal(range) => {
+                output.push_str(&text[written..range.start]);
+                output.push_str(&literal_markdown(&text[range.clone()]));
+                written = range.end;
             }
         }
-        Node::Root(_)
-        | Node::Blockquote(_)
-        | Node::List(_)
-        | Node::ListItem(_)
-        | Node::FootnoteDefinition(_) => {
-            for child in node.children().into_iter().flatten() {
-                collect_html_blocks(child, ranges);
-            }
-        }
-        _ => {}
     }
-}
-
-/// A line split into the block quote markers it starts with and what follows them.
-struct Line<'a> {
-    whole: &'a str,
-    quote_depth: usize,
-    content: &'a str,
-}
-
-impl<'a> Line<'a> {
-    fn new(whole: &'a str) -> Self {
-        let mut content = whole;
-        let mut quote_depth = 0;
-        loop {
-            let unindented = content.trim_start_matches(' ');
-            let Some(rest) = unindented
-                .strip_prefix('>')
-                .filter(|_| content.len() - unindented.len() < INDENTED_CODE_COLUMNS)
-            else {
-                break;
-            };
-            content = rest.strip_prefix(' ').unwrap_or(rest);
-            quote_depth += 1;
-        }
-        Self {
-            whole,
-            quote_depth,
-            content,
-        }
-    }
-
-    fn is_blank(&self) -> bool {
-        self.content.trim().is_empty()
-    }
-
-    fn indent(&self) -> usize {
-        indent_columns(self.content)
-    }
-}
-
-#[derive(Default)]
-struct Scan {
-    fence: Option<Fence>,
-    previous_blank: bool,
-    in_indented_code: bool,
-    /// The content column of each list item the current line may be inside, outermost first.
-    list_columns: Vec<usize>,
-    started: bool,
-}
-
-#[derive(Clone, Copy)]
-struct Fence {
-    marker: char,
-    len: usize,
-    quote_depth: usize,
-}
-
-impl Scan {
-    /// Reads `line` and says whether it should end in a hard break, given the line after it.
-    fn takes_break(&mut self, line: &Line<'_>, next: Option<&Line<'_>>) -> bool {
-        let previous_blank = self.previous_blank || !self.started;
-        self.started = true;
-        self.previous_blank = line.is_blank();
-
-        if let Some(fence) = self.fence {
-            // A deeper quote marker inside the fence is code text, which never closes it.
-            if line.quote_depth == fence.quote_depth && closes_fence(line.content, fence) {
-                self.fence = None;
-                return false;
-            }
-            if line.quote_depth >= fence.quote_depth {
-                return false;
-            }
-            self.fence = None;
-        }
-        if self.previous_blank {
-            return false;
-        }
-        let indent = line.indent();
-        if previous_blank || (indent == 0 && interrupts_lists(line.content)) {
-            self.leave_lists_left_of(indent);
-        }
-        let item_column = self.list_columns.last().copied().unwrap_or(0);
-        if indent >= item_column + INDENTED_CODE_COLUMNS
-            && (previous_blank || self.in_indented_code)
-        {
-            self.in_indented_code = true;
-            return false;
-        }
-        self.in_indented_code = false;
-        if let Some(column) = list_content_column(line.content) {
-            self.leave_lists_left_of(indent + 1);
-            self.list_columns.push(column);
-        }
-        if let Some(fence) = opens_fence(line.content, line.quote_depth) {
-            self.fence = Some(fence);
-            return false;
-        }
-        next.is_some_and(|next| continues_paragraph(next.content))
-            && ends_a_paragraph_line(line.content)
-    }
-
-    /// Drops the list items that a line indented `indent` columns is no longer inside.
-    fn leave_lists_left_of(&mut self, indent: usize) {
-        while self
-            .list_columns
-            .last()
-            .is_some_and(|column| *column > indent)
-        {
-            self.list_columns.pop();
-        }
-    }
-}
-
-fn indent_columns(line: &str) -> usize {
-    line.chars()
-        .take_while(|c| matches!(c, ' ' | '\t'))
-        .map(|c| if c == '\t' { TAB_COLUMNS } else { 1 })
-        .sum()
-}
-
-fn opens_fence(content: &str, quote_depth: usize) -> Option<Fence> {
-    let trimmed = content.trim_start();
-    let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let len = trimmed.chars().take_while(|&c| c == marker).count();
-    let info = &trimmed[len..];
-    (len >= MIN_FENCE_LEN && !(marker == '`' && info.contains('`'))).then_some(Fence {
-        marker,
-        len,
-        quote_depth,
+    output.push_str(&text[written..]);
+    Cow::Owned(if output.contains('\r') {
+        output.replace("\r\n", "\n")
+    } else {
+        output
     })
 }
 
-fn closes_fence(content: &str, fence: Fence) -> bool {
-    let trimmed = content.trim();
-    trimmed.len() >= fence.len && trimmed.chars().all(|c| c == fence.marker)
+/// Adds a hard break for each newline in the source of the `Text` nodes under `node`. Their
+/// source, not their value, is searched: a character reference or an escape changes the value.
+fn collect_text_breaks(text: &str, node: &Node, edits: &mut Vec<Edit>) {
+    if let Node::Text(node_text) = node
+        && let Some(position) = &node_text.position
+    {
+        let start = position.start.offset;
+        edits.extend(
+            text[start..position.end.offset]
+                .match_indices('\n')
+                .map(|(offset, _)| Edit::HardBreak(line_end(text, start + offset))),
+        );
+    }
+    for child in node.children().into_iter().flatten() {
+        collect_text_breaks(text, child, edits);
+    }
 }
 
-/// The column where the text of the list item that `content` starts begins, when it starts one.
-/// Text indented to that column or further belongs to the item.
-fn list_content_column(content: &str) -> Option<usize> {
-    let indent = indent_columns(content);
-    let trimmed = content.trim_start();
-    if is_thematic_break(trimmed) {
-        return None;
-    }
-    let marker_len = if trimmed.starts_with(['-', '*', '+']) {
-        1
+/// The offset where the line that ends with the newline at `newline` stops: before a `\r` that
+/// comes right before it.
+fn line_end(text: &str, newline: usize) -> usize {
+    if text[..newline].ends_with('\r') {
+        newline - 1
     } else {
-        let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-        let ends_number = trimmed[digits..].starts_with(['.', ')']);
-        if !(1..=9).contains(&digits) || !ends_number {
-            return None;
-        }
-        digits + 1
-    };
-    let after = &trimmed[marker_len..];
-    if !(after.is_empty() || after.starts_with([' ', '\t'])) {
-        return None;
+        newline
     }
-    let padding = after
-        .chars()
-        .take_while(|c| matches!(c, ' ' | '\t'))
-        .count();
-    let padding = if after.trim().is_empty() || padding > MAX_MARKER_PADDING {
-        1
-    } else {
-        padding
-    };
-    Some(indent + marker_len + padding)
 }
 
-fn is_thematic_break(trimmed: &str) -> bool {
-    let Some(marker) = trimmed
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '-' | '*' | '_'))
-    else {
-        return false;
-    };
-    let mut count = 0;
-    for c in trimmed.chars() {
-        if c == marker {
-            count += 1;
-        } else if !c.is_whitespace() {
-            return false;
+/// Adds the escapes for `span`, line by line so that the quote markers that start a continued
+/// line stay unescaped, and a hard break at the end of each line the span continues past.
+fn collect_literal(text: &str, span: &Range<usize>, edits: &mut Vec<Edit>) {
+    let mut line_start = text[..span.start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    while line_start < span.end {
+        let newline = text[line_start..]
+            .find('\n')
+            .map_or(text.len(), |offset| line_start + offset);
+        let content_start = line_start + quote_marker_len(&text[line_start..newline]);
+        let content_end = if newline < text.len() {
+            line_end(text, newline)
+        } else {
+            newline
+        };
+        let piece = span.start.max(content_start)..span.end.min(content_end);
+        if piece.start < piece.end {
+            edits.push(Edit::Literal(piece));
         }
+        if newline < span.end {
+            edits.push(Edit::HardBreak(content_end));
+        }
+        line_start = newline + 1;
     }
-    count >= MIN_THEMATIC_BREAK_LEN
 }
 
-/// Whether `content`, starting in column 0, is a block that ends every open list item instead
-/// of continuing its paragraph lazily.
-fn interrupts_lists(content: &str) -> bool {
-    is_atx_heading(content) || is_thematic_break(content) || opens_fence(content, 0).is_some()
-}
-
-fn is_atx_heading(trimmed: &str) -> bool {
-    let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-    (1..=MAX_ATX_LEVEL).contains(&hashes)
-        && trimmed[hashes..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-}
-
-fn is_setext_underline(trimmed: &str) -> bool {
-    let trimmed = trimmed.trim_end();
-    !trimmed.is_empty() && (trimmed.chars().all(|c| c == '=') || trimmed.chars().all(|c| c == '-'))
-}
-
-fn is_table_row(trimmed: &str) -> bool {
-    trimmed.starts_with('|')
-}
-
-/// Whether `next` (a line's content after its quote markers) carries on the paragraph that the
-/// line before it is in.
-fn continues_paragraph(next: &str) -> bool {
-    let trimmed = next.trim_start();
-    !trimmed.is_empty()
-        && opens_fence(next, 0).is_none()
-        && list_content_column(next).is_none()
-        && !is_atx_heading(trimmed)
-        && !is_thematic_break(trimmed)
-        && !is_setext_underline(trimmed)
-        && !is_table_row(trimmed)
-}
-
-/// Whether `content` may take a hard break at its end: it is paragraph text that does not
-/// already end in one.
-fn ends_a_paragraph_line(content: &str) -> bool {
-    let trimmed = content.trim_start();
-    let trailing_backslashes = content.len() - content.trim_end_matches('\\').len();
-    !is_atx_heading(trimmed)
-        && !is_thematic_break(trimmed)
-        && !is_setext_underline(trimmed)
-        && !is_table_row(trimmed)
-        && !content.ends_with(HARD_BREAK)
-        && trailing_backslashes.is_multiple_of(2)
+/// The length of the block quote markers that `line` starts with, each with the space after it.
+/// Ceiling: a line is read by its first characters only, so a `>` that continues a tag inside a
+/// list item, with no quote around it, is taken for a marker and left unescaped.
+fn quote_marker_len(line: &str) -> usize {
+    let mut rest = line;
+    loop {
+        let unindented = rest.trim_start_matches(' ');
+        let Some(after_marker) = unindented
+            .strip_prefix('>')
+            .filter(|_| rest.len() - unindented.len() < INDENTED_CODE_COLUMNS)
+        else {
+            return line.len() - rest.len();
+        };
+        rest = after_marker.strip_prefix(' ').unwrap_or(after_marker);
+    }
 }
 
 #[cfg(test)]
@@ -388,6 +185,31 @@ mod tests {
     }
 
     #[test]
+    fn inline_code_that_spans_two_lines_gains_no_spaces() {
+        assert_eq!(
+            kept("run `admc preset\nlist` now\nthen stop"),
+            "run `admc preset\nlist` now  \nthen stop"
+        );
+    }
+
+    #[test]
+    fn lines_that_are_not_paragraph_text_keep_their_newlines_as_written() {
+        for text in [
+            "$$\nx\ny\n$$",
+            "![alt\ntext](x.png)",
+            "[ref]: http://x\n    \"title\"",
+        ] {
+            assert_eq!(kept(text), text);
+        }
+    }
+
+    #[test]
+    fn a_line_that_only_looks_like_a_block_start_keeps_its_break() {
+        assert_eq!(kept("one\n2. two\nthree"), "one  \n2. two  \nthree");
+        assert_eq!(kept("one\n| a | b |\ntwo"), "one  \n| a | b |  \ntwo");
+    }
+
+    #[test]
     fn blank_lines_between_paragraphs_are_left_alone() {
         assert_eq!(kept("one\n\ntwo\nthree\n"), "one\n\ntwo  \nthree\n");
     }
@@ -401,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn the_line_scanner_keeps_working_when_the_markdown_parser_panics() {
+    fn text_the_parser_cannot_read_is_passed_on_unchanged() {
         // markdown 1.0.0 panics on this input. `Cargo.toml` allows any 1.x, so the release in
         // use is the one `Cargo.lock` holds.
         let text = "<b>x</b>\na\n===\n---\nb\n===";
@@ -411,7 +233,7 @@ mod tests {
              find an input the release in Cargo.lock panics on and use it here"
         );
 
-        assert_eq!(kept(text), "<b>x</b>  \na\n===\n---\nb\n===");
+        assert_eq!(kept(text), text);
     }
 
     #[test]

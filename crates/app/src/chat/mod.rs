@@ -293,6 +293,17 @@ impl StopHandle {
     }
 }
 
+/// Runs `store`, which reads a session and adds messages to it, and once more when condensing
+/// added its Summary in between, whose id the messages then would have taken.
+pub(crate) fn stored_after_condensing<T>(
+    store: impl Fn() -> Result<T, ChatError>,
+) -> Result<T, ChatError> {
+    match store() {
+        Err(ChatError::Storage(DbError::MessageIdTaken { .. })) => store(),
+        outcome => outcome,
+    }
+}
+
 /// The messages that posting `user_text` with `attachments` stores, in order: a file snapshot of
 /// each attachment, then `user_text` as it is. Blank text, which cannot be posted, gives no
 /// message.
@@ -1057,6 +1068,38 @@ pub(crate) mod tests {
             closed_tx.send(()).ok();
         });
         (url, closed_rx)
+    }
+
+    #[test]
+    fn a_message_is_stored_though_condensing_stored_its_summary_since_the_session_was_read() {
+        let store = store();
+        let ctx = context(&store, "http://127.0.0.1:9/v1");
+        let post = |text: &str| {
+            let (mut db, mut session) = open_session(&ctx, &store.session_id)?;
+            if text == "Second" && session.tree.node_count() == 1 {
+                let summary = Message::new(Role::Summary, "They met.".to_owned());
+                open_session(&ctx, &store.session_id)?.0.splice_message(
+                    &store.session_id,
+                    0,
+                    &summary,
+                )?;
+            }
+            let head = session.tree.head();
+            let message = Message::new(Role::User, text.to_owned());
+            let node = push_node(&mut session, head, message);
+            Ok(append_nodes(&mut db, &store.session_id, &[node], None)?)
+        };
+        post("First").expect("the message is stored");
+
+        stored_after_condensing(|| post("Second")).expect("the message is stored");
+
+        let texts: Vec<_> = stored(&store)
+            .tree
+            .nodes()
+            .iter()
+            .map(|node| node.message.content.clone())
+            .collect();
+        assert_eq!(texts, ["First", "They met.", "Second"]);
     }
 
     #[tokio::test]

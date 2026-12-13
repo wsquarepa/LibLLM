@@ -633,7 +633,6 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::db::migrations::run_migrations;
     use crate::db::migrations::tests::run_migrations_through;
 
     /// A database at v21 holding `sql`'s rows.
@@ -699,7 +698,7 @@ mod tests {
                  '{\"ada-lovelace\": 1.5, \"Bob\": 0.5}');",
         );
 
-        run_migrations(&conn).unwrap();
+        migrate(&conn).unwrap();
 
         assert_eq!(
             texts(&conn, "SELECT id FROM characters ORDER BY name"),
@@ -760,7 +759,7 @@ mod tests {
                  '{\"Grace Hopper\": 0.5}');",
         );
 
-        run_migrations(&conn).unwrap();
+        migrate(&conn).unwrap();
 
         let grace = character("Grace_Hopper");
         assert_eq!(
@@ -813,7 +812,7 @@ mod tests {
              VALUES (0, 'trio', 'assistant', 'Farewell', 'then', 'Gone Away');",
         );
 
-        run_migrations(&conn).unwrap();
+        migrate(&conn).unwrap();
 
         let gone = character("Gone Away");
         let (name, deleted_at): (String, Option<String>) = conn
@@ -861,7 +860,7 @@ mod tests {
                  ('lost', 'Gone Away', 0), ('lost', 'nobody', 1);",
         );
 
-        run_migrations(&conn).unwrap();
+        migrate(&conn).unwrap();
 
         assert_eq!(
             texts(
@@ -892,7 +891,7 @@ mod tests {
                  ('nameless', '  ', 'then', 'then');",
         );
 
-        run_migrations(&conn).unwrap();
+        migrate(&conn).unwrap();
 
         let name = |slug: &str| -> String {
             conn.query_row(

@@ -479,6 +479,19 @@ impl AppView {
         }
     }
 
+    /// Saves what was typed into a field of `modal` and not yet committed, which goes with it.
+    pub(super) fn save_typed_settings(
+        &mut self,
+        modal: &Entity<SettingsModal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changes = modal.read(cx).uncommitted_changes(cx);
+        if !changes.is_empty() {
+            self.apply_settings(changes, |_, _, _, _| {}, window, cx);
+        }
+    }
+
     /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
     /// a press on a button does not move the focus, so the input being typed in has not
     /// committed its text by being left. Runs `then` once everything is written, along with every

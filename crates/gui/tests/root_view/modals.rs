@@ -22,6 +22,7 @@ use adamantine_gui::library::{EDITOR_BACK_SELECTOR, Kind, rail_selector};
 use adamantine_gui::new_chat::{
     NewChatWizard, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
 };
+use adamantine_gui::settings_modal::{Field, Section};
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -167,6 +168,40 @@ async fn edit_group_asks_about_its_changes_before_settings_takes_its_place(
     }
 }
 
+#[gpui::test]
+async fn edit_group_asks_about_its_changes_before_the_window_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(store_group));
+    change_the_group(&view, &mut visual);
+
+    visual.simulate_close();
+    visual.run_until_parked();
+    assert!(
+        !visual.windows().is_empty(),
+        "the window closed without asking"
+    );
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(stored_mode(&stored_database()), ChatMode::Directed);
+}
+
+#[gpui::test]
+async fn a_value_typed_in_settings_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), "http://left.test/v1");
+
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(
+        saved_config().api_url.as_deref(),
+        Some("http://left.test/v1")
+    );
+}
+
 /// Opens the app with a toast that opens Library › Regex rules.
 fn open_with_a_library_toast(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let startup = startup_after(|db| {
@@ -240,7 +275,7 @@ async fn settings_in_place_of_a_rebuilds_question_keeps_the_old_index(cx: &mut T
     use adamantine_app::backup_points::back_up_now;
     use adamantine_core::config::BackupConfig;
     use adamantine_gui::confirm::CONFIRM_BODY_SELECTOR;
-    use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, Section};
+    use adamantine_gui::settings_modal::REBUILD_INDEX_SELECTOR;
 
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});

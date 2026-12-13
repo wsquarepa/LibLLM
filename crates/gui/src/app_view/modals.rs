@@ -255,11 +255,7 @@ impl AppView {
             }
             Modal::Settings(settings) => {
                 self.forget_passkey_form();
-                // What was typed into a field and not yet committed must not be lost.
-                let changes = settings.read(cx).uncommitted_changes(cx);
-                if !changes.is_empty() {
-                    self.apply_settings(changes, |_, _, _, _| {}, window, cx);
-                }
+                self.save_typed_settings(settings, window, cx);
             }
             Modal::NewChat(_) | Modal::EditGroup(_) => {}
         }

@@ -156,10 +156,10 @@ impl AppView {
     }
 
     /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it,
-    /// shows the group again and goes on to `next`. A change that cannot be stored leaves the dialog open with the
-    /// reason, which a toast gives when the dialog was closed meanwhile. The write is a session
-    /// write, so a request the chat starts meanwhile waits for it, and a running turn chain picks
-    /// it up at its next speaker choice.
+    /// shows the group again and goes on to `next`. A change that cannot be stored leaves the
+    /// dialog open with the reason, which a toast gives when the dialog was closed meanwhile. The
+    /// write is a session write, so a request the chat starts meanwhile waits for it, and a running
+    /// turn chain picks it up at its next speaker choice.
     fn store_group_edit(
         &mut self,
         dialog: &Entity<EditGroupDialog>,

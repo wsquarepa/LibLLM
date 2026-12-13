@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
+use std::rc::Rc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
@@ -60,21 +61,21 @@ impl AppView {
     /// every further request is held instead, signals included, because closing mid-swap could
     /// leave no database behind: it is answered once the database is back.
     ///
-    /// A note typed in the open Prompt menu is stored before the window goes, and so is what has
-    /// arrived of a reply, which is stopped: before the backup is taken, or, when none is, before
-    /// the window closes, which then waits for the writes under way. A further request while it
-    /// waits closes at once. An interactive request that finds an edit or a reply that is not
-    /// stored on screen keeps the window open once, so that it can be saved, and the next goes on
-    /// without it.
+    /// A note typed in the open Prompt menu is stored before the window goes, and so are what was
+    /// typed in Settings and what has arrived of a reply, which is stopped: before the backup is
+    /// taken, or, when none is, before the window closes, which then waits for the writes under
+    /// way. A further request while it waits closes at once. An interactive request that finds an
+    /// edit or a reply that is not stored on screen keeps the window open once, so that it can be
+    /// saved, and the next goes on without it.
     ///
-    /// A Library draft that changed comes first: the request is refused and the unsaved-changes
-    /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
-    /// again. A request while a save runs waits for its answer, and a further one closes at once,
-    /// so a save that never ends does not hold the app open. A guard already open for another way
-    /// out keeps its own destination, so the close has to be asked for again afterwards. A close
-    /// that waited asks the same before it ends, so a draft changed while it waited is never
-    /// discarded, and one that waited for the writes is held instead when the database went on loan
-    /// meanwhile.
+    /// A Library draft or Edit group… that changed comes first: the request is refused and the
+    /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
+    /// the request again. A request while a save runs waits for its answer, and a further one
+    /// closes at once, so a save that never ends does not hold the app open. A guard already open
+    /// for another way out keeps its own destination, so the close has to be asked for again
+    /// afterwards. A close that waited asks the same before it ends, so a draft changed while it
+    /// waited is never discarded, and one that waited for the writes is held instead when the
+    /// database went on loan meanwhile.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -86,18 +87,15 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window, cx);
-        if request == CloseRequest::Interactive
-            && let Some(library) = self.library().cloned()
-            && library.read(cx).has_unsaved_draft(cx)
-        {
-            if library.read(cx).saves_to_close_window() {
+        if request == CloseRequest::Interactive {
+            let library = self.library();
+            if library.is_some_and(|library| library.read(cx).saves_to_close_window()) {
                 tracing::warn!(result = "abandoned", "app_view.close_library_save");
                 return true;
             }
-            library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow, window, cx);
-            });
-            return false;
+            if self.asks_before_closing(window, cx) {
+                return false;
+            }
         }
         if let Some(availability) = &self.focus_availability {
             availability.pause();
@@ -137,7 +135,7 @@ impl AppView {
                 true
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
-                self.hand_over_unstored(cx);
+                self.hand_over_unstored(window, cx);
                 if self.work.is_writing() {
                     self.finish_after_writes(request, cx);
                     return false;
@@ -147,13 +145,30 @@ impl AppView {
         }
     }
 
-    /// Stores what the user would otherwise lose with the window, so that
-    /// [`Self::after_writes`] called next waits for it. The reply under way is stopped, and what
-    /// arrived of it is stored. The note typed in the open Prompt menu is stored too, which is
-    /// otherwise stored on blur or when the menu closes: none of the ways out of the app moves
-    /// focus first. Without a database to write to, the note is left in the menu.
-    fn hand_over_unstored(&mut self, cx: &mut Context<Self>) {
+    /// Whether the unsaved-changes guard asks about a Library draft or a change in Edit group…
+    /// before the window closes, which discarding or saving it then asks for again.
+    fn asks_before_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(library) = self.library().cloned()
+            && library.read(cx).has_unsaved_draft(cx)
+        {
+            library.update(cx, |library, cx| {
+                library.request_leave(Leave::CloseWindow, window, cx);
+            });
+            return true;
+        }
+        self.group_asks_before(Rc::new(Self::close_window), window, cx)
+    }
+
+    /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
+    /// called next waits for it. The reply under way is stopped, and what arrived of it is stored.
+    /// The note typed in the open Prompt menu is stored too, and so is what was typed in Settings,
+    /// which are otherwise stored on blur or when the menu or Settings closes: none of the ways out
+    /// of the app moves focus first. Without a database to write to, the note is left in the menu.
+    fn hand_over_unstored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hand_over_note(cx);
+        if let Some(settings) = self.settings_modal().cloned() {
+            self.save_typed_settings(&settings, window, cx);
+        }
         if let Some(turn) = self.chat.update(cx, |chat, _| chat.finish_for_close()) {
             let stored = move || {
                 turn.wait();
@@ -298,25 +313,19 @@ impl AppView {
         self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
     }
 
-    /// Ends `request`, unless it was asked for interactively and the Library holds a draft that
-    /// changed meanwhile: then the unsaved-changes guard asks about the draft, and discarding or
-    /// saving it asks for the close again. A reply asked for meanwhile is stored first.
+    /// Ends `request`, unless it was asked for interactively and a draft changed meanwhile: then
+    /// the unsaved-changes guard asks about it, and discarding or saving it asks for the close
+    /// again. A reply asked for meanwhile is stored first.
     fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.read(cx).is_generating() {
-            self.hand_over_unstored(cx);
+            self.hand_over_unstored(window, cx);
             self.finish_after_writes(request, cx);
             return;
         }
-        if request == CloseRequest::Interactive
-            && let Some(library) = self.library().cloned()
-            && library.read(cx).has_unsaved_draft(cx)
-        {
+        if request == CloseRequest::Interactive && self.asks_before_closing(window, cx) {
             if let Some(availability) = &self.focus_availability {
                 availability.resume();
             }
-            library.update(cx, |library, cx| {
-                library.request_leave(Leave::CloseWindow, window, cx);
-            });
             cx.notify();
             return;
         }
@@ -326,12 +335,12 @@ impl AppView {
         }
     }
 
-    /// Waits for any running data operation to end, stores what
-    /// [`Self::hand_over_unstored`] hands over and waits for every write, then takes the close
-    /// backup as a backup data operation of its own. A running Verify or Rebuild index is cancelled first, since
-    /// either stops only where nothing partial is left (a rebuild already saving is waited
-    /// for), and a long one would otherwise hold the close back. An open "Replace the backup
-    /// index" is answered with Cancel, keeping the old index, for the same reason.
+    /// Waits for any running data operation to end, stores what [`Self::hand_over_unstored`] hands
+    /// over and waits for every write, then takes the close backup as a backup data operation of
+    /// its own. A running Verify or Rebuild index is cancelled first, since either stops only where
+    /// nothing partial is left (a rebuild already saving is waited for), and a long one would
+    /// otherwise hold the close back. An open "Replace the backup index" is answered with Cancel,
+    /// keeping the old index, for the same reason.
     fn start_close_backup(
         &mut self,
         request: CloseRequest,
@@ -350,8 +359,8 @@ impl AppView {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
             // The database is back from any loan by now, so the note and the reply can be written,
             // and the snapshot then holds them.
-            this.update(cx, |view, cx| {
-                view.hand_over_unstored(cx);
+            this.update_in(cx, |view, window, cx| {
+                view.hand_over_unstored(window, cx);
                 view.after_writes(
                     move |view, window, cx| view.take_close_backup(request, operation, window, cx),
                     cx,

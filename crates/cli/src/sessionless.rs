@@ -139,15 +139,23 @@ fn look_up(sources: UnlockSources<'_>, data_dir: &Path, remember_device: bool) -
     )
 }
 
-/// Reads the presets with the key derived from the askpass program's passkey. Errors when the program
-/// fails, no key can be derived, the passkey does not open the database, or the read fails.
+/// Reads the presets with the key derived from the askpass program's passkey. A read that fails is
+/// reported here. Errors when the program fails, no key can be derived, or the passkey does not
+/// open the database.
 fn read_with_askpass(
     sources: UnlockSources<'_>,
     data_dir: &Path,
     database: &Path,
 ) -> Result<Lookup> {
     let keys = validation::derive_keys(data_dir, sources.read_current_passkey()?)?;
-    match read_with_key(database, Some(keys.db_key()))? {
+    let read = match read_with_key(database, Some(keys.db_key())) {
+        Ok(read) => read,
+        Err(error) => {
+            warn_lookup_failed(&error);
+            return Ok(Lookup::Unavailable);
+        }
+    };
+    match read {
         StoredRead::Presets(stored) => Ok(Lookup::Read(stored)),
         StoredRead::NotImported => Ok(Lookup::NotUpgraded),
         StoredRead::WrongKey => anyhow::bail!(
@@ -177,6 +185,7 @@ mod tests {
     use adamantine_app::{regex_rules, sampling_presets};
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
+    use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
     use zeroize::Zeroizing;
 
     use super::*;
@@ -275,6 +284,26 @@ mod tests {
         assert_eq!(resolved.sampling, SamplingParams::default());
         assert!(resolved.presets.instruct_named("Mine").is_err());
         assert_eq!(authenticator.checks(), 0);
+    }
+
+    #[test]
+    fn a_database_of_a_newer_build_leaves_the_run_on_the_built_ins() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        let newer = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        stamp_newer_schema(&newer).unwrap();
+        drop(newer);
+        let store = InMemoryCredentialStore::new();
+        let authenticator = ScriptedAuthenticator::passing();
+
+        let resolved = resolve(
+            sources(&store, &authenticator, true),
+            Some(dir.path()),
+            &Config::default(),
+        );
+
+        assert_eq!(resolved.sampling, SamplingParams::default());
+        assert!(!resolved.not_upgraded);
     }
 
     fn rule(name: &str) -> RegexRule {

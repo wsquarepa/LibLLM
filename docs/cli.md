@@ -211,7 +211,7 @@ admc db import --yes edited.db
 
 Read-only database commands and `search` exit with code `1` on a missing database. Run a writing command or open the desktop app to create it first. An older schema exits with code `5`.
 
-Every command that opens the database refuses one written by a newer version of the app, with exit code `1` and nothing written, and asks you to update. `db import` and `recover restore` replace such a database instead of opening it, so they still run.
+Every command that opens the database refuses one written by a newer version of the app, with exit code `1`, leaves it unchanged, and asks you to update. A one-off `-m` without `--data` reads only your presets from it, so it prints this as a warning and goes on with the built-in ones. `db import` and `recover restore` replace such a database instead of opening it, so they still run.
 
 `db shell` supports dot-commands such as `.help`, `.tables`, `.schema`, and `.read`.
 

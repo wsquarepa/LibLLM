@@ -26,6 +26,11 @@ impl InFlight {
         self.guard.clone()
     }
 
+    /// Whether a guard is still held.
+    pub(super) fn is_running(&self) -> bool {
+        self.guard.strong_count() > 1
+    }
+
     /// Ends once every guard has been dropped, on any executor.
     pub(crate) async fn over(self) {
         let Self { guard, mut ended } = self;

@@ -1,6 +1,8 @@
 //! A reply that fails: what is kept of it, what the line over the composer says, and where Retry
 //! and Continue go from there.
 
+use std::time::Duration;
+
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR};
@@ -378,6 +380,45 @@ async fn closing_the_window_stores_what_arrived_of_the_reply_before_the_close_ba
     adamantine_backup::restore::restore_to_point(&data_dir, &point, None, None)
         .expect("the close backup is restored");
     assert_eq!(stored_messages(&id), kept, "the backup holds the reply");
+}
+
+#[gpui::test]
+async fn closing_the_window_waits_for_the_reply_of_the_session_just_left(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click_row(&mut visual, &ids[0]);
+    assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+
+    assert!(!visual.simulate_close(), "the window waits for the reply");
+    for _ in 0..50 {
+        visual.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window waits");
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(
+        stored_messages(&ids[1]),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "Half a".to_owned()),
+        ]
+    );
 }
 
 #[gpui::test]

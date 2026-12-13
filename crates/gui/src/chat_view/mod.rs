@@ -1935,17 +1935,19 @@ impl ChatView {
 
     /// Stops the request in progress for a window that closes, with nothing more asked of the
     /// model: what the user asked for is still stored, and so is what arrived of the reply.
-    /// Returns what is over once that is stored, or on screen when it could not be, or `None`
-    /// when no request runs.
+    /// Returns what is over once that is stored, or on screen when it could not be, turns of
+    /// sessions no longer shown included, or `None` when nothing is under way.
     pub(crate) fn finish_for_close(&mut self, cx: &mut Context<Self>) -> Option<InFlight> {
-        let generation = self.generation.as_mut()?;
-        // The close waits for the request, so the request must wait for nothing that starts from
-        // here on: condensing would wait for the close in turn.
-        generation.condense_after_wait = None;
-        generation.stop.stop();
-        self.cancel_condensing();
-        cx.notify();
-        Some(self.take_in_flight())
+        if let Some(generation) = self.generation.as_mut() {
+            // The close waits for the request, so the request must wait for nothing that starts
+            // from here on: condensing would wait for the close in turn.
+            generation.condense_after_wait = None;
+            generation.stop.stop();
+            self.cancel_condensing();
+            cx.notify();
+        }
+        let in_flight = self.take_in_flight();
+        in_flight.is_running().then_some(in_flight)
     }
 
     /// Whether a reply that could not be stored is on screen for which closing the window was not

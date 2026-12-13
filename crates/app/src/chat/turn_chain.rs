@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::attachments::Attachment;
 use crate::branches;
+use crate::chat::failure::ReplyFailure;
 use crate::chat::{
     ChatContext, ChatError, ChatEvent, Generation, GroupReply, ReplyStorage, StopHandle,
     TurnOverrides, UnsavedReply, append_nodes, load_turn_prompt, open_session, push_nodes,
@@ -100,10 +101,9 @@ pub enum ChainEnd {
     /// `None` when none was or nothing of it had arrived.
     Stopped { node_id: Option<NodeId> },
     /// The reply's request did not complete, as [`ChatEvent::Failed`] describes it.
-    StreamError {
-        url: String,
-        status: Option<u16>,
-        body_excerpt: String,
+    Failed {
+        failure: ReplyFailure,
+        node_id: Option<NodeId>,
     },
     /// The request completed without reply text; nothing is stored.
     EmptyReply,
@@ -658,16 +658,8 @@ impl ChainTask {
                     return Ok(());
                 }
                 ChatEvent::Stopped { node_id } => return Err(ChainEnd::Stopped { node_id }),
-                ChatEvent::Failed {
-                    url,
-                    status,
-                    body_excerpt,
-                } => {
-                    return Err(ChainEnd::StreamError {
-                        url,
-                        status,
-                        body_excerpt,
-                    });
+                ChatEvent::Failed { failure, node_id } => {
+                    return Err(ChainEnd::Failed { failure, node_id });
                 }
                 ChatEvent::EmptyReply => return Err(ChainEnd::EmptyReply),
                 ChatEvent::ReplyRemovedByRules => return Err(ChainEnd::ReplyRemovedByRules),
@@ -1576,27 +1568,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stream_error_ends_the_chain_and_keeps_the_message() {
-        let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.0)], &[]);
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/completions"))
-            .respond_with(ResponseTemplate::new(500).set_body_string("model crashed"))
-            .mount(&server)
-            .await;
+    async fn a_failed_reply_ends_the_chain_and_what_arrived_is_the_speakers_turn() {
+        let refused = ResponseTemplate::new(500).set_body_string("model crashed");
+        let broken_off = ResponseTemplate::new(200).set_body_string(concat!(
+            "data: {\"choices\":[{\"text\":\"Half a\"}]}\n\n",
+            "data: {\"error\":{\"message\":\"model crashed\"}}\n\n",
+        ));
+        // Alice's turn takes no time, so once she has spoken her action value is 1.
+        for (response, kept, action_values) in [
+            (refused, None, [0.0, 0.5]),
+            (broken_off, Some("Half a"), [1.0, 0.5]),
+        ] {
+            let group = group(ChatMode::ActionValue, &[(1.0, 0.0), (1.0, 0.5)], &[]);
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/completions"))
+                .respond_with(response)
+                .mount(&server)
+                .await;
 
-        let events = run(&group.ctx(&api_url(&server)), after("Hello")).await;
+            let events = run(&group.ctx(&api_url(&server)), after("Hello")).await;
 
-        assert!(
-            matches!(
-                end(&events),
-                ChainEnd::StreamError { status: Some(500), body_excerpt, .. }
-                    if body_excerpt == "model crashed"
-            ),
-            "{events:?}"
-        );
-        assert_eq!(speakers(&events).len(), 1);
-        assert_eq!(group.branch(), [(Role::User, None, "Hello".to_owned())]);
+            let ChainEnd::Failed { failure, node_id } = end(&events) else {
+                panic!("the failure ends the chain: {events:?}");
+            };
+            assert!(failure.to_string().contains("model crashed"), "{failure}");
+            assert_eq!(speakers(&events), ["Alice"]);
+            assert_eq!(node_id.is_some(), kept.is_some());
+            let mut branch = vec![(Role::User, None, "Hello".to_owned())];
+            branch.extend(
+                kept.map(|text| (Role::Assistant, Some("Alice".to_owned()), text.to_owned())),
+            );
+            assert_eq!(group.branch(), branch);
+            close(&group.action_values(), &action_values);
+        }
     }
 
     /// Asserts that `events` end the chain after Alice, who speaks first, alone, and that the

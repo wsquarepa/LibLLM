@@ -16,7 +16,6 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session;
 use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
-use adamantine_protocol::error::user_text;
 use adamantine_storage::db::Database;
 
 use crate::cli;
@@ -360,9 +359,6 @@ pub async fn run() -> anyhow::Result<()> {
         ) => {
             eprintln!("error: {}", error_chain(&error));
             std::process::exit(crate::exit::INVALID_REQUEST);
-        }
-        Err(error @ OneShotError::Completion { .. }) => {
-            return Err(anyhow::anyhow!(user_text(&error)));
         }
         Err(error) => return Err(error.into()),
     };

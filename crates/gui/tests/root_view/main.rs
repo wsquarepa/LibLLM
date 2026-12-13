@@ -39,6 +39,7 @@ mod rebuild;
 mod regex_rules;
 mod remembered_device;
 mod rendering;
+mod reply_failures;
 mod restore;
 mod settings;
 mod sidebar;

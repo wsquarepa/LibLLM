@@ -8,6 +8,7 @@
 //! [`ChatEvent::EmptyReply`], [`ChatEvent::ReplyRemovedByRules`], [`ChatEvent::Stopped`] or
 //! [`ChatEvent::StorageFailed`]) and then the channel closes.
 
+pub mod failure;
 mod group_turn;
 pub mod one_shot;
 pub mod turn_chain;
@@ -48,6 +49,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::attachments::Attachment;
 use crate::branches;
 use crate::characters::{DeletedCast, deleted_cast};
+use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::{GroupTurnSettings, group_reply, load_group_turn};
 use crate::presets::PresetLibrary;
 use crate::prompt::{Activation, TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
@@ -55,7 +57,6 @@ use crate::sessions::likely_next_speaker;
 use crate::{regex_rules, sampling_presets};
 
 const EVENT_BUFFER: usize = 64;
-const BODY_EXCERPT_CHARS: usize = 500;
 /// A server context size below this is taken for a misreport and ignored, as 3.x did.
 const MIN_SERVER_CONTEXT_SIZE: usize = 1024;
 
@@ -223,19 +224,18 @@ pub enum ChatEvent {
     /// The request completed with reply text, and the prompt receive rules removed all of it. No
     /// reply node exists.
     ReplyRemovedByRules,
-    /// The request did not complete. The user message stays stored; no reply node exists.
-    /// HTTP rejections carry their status and body. Transport and midstream failures carry
-    /// the error text without a status.
+    /// The request did not complete. The partial reply is stored as this node, as it is when a
+    /// generation is stopped, or `None` when nothing had arrived yet.
     Failed {
-        url: String,
-        status: Option<u16>,
-        body_excerpt: String,
+        failure: ReplyFailure,
+        node_id: Option<NodeId>,
     },
     /// Generation was stopped. The partial reply is stored as this node, or `None` when nothing
     /// had arrived yet so there is nothing to keep.
     Stopped { node_id: Option<NodeId> },
     /// A reply could not be stored. What had streamed so far is not saved, and `reply` can store
-    /// it later (see [`store_unsaved_reply`]).
+    /// it later (see [`store_unsaved_reply`]). `message` also says why the request failed when
+    /// it did.
     StorageFailed {
         message: String,
         reply: UnsavedReply,
@@ -904,7 +904,7 @@ fn push_node(
 enum Outcome {
     Completed,
     Stopped,
-    Failed(ApiError),
+    Failed(ReplyFailure),
 }
 
 /// Stores `reply` where it would have been stored, as the next message under the one it
@@ -1040,27 +1040,19 @@ impl GenerationTask {
     async fn run(mut self) {
         let outcome = self.stream().await;
         let message = self.storage.reply_message(&self.reply, &self.prompt);
-        let terminal = match outcome {
-            Outcome::Completed if self.reply.raw().trim().is_empty() => ChatEvent::EmptyReply,
-            Outcome::Completed if message.content.trim().is_empty() => {
-                ChatEvent::ReplyRemovedByRules
-            }
-            Outcome::Completed => match store_reply(self.storage, message).await {
-                Ok(node_id) => ChatEvent::Finished { node_id },
-                Err((error, reply)) => storage_failed(&error, *reply),
-            },
-            Outcome::Stopped
-                if self.reply.raw().is_empty() || message.content.trim().is_empty() =>
-            {
-                ChatEvent::Stopped { node_id: None }
-            }
-            Outcome::Stopped => match store_reply(self.storage, message).await {
-                Ok(node_id) => ChatEvent::Stopped {
-                    node_id: Some(node_id),
-                },
-                Err((error, reply)) => storage_failed(&error, *reply),
-            },
-            Outcome::Failed(error) => self.failure_event(&error),
+        let nothing_arrived = self.reply.raw().trim().is_empty();
+        let stored = if nothing_arrived || message.content.trim().is_empty() {
+            Ok(None)
+        } else {
+            store_reply(self.storage, message).await.map(Some)
+        };
+        let terminal = match (stored, outcome) {
+            (Ok(Some(node_id)), Outcome::Completed) => ChatEvent::Finished { node_id },
+            (Ok(None), Outcome::Completed) if nothing_arrived => ChatEvent::EmptyReply,
+            (Ok(None), Outcome::Completed) => ChatEvent::ReplyRemovedByRules,
+            (Ok(node_id), Outcome::Stopped) => ChatEvent::Stopped { node_id },
+            (Ok(node_id), Outcome::Failed(failure)) => ChatEvent::Failed { failure, node_id },
+            (Err((error, reply)), outcome) => storage_failed(&error, *reply, &outcome),
         };
         // A receiver that is gone has nobody left to tell.
         self.events.send(terminal).await.ok();
@@ -1079,7 +1071,7 @@ impl GenerationTask {
             () = self.stop.0.notified() => return Outcome::Stopped,
             result = self.client.stream_completion_tokens(&prompt.text, &stop_refs, &self.sampling) => match result {
                 Ok(tokens) => tokens,
-                Err(error) => return Outcome::Failed(error),
+                Err(error) => return Outcome::Failed(ReplyFailure::new(&self.client, &error)),
             },
         };
         let sent = ChatEvent::PromptSent {
@@ -1102,7 +1094,7 @@ impl GenerationTask {
                     }
                 }
                 Ok(None) => return Outcome::Completed,
-                Err(error) => return Outcome::Failed(error),
+                Err(error) => return Outcome::Failed(ReplyFailure::new(&self.client, &error)),
             }
         }
     }
@@ -1115,18 +1107,6 @@ impl GenerationTask {
             }
         }
         true
-    }
-
-    fn failure_event(&self, error: &ApiError) -> ChatEvent {
-        let (status, body) = match error {
-            ApiError::HttpStatus { status, body } => (Some(*status), body.clone()),
-            other => (None, adamantine_protocol::error::user_text(other)),
-        };
-        ChatEvent::Failed {
-            url: self.client.shown_completions_url(),
-            status,
-            body_excerpt: body.chars().take(BODY_EXCERPT_CHARS).collect(),
-        }
     }
 }
 
@@ -1152,12 +1132,14 @@ async fn store_reply(
     }
 }
 
-fn storage_failed(error: &StoreError, reply: UnsavedReply) -> ChatEvent {
-    tracing::error!(error = %error_chain(&error), "chat.store_reply");
-    ChatEvent::StorageFailed {
-        message: error_chain(error),
-        reply,
-    }
+fn storage_failed(error: &StoreError, reply: UnsavedReply, outcome: &Outcome) -> ChatEvent {
+    let error = error_chain(error);
+    tracing::error!(error, "chat.store_reply");
+    let message = match outcome {
+        Outcome::Failed(failure) => format!("{error}. {failure}"),
+        Outcome::Completed | Outcome::Stopped => error,
+    };
+    ChatEvent::StorageFailed { message, reply }
 }
 
 /// Accumulates the raw reply and turns each new fragment into events, splitting the model's
@@ -2598,13 +2580,7 @@ pub(crate) mod tests {
         let events = raw_events(&mut generation).await;
 
         assert!(
-            matches!(
-                events.as_slice(),
-                [ChatEvent::Failed {
-                    status: Some(503),
-                    ..
-                }]
-            ),
+            matches!(events.as_slice(), [ChatEvent::Failed { node_id: None, .. }]),
             "{events:?}"
         );
     }
@@ -2636,35 +2612,80 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_after_streamed_text_leaves_the_user_message_ready_to_retry() {
+    async fn a_reply_that_breaks_off_is_stored_unless_nothing_readable_arrived() {
+        for (arrived, kept) in [("partial", Some("partial")), (" \n", None)] {
+            let store = store();
+            let body = format!(
+                "{}data: {{\"error\":{{\"message\":\"model failed\"}}}}\n\n",
+                sse_line(arrived)
+            );
+            let server = mock_completions(ResponseTemplate::new(200).set_body_string(body)).await;
+            let mut generation = send(
+                &context(&store, &api_url(&server)),
+                &store.session_id,
+                "Hello",
+                &[],
+                StopHandle::default(),
+            )
+            .unwrap();
+
+            let events = all_events(&mut generation).await;
+
+            let Some(ChatEvent::Failed { failure, node_id }) = events.last() else {
+                panic!("the failure is reported: {events:?}");
+            };
+            assert!(failure.to_string().contains("model failed"), "{failure}");
+            let session = stored(&store);
+            let mut expected = vec![(Role::User, "Hello".to_owned())];
+            expected.extend(kept.map(|text| (Role::Assistant, text.to_owned())));
+            assert_eq!(contents(&session), expected);
+            assert_eq!(node_id.is_some(), kept.is_some());
+            assert_eq!(
+                session.tree.head(),
+                node_id.or(Some(generation.prompt_head))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_breaks_off_and_cannot_be_stored_comes_back_with_both_reasons() {
         let store = store();
         let server = mock_completions(ResponseTemplate::new(200).set_body_string(concat!(
             "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n",
-            "data: {\"error\":{\"code\":500,\"message\":\"model failed\"}}\n\n",
+            "data: {\"error\":{\"message\":\"model failed\"}}\n\n",
         )))
         .await;
-        let mut generation = send(
-            &context(&store, &api_url(&server)),
-            &store.session_id,
-            "Hello",
-            &[],
-            StopHandle::default(),
-        )
-        .unwrap();
-        let events = all_events(&mut generation).await;
-        assert!(
-            matches!(events.last(), Some(ChatEvent::Failed { status: None, body_excerpt, .. })
-                if body_excerpt.contains("model failed")),
-            "{events:?}"
-        );
+        store
+            .reader
+            .execute_batch(
+                "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+                 BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+            )
+            .expect("the failure is injected");
+        let ctx = context(&store, &api_url(&server));
+        let mut generation =
+            send(&ctx, &store.session_id, "Hello", &[], StopHandle::default()).unwrap();
+
+        let mut events = all_events(&mut generation).await;
+
+        let Some(ChatEvent::StorageFailed { message, reply }) = events.pop() else {
+            panic!("the reply is not stored: {events:?}");
+        };
+        assert!(message.contains("injected reply failure"), "{message}");
+        assert!(message.contains("model failed"), "{message}");
+        store
+            .reader
+            .execute_batch("DROP TRIGGER refuse_replies;")
+            .expect("the failure is removed");
+        store_unsaved_reply(&ctx, &reply).expect("the reply is stored");
         assert_eq!(
-            contents(&stored(&store)),
-            [(Role::User, "Hello".to_owned())]
+            contents(&stored(&store))[1],
+            (Role::Assistant, "partial".to_owned())
         );
     }
 
     #[tokio::test]
-    async fn a_server_error_keeps_the_message_and_reports_url_and_status() {
+    async fn a_request_the_server_refuses_keeps_the_message_and_stores_no_reply() {
         let store = store();
         let server =
             mock_completions(ResponseTemplate::new(500).set_body_string("model exploded")).await;
@@ -2679,14 +2700,16 @@ pub(crate) mod tests {
 
         let events = all_events(&mut generation).await;
 
-        assert_eq!(
-            events,
-            [ChatEvent::Failed {
-                url: format!("{}/v1/completions", server.uri()),
-                status: Some(500),
-                body_excerpt: "model exploded".to_owned(),
-            }]
-        );
+        let [
+            ChatEvent::Failed {
+                failure,
+                node_id: None,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("unexpected events: {events:?}");
+        };
+        assert!(failure.to_string().contains("model exploded"), "{failure}");
         let session = stored(&store);
         assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
         assert_eq!(session.tree.head(), Some(generation.prompt_head));
@@ -2718,10 +2741,7 @@ pub(crate) mod tests {
         .expect("send starts");
         assert!(matches!(
             all_events(&mut failed).await.as_slice(),
-            [ChatEvent::Failed {
-                status: Some(500),
-                ..
-            }]
+            [ChatEvent::Failed { node_id: None, .. }]
         ));
 
         let mut retried =
@@ -3050,43 +3070,6 @@ pub(crate) mod tests {
         assert_eq!(
             session.tree.node(node_id).and_then(|node| node.parent),
             Some(generation.prompt_head)
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unreachable_server_reports_the_connection_error_without_a_status() {
-        let store = store();
-        let unused = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("port is bound");
-        let url = format!("http://{}/v1", unused.local_addr().expect("local address"));
-        drop(unused);
-        let mut generation = send(
-            &context(&store, &url),
-            &store.session_id,
-            "Hello",
-            &[],
-            StopHandle::default(),
-        )
-        .expect("generation starts");
-
-        let events = all_events(&mut generation).await;
-
-        let [
-            ChatEvent::Failed {
-                url: failed_url,
-                status: None,
-                body_excerpt,
-            },
-        ] = events.as_slice()
-        else {
-            panic!("a connection failure is a single Failed event, got {events:?}");
-        };
-        assert_eq!(failed_url, &format!("{url}/completions"));
-        assert!(!body_excerpt.is_empty());
-        assert_eq!(
-            contents(&stored(&store)),
-            [(Role::User, "Hello".to_owned())]
         );
     }
 

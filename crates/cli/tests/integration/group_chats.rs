@@ -116,12 +116,17 @@ fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member(
 
 /// A mock completions server whose every reply is `reply`.
 async fn replying(reply: &str) -> wiremock::MockServer {
+    streaming(reply, "[DONE]").await
+}
+
+/// A server whose every completion streams `reply` and then the event `ending`.
+async fn streaming(reply: &str, ending: &str) -> wiremock::MockServer {
     let server = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/completions"))
         .respond_with(
             wiremock::ResponseTemplate::new(200).set_body_string(format!(
-                "data: {}\n\ndata: [DONE]\n\n",
+                "data: {}\n\ndata: {ending}\n\n",
                 serde_json::json!({ "choices": [{ "text": reply }] })
             )),
         )
@@ -378,6 +383,45 @@ async fn an_empty_first_reply_in_a_new_group_names_the_session_that_keeps_the_me
         stored(ws.path(), &group.id).tree.branch_path()[0].content,
         "hello"
     );
+}
+
+#[tokio::test]
+async fn a_group_reply_that_breaks_off_is_stored_and_the_error_names_its_session() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let server = streaming("Half a", "{\"error\":{\"message\":\"model failed\"}}").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &["-c", "alice", "-c", "bob", "-p", "me", "-m", "hello"],
+    )
+    .await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    let sessions = adamantine_storage::db::Database::open(&ws.path().join("data.db"), None)
+        .unwrap()
+        .list_sessions()
+        .unwrap();
+    let [group] = sessions.as_slice() else {
+        panic!("one stored group, not {}", sessions.len());
+    };
+    for part in [
+        group.id.as_str(),
+        "what arrived of it is stored",
+        "model failed",
+    ] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    let session = stored(ws.path(), &group.id);
+    let contents: Vec<_> = session
+        .tree
+        .branch_path()
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(contents, ["hello", "Half a"]);
 }
 
 #[tokio::test]

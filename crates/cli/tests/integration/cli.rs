@@ -1948,17 +1948,18 @@ async fn an_empty_one_shot_exits_unsuccessfully_without_saving_a_session() -> an
 }
 
 #[tokio::test]
-async fn a_server_error_after_output_fails_the_command_without_saving_a_partial_reply()
+async fn a_reply_that_breaks_off_fails_the_command_without_saving_what_arrived()
 -> anyhow::Result<()> {
+    const PARTIAL: &str = "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n";
+    let server_error =
+        format!("{PARTIAL}data: {{\"error\":{{\"code\":500,\"message\":\"model failed\"}}}}\n\n");
     check_unsaved_reply(
-        concat!(
-            "data: {\"choices\":[{\"text\":\"partial\"}]}\n\n",
-            "data: {\"error\":{\"code\":500,\"message\":\"model failed\"}}\n\n",
-        ),
+        &server_error,
         b"partial",
-        "model failed",
+        "The server stopped with an error: model failed.",
     )
-    .await
+    .await?;
+    check_unsaved_reply(PARTIAL, b"partial", "was lost before the reply ended").await
 }
 
 async fn check_unsaved_reply(body: &str, stdout: &[u8], error: &str) -> anyhow::Result<()> {

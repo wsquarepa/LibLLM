@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
+use adamantine_app::chat::failure::ReplyFailure;
 use adamantine_app::chat::turn_chain::{self, Chain, Regeneration, start_chain};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
@@ -551,14 +552,20 @@ fn message_text(composed: &str) -> &str {
     }
 }
 
-/// What the user is told when a request did not produce a reply.
-fn describe_failure(url: &str, status: Option<u16>, detail: &str) -> String {
-    match (status, detail.trim()) {
-        (Some(status), "") => format!("Request to {url} failed with HTTP status {status}."),
-        (Some(status), detail) => {
-            format!("Request to {url} failed with HTTP status {status}: {detail}")
+/// Why the last request gave no whole reply, or what the user did failed, as shown under the
+/// messages.
+struct Failure {
+    reason: SharedString,
+    /// What answers again the message left without a whole reply.
+    retry: Option<Request>,
+}
+
+impl Failure {
+    fn plain(reason: impl Into<SharedString>, retry: Option<Request>) -> Self {
+        Self {
+            reason: reason.into(),
+            retry,
         }
-        (None, detail) => format!("Could not reach {url}: {detail}"),
     }
 }
 
@@ -640,17 +647,19 @@ impl Request {
         }
     }
 
-    /// What answers the same message again once this one failed.
-    fn after_failure(&self) -> Self {
-        match self {
-            Self::RetryReply(node_id) => Self::RetryReply(*node_id),
-            Self::Continue => Self::Continue,
-            Self::Next => Self::Next,
-            Self::Forced { speaker, .. } => Self::Forced {
+    /// What asks again for what this one did not give in full, when what arrived of the reply is
+    /// stored as `partial`.
+    fn after_failure(&self, partial: Option<NodeId>) -> Self {
+        match (self, partial) {
+            (Self::Continue, _) => Self::Continue,
+            (_, Some(node_id)) => Self::RetryReply(node_id),
+            (Self::RetryReply(node_id), None) => Self::RetryReply(*node_id),
+            (Self::Next, None) => Self::Next,
+            (Self::Forced { speaker, .. }, None) => Self::Forced {
                 speaker: speaker.clone(),
                 message: None,
             },
-            Self::Send { .. } | Self::Retry | Self::EditUser { .. } | Self::Edit { .. } => {
+            (Self::Send { .. } | Self::Retry | Self::EditUser { .. } | Self::Edit { .. }, None) => {
                 Self::Retry
             }
         }
@@ -888,11 +897,9 @@ pub struct ChatView {
     /// Saving `unsaved_reply`, while that runs.
     reply_save: Option<Task<()>>,
     reasoning: String,
-    error: Option<SharedString>,
+    failure: Option<Failure>,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
     unavailable: Option<SharedString>,
-    /// What answers again the message a failure left unanswered.
-    retry: Option<Request>,
     /// A retry or edit asked for while a generation runs, started once that generation has ended
     /// and the owner has shown what it stored.
     queued: Option<Request>,
@@ -1062,9 +1069,8 @@ impl ChatView {
             unsaved_reply: None,
             reply_save: None,
             reasoning: String::new(),
-            error: None,
+            failure: None,
             unavailable: None,
-            retry: None,
             queued: None,
             awaiting_reload: false,
             note: None,
@@ -1236,15 +1242,16 @@ impl ChatView {
         match saved {
             Ok(_) if still_shown => {
                 self.forget_draft();
-                self.error = None;
-                self.retry = None;
+                self.failure = None;
                 cx.emit(ChatViewEvent::Settled);
             }
             Ok(_) => cx.emit(ChatViewEvent::Settled),
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "chat_view.save_unsaved_reply");
                 if still_shown {
-                    self.error = Some(format!("The reply could not be saved: {error:#}").into());
+                    let retry = self.failure.take().and_then(|failure| failure.retry);
+                    let reason = format!("The reply could not be saved: {error:#}");
+                    self.failure = Some(Failure::plain(reason, retry));
                 }
             }
         }
@@ -1262,7 +1269,7 @@ impl ChatView {
 
     /// Why the last send failed, as shown under the messages.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.failure.as_ref().map(|failure| failure.reason.as_ref())
     }
 
     /// Why sending is unavailable, shown under the messages until the settings load.
@@ -1272,7 +1279,9 @@ impl ChatView {
 
     /// Whether the error shown offers a retry of the reply.
     pub fn can_retry(&self) -> bool {
-        self.retry.is_some()
+        self.failure
+            .as_ref()
+            .is_some_and(|failure| failure.retry.is_some())
     }
 
     /// What the editor holds, while a message is open in it.
@@ -1509,8 +1518,7 @@ impl ChatView {
             self.abandon_generation();
             self.show_chain_turn(ChainTurn::Idle, cx);
             self.forget_condensing();
-            self.error = None;
-            self.retry = None;
+            self.failure = None;
             self.note = None;
             self.who_speaks_next = WhoSpeaksNext::Hidden;
             self.message_focus.clear();
@@ -1583,8 +1591,7 @@ impl ChatView {
     /// Shows `message` under the messages, as the failure of something the user did that never
     /// reached the model.
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        self.retry = None;
+        self.failure = Some(Failure::plain(message, None));
         cx.notify();
     }
 
@@ -1789,8 +1796,9 @@ impl ChatView {
     /// Asks again for the reply that failed, without sending its message twice.
     pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self
-            .retry
-            .clone()
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.retry.clone())
             .filter(|_| self.generation.is_none() && !self.awaiting_reload)
         else {
             return;
@@ -1880,8 +1888,7 @@ impl ChatView {
         let session_id = shown.id.clone();
         let before = shown.messages.clone();
         let answerer = self.answerer();
-        self.error = None;
-        self.retry = None;
+        self.failure = None;
         self.note = None;
         self.who_speaks_next = WhoSpeaksNext::Hidden;
         self.forget_draft();
@@ -2093,7 +2100,7 @@ impl ChatView {
             | Request::Next
             | Request::Forced { message: None, .. } => {}
         }
-        self.error = Some(message.into());
+        self.failure = Some(Failure::plain(message, None));
         self.finish_generation(cx);
     }
 
@@ -2177,11 +2184,12 @@ impl ChatView {
         }
     }
 
-    /// What answers again the message of the generation in progress, for when it fails.
-    fn retry_of_current(&self) -> Option<Request> {
+    /// What asks again for the reply of the generation in progress, for when it fails with what
+    /// arrived stored as `partial`.
+    fn retry_of_current(&self, partial: Option<NodeId>) -> Option<Request> {
         self.generation
             .as_ref()
-            .map(|generation| generation.request.after_failure())
+            .map(|generation| generation.request.after_failure(partial))
     }
 
     fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
@@ -2206,11 +2214,7 @@ impl ChatView {
             }
             ChatEvent::Finished { .. } => self.replies_complete(cx),
             ChatEvent::Stopped { .. } => self.finish_generation(cx),
-            ChatEvent::Failed {
-                url,
-                status,
-                body_excerpt,
-            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
+            ChatEvent::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
             ChatEvent::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
             ChatEvent::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
             ChatEvent::StorageFailed { message, reply } => {
@@ -2264,8 +2268,21 @@ impl ChatView {
     }
 
     fn generation_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        self.retry = self.retry_of_current();
+        self.failure = Some(Failure::plain(message, self.retry_of_current(None)));
+        self.finish_generation(cx);
+    }
+
+    /// The reply's request failed, with what arrived of the reply stored as `partial`.
+    fn reply_failed(
+        &mut self,
+        failure: &ReplyFailure,
+        partial: Option<NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.failure = Some(Failure::plain(
+            failure.to_string(),
+            self.retry_of_current(partial),
+        ));
         self.finish_generation(cx);
     }
 
@@ -2299,7 +2316,9 @@ impl ChatView {
     fn leave_branch(&mut self) {
         self.editing = None;
         self.held_edit = None;
-        // A reply that could not be stored answers the branch on screen, not the next one.
+        // A reply that failed or could not be stored answers the branch on screen, not the next
+        // one.
+        self.failure = None;
         self.forget_draft();
     }
 
@@ -2956,8 +2975,8 @@ impl Render for ChatView {
                 let row = self.streaming_row(window, cx);
                 list.child(message_row::in_column(row, self.chat_width))
             })
-            .when_some(self.error.clone(), |list, message| {
-                let line = self.failure_line(message, cx);
+            .when_some(self.failure.as_ref(), |list, failure| {
+                let line = self.failure_line(failure.reason.clone(), cx);
                 list.child(message_row::in_column(line, self.chat_width))
             });
 
@@ -3186,21 +3205,5 @@ mod tests {
         follow.scrolled_to(0.0, 0.0);
 
         assert!(follow.following());
-    }
-
-    #[test]
-    fn failures_name_the_url_and_the_status_when_there_was_one() {
-        assert_eq!(
-            describe_failure("http://h/v1/completions", Some(500), "boom"),
-            "Request to http://h/v1/completions failed with HTTP status 500: boom"
-        );
-        assert_eq!(
-            describe_failure("http://h/v1/completions", Some(503), " "),
-            "Request to http://h/v1/completions failed with HTTP status 503."
-        );
-        assert_eq!(
-            describe_failure("http://h/v1/completions", None, "connection refused"),
-            "Could not reach http://h/v1/completions: connection refused"
-        );
     }
 }

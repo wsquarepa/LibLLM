@@ -14,15 +14,15 @@ use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
-use adamantine_core::session::{Message, Role, Session, generate_session_id};
+use adamantine_core::session::{Message, NodeId, Role, Session, generate_session_id};
 use adamantine_core::system_prompt::built_in_for;
 use adamantine_core::text::folded_name;
-use adamantine_protocol::ApiError;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, SessionChanges};
 use adamantine_storage::error::optional;
+use futures_util::TryStreamExt as _;
 use thiserror::Error;
 
 use crate::attachments::{
@@ -32,6 +32,7 @@ use crate::characters::{
     CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
     start_with_greetings,
 };
+use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::cast_member;
 use crate::chat::turn_chain::{ChainEnd, ChainEvent, ChainStart, UserMessage, start_chain};
 use crate::chat::{
@@ -187,12 +188,9 @@ pub enum OneShotError {
     Diagnostics(#[source] std::io::Error),
     #[error("the reply could not be written")]
     Output(#[source] std::io::Error),
-    #[error("completion request to {url} failed")]
-    Completion {
-        url: String,
-        #[source]
-        source: ApiError,
-    },
+    /// A one-character chat's request did not complete, so none of the turn is stored.
+    #[error("{0}")]
+    Completion(ReplyFailure),
     /// The run's `--scenario` would change a continued group's scenario, which only Edit group…
     /// changes.
     #[error(
@@ -202,19 +200,16 @@ pub enum OneShotError {
     ScenarioLocked { id: String },
     #[error(transparent)]
     Chain(#[from] ChatError),
-    /// A group reply's request did not complete. What the chain stored before it stays stored.
+    /// A group reply's request did not complete. What the chain stored before it stays stored,
+    /// and so does what arrived of the reply, as node `stored`.
     #[error(
-        "a reply in session {id} failed: the completion request to {url} {}",
-        match status {
-            Some(status) => format!("returned HTTP {status}: {body_excerpt}"),
-            None => format!("failed: {body_excerpt}"),
-        }
+        "a reply in session {id} failed{}: {failure}",
+        if stored.is_some() { ", and what arrived of it is stored" } else { "" }
     )]
     GroupReply {
         id: String,
-        url: String,
-        status: Option<u16>,
-        body_excerpt: String,
+        failure: ReplyFailure,
+        stored: Option<NodeId>,
     },
     /// A group reply could not be stored.
     #[error("a reply in session {id} could not be stored: {message}")]
@@ -502,13 +497,20 @@ pub async fn send_one_shot(
     let fitted = prompt.fitted(&counter, context_limit).await;
     let stops = prompt.stop_sequences();
     let stops: Vec<_> = stops.iter().map(String::as_str).collect();
-    let reply = client
-        .stream_completion(&fitted.text, &stops, &sampling, writer)
+    let failed = |error| OneShotError::Completion(ReplyFailure::new(&client, &error));
+    let tokens = client
+        .stream_completion_tokens(&fitted.text, &stops, &sampling)
         .await
-        .map_err(|source| OneShotError::Completion {
-            url: client.shown_completions_url(),
-            source,
-        })?;
+        .map_err(failed)?;
+    tokio::pin!(tokens);
+    let mut reply = String::new();
+    while let Some(text) = tokens.try_next().await.map_err(failed)? {
+        writer
+            .write_all(text.as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(OneShotError::Output)?;
+        reply.push_str(&text);
+    }
     let received = prompt.received_reply(&reply);
     if reply.trim().is_empty() {
         return Err(OneShotError::EmptyReply);
@@ -611,16 +613,11 @@ fn chain_ended(
         | ChainEnd::TurnCap
         | ChainEnd::TimeBudgetSpent
         | ChainEnd::Stopped { .. } => None,
-        ChainEnd::StreamError {
-            url,
-            status,
-            body_excerpt,
-        } => {
+        ChainEnd::Failed { failure, node_id } => {
             return Err(OneShotError::GroupReply {
                 id: id.to_owned(),
-                url,
-                status,
-                body_excerpt,
+                failure,
+                stored: node_id,
             });
         }
         ChainEnd::EmptyReply => return Err(OneShotError::GroupReplyEmpty { id: id.to_owned() }),

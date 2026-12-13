@@ -10,7 +10,7 @@ use gpui::Context;
 
 use super::{
     Answerer, ChatMessage, ChatView, DraftReasoning, DraftSpeaker, EMPTY_REPLY,
-    REPLY_REMOVED_BY_RULES, Request, describe_failure,
+    REPLY_REMOVED_BY_RULES, Request,
 };
 use crate::composer_chips::ChainTurn;
 
@@ -172,11 +172,7 @@ impl ChatView {
             | ChainEnd::TurnCap
             | ChainEnd::TimeBudgetSpent => self.replies_complete(cx),
             ChainEnd::Stopped { .. } => self.finish_generation(cx),
-            ChainEnd::StreamError {
-                url,
-                status,
-                body_excerpt,
-            } => self.generation_failed(describe_failure(&url, status, &body_excerpt), cx),
+            ChainEnd::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
             ChainEnd::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
             ChainEnd::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
             ChainEnd::Unreadable { message } => {

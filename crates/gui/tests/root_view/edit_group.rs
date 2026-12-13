@@ -247,6 +247,44 @@ async fn edit_group_adds_a_member_who_starts_fresh_while_the_others_keep_their_t
 }
 
 #[gpui::test]
+async fn closing_edit_group_opened_by_mouse_puts_the_keyboard_in_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    let close: [fn(&mut VisualTestContext); 3] = [
+        |visual| click(visual, EDIT_GROUP_SAVE_SELECTOR),
+        |visual| click(visual, EDIT_GROUP_CANCEL_SELECTOR),
+        |visual| keys(visual, "escape"),
+    ];
+    for close in close {
+        open_edit_group(&view, &mut visual);
+        close(&mut visual);
+        wait_until(&mut visual, |visual| !dialog_open(visual));
+        assert_typing_reaches_the_composer(&view, &mut visual);
+        keys(&mut visual, "ctrl-a backspace");
+    }
+}
+
+#[gpui::test]
+async fn closing_edit_group_opened_by_key_returns_to_the_cast_chip(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    press(&mut visual, "tab");
+    activate_focused(&mut visual);
+    wait_until(&mut visual, |visual| dialog(&view, visual).is_some());
+
+    keys(&mut visual, "escape");
+
+    assert!(chip_focused(&view, &mut visual, ChipKind::Character));
+}
+
+#[gpui::test]
 async fn remove_is_disabled_at_two_members(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, [ada, bob, cyd]) =

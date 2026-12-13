@@ -8,7 +8,7 @@ use adamantine_app::sessions_store::{self, GroupEdit, SessionStoreError};
 use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Entity, Window};
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Window};
 use gpui_component::WindowExt as _;
 
 use super::roles::{StoredPicture, read_pictures};
@@ -69,6 +69,7 @@ impl AppView {
         let Some(location) = self.database_location() else {
             return;
         };
+        let returns_focus = self.focus_after_modal(window, cx);
         let live = self.portraits.live_keys();
         let session_id = id.to_owned();
         let reading = read_database(cx, location, move |db| read_group(db, &session_id, &live));
@@ -79,7 +80,14 @@ impl AppView {
                 view.edit_group_reading = None;
                 match read {
                     Ok((group, pictures)) => {
-                        view.show_edit_group(session_id, group, pictures, window, cx);
+                        view.show_edit_group(
+                            session_id,
+                            group,
+                            pictures,
+                            &returns_focus,
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         tracing::error!(error = %error_chain(error.as_ref()), "app_view.edit_group_read");
@@ -103,6 +111,7 @@ impl AppView {
         session_id: String,
         mut group: StoredGroup,
         pictures: Vec<StoredPicture<CharacterId>>,
+        returns_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -124,6 +133,8 @@ impl AppView {
         let content = dialog.clone();
         let leaving = dialog.downgrade();
         let this = cx.weak_entity();
+        // The dialog hands the focus back to whatever holds it as it opens.
+        window.focus(returns_focus, cx);
         window.open_dialog(cx, move |frame, window, cx| {
             let closed = this.clone();
             let leaving = leaving.clone();

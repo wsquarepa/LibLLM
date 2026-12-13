@@ -1456,6 +1456,101 @@ mod tests {
         close(&group.action_values(), &[1.0, 0.5]);
     }
 
+    /// How the reply to each ask is cut short.
+    #[derive(Clone, Copy, Debug)]
+    enum CutShort {
+        Stopped,
+        Failed,
+        NotStored,
+    }
+
+    #[tokio::test]
+    async fn what_arrived_of_the_reply_to_any_ask_is_kept_beside_the_old_one_however_it_ends() {
+        const BROKEN_OFF: &str = concat!(
+            "data: {\"choices\":[{\"text\":\" half\"}]}\n\n",
+            "data: {\"error\":{\"message\":\"model crashed\"}}\n\n",
+        );
+        let (question, answer) = (0, 1);
+        let asks = |group: &Group| {
+            let edit = Ask::Edit {
+                node_id: question,
+                text: "Other question".to_owned(),
+                attachments: Vec::new(),
+            };
+            let bob = || Some(group.id("Bob"));
+            let forced = Ask::Send {
+                text: "Hello".to_owned(),
+                attachments: Vec::new(),
+                speaker: bob(),
+            };
+            let answered = Ask::Answer { speaker: bob() };
+            let retry = Ask::RetryReply(answer);
+            [
+                say("Hello"),
+                forced,
+                edit,
+                ANSWER,
+                answered,
+                retry,
+                Ask::Continue,
+            ]
+        };
+        for cut_short in [CutShort::Stopped, CutShort::Failed, CutShort::NotStored] {
+            for index in 0..7 {
+                let history = [
+                    (Role::User, None, "Question"),
+                    (Role::Assistant, Some("Alice"), "Answer"),
+                ];
+                let group = group(ChatMode::RoundRobin, &[(1.0, 0.0), (1.0, 0.0)], &history);
+                let ask = asks(&group)[index].clone();
+                let case = format!("{ask:?}, {cut_short:?}");
+
+                match cut_short {
+                    CutShort::Stopped => {
+                        let (url, _closed) = stalled_stream(&[" half"]).await;
+                        let stop = StopHandle::default();
+                        let mut running =
+                            start(&group.ctx(&url), SESSION, ask.clone(), stop.clone());
+                        first_token(&mut running).await;
+                        stop.stop();
+                        all_events(&mut running).await;
+                    }
+                    CutShort::Failed => {
+                        let server = MockServer::start().await;
+                        Mock::given(method("POST"))
+                            .respond_with(ResponseTemplate::new(200).set_body_string(BROKEN_OFF))
+                            .mount(&server)
+                            .await;
+                        run(&group.ctx(&api_url(&server)), ask.clone()).await;
+                    }
+                    CutShort::NotStored => {
+                        let server = replying(&[" half"]).await;
+                        let ctx = group.ctx(&api_url(&server));
+                        group.db.execute_batch(FAIL_REPLIES).unwrap();
+                        let events = run(&ctx, ask.clone()).await;
+                        let TurnEnd::StorageFailed { reply, .. } = end(&events) else {
+                            panic!("{case}: the reply is handed back: {events:?}");
+                        };
+                        group
+                            .db
+                            .execute_batch("DROP TRIGGER fail_replies;")
+                            .unwrap();
+                        store_unsaved_reply(&ctx, reply).unwrap();
+                    }
+                }
+
+                let kept = match ask {
+                    Ask::Continue => "Answer half",
+                    _ => " half",
+                };
+                let (role, _, text) = group.branch().pop().unwrap();
+                assert_eq!((role, text.as_str()), (Role::Assistant, kept), "{case}");
+                let old = group.stored().tree.node(answer).unwrap().message.clone();
+                assert_eq!(old.content, "Answer", "{case}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_failed_reply_ends_the_chain_and_what_arrived_is_the_speakers_turn() {
         let refused = ResponseTemplate::new(500).set_body_string("model crashed");

@@ -3,10 +3,16 @@
 use std::time::Duration;
 
 use adamantine_app::macros;
+use adamantine_core::crypto::DerivedKey;
+use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
 use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
+use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::edit_group::{EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR};
+use adamantine_gui::group_settings::speaker_mode_selector;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::library::{Kind, global_preset_row_selector, rail_selector};
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
@@ -27,6 +33,24 @@ fn store_what_waits(
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(visual);
+}
+
+/// Opens the app on an encrypted directory that `prepare` has filled, with the remembered-device
+/// toast shown, whose button opens Settings in place of every dialog. Returns the database's key.
+fn open_app_with_settings_toast(
+    cx: &mut TestAppContext,
+    prepare: impl FnOnce(&mut Database),
+) -> (Entity<AppView>, VisualTestContext, DerivedKey) {
+    let startup = encrypted_dir_startup();
+    let key = derived_keys(PASSKEY).db_key().clone();
+    let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), Some(&key))
+        .expect("the encrypted database opens");
+    prepare(&mut db);
+    drop(db);
+    let (view, mut visual) = open_visual_app_with_config(cx, remembering_config(), startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    (view, visual, key)
 }
 
 fn show_section(visual: &mut VisualTestContext, kind: Kind) {
@@ -97,20 +121,15 @@ async fn a_library_reopened_before_a_system_prompt_is_deleted_lists_the_prompts(
 #[gpui::test]
 async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) =
-        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
-    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    advance_feedback_clock(&visual, Duration::from_secs(1));
-    let key = derived_keys(PASSKEY).db_key().clone();
-    let db = Database::open(&adamantine_config::data_dir().join("data.db"), Some(&key))
-        .expect("the encrypted database opens");
-    for name in ["greet", "part"] {
-        let stored = Macro {
-            name: name.to_owned(),
-            template: "Hi {{}}".to_owned(),
-        };
-        macros::create(&db, &stored).expect("the macro is stored");
-    }
+    let (_view, mut visual, key) = open_app_with_settings_toast(cx, |db| {
+        for name in ["greet", "part"] {
+            let stored = Macro {
+                name: name.to_owned(),
+                template: "Hi {{}}".to_owned(),
+            };
+            macros::create(db, &stored).expect("the macro is stored");
+        }
+    });
     allow_library_reads(&visual);
     press_library_button(&mut visual);
     show_section(&mut visual, Kind::Macro);
@@ -126,4 +145,47 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
 
     assert_eq!(rendered(&mut visual, MACRO_ROW), None);
     assert!(rendered(&mut visual, "library-macro-row-part").is_some());
+}
+
+/// Stores a group of Ada and Bob, as the session the app opens on.
+fn store_group(db: &mut Database) {
+    let members = [ADA_CARD, BOB_CARD].map(|card| CharacterAttachment::new(import_card(db, card)));
+    let group = Session {
+        characters: members.to_vec(),
+        ..Session::default()
+    };
+    db.insert_session(&generate_session_id(), &group, None)
+        .expect("the group is stored");
+}
+
+/// Opens Edit group… and chooses Directed, which the stored group does not have.
+fn change_the_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    activate_window(visual);
+    allow_library_reads(visual);
+    click(visual, CHARACTER_CHIP_SELECTOR);
+    click(visual, CAST_EDIT_GROUP_SELECTOR);
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
+    });
+    click(visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    click(visual, speaker_mode_selector(ChatMode::Directed));
+}
+
+#[gpui::test]
+async fn an_edited_group_that_is_not_stored_after_its_dialog_closed_says_so_in_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual, key) = open_app_with_settings_toast(cx, store_group);
+    change_the_group(&view, &mut visual);
+    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON sessions \
+                  BEGIN SELECT RAISE(ABORT, 'no'); END";
+    let held = hold_write_lock_of(Some(key), refuse.to_owned());
+    click_unsettled(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+
+    click_unsettled(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    store_what_waits(held, &mut visual);
+
+    assert_toast_text(&shown, "Could not save the group");
 }

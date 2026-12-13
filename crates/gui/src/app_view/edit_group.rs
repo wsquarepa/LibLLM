@@ -156,7 +156,7 @@ impl AppView {
 
     /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it
     /// and shows the group again. A change that cannot be stored leaves the dialog open with the
-    /// reason. The write is a session write, so a request the chat starts meanwhile waits for it,
+    /// reason, which a toast gives when the dialog was closed meanwhile. The write is a session write, so a request the chat starts meanwhile waits for it,
     /// and a running turn chain picks it up at its next speaker choice.
     fn store_group_edit(
         &mut self,
@@ -166,8 +166,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let id = id.to_owned();
-        let stored = dialog.downgrade();
-        let failed = dialog.downgrade();
+        let stored = dialog.clone();
+        let failed = dialog.clone();
         let asked = SessionWrite::EditGroup {
             session: id.clone(),
             choices: choices.clone(),
@@ -185,15 +185,15 @@ impl AppView {
                 sessions_store::edit_group(db, &id, &edit)
             },
             move |view, (), window, cx| {
-                if let Some(dialog) = stored.upgrade() {
-                    view.close_edit_group(&dialog, window, cx);
-                }
+                view.close_edit_group(&stored, window, cx);
                 view.refresh_open_session(cx);
             },
-            move |_, message, _, cx| {
-                failed
-                    .update(cx, |dialog, cx| dialog.fail(message, cx))
-                    .ok();
+            move |view, message, window, cx| {
+                if view.edit_group.as_ref() == Some(&failed) {
+                    failed.update(cx, |dialog, cx| dialog.fail(message, cx));
+                } else {
+                    feedback::failure("Could not save the group", message, window, cx);
+                }
             },
             cx,
         );

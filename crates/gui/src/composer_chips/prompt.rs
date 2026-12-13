@@ -14,10 +14,10 @@ use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    Check, ICON_SIZE, MenuRow, RowInfo, SECTION_PADDING, divider, leave_for, muted_line,
+    Check, Footer, ICON_SIZE, Menu, Row, SECTION_PADDING, divider, leave_for, muted_line,
 };
 use super::note::NoteSection;
-use super::{ChipEvent, ComposerChips, row_text};
+use super::{ChipEvent, ComposerChips};
 use crate::keyboard::CHIP_ROW_ACTION_CONTEXT;
 
 pub const PROMPT_EDIT_SELECTOR: &str = "prompt-edit";
@@ -52,23 +52,28 @@ pub fn card_line(card: &CardSlot) -> Option<String> {
     }
 }
 
-pub(super) fn info(prompt: &SystemPrompt) -> RowInfo {
-    RowInfo::new(prompt.name.clone().into(), true)
-}
-
-/// One row per prompt, in order, with the session's prompt checked.
-pub(super) fn rows(choices: &PromptChoices, cx: &App) -> Vec<MenuRow> {
-    choices
-        .prompts
-        .iter()
-        .map(|prompt| MenuRow {
-            info: info(prompt),
-            check: Check::when(prompt.id == choices.linked),
-            boxed: false,
-            selector: prompt_option_selector(prompt.id),
-            content: vec![row_text(prompt.name.clone().into(), None, cx).into_any_element()],
-        })
-        .collect()
+/// One row per prompt, in order, with the session's prompt checked. The prompts are few enough to
+/// go without a filter.
+pub(super) fn menu(choices: &PromptChoices, note: Option<NoteSection>) -> Menu {
+    let row = |prompt: &SystemPrompt| Row {
+        selector: prompt_option_selector(prompt.id),
+        label: prompt.name.clone().into(),
+        check: Check::when(prompt.id == choices.linked),
+        pick: Some(ChipEvent::SystemPrompt(prompt.id)),
+        ..Row::default()
+    };
+    Menu {
+        heading: "PROMPT",
+        filter: None,
+        multi_select: false,
+        rows: choices.prompts.iter().map(row).collect(),
+        new: None,
+        footer: Footer::Prompt {
+            linked: choices.linked,
+            card: choices.card.clone(),
+            note,
+        },
+    }
 }
 
 pub(super) fn action(
@@ -103,24 +108,16 @@ pub(super) fn action(
         .into_any_element()
 }
 
-/// What follows the prompt rows, top to bottom: a divider, the actions on the linked prompt, the
-/// card line when the card changes the slot, the author's note, and the next-turn note. A menu
-/// taller than the room it has scrolls this part, while a menu with the note expanded shows the
-/// note's field alone.
-pub(super) fn below_rows(
-    choices: &PromptChoices,
+/// What follows the prompt rows, top to bottom: a divider, the actions on the `linked` prompt, the
+/// card line when `card` changes the slot, the author's note, and the next-turn note. A menu
+/// taller than the room it has scrolls this part.
+pub(super) fn footer(
+    linked: Uuid,
+    card: &CardSlot,
     note: Option<&NoteSection>,
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
-) -> Vec<AnyElement> {
-    if let Some(note) = note.filter(|note| note.expanded) {
-        return vec![
-            div()
-                .px(SECTION_PADDING)
-                .child(note.text_field().clone())
-                .into_any_element(),
-        ];
-    }
+) -> AnyElement {
     let actions = h_flex()
         .px(SECTION_PADDING)
         .gap(ACTIONS_GAP)
@@ -128,7 +125,7 @@ pub(super) fn below_rows(
             PROMPT_EDIT_SELECTOR,
             "Edit",
             Some(Icon::new(ExtraIcon::Pencil)),
-            ChipEvent::EditSystemPrompt(choices.linked),
+            ChipEvent::EditSystemPrompt(linked),
             chips,
             cx,
         ))
@@ -136,7 +133,7 @@ pub(super) fn below_rows(
             PROMPT_DUPLICATE_SELECTOR,
             "Duplicate",
             Some(Icon::new(IconName::Copy)),
-            ChipEvent::DuplicateSystemPrompt(choices.linked),
+            ChipEvent::DuplicateSystemPrompt(linked),
             chips,
             cx,
         ))
@@ -149,8 +146,8 @@ pub(super) fn below_rows(
             cx,
         ))
         .into_any_element();
-    let card = card_line(&choices.card).map(|line| {
-        let edited_character = match &choices.card {
+    let card_line = card_line(card).map(|line| {
+        let edited_character = match card {
             CardSlot::Overridden { id, .. } | CardSlot::Extended { id, .. } => Some(id.clone()),
             CardSlot::Linked | CardSlot::EachSpeaker | CardSlot::Unreadable => None,
         };
@@ -180,27 +177,18 @@ pub(super) fn below_rows(
         .pb(SECTION_PADDING)
         .into_any_element();
     let mut body = vec![divider(cx).into_any_element(), actions];
-    body.extend(card);
+    body.extend(card_line);
     if let Some(note) = note {
         body.push(divider(cx).into_any_element());
         body.extend(note.drawn(chips, cx));
     }
     body.push(footer);
-    vec![
-        v_flex()
-            .id("prompt-menu-body")
-            .gap(SECTION_GAP)
-            .overflow_y_scroll()
-            .children(body)
-            .into_any_element(),
-    ]
-}
-
-impl ComposerChips {
-    /// The prompt in row `row` of the menu.
-    pub(super) fn prompt_at(&self, row: usize) -> Option<Uuid> {
-        Some(self.prompt()?.prompts.get(row)?.id)
-    }
+    v_flex()
+        .id("prompt-menu-body")
+        .gap(SECTION_GAP)
+        .overflow_y_scroll()
+        .children(body)
+        .into_any_element()
 }
 
 #[cfg(test)]

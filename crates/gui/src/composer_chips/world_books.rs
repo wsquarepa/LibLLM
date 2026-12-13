@@ -9,15 +9,16 @@
 use adamantine_app::prompt::Activation;
 use adamantine_app::worldbooks::SessionBook;
 use gpui::{
-    AnyElement, App, IntoElement as _, Pixels, Role, SharedString, WeakEntity, div, prelude::*, px,
+    AnyElement, App, Div, IntoElement as _, Pixels, Role, SharedString, WeakEntity, div,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    Check, MenuRow, ROW_CONTENT_GAP, ROW_PADDING_X, RowInfo, divider, new_row, row_action,
-    section_heading,
+    Check, Footer, Mark, Menu, NewRow, ROW_CONTENT_GAP, ROW_PADDING_X, Row, RowAction, SecondLine,
+    divider, row_action, section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::entry_name;
@@ -26,8 +27,6 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const WORLD_BOOK_NEW_SELECTOR: &str = "world-book-new";
 /// Names the "Active in last turn" section of the menu.
 pub const ACTIVE_ENTRIES_SELECTOR: &str = "world-book-active-entries";
-const NEW_BOOK_LABEL: &str = "New World book\u{2026}";
-const ALL_CHATS: &str = "All chats";
 const ACTIVE_HEADING: &str = "ACTIVE IN LAST TURN";
 const ACTIVE_ROW_HEIGHT_PX: f32 = 44.;
 const ACTIVE_ROW_HEIGHT: Pixels = px(ACTIVE_ROW_HEIGHT_PX);
@@ -62,68 +61,65 @@ fn entry_count(book: &SessionBook) -> SharedString {
     }
 }
 
-/// Every row can be highlighted, so that Enter opens the Edit of a book attached to every chat
-/// too. The filter matches the name; a screen reader also hears that a global book is attached
-/// to every chat.
-pub(super) fn info(book: &SessionBook) -> RowInfo {
-    let mut info = RowInfo::new(book.name.clone().into(), true);
-    if book.global {
-        info.announced = Some(format!("{}, attached to every chat", book.name).into());
+/// One checkbox row per book, in order, checked when the book applies to the open session, then
+/// the section of the `active` entries when there are any.
+pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
+    Menu {
+        heading: "WORLD BOOKS IN THIS CHAT",
+        filter: Some("Filter World books"),
+        multi_select: true,
+        rows: books.iter().map(row).collect(),
+        new: Some(NewRow {
+            selector: WORLD_BOOK_NEW_SELECTOR,
+            label: "New World book\u{2026}",
+            event: ChipEvent::NewWorldBook,
+        }),
+        footer: if active.is_empty() {
+            Footer::None
+        } else {
+            Footer::ActiveEntries(active.to_vec())
+        },
     }
-    info
 }
 
-/// One checkbox row per book, in order, checked when the book applies to the open session.
-pub(super) fn rows(
-    books: &[SessionBook],
-    chips: &WeakEntity<ComposerChips>,
-    cx: &App,
-) -> Vec<MenuRow> {
-    books
-        .iter()
-        .map(|book| {
-            let text = row_text(book.name.clone().into(), Some(entry_count(book)), cx);
-            let mut content = vec![if book.global {
-                text.text_color(cx.theme().muted_foreground)
-                    .into_any_element()
-            } else {
-                text.into_any_element()
-            }];
-            if book.global {
-                content.push(all_chats_caption(book.id, cx));
-            }
-            content.push(row_action(
-                world_book_edit_selector(book.id),
-                "Edit",
-                ExtraIcon::Pencil,
-                &book.name,
-                ChipEvent::EditWorldBook(book.id),
-                chips.clone(),
-                cx,
-            ));
-            MenuRow {
-                info: info(book),
-                check: if book.global {
-                    Check::Fixed
-                } else {
-                    Check::when(book.applies())
-                },
-                boxed: true,
-                selector: world_book_option_selector(book.id),
-                content,
-            }
-        })
-        .collect()
+/// A book attached to every chat stays checked, so its row picks nothing. It can still be opened,
+/// and a screen reader hears why it cannot be unchecked.
+fn row(book: &SessionBook) -> Row {
+    let row = Row {
+        selector: world_book_option_selector(book.id),
+        label: book.name.clone().into(),
+        second: Some(SecondLine::Text(entry_count(book))),
+        edit: Some(RowAction {
+            button: Some(world_book_edit_selector(book.id)),
+            event: ChipEvent::EditWorldBook(book.id),
+        }),
+        ..Row::default()
+    };
+    if book.global {
+        Row {
+            announced: Some(format!("{}, attached to every chat", book.name).into()),
+            check: Check::Fixed,
+            mark: Some(Mark::AllChats(book.id)),
+            ..row
+        }
+    } else {
+        Row {
+            check: Check::when(book.attached),
+            pick: Some(ChipEvent::WorldBook {
+                id: book.id,
+                attached: !book.attached,
+            }),
+            ..row
+        }
+    }
 }
 
-fn all_chats_caption(id: Uuid, cx: &App) -> AnyElement {
+pub(super) fn all_chats_mark(book: Uuid, cx: &App) -> Div {
     div()
-        .debug_selector(move || world_book_all_chats_selector(id))
-        .flex_shrink_0()
+        .debug_selector(move || world_book_all_chats_selector(book))
         .text_size(SECONDARY_SIZE)
         .text_color(cx.theme().muted_foreground)
-        .child(ALL_CHATS)
-        .into_any_element()
+        .child("All chats")
 }
 
 /// The chip's text: how many books apply, then how many entries are active when any are.
@@ -143,28 +139,8 @@ pub(super) fn announced(active: &Activation) -> String {
     )
 }
 
-/// The divider and the "+ New World book…" row under the books, then the section of the
-/// `active` entries when there are any.
-pub(super) fn below_rows(
-    active: &[Activation],
-    chips: &WeakEntity<ComposerChips>,
-    cx: &App,
-) -> Vec<AnyElement> {
-    let mut below = new_row(
-        WORLD_BOOK_NEW_SELECTOR,
-        NEW_BOOK_LABEL,
-        ChipEvent::NewWorldBook,
-        chips,
-        cx,
-    );
-    if !active.is_empty() {
-        below.push(active_section(active, chips, cx));
-    }
-    below
-}
-
 /// "Active in last turn (N)" over the entries in injection order.
-fn active_section(
+pub(super) fn active_section(
     active: &[Activation],
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
@@ -264,29 +240,6 @@ impl ComposerChips {
             .filter(|book| book.applies())
             .count()
     }
-
-    /// The event that picking the book in row `row` reports. A book attached to every chat
-    /// stays checked, so picking it changes nothing.
-    pub(super) fn toggled_world_book(&self, row: usize) -> Option<ChipEvent> {
-        let book = self.world_books()?.get(row)?;
-        (!book.global).then_some(ChipEvent::WorldBook {
-            id: book.id,
-            attached: !book.attached,
-        })
-    }
-
-    /// Reports that the book in row `row` is to be edited, and closes the menu.
-    pub(super) fn open_row(
-        &mut self,
-        row: usize,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        if let Some(book) = self.world_books().and_then(|books| books.get(row)) {
-            let event = ChipEvent::EditWorldBook(book.id);
-            self.leave_menu_for(event, window, cx);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -294,36 +247,19 @@ mod tests {
     use adamantine_app::worldbooks::SessionBook;
     use uuid::Uuid;
 
-    use super::{entry_count, info};
-
-    fn book(name: &str, entries: usize, global: bool) -> SessionBook {
-        SessionBook {
-            id: Uuid::nil(),
-            name: name.to_owned(),
-            entries,
-            global,
-            attached: false,
-        }
-    }
-
-    #[test]
-    fn a_global_book_is_announced_as_attached_to_every_chat_but_filtered_by_its_name() {
-        let own = info(&book("Lore", 2, false));
-        let global = info(&book("Lore", 2, true));
-
-        assert_eq!(own.announced, None);
-        assert_eq!(
-            global.announced.as_deref(),
-            Some("Lore, attached to every chat")
-        );
-        assert_eq!(global.label.as_ref(), "Lore");
-        assert!(global.pickable, "Enter still opens its Edit");
-    }
+    use super::entry_count;
 
     #[test]
     fn the_entry_count_is_singular_for_one() {
         for (entries, expected) in [(0, "0 entries"), (1, "1 entry"), (3, "3 entries")] {
-            assert_eq!(entry_count(&book("Lore", entries, false)), expected);
+            let book = SessionBook {
+                id: Uuid::nil(),
+                name: "Lore".to_owned(),
+                entries,
+                global: false,
+                attached: false,
+            };
+            assert_eq!(entry_count(&book), expected);
         }
     }
 }

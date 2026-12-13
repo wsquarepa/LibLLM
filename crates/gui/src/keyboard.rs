@@ -7,7 +7,6 @@ use crate::app_view::{
     ATTACH_FILES_KEYS, AttachFiles, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
     OpenCommandDrawer, OpenSettings, Quit, TOGGLE_SIDEBAR_KEYS, ToggleSidebar,
 };
-use crate::composer_chips::{DuplicatePreset, EditChoice, EditPreset, NewChoice, NewPreset};
 use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
     EditItem, FocusFilter, NewItem, OpenCard, RenameItem, SaveDraft, ShowItemMenu, ToggleItem,
@@ -41,8 +40,6 @@ pub(crate) const LIBRARY_EDITOR_CONTEXT: &str = "LibraryEditor";
 pub(crate) const CHIP_CONTEXT: &str = "Chip";
 pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
-pub(crate) const SAMPLING_MENU_CONTEXT: &str = "SamplingMenu";
-pub(crate) const ROLE_MENU_CONTEXT: &str = "RoleMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
 pub(crate) const EDIT_GROUP_CONTEXT: &str = "EditGroup";
@@ -50,14 +47,14 @@ pub(crate) const EDIT_GROUP_CONTEXT: &str = "EditGroup";
 pub(crate) const RADIO_CONTEXT: &str = "RadioButton";
 
 /// Makes a new object in the focused list: a Library object, a chat, or, from a chip's menu, a
-/// sampling preset, a character or a persona.
+/// sampling preset or a character.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
     "ctrl-n"
 };
 
-/// Duplicates the selected Library object.
+/// Duplicates the selected Library object, or the highlighted sampling preset of a chip's menu.
 pub const DUPLICATE_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-d"
 } else {
@@ -231,15 +228,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // The popover's own Escape would leave the focus where it was before the menu opened,
         // which need not be the chip.
         KeyBinding::new("escape", Escape, Some(CHIP_MENU_CONTEXT)),
-        KeyBinding::new("f2", EditPreset, Some(SAMPLING_MENU_CONTEXT)),
-        KeyBinding::new(
-            DUPLICATE_ITEM_KEYS,
-            DuplicatePreset,
-            Some(SAMPLING_MENU_CONTEXT),
-        ),
-        KeyBinding::new(NEW_ITEM_KEYS, NewPreset, Some(SAMPLING_MENU_CONTEXT)),
-        KeyBinding::new("f2", EditChoice, Some(ROLE_MENU_CONTEXT)),
-        KeyBinding::new(NEW_ITEM_KEYS, NewChoice, Some(ROLE_MENU_CONTEXT)),
+        KeyBinding::new("f2", EditItem, Some(CHIP_MENU_CONTEXT)),
+        KeyBinding::new(DUPLICATE_ITEM_KEYS, DuplicateItem, Some(CHIP_MENU_CONTEXT)),
+        KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(CHIP_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
         // As in the Library, Enter belongs to the focused control and confirms nothing.
         KeyBinding::new("enter", NoAction, Some(EDIT_GROUP_CONTEXT)),

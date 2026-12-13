@@ -2156,9 +2156,9 @@ pub(crate) fn persona_id(name: &str) -> PersonaId {
         .0
 }
 
-/// The character chip's menu entry for the card named `name`, or for no character.
-pub(crate) fn character_option(name: Option<&str>) -> String {
-    character_option_selector(name.map(|name| character_id(name).uuid()))
+/// The character chip's menu entry for the card named `name`.
+pub(crate) fn character_option(name: &str) -> String {
+    character_option_selector(character_id(name).uuid())
 }
 
 /// The wizard's card for the character named `name`.

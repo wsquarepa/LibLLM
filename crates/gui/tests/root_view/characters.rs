@@ -1199,7 +1199,7 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
-    click(&mut visual, leak(character_option(Some(BOB_NAME))));
+    click(&mut visual, leak(character_option(BOB_NAME)));
 
     assert_eq!(chip_label(&view, &visual, ChipKind::Character), BOB_NAME);
     assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
@@ -1294,7 +1294,7 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
         "New leaves the chat's character as it was"
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    assert!(rendered(&mut visual, leak(character_option(Some("Grace Hopper")))).is_some());
+    assert!(rendered(&mut visual, leak(character_option("Grace Hopper"))).is_some());
 }
 
 #[gpui::test]
@@ -1347,15 +1347,5 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
         rendered(&mut visual, leak(character_edit_selector(ada.uuid()))).is_none(),
         "a deleted card is not offered Edit"
     );
-    assert!(
-        rendered(
-            &mut visual,
-            leak(character_option_selector(Some(ada.uuid())))
-        )
-        .is_none()
-    );
-    assert!(
-        rendered(&mut visual, leak(character_option(None))).is_none(),
-        "no row leaves the chat without a character"
-    );
+    assert!(rendered(&mut visual, leak(character_option_selector(ada.uuid()))).is_none());
 }

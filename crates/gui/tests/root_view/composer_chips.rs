@@ -107,12 +107,8 @@ async fn the_chips_sit_under_the_composer_and_list_the_live_characters(cx: &mut 
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
     assert!(chevron_rendered(&mut visual, ChipKind::Character, true));
     assert!(!chevron_rendered(&mut visual, ChipKind::Character, false));
-    let bob = leak(character_option(Some("Bob Builder")));
+    let bob = leak(character_option("Bob Builder"));
     assert!(rendered(&mut visual, bob).is_some(), "{bob}");
-    assert!(
-        rendered(&mut visual, leak(character_option(None))).is_none(),
-        "a chat cannot go without a character"
-    );
 }
 
 #[gpui::test]
@@ -135,7 +131,7 @@ async fn a_chip_menu_closes_by_the_chip_by_escape_or_by_a_click_outside(cx: &mut
     click(&mut visual, SIDEBAR_SELECTOR);
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
-    assert!(rendered(&mut visual, leak(character_option(Some("Bob Builder")))).is_none());
+    assert!(rendered(&mut visual, leak(character_option("Bob Builder"))).is_none());
 }
 
 #[gpui::test]
@@ -151,7 +147,7 @@ async fn a_deleted_characters_menu_checks_no_row_and_the_replacement_is_checked_
         rendered(&mut visual, CHECKED_CHOICE_SELECTOR).is_none(),
         "no live character is the chat's"
     );
-    click(&mut visual, leak(character_option(Some("Bob Builder"))));
+    click(&mut visual, leak(character_option("Bob Builder")));
 
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
     assert_eq!(
@@ -247,7 +243,7 @@ async fn the_chips_follow_the_attach_button_in_tab_order_and_a_deleted_character
 
     type_into_focus(&mut visual, "grace");
     assert!(
-        rendered(&mut visual, leak(character_option(Some("Bob Builder")))).is_none(),
+        rendered(&mut visual, leak(character_option("Bob Builder"))).is_none(),
         "the menu is filtered by what is typed"
     );
     activate_focused(&mut visual);
@@ -363,7 +359,7 @@ async fn replacing_a_deleted_character_changes_the_session_and_the_next_prompt_c
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Bob Builder")),
+        character_option("Bob Builder"),
     );
 
     assert_eq!(
@@ -421,7 +417,7 @@ async fn replacing_the_deleted_character_of_a_session_with_messages_leaves_them_
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Bob Builder")),
+        character_option("Bob Builder"),
     );
 
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Bob Builder"));
@@ -604,11 +600,11 @@ async fn an_unreadable_card_is_listed_but_cannot_be_chosen_and_the_others_still_
         ]
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    click(&mut visual, leak(character_option(Some("Bob Builder"))));
+    click(&mut visual, leak(character_option("Bob Builder")));
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Ada Lovelace"));
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
 
-    click(&mut visual, leak(character_option(Some("Grace Hopper"))));
+    click(&mut visual, leak(character_option("Grace Hopper")));
 
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Grace Hopper"));
 }
@@ -625,7 +621,7 @@ async fn the_arrows_skip_an_unreadable_card_row_so_f2_opens_no_editor_for_it(
     allow_library_reads(&visual);
 
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    assert!(rendered(&mut visual, leak(character_option(Some("Bob Builder")))).is_some());
+    assert!(rendered(&mut visual, leak(character_option("Bob Builder"))).is_some());
     press(&mut visual, "f2");
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
     assert!(library_closed(&view, &visual));
@@ -1151,7 +1147,7 @@ async fn replacing_a_deleted_character_keeps_a_custom_prompt_link(cx: &mut TestA
     pick(
         &mut visual,
         CHARACTER_CHIP_SELECTOR,
-        character_option(Some("Grace Hopper")),
+        character_option("Grace Hopper"),
     );
 
     assert_eq!(stored_roles(&id).0.as_deref(), Some("Grace Hopper"));

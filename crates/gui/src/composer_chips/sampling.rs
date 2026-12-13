@@ -1,25 +1,15 @@
 //! The Sampling preset chip's menu: a row per preset with its Edit and Duplicate actions, and
-//! "New preset…" below them. Each action is also a key that works on the highlighted row.
+//! "New preset…" below them.
 
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
-use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, WeakEntity,
-    Window, actions, div,
-};
-use gpui_component::IconName;
-use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
-use super::menu::{Check, MenuRow, RowInfo, leave_for, new_row, row_action};
-use super::{ChipEvent, ComposerChips, row_text};
-use crate::keyboard::SAMPLING_MENU_CONTEXT;
+use super::ChipEvent;
+use super::menu::{Check, Footer, Menu, NewRow, Row, RowAction, SecondLine};
 
 pub const SAMPLING_NEW_SELECTOR: &str = "sampling-new";
-const NEW_PRESET_LABEL: &str = "New preset\u{2026}";
 /// How many of the parameters that filter tokens a summary has room for beside the temperature.
 const SUMMARY_FILTERS: usize = 2;
-
-actions!(sampling_menu, [EditPreset, DuplicatePreset, NewPreset]);
 
 /// Names a sampling preset's menu entry so headless tests can click it.
 pub fn sampling_option_selector(id: Uuid) -> String {
@@ -91,103 +81,36 @@ fn filter_value(value: f64, off: f64) -> String {
     format!("{:.3}", off + step)
 }
 
-pub(super) fn info(preset: &SamplingPreset) -> RowInfo {
-    RowInfo::new(preset.name.clone().into(), true)
-}
-
-/// One row per preset, in order, with the session's preset checked.
-pub(super) fn rows(
-    choices: &SamplingChoices,
-    chips: &WeakEntity<ComposerChips>,
-    cx: &App,
-) -> Vec<MenuRow> {
-    choices
-        .presets
-        .iter()
-        .map(|preset| MenuRow {
-            info: info(preset),
-            check: Check::when(choices.active == Some(preset.id)),
-            boxed: false,
-            selector: sampling_option_selector(preset.id),
-            content: vec![
-                row_text(
-                    preset.name.clone().into(),
-                    Some(summary(&preset.params).into()),
-                    cx,
-                )
-                .into_any_element(),
-                row_action(
-                    sampling_edit_selector(preset.id),
-                    "Edit",
-                    ExtraIcon::Pencil,
-                    &preset.name,
-                    ChipEvent::EditSamplingPreset(preset.id),
-                    chips.clone(),
-                    cx,
-                ),
-                row_action(
-                    sampling_duplicate_selector(preset.id),
-                    "Duplicate",
-                    IconName::Copy,
-                    &preset.name,
-                    ChipEvent::DuplicateSamplingPreset(preset.id),
-                    chips.clone(),
-                    cx,
-                ),
-            ],
-        })
-        .collect()
-}
-
-/// The divider and the "New preset…" row under the presets.
-pub(super) fn below_rows(chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
-    new_row(
-        SAMPLING_NEW_SELECTOR,
-        NEW_PRESET_LABEL,
-        ChipEvent::NewSamplingPreset,
-        chips,
-        cx,
-    )
-}
-
-/// Adds the keys that manage the presets to the menu.
-pub(super) fn with_actions(
-    menu: Div,
-    chips: &WeakEntity<ComposerChips>,
-) -> impl IntoElement + use<> {
-    let highlighted = |event: fn(Uuid) -> ChipEvent| {
-        let chips = chips.clone();
-        move |window: &mut Window, cx: &mut App| {
-            let preset = chips
-                .update(cx, |chips, _| chips.highlighted_preset())
-                .ok()
-                .flatten();
-            if let Some(preset) = preset {
-                leave_for(&chips, event(preset), window, cx);
-            }
-        }
+/// One row per preset, in order, with the session's preset checked. The presets are few enough to
+/// go without a filter.
+pub(super) fn menu(choices: &SamplingChoices) -> Menu {
+    let row = |preset: &SamplingPreset| Row {
+        selector: sampling_option_selector(preset.id),
+        label: preset.name.clone().into(),
+        second: Some(SecondLine::Text(summary(&preset.params).into())),
+        check: Check::when(choices.active == Some(preset.id)),
+        pick: Some(ChipEvent::SamplingPreset(preset.id)),
+        edit: Some(RowAction {
+            button: Some(sampling_edit_selector(preset.id)),
+            event: ChipEvent::EditSamplingPreset(preset.id),
+        }),
+        duplicate: Some(RowAction {
+            button: Some(sampling_duplicate_selector(preset.id)),
+            event: ChipEvent::DuplicateSamplingPreset(preset.id),
+        }),
+        ..Row::default()
     };
-    let edit = highlighted(ChipEvent::EditSamplingPreset);
-    let duplicate = highlighted(ChipEvent::DuplicateSamplingPreset);
-    let creating = chips.clone();
-    div()
-        .key_context(SAMPLING_MENU_CONTEXT)
-        .on_action(move |_: &EditPreset, window, cx| edit(window, cx))
-        .on_action(move |_: &DuplicatePreset, window, cx| duplicate(window, cx))
-        .on_action(move |_: &NewPreset, window, cx| {
-            leave_for(&creating, ChipEvent::NewSamplingPreset, window, cx);
-        })
-        .child(menu)
-}
-
-impl ComposerChips {
-    /// The preset in row `row` of the menu.
-    pub(super) fn preset_at(&self, row: usize) -> Option<Uuid> {
-        Some(self.sampling()?.presets.get(row)?.id)
-    }
-
-    fn highlighted_preset(&self) -> Option<Uuid> {
-        self.preset_at(self.menu.as_ref()?.state.highlighted?)
+    Menu {
+        heading: "SAMPLING PRESET",
+        filter: None,
+        multi_select: false,
+        rows: choices.presets.iter().map(row).collect(),
+        new: Some(NewRow {
+            selector: SAMPLING_NEW_SELECTOR,
+            label: "New preset\u{2026}",
+            event: ChipEvent::NewSamplingPreset,
+        }),
+        footer: Footer::None,
     }
 }
 

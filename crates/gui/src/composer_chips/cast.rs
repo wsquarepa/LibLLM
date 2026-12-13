@@ -4,40 +4,31 @@
 //! editor; the menu changes nothing itself. The rows carry no Edit action, which would only repeat
 //! the pick.
 
-use std::sync::Arc;
-
-use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use gpui::{
-    AnyElement, App, Div, Image, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
+    SharedString, Styled as _, WeakEntity, div, px,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    Check, MenuRow, ROW_PADDING_X, RowInfo, SECTION_PADDING, action_row, divider, leave_for,
-    muted_line,
+    Footer, Mark, Menu, Picture, ROW_PADDING_X, Row, RowAction, SECTION_PADDING, SecondLine,
+    action_row, divider, muted_line,
 };
-use super::roles::EditChoice;
 use super::{
-    ChainTurn, ChipEvent, ChosenGroup, ComposerChips, MENU_PORTRAIT_WIDTH, NAME_LINE_HEIGHT,
+    CastMember, ChainTurn, ChipEvent, ChosenGroup, ComposerChips, NAME_LINE_HEIGHT, Roles,
     TEXT_LINES_GAP,
 };
 use crate::group_settings::mode_label;
-use crate::keyboard::ROLE_MENU_CONTEXT;
-use crate::portrait::{PortraitId, portrait};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// Names the Edit group… row of the Cast menu.
 pub const CAST_EDIT_GROUP_SELECTOR: &str = "cast-edit-group";
 const EDIT_GROUP_LABEL: &str = "Edit group\u{2026}";
-const NEXT_LIKELY: &str = "Next likely";
-const SPEAKING: &str = "Speaking";
 const BAR_WIDTH: Pixels = px(64.);
 const BAR_HEIGHT: Pixels = px(4.);
-const MARKS_GAP: Pixels = px(4.);
 const MARK_PADDING_X: Pixels = px(6.);
 
 /// Names a member's row of the Cast menu.
@@ -55,108 +46,60 @@ pub fn cast_speaking_selector(id: Uuid) -> String {
     format!("cast-speaking-{id}")
 }
 
-/// A member's row as the menu draws it.
-#[derive(Clone)]
-pub(super) struct CastRow {
-    id: CharacterId,
-    name: SharedString,
-    talkativeness: f32,
-    picture: Option<Arc<Image>>,
-    next_likely: bool,
-    speaking: bool,
-    /// Why the member's card cannot be read, which leaves it nothing to edit.
-    problem: Option<SharedString>,
-}
-
-impl CastRow {
-    pub(super) fn info(&self) -> RowInfo {
-        let mut announced = format!(
-            "{}, talkativeness {}%",
-            self.name,
-            (self.talkativeness * 100.).round()
-        );
-        for (marked, mark) in [(self.next_likely, NEXT_LIKELY), (self.speaking, SPEAKING)] {
-            if marked {
-                announced.push_str(", ");
-                announced.push_str(&mark.to_lowercase());
+/// One row per member, in cast order, marked by where the turn `chain` is. Picking a row and F2 on
+/// it both open the member's editor, unless its card cannot be read. A cast of at most eight goes
+/// without a filter.
+pub(super) fn menu(group: &ChosenGroup, roles: &Roles, chain: &ChainTurn) -> Menu {
+    let row = |member: &CastMember| {
+        let uuid = member.id.uuid();
+        let (mark, said) = match chain {
+            ChainTurn::Idle if group.next_likely.as_ref() == Some(&member.id) => {
+                (Mark::NextLikely(uuid), ", next likely")
             }
-        }
-        RowInfo {
-            label: self.name.clone(),
-            announced: Some(announced.into()),
-            pickable: self.problem.is_none(),
-        }
-    }
-
-    /// What picking the row reports: the member's editor, unless its card cannot be read.
-    pub(super) fn event(&self) -> Option<ChipEvent> {
-        self.problem
-            .is_none()
-            .then(|| ChipEvent::EditStoredCharacter(self.id.clone()))
-    }
-}
-
-impl ComposerChips {
-    /// The open group's members as the Cast menu lists them, in cast order.
-    pub(super) fn cast_rows(&self, group: &ChosenGroup) -> Vec<CastRow> {
-        group
-            .cast
+            ChainTurn::Running {
+                speaking: Some(speaking),
+            } if *speaking == member.id => (Mark::Speaking(uuid), ", speaking"),
+            ChainTurn::Idle | ChainTurn::Running { .. } => (Mark::Unmarked, ""),
+        };
+        let unreadable = roles
+            .characters
             .iter()
-            .map(|member| CastRow {
-                id: member.id.clone(),
-                name: member.name.clone().into(),
-                talkativeness: member.talkativeness,
-                picture: self
-                    .picture(&PortraitId::Character(member.id.clone()))
-                    .cloned(),
-                next_likely: self.chain == ChainTurn::Idle
-                    && group.next_likely.as_ref() == Some(&member.id),
-                speaking: matches!(
-                    &self.chain,
-                    ChainTurn::Running { speaking: Some(speaking) } if *speaking == member.id
-                ),
-                problem: self
-                    .characters()
-                    .iter()
-                    .find(|entry| entry.id == member.id)
-                    .and_then(|entry| entry.problem.clone())
-                    .map(Into::into),
-            })
-            .collect()
+            .any(|entry| entry.id == member.id && entry.problem.is_some());
+        let editor = (!unreadable).then(|| ChipEvent::EditStoredCharacter(member.id.clone()));
+        Row {
+            selector: cast_member_selector(uuid),
+            label: member.name.clone().into(),
+            announced: Some(
+                format!(
+                    "{}, talkativeness {}%{said}",
+                    member.name,
+                    (member.talkativeness * 100.).round()
+                )
+                .into(),
+            ),
+            picture: Some(Picture(roles.pictures.characters.get(&member.id).cloned())),
+            second: Some(SecondLine::Talkativeness(member.talkativeness)),
+            mark: Some(mark),
+            pick: editor.clone(),
+            edit: editor.map(|event| RowAction {
+                button: None,
+                event,
+            }),
+            ..Row::default()
+        }
+    };
+    Menu {
+        heading: "CAST",
+        filter: None,
+        multi_select: false,
+        rows: group.cast.iter().map(row).collect(),
+        new: None,
+        footer: Footer::SpeakerMode(group.chat_mode),
     }
 }
 
-/// The menu's rows, one per member.
-pub(super) fn rows(cast: &[CastRow], cx: &App) -> Vec<MenuRow> {
-    cast.iter().map(|member| row(member, cx)).collect()
-}
-
-fn row(member: &CastRow, cx: &App) -> MenuRow {
-    let uuid = member.id.uuid();
-    let marks = h_flex()
-        .flex_shrink_0()
-        .gap(MARKS_GAP)
-        .when(member.next_likely, |marks| {
-            marks.child(mark(cast_next_likely_selector(uuid), NEXT_LIKELY, cx))
-        })
-        .when(member.speaking, |marks| {
-            marks.child(mark(cast_speaking_selector(uuid), SPEAKING, cx))
-        });
-    MenuRow {
-        info: member.info(),
-        check: Check::Unchecked,
-        boxed: false,
-        selector: cast_member_selector(uuid),
-        content: vec![
-            portrait(&member.name, member.picture.clone(), MENU_PORTRAIT_WIDTH).into_any_element(),
-            name_and_bar(member, cx).into_any_element(),
-            marks.into_any_element(),
-        ],
-    }
-}
-
-/// The member's name over a bar as long as its talkativeness.
-fn name_and_bar(member: &CastRow, cx: &App) -> Div {
+/// A member's name over a bar as long as its talkativeness.
+pub(super) fn name_and_bar(name: SharedString, talkativeness: f32, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .flex_1()
@@ -167,7 +110,7 @@ fn name_and_bar(member: &CastRow, cx: &App) -> Div {
                 .truncate()
                 .text_size(theme.font_size)
                 .line_height(NAME_LINE_HEIGHT)
-                .child(member.name.clone()),
+                .child(name),
         )
         .child(
             div()
@@ -178,11 +121,19 @@ fn name_and_bar(member: &CastRow, cx: &App) -> Div {
                 .child(
                     div()
                         .h_full()
-                        .w(BAR_WIDTH * member.talkativeness.clamp(0., 1.))
+                        .w(BAR_WIDTH * talkativeness.clamp(0., 1.))
                         .rounded_full()
                         .bg(theme.primary),
                 ),
         )
+}
+
+pub(super) fn next_likely_mark(member: Uuid, cx: &App) -> Div {
+    mark(cast_next_likely_selector(member), "Next likely", cx)
+}
+
+pub(super) fn speaking_mark(member: Uuid, cx: &App) -> Div {
+    mark(cast_speaking_selector(member), "Speaking", cx)
 }
 
 fn mark(selector: String, text: &'static str, cx: &App) -> Div {
@@ -196,7 +147,7 @@ fn mark(selector: String, text: &'static str, cx: &App) -> Div {
 }
 
 /// The speaker mode and the Edit group… row under the members.
-pub(super) fn below_rows(
+pub(super) fn footer(
     chat_mode: ChatMode,
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
@@ -208,43 +159,17 @@ pub(super) fn below_rows(
             format!("Speaker mode: {}", mode_label(chat_mode)).into(),
             cx,
         ));
-    [divider(cx).into_any_element(), mode.into_any_element()]
-        .into_iter()
-        .chain([action_row(
-            CAST_EDIT_GROUP_SELECTOR,
-            ExtraIcon::Pencil,
-            EDIT_GROUP_LABEL,
-            ChipEvent::EditGroup,
-            chips,
-            cx,
-        )])
-        .collect()
-}
-
-/// Adds F2, which edits the highlighted member, to the Cast menu.
-pub(super) fn with_actions(
-    menu: Div,
-    chips: &WeakEntity<ComposerChips>,
-) -> impl IntoElement + use<> {
-    let editing = chips.clone();
-    div()
-        .key_context(ROLE_MENU_CONTEXT)
-        .on_action(move |_: &EditChoice, window: &mut Window, cx: &mut App| {
-            let event = editing
-                .update(cx, |chips, _| chips.highlighted_cast_edit())
-                .ok()
-                .flatten();
-            if let Some(event) = event {
-                leave_for(&editing, event, window, cx);
-            }
-        })
-        .child(menu)
-}
-
-impl ComposerChips {
-    fn highlighted_cast_edit(&self) -> Option<ChipEvent> {
-        let row = self.menu.as_ref()?.state.highlighted?;
-        let group = self.cast_menu_group()?;
-        self.cast_rows(group).get(row)?.event()
-    }
+    let edit_group = action_row(
+        CAST_EDIT_GROUP_SELECTOR,
+        ExtraIcon::Pencil,
+        EDIT_GROUP_LABEL,
+        ChipEvent::EditGroup,
+        chips,
+        cx,
+    );
+    vec![
+        divider(cx).into_any_element(),
+        mode.into_any_element(),
+        edit_group,
+    ]
 }

@@ -1318,13 +1318,13 @@ async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppConte
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
-    assert!(rendered(&mut visual, leak(character_option(Some(BOB_NAME)))).is_some());
+    assert!(rendered(&mut visual, leak(character_option(BOB_NAME))).is_some());
 
     open_drawer_with_keys(&view, &mut visual);
 
     assert_eq!(open_menu(&view, &visual), None);
     assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
-    assert!(rendered(&mut visual, leak(character_option(Some(BOB_NAME)))).is_none());
+    assert!(rendered(&mut visual, leak(character_option(BOB_NAME))).is_none());
     type_into_focus(&mut visual, "ret");
     assert_eq!(drawer_commands(&view, &visual), ["/retry"]);
 }

@@ -233,7 +233,7 @@ async fn the_banner_floats_over_the_messages_without_moving_them(cx: &mut TestAp
     let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
-    assert!(banner.bottom() <= card.top(), "{banner:?} {card:?}");
+    assert_eq!(banner.bottom(), card.top(), "it stands on the composer");
     assert!(banner.top() < list.bottom(), "it lies over the messages");
 
     type_into_focus(&mut visual, "Never mind");

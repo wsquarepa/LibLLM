@@ -314,7 +314,7 @@ impl ChatView {
             let banner = self.who_speaks_next_banner(cx);
             let shown = note.is_some() || banner.is_some();
             let layer = floating_layer()
-                .when(self.failure.is_some(), |layer| layer.mb(FAILURE_OVERHANG))
+                .mb(self.banner_lift())
                 .children(note)
                 .children(banner);
             (shown.then_some(layer), None)
@@ -351,6 +351,18 @@ impl ChatView {
                     ),
             )
             .child(self.context_strip_row(cx))
+    }
+
+    /// How far over the room of the status line the banner and the note stand: clear of the line
+    /// in that room, or on what is under it while it is empty.
+    fn banner_lift(&self) -> Pixels {
+        if self.failure.is_some() {
+            FAILURE_OVERHANG
+        } else if self.drawn_status.is_some() {
+            px(0.)
+        } else {
+            -STATUS_HEIGHT
+        }
     }
 
     /// Whether files dragged from the platform are over the composer now.

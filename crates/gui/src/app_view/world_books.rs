@@ -63,7 +63,7 @@ impl AppView {
         done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         self.write(asked, move |db| write(db, &config_path), done, cx);
     }
 
@@ -73,7 +73,7 @@ impl AppView {
         library: &Entity<Library>,
         cx: &mut Context<Self>,
     ) {
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         let library = library.downgrade();
         self.read(
             Read::LibraryWorldBooks,
@@ -333,7 +333,7 @@ impl AppView {
 
     /// Asks before deleting, naming the chats the book is attached to.
     fn confirm_world_book_deletion(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         self.read(
             Read::NextWorldBook,
             move |db| {

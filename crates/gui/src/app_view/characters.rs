@@ -319,7 +319,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         let read = card.clone();
         self.read(
             Read::NextCard,
@@ -372,7 +372,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         let deleted = card.clone();
         self.write(
             CardWrite::Delete(card),

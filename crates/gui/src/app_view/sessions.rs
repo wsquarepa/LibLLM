@@ -550,7 +550,7 @@ impl AppView {
     /// stored off the foreground. A default persona that names no stored persona refuses the
     /// chat and says why.
     pub(super) fn create_session(&mut self, cx: &mut Context<Self>) {
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         self.write_sessions(
             "create",
             SessionWrite::Create,
@@ -567,7 +567,7 @@ impl AppView {
         if self.sessions_opening.is_some() || self.work.last_asked::<SessionWrite>().is_some() {
             return;
         }
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         self.write_sessions(
             "create",
             SessionWrite::CreateForDraft,

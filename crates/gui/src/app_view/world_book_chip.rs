@@ -28,7 +28,7 @@ impl AppView {
             self.composer_chips(cx)
                 .update(cx, |chips, cx| chips.forget_world_books(cx));
         }
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         self.read(
             Read::WorldBookChip,
             move |db| worldbooks::for_session(db, &config_path, &session),

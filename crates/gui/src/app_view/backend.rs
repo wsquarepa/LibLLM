@@ -48,7 +48,7 @@ impl AppView {
         ) {
             (Some(open), Some(client), Some(library)) => library.as_ref().map(|library| {
                 Some(ChatConnection {
-                    config_path: adamantine_config::config_path(),
+                    config_path: self.config_path(cx),
                     presets: library.presets.clone(),
                     client,
                     sampling_overrides: SamplingOverrides::default(),

@@ -92,7 +92,7 @@ impl AppView {
             return;
         }
         let returns_focus = self.focus_after_modal(window, cx);
-        let config_path = adamantine_config::config_path();
+        let config_path = self.config_path(cx);
         let live = self.portraits.live_keys();
         self.read(
             Read::NewChat,

@@ -11,6 +11,7 @@ use adamantine_backup::index::{load_index, save_index};
 use adamantine_backup::rekey::prepare_rekey;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::macros::Macro;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{InstructPreset, PresetFiles, ReasoningPreset};
@@ -1092,6 +1093,11 @@ fn a_restored_older_backup_opens_with_each_chats_characters() {
                 .character()
                 .map(|id| db.load_character_name(id).unwrap());
             assert_eq!(name.as_deref(), character, "schema {version}: {id}");
+            assert_eq!(
+                session.chat_mode,
+                ChatMode::RoundRobin,
+                "schema {version}: {id} stored no speaker mode"
+            );
             let deleted = deleted_cast(&session, &db).unwrap();
             assert_eq!(
                 deleted.map(|cast| cast.to_string()).as_deref(),

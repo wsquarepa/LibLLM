@@ -3352,8 +3352,10 @@ pub(crate) fn input_blocked(view: &Entity<AppView>, visual: &VisualTestContext) 
     view.read_with(visual, |view, _| view.input_blocked())
 }
 
-/// Waits until a restore has run and the window takes input again.
+/// Waits until a restore or a replace has run and the window takes input again. A replace begins
+/// only once the writes asked for before it are over, so those are waited for first.
 pub(crate) fn wait_for_restore(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    settle_stored_work(visual);
     wait_until(visual, |visual| {
         !input_blocked(view, visual)
             && view

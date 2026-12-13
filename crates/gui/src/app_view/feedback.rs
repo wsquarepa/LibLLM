@@ -105,7 +105,7 @@ pub(super) fn success(message: impl Into<SharedString>, window: &mut Window, cx:
     window.push_notification(Notification::success(message), cx);
 }
 
-pub(super) fn failure(
+pub(crate) fn failure(
     title: &'static str,
     report: impl Into<SharedString>,
     window: &mut Window,

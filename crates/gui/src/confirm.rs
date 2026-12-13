@@ -4,10 +4,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Render, SharedString, Window, div,
+    App, AppContext as _, Context, FocusHandle, Render, SharedString, WeakEntity, Window, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_component::dialog::DialogId;
 use gpui_component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::app_view::feedback;
@@ -152,7 +153,6 @@ enum Stage {
     Working,
     /// The work failed for this reason; only Close is left.
     Failed(SharedString),
-    Closed,
 }
 
 /// What [`destructive_reported`] runs when the user confirms.
@@ -163,45 +163,58 @@ struct ReportedQuestion {
     body: SharedString,
     verb: &'static str,
     stage: Stage,
+    /// The dialog it is asked in, once that is open.
+    dialog: Option<DialogId>,
     cancel_focus: FocusHandle,
     accept_focus: FocusHandle,
     confirmed: Reporting,
 }
 
-/// The confirmed question of [`destructive_reported`], which its work answers.
+/// The confirmed question of [`destructive_reported`], which its work answers. Its dialog may be
+/// closed by then, as Settings closes every other one, or lie under another.
 #[derive(Clone)]
-pub struct Reported(Entity<ReportedQuestion>);
+pub struct Reported {
+    title: &'static str,
+    /// Kept alive by its dialog alone.
+    question: WeakEntity<ReportedQuestion>,
+    dialog: DialogId,
+}
 
 impl Reported {
-    /// Closes the dialog after the work succeeded.
+    /// Closes the question's own dialog after the work succeeded.
     pub fn finish(&self, window: &mut Window, cx: &mut App) {
-        if self.0.read(cx).stage == Stage::Working {
-            window.close_dialog(cx);
-        }
+        window.close_dialog_by_id(self.dialog, cx);
     }
 
-    /// Shows why the work failed under the question, leaving only Close, which takes the focus.
+    /// Shows why the work failed under the question, leaving only Close, which takes the focus, or
+    /// in a toast when the question is closed.
     pub fn fail(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
         let message = message.into();
-        self.0.update(cx, |question, cx| {
-            if question.stage == Stage::Working {
-                feedback::asked_and_failed(cx, question.title, &message);
-                question.stage = Stage::Failed(message);
-                window.focus(&question.cancel_focus, cx);
-                cx.notify();
-            }
+        let Some(question) = self.question.upgrade() else {
+            feedback::failure(self.title, message, window, cx);
+            return;
+        };
+        question.update(cx, |question, cx| {
+            feedback::asked_and_failed(cx, question.title, &message);
+            question.stage = Stage::Failed(message);
+            window.focus(&question.cancel_focus, cx);
+            cx.notify();
         });
     }
 }
 
 impl ReportedQuestion {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stage != Stage::Asking {
+        let (Stage::Asking, Some(dialog)) = (&self.stage, self.dialog) else {
             return;
-        }
+        };
         self.stage = Stage::Working;
         cx.notify();
-        let reported = Reported(cx.entity());
+        let reported = Reported {
+            title: self.title,
+            question: cx.weak_entity(),
+            dialog,
+        };
         let confirmed = self.confirmed.clone();
         // The work may answer at once, which updates this question.
         window.defer(cx, move |window, cx| confirmed(reported, window, cx));
@@ -222,7 +235,7 @@ impl Render for ReportedQuestion {
         let failed = matches!(self.stage, Stage::Failed(_));
         let failure = match &self.stage {
             Stage::Failed(message) => Some(message.clone()),
-            Stage::Asking | Stage::Working | Stage::Closed => None,
+            Stage::Asking | Stage::Working => None,
         };
         let mut buttons = vec![(
             CONFIRM_CANCEL_SELECTOR,
@@ -263,14 +276,15 @@ pub fn destructive_reported(
         body,
         verb,
         stage: Stage::Asking,
+        dialog: None,
         cancel_focus: cx.focus_handle().tab_stop(true),
         accept_focus: cx.focus_handle().tab_stop(true),
         confirmed: Rc::new(confirmed),
     });
     let cancel_focus = question.read(cx).cancel_focus.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    let asked = question.downgrade();
+    let opened = window.open_dialog(cx, move |dialog, _, _| {
         let working = question.clone();
-        let closed = question.clone();
         dialog
             .title(title)
             .w(WIDTH)
@@ -278,11 +292,11 @@ pub fn destructive_reported(
             .overlay_closable(false)
             .on_ok(|_, _, _| false)
             .on_cancel(move |_, _, cx| working.read(cx).stage != Stage::Working)
-            .on_close(move |_, _, cx| {
-                closed.update(cx, |question, _| question.stage = Stage::Closed);
-            })
             .child(question.clone())
     });
+    asked
+        .update(cx, |question, _| question.dialog = Some(opened))
+        .ok();
     window.focus(&cancel_focus, cx);
 }
 

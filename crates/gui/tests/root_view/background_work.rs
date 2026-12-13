@@ -7,15 +7,18 @@ use adamantine_app::data_dir::set_up_passkey;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::regex_rules;
 use adamantine_app::sessions_store;
+use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{Action, COMMANDS};
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::{Message, Session, generate_session_id};
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR, OPEN_SETTINGS_KEYS};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_REPORT_SELECTOR, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::{Kind, rail_selector, regex_rule_row_selector};
+use adamantine_gui::library::{Kind, card_selector, rail_selector, regex_rule_row_selector};
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -23,7 +26,7 @@ use adamantine_gui::settings_modal::{
     section_selector,
 };
 use adamantine_storage::db::Database;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -118,12 +121,6 @@ impl Write {
                 .any(|preset| preset.name == "Creative copy"),
         }
     }
-}
-
-fn click_unsettled(visual: &mut VisualTestContext, selector: &'static str) {
-    let place = bounds_of(visual, selector).center();
-    visual.simulate_click(place, Modifiers::none());
-    visual.run_until_parked();
 }
 
 fn show_library(visual: &mut VisualTestContext, kind: Kind) {
@@ -394,4 +391,68 @@ async fn a_passkey_change_waits_for_a_write(cx: &mut TestAppContext) {
     )
     .expect("the database opens under the new passkey");
     assert_eq!(session_count(&db), 2);
+}
+
+fn encrypted_database() -> Database {
+    Database::open(
+        &adamantine_config::data_dir().join("data.db"),
+        Some(derived_keys(PASSKEY).db_key()),
+    )
+    .expect("the encrypted database opens")
+}
+
+/// Confirms deleting Bob in the Library while the write lock is held, then opens Settings in place
+/// of every other dialog by the remembered-device toast, and runs `sql` just before the delete.
+fn delete_bob_then_open_settings(
+    cx: &mut TestAppContext,
+    sql: impl FnOnce(&CharacterId) -> String,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    let (bob, _) = encrypted_database()
+        .find_character(BOB_NAME)
+        .expect("the characters are read")
+        .expect("Bob is stored");
+    show_library(&mut visual, Kind::Character);
+    click(
+        &mut visual,
+        leak(card_selector(Kind::Character, bob.uuid())),
+    );
+    keys(&mut visual, "delete");
+    let key = derived_keys(PASSKEY).db_key().clone();
+    let (release, holder) = hold_write_lock_of(Some(key), sql(&bob));
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    click_unsettled(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    settings_modal(&view, &visual);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_finished_delete_leaves_settings_opened_since_alone(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let (view, mut visual) = delete_bob_then_open_settings(cx, |_| String::new());
+
+    let bob = encrypted_database().find_character(BOB_NAME);
+    assert_eq!(bob.expect("the characters are read"), None);
+    assert!(dialog_open(&mut visual));
+    assert!(settings_has_focus(&view, &mut visual));
+}
+
+#[gpui::test]
+async fn a_delete_that_fails_after_its_question_closed_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+
+    delete_bob_then_open_settings(cx, |bob| {
+        format!("UPDATE characters SET deleted_at = 'then' WHERE id = '{bob}'")
+    });
+
+    assert_toast_text(&shown, "Delete character");
 }

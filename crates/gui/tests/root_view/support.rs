@@ -2333,6 +2333,13 @@ pub(crate) fn press_unsettled(visual: &mut VisualTestContext, keystrokes: &str) 
     visual.run_until_parked();
 }
 
+/// [`click`] that leaves the work it starts in flight.
+pub(crate) fn click_unsettled(visual: &mut VisualTestContext, selector: &'static str) {
+    let place = bounds_of(visual, selector).center();
+    visual.simulate_click(place, Modifiers::none());
+    visual.run_until_parked();
+}
+
 /// Waits for the `config.toml` writes of every window on the GUI's tokio runtime, for a test
 /// without a visual context.
 pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {

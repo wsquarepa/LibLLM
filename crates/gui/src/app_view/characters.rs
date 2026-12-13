@@ -414,7 +414,9 @@ impl AppView {
                         reported.finish(window, cx);
                         // Closing the confirmation gives the focus back to the grid, which
                         // neither an emptied kind nor the card details view draws.
-                        library.update(cx, |library, cx| library.close_detail_view(window, cx));
+                        if view.library.as_ref() == Some(&library) {
+                            library.update(cx, |library, cx| library.close_detail_view(window, cx));
+                        }
                     }
                     Some(error) => {
                         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.card_delete");

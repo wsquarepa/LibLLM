@@ -351,20 +351,25 @@ impl ChatView {
         self.draft_changed(cx);
     }
 
-    /// The suggestions of the Macro list for `text`, asking the owner for the Macros first when
-    /// the composer has just entered Macro mode.
+    /// The suggestions of the Macro list for `text`, the draft as it was just changed, asking the
+    /// owner for the Macros first when the composer has just entered Macro mode. The key that
+    /// sends, pressed while they are read, was meant for the draft before the change.
     pub(super) fn macro_suggestions(
         &mut self,
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<Suggestions> {
-        match &self.macro_listing {
+        match &mut self.macro_listing {
             MacroListing::Idle => {
                 self.macro_listing = MacroListing::Reading(SubmitWaiting::No);
                 cx.emit(ChatViewEvent::ListMacros);
                 None
             }
-            MacroListing::Reading(_) | MacroListing::Failed(_) => None,
+            MacroListing::Reading(waiting) => {
+                *waiting = SubmitWaiting::No;
+                None
+            }
+            MacroListing::Failed(_) => None,
             MacroListing::Loaded(stored) => Suggestions::for_macros(text, stored),
         }
     }

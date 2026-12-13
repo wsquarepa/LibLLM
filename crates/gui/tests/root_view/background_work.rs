@@ -15,6 +15,7 @@ use adamantine_core::session::{Message, Session, generate_session_id};
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_REPORT_SELECTOR, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
+use adamantine_gui::chat_view::COMPOSER_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
@@ -455,4 +456,26 @@ async fn a_delete_that_fails_after_its_question_closed_says_so_in_a_toast(cx: &m
     });
 
     assert_toast_text(&shown, "Delete character");
+}
+
+#[gpui::test]
+async fn changing_the_draft_drops_an_enter_that_waits_for_the_macros(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
+    store_macro("greet", "Hello {{1}}!");
+    Write::RegexRule.prepare(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    Write::RegexRule.ask(&mut visual);
+    press_unsettled(&mut visual, "escape");
+
+    click_unsettled(&mut visual, COMPOSER_SELECTOR);
+    type_into_focus(&mut visual, "/macro missing");
+    press_enter(&mut visual);
+    type_into_focus(&mut visual, "x");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(composer_text(&view, &visual), "/macro missingx");
+    assert_eq!(chat_note(&view, &visual), None);
 }

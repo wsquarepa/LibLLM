@@ -65,10 +65,10 @@ pub(crate) fn replay(
 }
 
 /// What the encrypted base file `file` of `point`, read from `path`, holds, still compressed, and
-/// the key of its chain: the one in its header, else the one in the index, else `kek` itself, which 2.0
-/// encrypted files with. A header that `kek` does not open was left by an older build that was
-/// killed after it re-wrapped headers and before its journal, or is damaged; the payload follows
-/// it all the same.
+/// the key of its chain: the one in its header, else the one in the index, else `kek` itself, which
+/// 2.0 encrypted files with. A header that `kek` does not open was left by an older build that was
+/// killed after it re-wrapped headers and before its journal, or is damaged; the payload follows it
+/// all the same.
 fn open_base(
     point: Point<'_>,
     file: &[u8],

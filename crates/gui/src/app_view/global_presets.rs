@@ -195,6 +195,7 @@ impl AppView {
         &mut self,
         listed: Listed<T>,
         presets: Result<PresetLibrary, DbError>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A reading of this kind still under way may predate the change. One an editor waits for
@@ -214,7 +215,7 @@ impl AppView {
             }
         }
         match presets {
-            Ok(presets) => self.use_presets(Arc::new(presets), cx),
+            Ok(presets) => self.use_presets(Arc::new(presets), window, cx),
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.reload_presets");
             }
@@ -276,7 +277,7 @@ impl AppView {
                     listed,
                     presets,
                 }) => {
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
                         library.global_preset_saved::<T>(editor, id, window, cx);
                     });
@@ -314,7 +315,7 @@ impl AppView {
                 Ok(Changed {
                     listed, presets, ..
                 }) => {
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
                         library.global_preset_renamed::<T>(id, &typed, window, cx);
                     });
@@ -352,7 +353,7 @@ impl AppView {
                     listed,
                     presets,
                 }) => {
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
                         library.select_global_preset::<T>(copy, cx)
                     });
@@ -434,7 +435,7 @@ impl AppView {
                     if let Some(settings) = settings {
                         view.settings_read(settings, window, cx);
                     }
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                 }
                 Err(error) => {
                     report_failure::<T>(
@@ -507,7 +508,7 @@ impl AppView {
                 Ok(Restore::Restored(changed)) => {
                     let Changed { listed, presets, .. } = *changed;
                     tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore");
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| library.show_global_note::<T>(None, cx));
                 }
                 Ok(Restore::Refused(refusal)) => {
@@ -551,7 +552,7 @@ impl AppView {
                         refused = outcome.refused.len(),
                         "app_view.preset_restore_deleted"
                     );
-                    view.global_presets_changed(listed, presets, cx);
+                    view.global_presets_changed(listed, presets, window, cx);
                     let refusals: Vec<String> =
                         outcome.refused.iter().map(ToString::to_string).collect();
                     library.update(cx, |library, cx| {

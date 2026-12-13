@@ -10,7 +10,7 @@ use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
-use gpui::Context;
+use gpui::{Context, Window};
 
 use super::AppView;
 
@@ -57,7 +57,12 @@ impl AppView {
 
     /// Builds turns, Settings and how messages are shown from `presets`, which a change in the
     /// Library stored. A library that could not be read stays as it is, still saying why.
-    pub(super) fn use_presets(&mut self, presets: Arc<PresetLibrary>, cx: &mut Context<Self>) {
+    pub(super) fn use_presets(
+        &mut self,
+        presets: Arc<PresetLibrary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(Ok(library)) = &self.session.library else {
             return;
         };
@@ -67,6 +72,9 @@ impl AppView {
         };
         self.session.library = Some(Ok(Arc::new(library)));
         self.load_display(cx);
+        if let Some(modal) = self.settings_modal().cloned() {
+            self.publish_presets(&modal, window, cx);
+        }
         self.connect_chat(cx);
         self.refresh_open_session(cx);
     }

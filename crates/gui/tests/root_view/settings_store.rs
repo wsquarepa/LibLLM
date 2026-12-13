@@ -127,6 +127,45 @@ async fn the_library_marks_the_default_chosen_just_before_it_opened(cx: &mut Tes
     assert!(body.contains("It is the default in Settings"), "{body}");
 }
 
+#[gpui::test]
+async fn settings_stops_listing_a_preset_whose_delete_was_under_way_as_it_opened(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let deleted = builtin_instruct_presets()
+        .into_iter()
+        .find(|preset| preset.id != DEFAULT_INSTRUCT_PRESET_ID)
+        .expect("there is another built-in");
+    allow_library_reads(&visual);
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(Kind::InstructPreset, deleted.id)),
+    );
+    keys(&mut visual, "delete");
+    let (release, holder) = hold_write_lock();
+
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    press_unsettled(&mut visual, OPEN_SETTINGS_KEYS);
+    let listed = |visual: &VisualTestContext| {
+        settings_modal(&view, visual).read_with(visual, |settings, _| {
+            settings
+                .preset_names(PresetKind::Instruct)
+                .iter()
+                .any(|name| name == &deleted.preset.name)
+        })
+    };
+    assert!(listed(&visual), "Settings opened before the delete is over");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert!(!listed(&visual));
+}
+
 /// A change of `config.toml` from outside the Settings dialog.
 #[derive(Clone, Copy, Debug)]
 enum OutsideChange {

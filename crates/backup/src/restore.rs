@@ -258,8 +258,9 @@ fn build_replacement(
         source,
     };
     match std::fs::remove_file(&path) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => return Err(write_error(source)),
-        _ => {}
+        Ok(()) => kill_point::reached("stale replacement removed"),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(write_error(source)),
     }
     let mut replacement = tempfile::Builder::new()
         .prefix(REPLACEMENT_FILENAME)
@@ -400,12 +401,15 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
         .set_permissions(permissions)
         .map_err(stage_error)?;
     staged_db.as_file().sync_all().map_err(stage_error)?;
+    kill_point::reached("safety copy staged");
 
     let staged_wal = stage_pre_restore_wal(db_path, &safety_path)?;
-    kill_point::reached("safety copy staged");
+    if staged_wal.is_some() {
+        kill_point::reached("safety wal staged");
+    }
     let safety_wal = path_with_suffix(&safety_path, "-wal");
     match std::fs::remove_file(&safety_wal) {
-        Ok(()) => {}
+        Ok(()) => kill_point::reached("orphaned safety wal removed"),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(BackupError::RemoveEarlierSafetyCopy {
@@ -752,9 +756,10 @@ mod tests {
 
     /// The changes of a restore over a live database with a WAL another connection holds open, and
     /// an earlier safety copy, with the live rows a kill after each one leaves.
-    const STOPS: [(&str, &[&str]); 9] = [
+    const STOPS: [(&str, &[&str]); 10] = [
         ("replacement", LIVE),
         ("safety copy staged", LIVE),
+        ("safety wal staged", LIVE),
         ("safety wal", LIVE),
         ("safety copy", LIVE),
         ("earlier safety file removed", LIVE),
@@ -813,6 +818,9 @@ mod tests {
                 assert_eq!(live_rows(dir, keys).unwrap(), RESTORED, "{change}");
                 assert!(!dir.join(REPLACEMENT_FILENAME).exists(), "{change}");
                 assert_eq!(safety_copies(dir).len(), 1, "{change}");
+                if let Some(keys) = keys {
+                    assert_not_locked_out(dir, keys, change);
+                }
                 for killed in again {
                     let found = live_rows(killed.dir.path(), keys);
                     let whole = if killed.change == "database" {
@@ -821,6 +829,9 @@ mod tests {
                         rows
                     };
                     assert_eq!(found.unwrap(), whole, "{change}, then {}", killed.change);
+                    if let Some(keys) = keys {
+                        assert_not_locked_out(killed.dir.path(), keys, killed.change);
+                    }
                 }
             }
         }
@@ -832,6 +843,26 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "db"))
             .collect()
+    }
+
+    /// Checks that the passkey of `keys` can take a backup, restore it and change the passkey.
+    fn assert_not_locked_out(dir: &Path, keys: &KeySet, state: &str) {
+        let back_up_and_restore = |keys: &KeySet| {
+            crate::snapshot::create_snapshot(dir, Some(keys), &crate::BackupConfig::default())
+                .unwrap_or_else(|error| panic!("{state}: no backup: {error:?}"));
+            let index = load_index(&dir.join("backups/index.json")).unwrap();
+            restore_to_point(dir, &index.entries.last().unwrap().id, Some(keys), None)
+                .unwrap_or_else(|error| panic!("{state}: no restore: {error:?}"));
+        };
+        let next = key_set(dir, "the next passkey");
+        back_up_and_restore(keys);
+        crate::rekey::prepare_rekey(dir, keys, &next)
+            .unwrap_or_else(|error| panic!("{state}: no passkey change: {error:?}"));
+        let conn = rusqlite::Connection::open(dir.join("data.db")).unwrap();
+        conn.execute_batch(&keys.db_key().key_pragma()).unwrap();
+        conn.execute_batch(&next.db_key().rekey_pragma()).unwrap();
+        drop(conn);
+        back_up_and_restore(&next);
     }
 
     fn assert_no_plaintext_database(dir: &Path, state: &str) {

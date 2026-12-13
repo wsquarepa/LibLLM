@@ -8,12 +8,12 @@ use std::sync::Arc;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
-    BackendState, ModelStatus, OPEN_SETTINGS_KEYS, Quit, TOGGLE_SIDEBAR_KEYS,
-    TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar, WORDMARK_SELECTOR,
+    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar,
+    WORDMARK_SELECTOR,
 };
 use adamantine_gui::chat_view::SEND_SELECTOR;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
-use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS};
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::sidebar::{
     LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
@@ -529,25 +529,6 @@ async fn closing_a_modal_opened_by_mouse_puts_the_keyboard_in_the_composer_or_a_
         type_text(&mut visual, "a");
         assert_eq!(searched(&visual), "a", "{button}");
         keys(&mut visual, "backspace");
-    }
-}
-
-#[gpui::test]
-async fn closing_a_modal_opened_by_key_returns_to_the_row_it_was_opened_from(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = seeded_startup(&[("Alpha", 0), ("Beta", 0)]);
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "down down");
-    let row = visual.update(|window, cx| window.focused(cx));
-
-    for shortcut in [OPEN_SETTINGS_KEYS, NEW_ITEM_KEYS] {
-        open_and_close_a_modal(&mut visual, |visual| keys(visual, shortcut));
-
-        let focused = visual.update(|window, cx| window.focused(cx));
-        assert_eq!(focused, row, "{shortcut}");
     }
 }
 

@@ -419,6 +419,9 @@ fn open_modals(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<AnyWea
     })
 }
 
+/// Leaves the modal on top, and returns whether that asked about changes.
+type Leave = fn(&mut VisualTestContext) -> bool;
+
 /// Answers Discard if the unsaved-changes guard asks, and returns whether it did.
 fn discard_changes(visual: &mut VisualTestContext) -> bool {
     let asked = guard_open(visual);
@@ -428,7 +431,6 @@ fn discard_changes(visual: &mut VisualTestContext) -> bool {
     asked
 }
 
-/// Clicks the close button of the modal on top, and returns whether that asked about changes.
 fn click_close(visual: &mut VisualTestContext) -> bool {
     let top = [
         LIBRARY_CLOSE_SELECTOR,
@@ -443,14 +445,12 @@ fn click_close(visual: &mut VisualTestContext) -> bool {
     discard_changes(visual)
 }
 
-/// Presses Escape, and returns whether that asked about changes.
 fn press_escape(visual: &mut VisualTestContext) -> bool {
     press(visual, "escape");
     discard_changes(visual)
 }
 
-/// Opens Settings in place of every modal from its toast and closes it again, and returns whether
-/// that asked about changes.
+/// Opens Settings in place of every modal from its toast, and closes it again.
 fn open_settings_instead(visual: &mut VisualTestContext) -> bool {
     click(visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     let asked = discard_changes(visual);
@@ -465,7 +465,7 @@ fn open_settings_instead(visual: &mut VisualTestContext) -> bool {
 #[gpui::test]
 async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) {
     // The headless toast takes a click only over the first modal, so Settings comes first.
-    let ways: [(&str, fn(&mut VisualTestContext) -> bool); 3] = [
+    let ways: [(&str, Leave); 3] = [
         ("Settings in its place", open_settings_instead),
         ("its close button", click_close),
         ("Escape", press_escape),

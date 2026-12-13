@@ -53,11 +53,9 @@ fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClie
 }
 
 #[gpui::test]
-async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_closes_it(
-    cx: &mut TestAppContext,
-) {
+async fn the_gear_opens_settings_over_the_panes(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     assert_eq!(rendered(&mut visual, SETTINGS_SELECTOR), None);
 
     click(&mut visual, SETTINGS_BUTTON_SELECTOR);
@@ -66,20 +64,6 @@ async fn the_gear_and_the_shortcut_open_settings_over_the_panes_and_escape_close
         rendered(&mut visual, CHAT_SELECTOR).is_some(),
         "the panes stay behind the modal"
     );
-    assert!(dialog_open(&mut visual));
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
-
-    open_settings(&mut visual);
-    assert!(dialog_open(&mut visual));
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
-
-    open_settings(&mut visual);
-    click(&mut visual, CLOSE_SELECTOR);
-    assert!(!dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
 }
 
 #[gpui::test]

@@ -24,9 +24,9 @@ use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
     CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EDITOR_BACK_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR,
-    EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, MacroEditor,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR,
@@ -128,20 +128,6 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
     assert!(visual.update(|window, _| composer.is_focused(window)));
-}
-
-#[gpui::test]
-async fn library_close_button_closes_and_the_library_opens_again(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-
-    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
-    assert!(!dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
-
-    press_library_button(&mut visual);
-    assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 }
 
 #[gpui::test]

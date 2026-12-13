@@ -1,0 +1,1970 @@
+=== Solo, send, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+The color of<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, send with a file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+The color of<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, edit keeping the file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, edit without the file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, answer the last message, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, retry the last reply, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, retry an earlier reply, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, continue, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+The color of
+=== Solo, send, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+The color of<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, send with a file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+The color of<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, edit keeping the file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, edit without the file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, answer the last message, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, retry the last reply, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, retry an earlier reply, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+<think>
+
+=== Solo, continue, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user"]
+<|im_start|>system
+Write as Alice, called Alice.
+You are Alice.
+A wandering bard.
+Alice never hurries Trav, says Alice.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+<think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+The color of
+=== Group, send, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, send, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, send with a file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, send with a file, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, edit keeping the file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, edit keeping the file, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, edit without the file, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, edit without the file, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, answer the last message, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, answer the last message, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, retry the last reply, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, retry an earlier reply, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, continue, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+Alice: The color of
+=== Group, send to a member, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>user
+Bob, the moon?<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, next round, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Alice. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, next round, 8192 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, ask a member, 8192 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Good evening, Bob. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, send, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, send, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Sing of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, send with a file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, send with a file, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "song.txt" and its contents follow between the <<<FILE song.txt>>> and <<<END song.txt>>> delimiters.
+
+<<<FILE song.txt>>>
+La la.
+<<<END song.txt>>><|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+And @song.txt?<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, edit keeping the file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, edit keeping the file, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Read [notes.txt] again.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, edit without the file, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, edit without the file, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Bob: Sit down, Trav. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. It was a long and cold road up here. <|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+Never mind @notes.txt.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, answer the last message, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, answer the last message, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, retry the last reply, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, retry an earlier reply, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>system
+The user has attached a file. Its name is "notes.txt" and its contents follow between the <<<FILE notes.txt>>> and <<<END notes.txt>>> delimiters.
+
+<<<FILE notes.txt>>>
+The bridge is out.
+<<<END notes.txt>>><|im_end|>
+<|im_start|>user
+Read [notes.txt] and tell me of the moon.<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, continue, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>assistant
+Alice: The color of
+=== Group, send to a member, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>user
+Bob, the moon?<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, next round, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nBob:","\n[Bob]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Alice, called Alice.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Alice never hurries Trav, says Alice.
+[Personality for Bob]
+Alice never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Alice hums.<|im_end|>
+<|im_start|>user
+What color was it, Alice?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Stay Alice, Alice.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Alice.]<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+
+=== Group, next round, 300 tokens, request 2
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+ old moss.<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+
+=== Group, ask a member, 300 tokens, request 1
+--- stop: ["<|im_end|>","<|im_start|>user","\nAlice:","\n[Alice]:","\nTrav:","\n[Trav]:"]
+<|im_start|>system
+Write as Bob, called Bob.
+[Description for Alice]
+A wandering bard.
+[Description for Bob]
+A grumpy dwarf.
+[Personality for Alice]
+Bob never hurries Trav, says Alice.
+[Personality for Bob]
+Bob never hurries Trav, says Bob.
+[Scenario]
+A tavern at night.
+A traveller with a lantern.<|im_end|>
+<|im_start|>system
+The moon is green.<|im_end|>
+<|im_start|>user
+Read @notes.txt and tell me of the moon.<|im_end|>
+<|im_start|>system
+Keep it short.<|im_end|>
+<|im_start|>assistant
+Alice: <think>
+A song.
+</think>
+It rose over the bridge.<|im_end|>
+<|im_start|>system
+Bob hums.<|im_end|>
+<|im_start|>user
+What color was it, Bob?<|im_end|>
+<|im_start|>assistant
+Alice: The color of<|im_end|>
+<|im_start|>system
+Stay Bob, Bob.<|im_end|>
+<|im_start|>system
+[Write the next reply only as Bob.]<|im_end|>
+<|im_start|>assistant
+Bob: <think>
+

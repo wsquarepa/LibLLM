@@ -66,49 +66,6 @@ fn over_cap_characters_fail() {
 }
 
 #[test]
-fn legacy_v4_solo_session_loads_with_v5_backfill() {
-    let dir = temp_dir();
-    let db_path = dir.path().join("sessions.db");
-
-    // Open via Database::open, which runs all migrations and creates the current schema.
-    let db = adamantine_storage::db::Database::open(&db_path, None).unwrap();
-
-    let alice = db
-        .insert_character(&common::simple_character("Alice", ""))
-        .unwrap();
-
-    // Insert a solo session using only the legacy columns. No session_characters row is
-    // written, which emulates a session written by an older binary before migrations ran.
-    db.execute_batch(&format!(
-        "INSERT INTO sessions (id, character_id, created_at, updated_at) \
-         VALUES ('legacy-solo', '{alice}', 'now', 'now')"
-    ))
-    .unwrap();
-
-    // Confirm no session_characters row so load_session exercises the synthesis path.
-    db.execute_batch("DELETE FROM session_characters WHERE session_id = 'legacy-solo'")
-        .unwrap();
-
-    let loaded = db.load_session("legacy-solo").unwrap();
-
-    assert_eq!(
-        loaded.characters.len(),
-        1,
-        "synthesis from sessions.character should produce one attachment"
-    );
-    assert_eq!(loaded.characters[0].id, alice);
-    assert!(
-        (loaded.characters[0].talkativeness - 1.0).abs() < 1e-6,
-        "synthesized attachment must use talkativeness=1.0"
-    );
-    // sessions.character_id is preserved as the legacy mirror column.
-    assert_eq!(loaded.character, Some(alice));
-    // The column was originally added in v5 with DEFAULT 'round_robin'; v9 renames it but
-    // preserves the default, so legacy sessions without an explicit value load as RoundRobin.
-    assert!(matches!(loaded.chat_mode, ChatMode::RoundRobin));
-}
-
-#[test]
 fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member() {
     let dir = temp_dir();
     let db = adamantine_storage::db::Database::open(&dir.path().join("data.db"), None).unwrap();

@@ -74,7 +74,7 @@ fn chat_with_the_only_card(data: &Path) -> String {
 fn linked_card_name(data: &Path, id: &str) -> String {
     let db = Database::open(&data.join("data.db"), None).unwrap();
     let session = db.load_session(id).unwrap();
-    db.load_character(session.character.as_ref().unwrap())
+    db.load_character(session.character().unwrap())
         .unwrap()
         .name
 }
@@ -252,17 +252,16 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
         "a deleted character is never found by name"
     );
     let solo = db.load_session("solo").unwrap();
-    assert_eq!(solo.character.as_ref(), Some(&ada));
+    assert_eq!(solo.character(), Some(&ada));
     assert_eq!(solo.persona.as_ref(), Some(&charles));
     assert_eq!(
-        db.load_session("by-name").unwrap().character.as_ref(),
+        db.load_session("by-name").unwrap().character(),
         Some(&ada),
         "a card's name in the legacy column links that card"
     );
     let orphan = db.load_session("orphan").unwrap();
     assert_eq!(
-        db.load_character_name(orphan.character.as_ref().unwrap())
-            .unwrap(),
+        db.load_character_name(orphan.character().unwrap()).unwrap(),
         "Gone Away"
     );
     let group = db.load_session("group").unwrap();
@@ -275,7 +274,7 @@ fn a_slug_keyed_directory_migrates_to_stable_uuids_with_its_links_and_config_int
         [ada, bob.clone()]
     );
     let pair = db.load_session("pair").unwrap();
-    assert_eq!(pair.character, Some(bob));
+    assert_eq!(pair.character(), Some(&bob));
     assert!(!pair.is_group());
     let lost = db.load_session("lost").unwrap();
     assert_eq!(

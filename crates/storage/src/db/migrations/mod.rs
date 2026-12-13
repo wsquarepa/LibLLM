@@ -42,7 +42,7 @@ use crate::error::{Result, query_error};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
-pub const CURRENT_VERSION: i64 = v27::VERSION;
+pub const CURRENT_VERSION: i64 = 28;
 
 /// The migrations SQLite only allows with foreign keys off (see [`without_foreign_keys`]): adding
 /// a column referencing another table with a non-NULL default, and rebuilding a table that
@@ -193,6 +193,13 @@ const MIGRATIONS: &[(i64, Step)] = &[
     (v25::VERSION, Step::Code(v25::migrate)),
     (v26::VERSION, Step::Code(|conn, _| v26::migrate(conn))),
     (v27::VERSION, Step::Code(|conn, _| v27::migrate(conn))),
+    (
+        28,
+        sql(
+            sql_steps::V28,
+            "failed to move the sessions' characters into their casts",
+        ),
+    ),
 ];
 
 /// Runs the one step stamped `version`, without the runner around it.
@@ -564,8 +571,8 @@ mod tests {
 
         let character: Option<String> = conn
             .query_row(
-                "SELECT c.name FROM sessions s JOIN characters c ON c.id = s.character_id
-                 WHERE s.id = 's-pre-v6'",
+                "SELECT c.name FROM session_characters m JOIN characters c ON c.id = m.character_id
+                 WHERE m.session_id = 's-pre-v6'",
                 [],
                 |row| row.get(0),
             )
@@ -971,8 +978,8 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "aria");
         assert_eq!(
-            listed[0].character,
-            Some(CharacterId::from_uuid(migrated_id(CHARACTER_KIND, "aria")))
+            listed[0].characters,
+            [CharacterId::from_uuid(migrated_id(CHARACTER_KIND, "aria"))]
         );
     }
 
@@ -1097,6 +1104,127 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn a_solo_chat_of_every_earlier_schema_keeps_its_character() {
+        for version in 1..CURRENT_VERSION {
+            let conn = Connection::open_in_memory().unwrap();
+            run_migrations_through(&conn, version);
+            conn.execute_batch(if version < 22 {
+                "INSERT INTO characters (slug, name, created_at, updated_at)
+                 VALUES ('ada', 'Ada', 'then', 'then');
+                 INSERT INTO sessions (id, character, created_at, updated_at)
+                 VALUES ('solo', 'ada', 'then', 'then');"
+            } else {
+                "INSERT INTO characters (id, name, name_key, created_at, updated_at)
+                 VALUES ('ada', 'Ada', 'ada', 'then', 'then');
+                 INSERT INTO sessions (id, character_id, created_at, updated_at)
+                 VALUES ('solo', 'ada', 'then', 'then');"
+            })
+            .unwrap();
+
+            run_migrations(&conn).unwrap();
+
+            let names: Vec<String> = stored_casts(&conn)
+                .into_iter()
+                .map(|(_, cast)| cast)
+                .collect();
+            assert!(
+                matches!(names.as_slice(), [only] if only.starts_with("Ada ")),
+                "schema {version}: {names:?}"
+            );
+        }
+    }
+
+    /// Each session's id and its cast, as "name talkativeness" in attaching order.
+    fn stored_casts(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT s.id, COALESCE(group_concat(c.name || ' ' || m.talkativeness, ', '
+                 ORDER BY m.attach_index), '')
+             FROM sessions s
+             LEFT JOIN session_characters m ON m.session_id = s.id
+             LEFT JOIN characters c ON c.id = m.character_id
+             GROUP BY s.id ORDER BY s.rowid",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn v28_keeps_the_characters_each_session_was_shown_with() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 27);
+        // Foreign keys are off for the one column that names no stored character.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO characters (id, name, name_key, created_at, updated_at, deleted_at) VALUES
+                 ('ada', 'Ada', 'ada', 'then', 'then', NULL),
+                 ('bob', 'Bob', 'bob', 'then', 'then', NULL),
+                 ('gone', 'Gone', 'gone', 'then', 'then', 'then');
+             INSERT INTO sessions (id, display_name, character_id, created_at, updated_at) VALUES
+                 ('empty', 'Assistant', NULL, 'then', 'then'),
+                 ('both', 'Ada', 'ada', 'then', 'then'),
+                 ('column only', 'Ada', 'ada', 'then', 'then'),
+                 ('deleted', 'Gone', 'gone', 'then', 'then'),
+                 ('cast only', 'Ada', NULL, 'then', 'then'),
+                 ('disagreeing', 'Ada', 'ada', 'then', 'then'),
+                 ('group', 'Bob, Ada', NULL, 'then', 'then'),
+                 ('group with a stale column', 'Bob, Gone', 'ada', 'then', 'then'),
+                 ('dangling', 'Nobody', 'nobody', 'then', 'then'),
+                 ('dangling again', 'Nobody', 'nobody', 'then', 'then');
+             INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness)
+             VALUES
+                 ('both', 'ada', 0, 0.25),
+                 ('cast only', 'ada', 1, 0.75),
+                 ('disagreeing', 'bob', 0, 0.75),
+                 ('group', 'bob', 0, 0.25), ('group', 'ada', 1, 0.75),
+                 ('group with a stale column', 'bob', 0, 0.25),
+                 ('group with a stale column', 'gone', 1, 0.75);
+             INSERT INTO messages (id, session_id, role, content, timestamp) VALUES
+                 (0, 'disagreeing', 'user', 'Hello.', 'then');
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        assert_eq!(
+            stored_casts(&conn),
+            [
+                ("empty", ""),
+                ("both", "Ada 0.25"),
+                ("column only", "Ada 0.5"),
+                ("deleted", "Gone 0.5"),
+                ("cast only", "Ada 0.75"),
+                ("disagreeing", "Ada 0.5"),
+                ("group", "Bob 0.25, Ada 0.75"),
+                ("group with a stale column", "Bob 0.25, Gone 0.75"),
+                ("dangling", "Nobody 0.5"),
+                ("dangling again", "Nobody 0.5"),
+            ]
+            .map(|(session, cast)| (session.to_owned(), cast.to_owned()))
+        );
+        let live: Vec<String> = conn
+            .prepare("SELECT name FROM characters WHERE deleted_at IS NULL ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(live, ["Ada", "Bob"]);
+        let kept: (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM messages),
+                        (SELECT COUNT(*) FROM pragma_foreign_key_check)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (1, 0), "messages, broken links");
     }
 
     #[test]

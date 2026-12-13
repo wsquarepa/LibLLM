@@ -249,7 +249,7 @@ async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut
         let ada = import_card(db, ADA_CARD);
         let charles = import_persona(db, "Charles", "An inventor of engines.");
         let solo = Session {
-            character: Some(ada),
+            characters: vec![CharacterAttachment::new(ada)],
             persona: Some(charles),
             ..Session::default()
         };

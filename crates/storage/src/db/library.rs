@@ -28,17 +28,11 @@ impl Database {
     ///
     /// Returns an error if the query fails.
     pub fn library_characters(&self) -> Result<Vec<LibraryEntry<CharacterId>>> {
-        // A session's legacy `character` column counts only when it has no attachment rows, which is
-        // how `load_session` reads it. UNION counts a session once per character.
         entries(
             &self.conn,
-            "WITH links AS (
-                SELECT character_id, session_id FROM session_characters
-                UNION
-                SELECT character_id, id FROM sessions
-                WHERE character_id IS NOT NULL
-                  AND id NOT IN (SELECT session_id FROM session_characters)
-             ), counts AS (SELECT character_id, COUNT(*) AS n FROM links GROUP BY character_id)
+            "WITH counts AS (
+                SELECT character_id, COUNT(*) AS n FROM session_characters GROUP BY character_id
+             )
              SELECT c.id, c.name, COALESCE(counts.n, 0), c.creator_notes, c.first_mes, c.picture_key
              FROM characters c LEFT JOIN counts ON counts.character_id = c.id
              WHERE c.deleted_at IS NULL

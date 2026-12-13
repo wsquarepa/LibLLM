@@ -6,6 +6,7 @@ use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::NewChat;
 use adamantine_cli::cli::{Args, Command};
 use adamantine_core::author_note::AuthorNote;
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target};
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
@@ -1827,7 +1828,7 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
         })
         .unwrap();
     let mut session = Session {
-        character: Some(guide_id.clone()),
+        characters: vec![CharacterAttachment::new(guide_id.clone())],
         worldbooks: vec![lore],
         author_note: Some(adamantine_core::author_note::AuthorNote {
             text: "Write one sentence.".to_owned(),
@@ -2169,8 +2170,8 @@ async fn a_continued_chat_accepts_the_flags_that_name_its_own_character_and_pers
         Some(db.find_persona("Charles").unwrap().unwrap().0)
     );
     assert_eq!(
-        stored.character,
-        Some(db.find_character("Ada").unwrap().unwrap().0)
+        stored.character(),
+        Some(&db.find_character("Ada").unwrap().unwrap().0)
     );
 }
 
@@ -2238,7 +2239,7 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
         at_top: true,
     };
     let mut session = Session {
-        character: Some(ada_id.clone()),
+        characters: vec![CharacterAttachment::new(ada_id.clone())],
         author_note: Some(saved_note.clone()),
         ..Session::default()
     };
@@ -2292,7 +2293,7 @@ async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
     });
     let ada_id = db.insert_character(&card).unwrap();
     let mut session = Session {
-        character: Some(ada_id.clone()),
+        characters: vec![CharacterAttachment::new(ada_id.clone())],
         author_note: Some(AuthorNote {
             text: "Saved note.".to_owned(),
             depth: 1,
@@ -2401,7 +2402,7 @@ async fn a_run_system_prompt_wins_over_the_card_and_preserves_the_linked_prompt(
     card.system_prompt = "{{original}} Stay Ada.".to_owned();
     let ada_id = db.insert_character(&card).unwrap();
     let session = Session {
-        character: Some(ada_id.clone()),
+        characters: vec![CharacterAttachment::new(ada_id.clone())],
         ..Session::default()
     };
     db.insert_session("existing", &session, None).unwrap();

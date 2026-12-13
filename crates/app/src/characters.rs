@@ -567,16 +567,12 @@ impl std::fmt::Display for DeletedCast {
 /// The session's characters when every one of them is a deleted character, or `None` when it
 /// has a live one or none at all. Errors when a character cannot be read.
 pub fn deleted_cast(session: &Session, db: &Database) -> Result<Option<DeletedCast>, DbError> {
-    let mut attached: Vec<&CharacterId> = session.characters.iter().map(|c| &c.id).collect();
-    if attached.is_empty() {
-        attached.extend(session.character.as_ref());
-    }
-    if attached.is_empty() {
+    if session.characters.is_empty() {
         return Ok(None);
     }
-    let mut names = Vec::with_capacity(attached.len());
-    for id in attached {
-        let resolved = db.resolve_character(id)?;
+    let mut names = Vec::with_capacity(session.characters.len());
+    for attached in &session.characters {
+        let resolved = db.resolve_character(&attached.id)?;
         if !resolved.deleted {
             return Ok(None);
         }
@@ -884,7 +880,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_library_counts_each_session_linked_to_a_character_or_persona_once() {
-        let (dir, mut db) = database();
+        let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "", "");
         let zed = import_card(&db, "Zed", "", "");
         let me = import_persona(&db, "Me", "Mine.");
@@ -909,19 +905,7 @@ pub(crate) mod tests {
             None,
         )
         .expect("group is stored");
-        let legacy = sessions_store::create_session(&mut db).expect("session is created");
-        let stale = import_card(&db, "Stale", "", "");
-        let raw = rusqlite::Connection::open(dir.path().join("data.db")).expect("opens");
-        raw.execute(
-            "UPDATE sessions SET character_id = ?1 WHERE id = ?2",
-            [zed.to_string(), legacy],
-        )
-        .expect("a session without attachment rows is stored");
-        raw.execute(
-            "UPDATE sessions SET character_id = ?1 WHERE id = ?2",
-            [stale.to_string(), "group".to_owned()],
-        )
-        .expect("a group keeps a legacy column its attachments override");
+        import_card(&db, "Unused", "", "");
 
         let library = list_library(&db).expect("the Library lists");
 
@@ -935,8 +919,8 @@ pub(crate) mod tests {
             counts(&library.characters),
             [
                 ("Ada".to_owned(), 2),
-                ("Stale".to_owned(), 0),
-                ("Zed".to_owned(), 2)
+                ("Unused".to_owned(), 0),
+                ("Zed".to_owned(), 1)
             ]
         );
         assert_eq!(counts(&library.personas), [("Me".to_owned(), 1)]);
@@ -1102,7 +1086,7 @@ pub(crate) mod tests {
         replace_deleted_character(&mut db, &id, &ada).expect("the character is replaced");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character, Some(ada));
+        assert_eq!(stored.character(), Some(&ada));
         assert_eq!(stored.characters.len(), 1);
         assert_eq!(stored.tree.node_count(), 1);
         let listed = sessions_store::list_sessions(&db, &DisplaySettings::new(&[], None))
@@ -1133,7 +1117,10 @@ pub(crate) mod tests {
             error,
             SessionStoreError::RoleLocked { id: locked, role: ChatRole::Character } if locked == id
         ));
-        assert_eq!(open_session(&db, &id).expect("opens").character, Some(ada));
+        assert_eq!(
+            open_session(&db, &id).expect("opens").character(),
+            Some(&ada)
+        );
     }
 
     #[test]
@@ -1152,7 +1139,7 @@ pub(crate) mod tests {
                 ..
             }
         ));
-        assert_eq!(open_session(&db, &id).expect("opens").character, None);
+        assert_eq!(open_session(&db, &id).expect("opens").character(), None);
     }
 
     #[test]
@@ -1166,7 +1153,10 @@ pub(crate) mod tests {
             .expect_err("an unknown card is refused");
 
         assert!(matches!(error, SessionStoreError::CharacterNotFound { id } if id == ghost));
-        assert_eq!(open_session(&db, &id).expect("opens").character, Some(lost));
+        assert_eq!(
+            open_session(&db, &id).expect("opens").character(),
+            Some(&lost)
+        );
     }
 
     #[test]
@@ -1414,7 +1404,7 @@ pub(crate) mod tests {
 
         let pair_session = open_session(&db, &pair).expect("opens");
         assert!(!pair_session.is_group());
-        assert_eq!(pair_session.character, Some(bob.clone()));
+        assert_eq!(pair_session.character(), Some(&bob));
         let fresh = CharacterAttachment::new(bob.clone());
         let [left] = pair_session.characters.as_slice() else {
             panic!("one member is left: {:?}", pair_session.characters);
@@ -1428,7 +1418,7 @@ pub(crate) mod tests {
         assert!(deleted_cast(&pair_session, &db).expect("read").is_none());
 
         let solo_session = open_session(&db, &solo).expect("opens");
-        assert_eq!(solo_session.character, Some(ada.clone()));
+        assert_eq!(solo_session.character(), Some(&ada));
         assert_eq!(listed_name(&db, &solo), "Ada");
         assert_eq!(
             deleted_cast(&solo_session, &db).expect("read"),
@@ -1634,8 +1624,8 @@ pub(crate) mod tests {
             "the new card is in none of the old card's chats"
         );
         assert_eq!(
-            open_session(&db, &chat).expect("opens").character,
-            Some(ada)
+            open_session(&db, &chat).expect("opens").character(),
+            Some(&ada)
         );
     }
 
@@ -1672,7 +1662,7 @@ pub(crate) mod tests {
         replace_deleted_character(&mut db, &lost, &cy).expect("a live card is chosen");
 
         let session = open_session(&db, &lost).expect("opens");
-        assert_eq!(session.character, Some(cy));
+        assert_eq!(session.character(), Some(&cy));
         assert!(deleted_cast(&session, &db).expect("read").is_none());
         assert_eq!(speakers(&session), [Some(ada), Some(bob)]);
     }

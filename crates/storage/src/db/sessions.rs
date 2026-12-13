@@ -19,7 +19,6 @@ use adamantine_core::text::error_chain;
 
 type SessionRow = (
     Option<String>, // model
-    Option<CharacterId>,
     Option<PersonaId>,
     Option<i64>,    // head_id
     Option<String>, // chat_mode
@@ -29,25 +28,14 @@ type SessionRow = (
     i64,            // author_note_at_top
 );
 
-/// What [`load_session_cast`] reads from a session's row: its character, persona, speaker mode
-/// and scenario.
-type CastRow = (
-    Option<CharacterId>,
-    Option<PersonaId>,
-    Option<String>,
-    Option<String>,
-);
-
 pub struct SessionListEntry {
     pub id: String,
     /// The name the user chose, else the one derived from the session's characters.
     pub name: String,
-    /// The solo character; `None` for a session with no character or a group.
-    pub character: Option<CharacterId>,
+    /// The session's characters, in order: none, its one character or a group's cast.
+    pub characters: Vec<CharacterId>,
     /// The session's persona, if it has one.
     pub persona: Option<PersonaId>,
-    /// A group's cast, in order; empty for any other session.
-    pub cast: Vec<CharacterId>,
     pub message_count: usize,
     pub updated_at: String,
     /// The message at the session's head, which ends the branch a chat shows. `None` for a
@@ -72,11 +60,8 @@ const BLANK_SESSION_NAME: &str = "Assistant";
 /// every stored character has one. Errors with [`DbError::CharacterNotFound`] for a character
 /// that is not stored.
 fn derived_name(conn: &Connection, session: &Session) -> Result<String> {
-    if session.characters.len() <= 1 {
-        return compute_legacy_mirror(session).map_or_else(
-            || Ok(BLANK_SESSION_NAME.to_owned()),
-            |id| super::characters::load_character_name(conn, &id),
-        );
+    if session.characters.is_empty() {
+        return Ok(BLANK_SESSION_NAME.to_owned());
     }
     let names = session
         .characters
@@ -97,11 +82,7 @@ pub(super) fn rename_sessions_of_character(conn: &Connection, id: &CharacterId) 
         ))
     };
     let sessions: Vec<String> = conn
-        .prepare(
-            "SELECT id FROM sessions
-             WHERE character_id = ?1
-                OR id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
-        )
+        .prepare("SELECT session_id FROM session_characters WHERE character_id = ?1")
         .and_then(|mut statement| {
             statement
                 .query_map([id.to_string()], |row| row.get(0))?
@@ -166,15 +147,6 @@ pub(super) fn release_deleted_character(conn: &Connection, id: &CharacterId) -> 
         )
         .map_err(failed("take out"))?;
         conn.execute(
-            "UPDATE sessions SET character_id = (
-                 SELECT character_id FROM session_characters WHERE session_id = ?1
-             )
-             WHERE id = ?1
-               AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
-            params![session_id],
-        )
-        .map_err(failed("make a one-character session of a group without"))?;
-        conn.execute(
             "UPDATE session_characters SET attach_index = 0, talkativeness = ?2, action_points = 0
              WHERE session_id = ?1
                AND (SELECT COUNT(*) FROM session_characters WHERE session_id = ?1) = 1",
@@ -200,25 +172,6 @@ fn join_truncated_names(names: &[&str]) -> String {
     }
 }
 
-/// The character to write into `sessions.character_id` for back-compat: solo sessions
-/// (`characters.len() <= 1`) mirror their attachment; group sessions return None.
-///
-/// The `or_else(session.character.clone())` branch is a back-compat bridge for
-/// sessions whose `characters` Vec was never populated (e.g. legacy in-memory state
-/// before group-chat code wires `characters`). `load_session` synthesizes a single
-/// attachment from `sessions.character_id` on the next read, so the round-trip is preserved.
-fn compute_legacy_mirror(session: &Session) -> Option<CharacterId> {
-    if session.characters.len() <= 1 {
-        session
-            .characters
-            .first()
-            .map(|a| a.id.clone())
-            .or_else(|| session.character.clone())
-    } else {
-        None
-    }
-}
-
 fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
     match session.author_note.as_ref() {
         Some(note) => (
@@ -233,19 +186,17 @@ fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
 fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
     let now = now_iso8601();
     let name = derived_name(conn, session)?;
-    let legacy_mirror = compute_legacy_mirror(session);
     let head_id = session.tree.head().map(|h| h as i64);
     let (note_text, note_depth, note_at_top) = author_note_columns(session);
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, system_prompt_id, character_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO sessions (id, display_name, model, system_prompt_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             name,
             session.model,
             default_system_prompt(session).to_string(),
-            legacy_mirror.as_ref().map(CharacterId::to_string),
             session.persona.as_ref().map(PersonaId::to_string),
             head_id,
             session.chat_mode.as_db_str(),
@@ -261,11 +212,10 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
     Ok(())
 }
 
-/// An SQL condition on a `sessions` row: whether it has a character, one or a cast. A group has
-/// attachment rows and no legacy character mirror.
-pub(super) const HAS_CHARACTER: &str = "(character_id IS NOT NULL OR EXISTS (
+/// An SQL condition on a `sessions` row: whether it has a character, one or a cast.
+pub(super) const HAS_CHARACTER: &str = "EXISTS (
     SELECT 1 FROM session_characters WHERE session_id = sessions.id
-))";
+)";
 
 /// The system prompt a new row for `session` links: its type's built-in (ADR-0028). A stored
 /// session's link changes only through its own operations, never through a turn.
@@ -515,14 +465,11 @@ fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<Uu
         .map_err(query_error("failed to read worldbook row"))
 }
 
-/// Group-chat character attachments ordered by `attach_index`. When the
-/// session predates group chat (no attachment rows), falls back to a single
-/// attachment built from the legacy `character_id` column.
+/// The session's characters, in order.
 fn load_session_characters(
     conn: &Connection,
     session_id: &str,
-    legacy_character: Option<&CharacterId>,
-) -> Result<Vec<adamantine_core::group_chat::CharacterAttachment>> {
+) -> Result<Vec<CharacterAttachment>> {
     let mut ch_stmt = conn
         .prepare(
             "SELECT character_id, talkativeness, action_points
@@ -535,45 +482,32 @@ fn load_session_characters(
             let id = CharacterId::from_uuid(super::read_uuid(row, 0)?);
             let talkativeness: f64 = row.get(1)?;
             let action_points: f64 = row.get(2)?;
-            Ok(adamantine_core::group_chat::CharacterAttachment {
+            Ok(CharacterAttachment {
                 id,
                 talkativeness: talkativeness as f32,
                 action_points: action_points as f32,
             })
         })
         .map_err(query_error("failed to query session_characters"))?;
-    let mut characters: Vec<adamantine_core::group_chat::CharacterAttachment> = ch_rows
+    ch_rows
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(query_error("failed to read session_characters row"))?;
-
-    if characters.is_empty()
-        && let Some(id) = legacy_character
-    {
-        characters.push(adamantine_core::group_chat::CharacterAttachment {
-            id: id.clone(),
-            talkativeness: 1.0,
-            action_points: 0.0,
-        });
-    }
-
-    Ok(characters)
+        .map_err(query_error("failed to read session_characters row"))
 }
 
-/// The session `id` with only its character, persona, cast, speaker mode and scenario read, every
+/// The session `id` with only its characters, persona, speaker mode and scenario read, every
 /// other field left at its default: what deciding its type and card, editing its group, or naming
 /// its messages' authors needs, without its message tree. Errors with
 /// [`DbError::SessionNotFound`] when no such session exists.
 fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
-    let (character, persona, chat_mode, scenario): CastRow = conn
+    let (persona, chat_mode, scenario): (Option<PersonaId>, Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT character_id, persona_id, chat_mode, scenario FROM sessions WHERE id = ?1",
+            "SELECT persona_id, chat_mode, scenario FROM sessions WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
-                    super::read_optional_uuid(row, 0)?.map(CharacterId::from_uuid),
-                    super::read_optional_uuid(row, 1)?.map(PersonaId::from_uuid),
+                    super::read_optional_uuid(row, 0)?.map(PersonaId::from_uuid),
+                    row.get(1)?,
                     row.get(2)?,
-                    row.get(3)?,
                 ))
             },
         )
@@ -582,9 +516,8 @@ fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
             "failed to load the cast of session {id}"
         )))?
         .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
-    let characters = load_session_characters(conn, id, character.as_ref())?;
+    let characters = load_session_characters(conn, id)?;
     Ok(Session {
-        character,
         persona,
         characters,
         chat_mode: stored_chat_mode(chat_mode.as_deref()),
@@ -598,16 +531,12 @@ fn stored_chat_mode(column: Option<&str>) -> ChatMode {
     ChatMode::from_db_str(column.unwrap_or("")).unwrap_or_default()
 }
 
-/// The cast of every group, in order, by session id.
-fn load_group_casts(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId>>> {
-    let failed = query_error("failed to list the casts of the group sessions");
+/// The characters of every session that has any, in order, by session id.
+fn list_session_characters(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId>>> {
+    let failed = query_error("failed to list the characters of the sessions");
     let mut statement = conn
         .prepare(
             "SELECT session_id, character_id FROM session_characters
-             WHERE session_id IN (
-                 SELECT session_id FROM session_characters
-                 GROUP BY session_id HAVING COUNT(*) > 1
-             )
              ORDER BY session_id, attach_index",
         )
         .map_err(&failed)?;
@@ -617,12 +546,12 @@ fn load_group_casts(conn: &Connection) -> Result<HashMap<String, Vec<CharacterId
             Ok((session, CharacterId::from_uuid(super::read_uuid(row, 1)?)))
         })
         .map_err(&failed)?;
-    let mut casts: HashMap<String, Vec<CharacterId>> = HashMap::new();
+    let mut characters: HashMap<String, Vec<CharacterId>> = HashMap::new();
     for row in rows {
-        let (session, member) = row.map_err(&failed)?;
-        casts.entry(session).or_default().push(member);
+        let (session, character) = row.map_err(&failed)?;
+        characters.entry(session).or_default().push(character);
     }
-    Ok(casts)
+    Ok(characters)
 }
 
 /// The last message of the session `session_id` from its columns, which are all null when the
@@ -664,7 +593,7 @@ fn note_depth(session_id: &str, raw: i64) -> u32 {
     })
 }
 
-/// The columns of a stored session that follow from its solo character.
+/// The one character [`Database::set_session_character`] gives a session.
 pub struct CharacterBinding {
     pub id: CharacterId,
     /// Shown in session listings until the user names the session.
@@ -825,7 +754,7 @@ fn update_preferred_child(
 }
 
 impl Database {
-    /// The session `id` with only its character, persona, cast, speaker mode and scenario read,
+    /// The session `id` with only its characters, persona, speaker mode and scenario read,
     /// every other field left at its default: what deciding its type and card, editing its group,
     /// or naming its messages' authors needs, without its message tree. Errors with
     /// [`DbError::SessionNotFound`] when no such session exists.
@@ -880,31 +809,26 @@ impl Database {
     ) -> Result<()> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
             let tx = begin_write(&mut self.conn)?;
-            let (character, name) = match binding {
-                Some(binding) => (Some(binding.id.to_string()), binding.name.as_str()),
-                None => (None, BLANK_SESSION_NAME),
+            let (name, presence) = match binding {
+                Some(binding) => (binding.name.as_str(), CharacterPresence::WithCharacter),
+                None => (BLANK_SESSION_NAME, CharacterPresence::WithoutCharacter),
             };
             let affected = tx
                 .execute(
                     &format!(
                         "UPDATE sessions
-                         SET character_id = ?1, display_name = ?2,
+                         SET display_name = ?1,
                              system_prompt_id = CASE
-                                 WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?4 ELSE ?5 END
-                                 THEN ?6 ELSE system_prompt_id END
-                         WHERE id = ?3"
+                                 WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?3 ELSE ?4 END
+                                 THEN ?5 ELSE system_prompt_id END
+                         WHERE id = ?2"
                     ),
                     params![
-                        character,
                         name,
                         id,
                         built_in_for(CharacterPresence::WithCharacter).to_string(),
                         built_in_for(CharacterPresence::WithoutCharacter).to_string(),
-                        built_in_for(character.as_ref().map_or(
-                            CharacterPresence::WithoutCharacter,
-                            |_| CharacterPresence::WithCharacter,
-                        ))
-                        .to_string(),
+                        built_in_for(presence).to_string(),
                     ],
                 )
                 .map_err(query_error("failed to set the session character"))?;
@@ -916,13 +840,9 @@ impl Database {
                 params![id],
             )
             .map_err(query_error("failed to clear session_characters"))?;
-            if let Some(character) = character {
-                tx.execute(
-                    "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-                     VALUES (?1, ?2, 0, ?3, 0.0)",
-                    params![id, character, f64::from(DEFAULT_TALKATIVENESS)],
-                )
-                .map_err(query_error("failed to insert session_characters row"))?;
+            if let Some(binding) = binding {
+                let attachment = CharacterAttachment::new(binding.id.clone());
+                insert_session_characters(&tx, id, &[attachment])?;
             }
             tx.commit().map_err(query_error("failed to commit session character"))
         })
@@ -931,7 +851,7 @@ impl Database {
     /// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast`
     /// makes it from the cast as stored, in one transaction, so that `cast` sees action values a
     /// running turn chain stored a moment before. The session is listed under the name derived
-    /// from its new cast. The messages, the solo character and the persona are not touched.
+    /// from its new cast. The messages and the persona are not touched.
     /// Errors with [`DbError::SessionNotFound`] when no such session exists, and nothing is
     /// stored.
     pub fn replace_session_cast(
@@ -954,7 +874,7 @@ impl Database {
             if affected == 0 {
                 return Err(DbError::SessionNotFound { id: id.to_owned() });
             }
-            let stored = load_session_characters(&tx, id, None)?;
+            let stored = load_session_characters(&tx, id)?;
             tx.execute(
                 "DELETE FROM session_characters WHERE session_id = ?1",
                 params![id],
@@ -1032,8 +952,8 @@ impl Database {
                 let now = now_iso8601();
                 // A column added to `sessions` belongs here unless it describes the one session.
                 tx.execute(
-                    "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
-                     SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                    "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
+                     SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
                      FROM sessions WHERE id = ?5",
                     params![fork_id, fork_name(&name), head as i64, now, source_id],
                 )
@@ -1067,7 +987,6 @@ impl Database {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
                 let (
                     model,
-                    character,
                     persona,
                     head_id,
                     chat_mode_str,
@@ -1077,7 +996,7 @@ impl Database {
                     author_note_at_top,
                 ): SessionRow = self.conn
                     .query_row(
-                        "SELECT model, character_id, persona_id, head_id,
+                        "SELECT model, persona_id, head_id,
                                 chat_mode, scenario,
                                 author_note, author_note_depth, author_note_at_top
                          FROM sessions WHERE id = ?1",
@@ -1085,14 +1004,13 @@ impl Database {
                         |row| {
                             Ok((
                                 row.get(0)?,
-                                super::read_optional_uuid(row, 1)?.map(CharacterId::from_uuid),
-                                super::read_optional_uuid(row, 2)?.map(PersonaId::from_uuid),
+                                super::read_optional_uuid(row, 1)?.map(PersonaId::from_uuid),
+                                row.get(2)?,
                                 row.get(3)?,
                                 row.get(4)?,
                                 row.get(5)?,
                                 row.get(6)?,
                                 row.get(7)?,
-                                row.get(8)?,
                             ))
                         },
                     )
@@ -1104,7 +1022,7 @@ impl Database {
 
                 let tree = load_message_tree(&self.conn, id, head_id)?;
                 let worldbooks = load_session_worldbooks(&self.conn, id)?;
-                let characters = load_session_characters(&self.conn, id, character.as_ref())?;
+                let characters = load_session_characters(&self.conn, id)?;
 
                 let author_note = AuthorNote::from_row_parts(
                     author_note_text,
@@ -1115,7 +1033,6 @@ impl Database {
                 Ok(Session {
                     tree,
                     model,
-                    character,
                     worldbooks,
                     persona,
                     scenario,
@@ -1172,7 +1089,7 @@ impl Database {
             let mut stmt = self.conn
                 .prepare(
                     "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
-                            COUNT(m.id) AS message_count, s.character_id, s.persona_id,
+                            COUNT(m.id) AS message_count, s.persona_id,
                             last.role, last.content, last.timestamp, last.speaker_id
                      FROM sessions s
                      LEFT JOIN messages m ON m.session_id = s.id
@@ -1188,17 +1105,15 @@ impl Database {
                     let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
                     let updated_at: String = row.get(2)?;
                     let message_count: i64 = row.get(3)?;
-                    let character = super::read_optional_uuid(row, 4)?.map(CharacterId::from_uuid);
-                    let persona = super::read_optional_uuid(row, 5)?.map(PersonaId::from_uuid);
-                    let speaker = super::read_optional_uuid(row, 9)?.map(CharacterId::from_uuid);
+                    let persona = super::read_optional_uuid(row, 4)?.map(PersonaId::from_uuid);
+                    let speaker = super::read_optional_uuid(row, 8)?.map(CharacterId::from_uuid);
                     let last_message =
-                        read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?, speaker);
+                        read_last_message(&id, row.get(5)?, row.get(6)?, row.get(7)?, speaker);
                     Ok(SessionListEntry {
                         id,
                         name,
-                        character,
+                        characters: Vec::new(),
                         persona,
-                        cast: Vec::new(),
                         message_count: message_count as usize,
                         updated_at,
                         last_message,
@@ -1209,9 +1124,9 @@ impl Database {
             let mut entries = rows
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(query_error("failed to read session row"))?;
-            let mut casts = load_group_casts(&self.conn)?;
+            let mut characters = list_session_characters(&self.conn)?;
             for entry in &mut entries {
-                entry.cast = casts.remove(&entry.id).unwrap_or_default();
+                entry.characters = characters.remove(&entry.id).unwrap_or_default();
             }
             tracing::debug!(session_count = entries.len(), "db.session.list");
             Ok(entries)
@@ -1326,7 +1241,7 @@ impl Database {
     ) -> Result<()> {
         let tx = begin_write(&mut self.conn)?;
         write_appended(&tx, session_id, nodes)?;
-        let mut cast = load_session_characters(&tx, session_id, None)?;
+        let mut cast = load_session_characters(&tx, session_id)?;
         change.apply(&mut cast);
         for member in &cast {
             tx.execute(
@@ -1528,11 +1443,10 @@ mod tests {
         Session {
             tree,
             model: Some("test-model".to_owned()),
-            character: Some(character("TestChar")),
             worldbooks: vec![BOOK_TWO, BOOK_ONE],
             persona: Some(persona("TestUser")),
             scenario: None,
-            characters: Vec::new(),
+            characters: vec![CharacterAttachment::new(character("TestChar"))],
             chat_mode: adamantine_core::group_chat::ChatMode::default(),
             author_note: None,
         }
@@ -2151,7 +2065,7 @@ mod tests {
         let loaded = db.load_session("sess-1").unwrap();
 
         assert_eq!(loaded.model, session.model);
-        assert_eq!(loaded.character, session.character);
+        assert_eq!(loaded.character(), session.character());
         assert_eq!(loaded.persona, session.persona);
         assert_eq!(loaded.worldbooks, session.worldbooks);
         assert_eq!(loaded.author_note, None);
@@ -2237,7 +2151,6 @@ mod tests {
         let session = Session {
             tree,
             model: None,
-            character: None,
             worldbooks: vec![],
             persona: None,
             scenario: None,
@@ -2274,7 +2187,6 @@ mod tests {
         let session2 = Session {
             tree: MessageTree::new(),
             model: None,
-            character: None,
             worldbooks: vec![],
             persona: None,
             scenario: None,
@@ -2316,24 +2228,28 @@ mod tests {
     }
 
     #[test]
-    fn list_sessions_reports_the_solo_character() {
+    fn list_sessions_reports_each_sessions_characters_in_order() {
         let mut db = setup_db();
         db.insert_session("solo", &make_session_with_messages(), None)
             .unwrap();
         db.insert_session("blank", &blank_session(), None).unwrap();
+        stored_group(&mut db);
 
         let entries = db.list_sessions().unwrap();
 
-        let character_of = |id: &str| {
-            entries
+        let characters_of = |id: &str| {
+            &entries
                 .iter()
                 .find(|entry| entry.id == id)
                 .unwrap()
-                .character
-                .clone()
+                .characters
         };
-        assert_eq!(character_of("solo").as_ref(), Some(&character("TestChar")));
-        assert_eq!(character_of("blank"), None);
+        assert_eq!(characters_of("solo"), &[character("TestChar")]);
+        assert!(characters_of("blank").is_empty());
+        assert_eq!(
+            characters_of("group"),
+            &[character("alice"), character("bob")]
+        );
     }
 
     #[test]
@@ -2399,7 +2315,7 @@ mod tests {
 
         let entry = db.list_sessions().unwrap().remove(0);
         assert_eq!(entry.name, "Planning");
-        assert_eq!(entry.character.as_ref(), Some(&character("ada")));
+        assert_eq!(entry.characters, [character("ada")]);
     }
 
     #[test]
@@ -2458,9 +2374,7 @@ mod tests {
             .unwrap();
 
         let loaded = db.load_session("sess").unwrap();
-        assert_eq!(loaded.character.as_ref(), Some(&character("ada")));
-        assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].id, character("ada"));
+        assert_eq!(loaded.character(), Some(&character("ada")));
         assert_eq!(loaded.characters[0].talkativeness, DEFAULT_TALKATIVENESS);
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
@@ -2478,9 +2392,7 @@ mod tests {
             .unwrap();
 
         let loaded = db.load_session("sess").unwrap();
-        let ids: Vec<&CharacterId> = loaded.characters.iter().map(|c| &c.id).collect();
-        assert_eq!(ids, [&character("bob")]);
-        assert_eq!(loaded.character.as_ref(), Some(&character("bob")));
+        assert_eq!(loaded.character(), Some(&character("bob")));
     }
 
     #[test]
@@ -2493,7 +2405,6 @@ mod tests {
         db.set_session_character("sess", None).unwrap();
 
         let loaded = db.load_session("sess").unwrap();
-        assert_eq!(loaded.character, None);
         assert!(loaded.characters.is_empty());
         assert_eq!(db.list_sessions().unwrap()[0].name, "Assistant");
     }
@@ -2562,7 +2473,6 @@ mod tests {
         let session = Session {
             tree: MessageTree::new(),
             model: None,
-            character: None,
             characters: vec![
                 CharacterAttachment {
                     id: character("alice"),
@@ -2597,89 +2507,6 @@ mod tests {
         assert_eq!(loaded.characters[2].id, character("charlie"));
         assert!((loaded.characters[2].action_points - 0.9).abs() < 1e-6);
         assert!(matches!(loaded.chat_mode, ChatMode::WeightedRandom));
-    }
-
-    #[test]
-    fn save_solo_session_mirrors_character_column() {
-        use adamantine_core::group_chat::CharacterAttachment;
-        use adamantine_core::session::{MessageTree, Session};
-
-        let mut db = setup_db();
-
-        let session = Session {
-            tree: MessageTree::new(),
-            characters: vec![CharacterAttachment::new(character("alice"))],
-            ..Default::default()
-        };
-        db.insert_session("s1", &session, None).unwrap();
-
-        let mirror: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT character_id FROM sessions WHERE id = 's1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(mirror, Some(character("alice").to_string()));
-
-        let loaded = db.load_session("s1").unwrap();
-        assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].id, character("alice"));
-    }
-
-    #[test]
-    fn save_group_session_clears_character_mirror() {
-        use adamantine_core::group_chat::CharacterAttachment;
-        use adamantine_core::session::{MessageTree, Session};
-
-        let mut db = setup_db();
-
-        let session = Session {
-            tree: MessageTree::new(),
-            characters: vec![
-                CharacterAttachment::new(character("alice")),
-                CharacterAttachment::new(character("bob")),
-            ],
-            ..Default::default()
-        };
-        db.insert_session("g2", &session, None).unwrap();
-
-        let mirror: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT character_id FROM sessions WHERE id = 'g2'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            mirror.is_none(),
-            "character column should be NULL for group sessions"
-        );
-    }
-
-    #[test]
-    fn load_session_synthesizes_attachment_from_legacy_character_column() {
-        let db = setup_db();
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (id, character_id, created_at, updated_at)
-             VALUES ('legacy', ?1, 'now', 'now')",
-                [character("alice").to_string()],
-            )
-            .unwrap();
-        db.conn()
-            .execute(
-                "DELETE FROM session_characters WHERE session_id = 'legacy'",
-                [],
-            )
-            .unwrap();
-
-        let loaded = db.load_session("legacy").unwrap();
-        assert_eq!(loaded.characters.len(), 1);
-        assert_eq!(loaded.characters[0].id, character("alice"));
-        assert!((loaded.characters[0].talkativeness - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3021,35 +2848,6 @@ mod tests {
     }
 
     #[test]
-    fn load_session_prefers_attachment_rows_over_legacy_character_column() {
-        let db = setup_db();
-        db.conn().execute(
-            "INSERT INTO sessions (id, character_id, created_at, updated_at) VALUES ('gc', ?1, 'now', 'now')",
-            [character("legacy").to_string()],
-        )
-        .unwrap();
-        db.conn().execute(
-            "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-             VALUES ('gc', ?1, 0, 0.8, 0.2)",
-            [character("bob").to_string()],
-        )
-        .unwrap();
-        db.conn().execute(
-            "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-             VALUES ('gc', ?1, 1, 0.5, 0.0)",
-            [character("alice").to_string()],
-        )
-        .unwrap();
-
-        let characters = db.load_session("gc").unwrap().characters;
-
-        assert_eq!(characters.len(), 2);
-        assert!(!characters.iter().any(|c| c.id == character("legacy")));
-        assert_eq!(characters[0].id, character("bob"));
-        assert_eq!(characters[1].id, character("alice"));
-    }
-
-    #[test]
     fn a_character_saved_under_its_own_name_leaves_its_sessions_names_alone() {
         use adamantine_core::group_chat::CharacterAttachment;
 
@@ -3089,11 +2887,6 @@ mod tests {
         db.insert_session("named", &cast(&["alice"]), None).unwrap();
         db.rename_session("named", "Planning").unwrap();
         db.insert_session("other", &cast(&["bob"]), None).unwrap();
-        let legacy = Session {
-            character: Some(character("alice")),
-            ..Session::default()
-        };
-        db.insert_session("legacy", &legacy, None).unwrap();
         db.conn()
             .execute(
                 "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
@@ -3116,7 +2909,6 @@ mod tests {
         assert_eq!(name("group"), "bob, Alicia, charlie");
         assert_eq!(name("named"), "Planning");
         assert_eq!(name("other"), "bob");
-        assert_eq!(name("legacy"), "Alicia");
         assert!(
             listed
                 .values()

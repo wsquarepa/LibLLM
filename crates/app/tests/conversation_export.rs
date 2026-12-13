@@ -466,7 +466,9 @@ fn jsonl_names(file: &ExportFile) -> Vec<String> {
 fn a_card_session_names_its_persona_and_character_and_fills_their_placeholders() {
     let (_dir, mut db) = database();
     let session = Session {
-        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        characters: vec![CharacterAttachment::new(
+            db.insert_character(&card("Ada")).unwrap(),
+        )],
         persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
         ..Session::default()
     };
@@ -569,7 +571,9 @@ fn a_session_with_neither_card_nor_persona_is_a_conversation() {
 fn a_card_without_a_persona_fills_user_as_user() {
     let (_dir, mut db) = database();
     let session = Session {
-        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        characters: vec![CharacterAttachment::new(
+            db.insert_character(&card("Ada")).unwrap(),
+        )],
         ..Session::default()
     };
     let id = store_session(&mut db, session, &placeholders());
@@ -615,7 +619,7 @@ fn renamed_references_are_exported_under_their_current_names() {
     let ben = db.insert_persona(&persona("Ben")).unwrap();
     let lore = worldbook(&db, "Lore");
     let session = Session {
-        character: Some(ada.clone()),
+        characters: vec![CharacterAttachment::new(ada.clone())],
         persona: Some(ben.clone()),
         worldbooks: vec![lore],
         ..Session::default()
@@ -687,7 +691,7 @@ fn deleted_references_are_left_out_of_the_metadata() {
     let lore = worldbook(&db, "Lore");
     let gone = worldbook(&db, "Gone");
     let session = Session {
-        character: Some(ada.clone()),
+        characters: vec![CharacterAttachment::new(ada.clone())],
         persona: Some(ben.clone()),
         worldbooks: vec![gone],
         ..Session::default()
@@ -731,7 +735,9 @@ fn a_failed_read_of_a_name_fails_the_export() {
     let path = dir.path().join("data.db");
     let mut db = Database::open(&path, None).unwrap();
     let session = Session {
-        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        characters: vec![CharacterAttachment::new(
+            db.insert_character(&card("Ada")).unwrap(),
+        )],
         persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
         ..Session::default()
     };
@@ -877,7 +883,9 @@ fn jsonl_keeps_every_file_snapshot_line_exactly_as_stored() {
     let notes = build_snapshot_body("notes.txt", "nnn");
     let todo = build_snapshot_body("todo.md", "ask {{char}} for {{user}}!");
     let session = Session {
-        character: Some(db.insert_character(&card("Ada")).unwrap()),
+        characters: vec![CharacterAttachment::new(
+            db.insert_character(&card("Ada")).unwrap(),
+        )],
         persona: Some(db.insert_persona(&persona("Ben")).unwrap()),
         ..Session::default()
     };

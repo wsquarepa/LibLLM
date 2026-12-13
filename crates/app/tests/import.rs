@@ -565,7 +565,7 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
         None
     );
     assert_eq!(
-        open_session(&db, &session).unwrap().character,
+        open_session(&db, &session).unwrap().character().cloned(),
         Some(character_of(&stored))
     );
 }
@@ -1092,7 +1092,6 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     .unwrap();
     // A group chat led by Bob with Ada in its cast, and a book attached.
     let group = Session {
-        character: Some(bob.clone()),
         characters: vec![
             CharacterAttachment::new(bob.clone()),
             CharacterAttachment::new(ada.clone()),
@@ -1105,7 +1104,6 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     // A session links Roleplay when it has a character, a group chat included, and Assistant
     // otherwise.
     let solo = Session {
-        character: Some(bob.clone()),
         characters: vec![CharacterAttachment::new(bob)],
         ..Session::default()
     };

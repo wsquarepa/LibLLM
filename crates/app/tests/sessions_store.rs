@@ -49,7 +49,11 @@ fn database() -> (TempDir, Database) {
 
 fn session_with(character: Option<&CharacterId>, messages: &[&str]) -> Session {
     let mut session = Session {
-        character: character.cloned(),
+        characters: character
+            .cloned()
+            .map(CharacterAttachment::new)
+            .into_iter()
+            .collect(),
         ..Session::default()
     };
     let mut parent = None;
@@ -200,7 +204,7 @@ fn opening_returns_the_stored_session() {
     let session = open_session(&db, "chat").unwrap();
 
     assert_eq!(session.tree.node_count(), 2);
-    assert_eq!(session.character, Some(alice));
+    assert_eq!(session.character(), Some(&alice));
 }
 
 #[test]
@@ -344,7 +348,6 @@ fn settings_of(session: &Session) -> String {
     let Session {
         tree: _,
         model,
-        character,
         worldbooks,
         persona,
         scenario,
@@ -356,7 +359,6 @@ fn settings_of(session: &Session) -> String {
         "{:?}",
         (
             model,
-            character,
             worldbooks,
             persona,
             scenario,
@@ -400,7 +402,7 @@ fn a_fork_of_a_solo_chat_keeps_its_character() {
     let listed = list_sessions(&db, &plain()).unwrap();
     assert_eq!(listed[0].id, fork, "the fork is the most recently active");
     assert_eq!(listed[0].character.as_deref(), Some("Alice"));
-    assert_eq!(open_session(&db, &fork).unwrap().character, Some(alice));
+    assert_eq!(open_session(&db, &fork).unwrap().character(), Some(&alice));
 }
 
 #[test]

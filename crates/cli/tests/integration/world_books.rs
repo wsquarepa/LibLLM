@@ -12,6 +12,7 @@ use crate::common;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
@@ -36,7 +37,7 @@ fn seed_session(db: &mut Database, attached: Vec<Uuid>) {
     store_session(
         db,
         Session {
-            character: Some(guide_id.clone()),
+            characters: vec![CharacterAttachment::new(guide_id.clone())],
             worldbooks: attached,
             ..Session::default()
         },
@@ -520,7 +521,7 @@ async fn a_session_with_a_card_fills_its_entries_with_the_names_of_the_rest_of_t
     store_session(
         &mut db,
         Session {
-            character: Some(guide_id.clone()),
+            characters: vec![CharacterAttachment::new(guide_id.clone())],
             persona: Some(frodo_persona_id.clone()),
             worldbooks: vec![book],
             ..Session::default()

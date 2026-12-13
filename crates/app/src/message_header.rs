@@ -105,7 +105,7 @@ impl MessageAuthors {
             }
             None => (None, false),
         };
-        let (character, character_deleted) = match session.character.as_ref() {
+        let (character, character_deleted) = match session.character() {
             Some(id) => {
                 let resolved = db.resolve_character(id)?;
                 (
@@ -463,7 +463,7 @@ mod tests {
         let (_dir, db) = crate::characters::tests::database();
         let ada = import_card(&db, "Ada", "", "");
         let session = Session {
-            character: Some(ada),
+            characters: vec![CharacterAttachment::new(ada)],
             ..Session::default()
         };
 
@@ -478,7 +478,7 @@ mod tests {
         let ada = import_card(&db, "Ada", "", "");
         let bob = import_card(&db, "Bob", "", "");
         let mut session = Session {
-            character: Some(ada.clone()),
+            characters: vec![CharacterAttachment::new(ada.clone())],
             ..Session::default()
         };
         let mut reply = Message::new(Role::Assistant, "Hello".to_owned());

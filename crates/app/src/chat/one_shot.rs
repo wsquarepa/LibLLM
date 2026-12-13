@@ -795,13 +795,10 @@ fn resolve_speaker(
 
 /// The names of the characters of `session`, in attaching order, as stored.
 fn cast_names(session: &Session, db: &Database) -> Result<Vec<String>, DbError> {
-    let mut attached: Vec<&CharacterId> = session.characters.iter().map(|c| &c.id).collect();
-    if attached.is_empty() {
-        attached.extend(session.character.as_ref());
-    }
-    attached
-        .into_iter()
-        .map(|id| Ok(db.resolve_character(id)?.name))
+    session
+        .characters
+        .iter()
+        .map(|attached| Ok(db.resolve_character(&attached.id)?.name))
         .collect()
 }
 
@@ -881,8 +878,7 @@ fn apply_characters(
     let Some((id, card)) = cards.pop() else {
         return Ok(None);
     };
-    session.characters = vec![CharacterAttachment::new(id.clone())];
-    session.character = Some(id);
+    session.characters = vec![CharacterAttachment::new(id)];
     if session.tree.head().is_none() {
         start_with_greetings(&mut session.tree, &card);
     }
@@ -1205,7 +1201,6 @@ mod tests {
         store_card(db, "Ada", "", &[]);
         let (ada, _) = db.find_character("Ada").unwrap().unwrap();
         let mut session = Session {
-            character: Some(ada.clone()),
             characters: vec![CharacterAttachment::new(ada)],
             ..Session::default()
         };

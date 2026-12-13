@@ -46,7 +46,7 @@ pub fn load_active_card_author_note(
     session: &Session,
     db: Option<&Database>,
 ) -> Result<Option<adamantine_core::author_note::AuthorNote>, DbError> {
-    let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
+    let (Some(character), Some(db)) = (session.character(), db) else {
         return Ok(None);
     };
     Ok(db.load_character(character)?.author_note)

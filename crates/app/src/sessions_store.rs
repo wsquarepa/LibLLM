@@ -332,35 +332,39 @@ pub fn list_sessions(
         .list_sessions()?
         .into_iter()
         .map(|entry| {
-            let cast = match entry.cast.as_slice() {
-                [first, second, others @ ..] => Some(ListedCast {
-                    first: [first, second].map(|id| {
-                        let card = cached_card(&mut cards, db, id);
-                        ListedMember {
-                            id: id.clone(),
-                            name: card.map(|card| card.name.clone()),
-                            picture_key: card.and_then(|card| card.picture_key.clone()),
-                        }
+            let (character, cast) = match entry.characters.as_slice() {
+                [] => (None, None),
+                [only] => (Some(only), None),
+                [first, second, others @ ..] => (
+                    None,
+                    Some(ListedCast {
+                        first: [first, second].map(|id| {
+                            let card = cached_card(&mut cards, db, id);
+                            ListedMember {
+                                id: id.clone(),
+                                name: card.map(|card| card.name.clone()),
+                                picture_key: card.and_then(|card| card.picture_key.clone()),
+                            }
+                        }),
+                        others: others.len(),
                     }),
-                    others: others.len(),
-                }),
-                _ => None,
+                ),
             };
             // A one-character chat's messages are all filled with its character's name; in a group
             // a reply is its own speaker's, and `{{char}}` in any other message stays as typed.
-            let in_group = !entry.cast.is_empty();
+            let in_group = cast.is_some();
             let author_id = match &entry.last_message {
                 Some(message) if in_group && message.role == Role::Assistant => {
                     message.speaker.as_ref()
                 }
                 Some(_) if in_group => None,
-                _ => entry.character.as_ref(),
+                _ => character,
             };
-            for id in [entry.character.as_ref(), author_id].into_iter().flatten() {
+            for id in [character, author_id].into_iter().flatten() {
                 cached_card(&mut cards, db, id);
             }
             let listed = |id: Option<&CharacterId>| id.and_then(|id| cards.get(id)?.as_ref());
-            let card = listed(entry.character.as_ref());
+            let card = listed(character);
             let author = listed(author_id);
             let preview = entry.last_message.as_ref().and_then(|message| {
                 let user = users
@@ -394,7 +398,7 @@ pub fn list_sessions(
                 name: entry.name,
                 character: card.map(|card| card.name.clone()),
                 character_picture_key: card.and_then(|card| card.picture_key.clone()),
-                character_id: entry.character,
+                character_id: character.cloned(),
                 cast,
                 preview,
                 last_message_at,
@@ -477,7 +481,6 @@ fn character_session(
     persona: Option<&PersonaId>,
 ) -> Session {
     let mut session = Session {
-        character: Some(character.clone()),
         characters: vec![CharacterAttachment::new(character.clone())],
         persona: persona.cloned(),
         ..Session::default()
@@ -687,7 +690,7 @@ mod tests {
             .map(|m| m.content)
             .collect();
         assert_eq!(shown, ["I am Ada Lovelace. Welcome, Charles!"]);
-        assert_eq!(stored.character, Some(slug));
+        assert_eq!(stored.character(), Some(&slug));
         assert_eq!(stored.persona, Some(persona));
         assert_eq!(
             db.session_system_prompt(&id).expect("the link is read").id,
@@ -829,7 +832,7 @@ mod tests {
 
         let stored = open_session(&db, &id).expect("session opens");
         assert_eq!(stored.tree.node_count(), 0);
-        assert_eq!(stored.character, None);
+        assert_eq!(stored.character(), None);
         assert_eq!(
             list_sessions(&db, &plain()).expect("listing works")[0].name,
             "Assistant"
@@ -874,7 +877,7 @@ mod tests {
             })
             .collect();
         assert_eq!(cast, [(bob, 0.5, 2.0), (ada, 0.25, 4.0)]);
-        assert_eq!(stored.character, None);
+        assert_eq!(stored.character(), None);
         assert_eq!(stored.chat_mode, ChatMode::WeightedRandom);
         assert_eq!(stored.scenario.as_deref(), Some("A shared workshop."));
         assert_eq!(stored.persona, Some(persona));
@@ -969,7 +972,7 @@ mod tests {
         );
         let stored = open_session(&db, &id).unwrap();
         assert_eq!(stored.persona, Some(persona));
-        assert_eq!(stored.character, None);
+        assert_eq!(stored.character(), None);
         assert_eq!(stored.chat_mode, ChatMode::WeightedRandom);
         assert_eq!(stored.scenario.as_deref(), Some("A shared workshop."));
         assert_eq!(
@@ -1037,7 +1040,7 @@ mod tests {
             matches!(&error, SessionStoreError::NotAGroup { id: refused } if *refused == id),
             "{error:?}"
         );
-        assert_eq!(open_session(&db, &id).unwrap().character, Some(ada));
+        assert_eq!(open_session(&db, &id).unwrap().character(), Some(&ada));
     }
 
     #[test]
@@ -1173,7 +1176,7 @@ mod tests {
         let id = create_chat(&mut db, &chat).expect("the chat is created");
 
         let stored = open_session(&db, &id).expect("session opens");
-        assert_eq!(stored.character, Some(slug));
+        assert_eq!(stored.character(), Some(&slug));
         assert_eq!(stored.persona, Some(persona));
         assert_eq!(stored.tree.node_count(), 1);
         assert_eq!(
@@ -1359,7 +1362,7 @@ mod tests {
         let slug = import_card(&db, "Ada", "", "");
         let persona = import_persona(&db, "Charles", "A friend.");
         let mut talked = Session {
-            character: Some(slug),
+            characters: vec![CharacterAttachment::new(slug)],
             persona: Some(persona),
             ..Session::default()
         };
@@ -1455,7 +1458,7 @@ mod tests {
         let (_dir, mut db) = database();
         let damaged = import_card(&db, "Ada", "", "");
         let mut talked = Session {
-            character: Some(damaged),
+            characters: vec![CharacterAttachment::new(damaged)],
             ..Session::default()
         };
         talked.tree.push(
@@ -1490,7 +1493,7 @@ mod tests {
         let (_dir, mut db) = database();
         let ada = import_card(&db, "Ada", "", "");
         let mut talked = Session {
-            character: Some(ada.clone()),
+            characters: vec![CharacterAttachment::new(ada.clone())],
             ..Session::default()
         };
         talked.tree.push(
@@ -1531,7 +1534,7 @@ mod tests {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Mira", "", "");
         let mut replied = Session {
-            character: Some(slug),
+            characters: vec![CharacterAttachment::new(slug)],
             ..Session::default()
         };
         replied.tree.push(

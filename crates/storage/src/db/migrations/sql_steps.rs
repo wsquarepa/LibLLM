@@ -163,3 +163,36 @@ pub(super) const V13: &str = "ALTER TABLE characters ADD COLUMN creator_notes TE
 /// v24 drops `sessions.template`, an instruct preset name that no prompt read: instruct presets are
 /// global, not linked from sessions (ADR-0029).
 pub(super) const V24: &str = "ALTER TABLE sessions DROP COLUMN template;";
+
+/// v28 drops `sessions.character_id`, a copy of the one cast row of a one-character session, so
+/// that `session_characters` alone holds a session's characters.
+///
+/// Up to v27 the app read a one-character session's character from the column and a group's from
+/// its cast rows, so where the two disagree each session keeps the characters it was shown with: a
+/// group's column is ignored, and a single cast row that is not the column's character is replaced
+/// by it. A column with no cast row gets the row a new one-character session stores.
+///
+/// Only a writer with foreign keys off can have left a column naming no stored character. It
+/// becomes a deleted character under the name the session derived from it, as v22 made one of
+/// every reference that named no card, because a cast row without a character would fail the
+/// upgrade.
+pub(super) const V28: &str = "UPDATE sessions SET character_id = NULL
+         WHERE (SELECT COUNT(*) FROM session_characters WHERE session_id = sessions.id) > 1;
+
+         INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes,
+             mes_example, system_prompt, post_history_instructions, alternate_greetings,
+             created_at, updated_at, deleted_at)
+         SELECT character_id, COALESCE(display_name, ''), lower(COALESCE(display_name, '')),
+             '', '', '', '', '', '', '', '[]', updated_at, updated_at, updated_at
+         FROM sessions
+         WHERE character_id IS NOT NULL AND character_id NOT IN (SELECT id FROM characters)
+         GROUP BY character_id;
+
+         DELETE FROM session_characters
+         WHERE character_id <> (SELECT character_id FROM sessions WHERE id = session_id);
+
+         INSERT OR IGNORE INTO session_characters
+             (session_id, character_id, attach_index, talkativeness, action_points)
+         SELECT id, character_id, 0, 0.5, 0 FROM sessions WHERE character_id IS NOT NULL;
+
+         ALTER TABLE sessions DROP COLUMN character_id;";

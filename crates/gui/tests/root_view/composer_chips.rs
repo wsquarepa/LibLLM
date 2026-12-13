@@ -1059,15 +1059,19 @@ fn startup_with_prompts_for(character: Option<&str>) -> (Startup, String, Uuid) 
         .expect("the prompt is stored");
     let id = adamantine_core::session::generate_session_id();
     let session = adamantine_core::session::Session {
-        character: character.map(|name| {
-            let [ada, grace, margaret] = cards;
-            match name {
-                "Ada Lovelace" => ada,
-                "Grace Hopper" => grace,
-                "Margaret Hamilton" => margaret,
-                other => panic!("no card is named {other:?}"),
-            }
-        }),
+        characters: character
+            .map(|name| {
+                let [ada, grace, margaret] = cards;
+                match name {
+                    "Ada Lovelace" => ada,
+                    "Grace Hopper" => grace,
+                    "Margaret Hamilton" => margaret,
+                    other => panic!("no card is named {other:?}"),
+                }
+            })
+            .map(adamantine_core::group_chat::CharacterAttachment::new)
+            .into_iter()
+            .collect(),
         ..adamantine_core::session::Session::default()
     };
     db.insert_session(&id, &session, None)

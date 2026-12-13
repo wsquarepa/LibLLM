@@ -2158,8 +2158,7 @@ pub(crate) fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String)
 /// When each message [`store_cast_session`] stores was sent.
 pub(crate) const SENT_AT: &str = "2020-03-04T12:00:00Z";
 
-/// Stores a session of the characters with `characters`, the first of them being the solo
-/// character when there is only one, with `persona` and the `(role, speaker)` messages, all sent
+/// Stores a session of the characters `characters`, with `persona` and the `(role, speaker)` messages, all sent
 /// at [`SENT_AT`].
 pub(crate) fn store_cast_session(
     characters: &[&str],
@@ -2169,19 +2168,14 @@ pub(crate) fn store_cast_session(
     let (startup, id) = startup_with_roles(&[]);
     let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
-    let mut session = Session::default();
-    match characters {
-        [solo] => session.character = Some(character_id(solo)),
-        group => {
-            session.characters = group
-                .iter()
-                .map(|name| {
-                    adamantine_core::group_chat::CharacterAttachment::new(character_id(name))
-                })
-                .collect();
-        }
-    }
-    session.persona = persona.map(persona_id);
+    let mut session = Session {
+        characters: characters
+            .iter()
+            .map(|name| CharacterAttachment::new(character_id(name)))
+            .collect(),
+        persona: persona.map(persona_id),
+        ..Session::default()
+    };
     let mut parent = None;
     for (role, speaker) in messages {
         let mut message = adamantine_core::session::Message::new(*role, "Words".to_owned());
@@ -2211,11 +2205,15 @@ pub(crate) fn startup_with_chosen_roles(
     let bob = import_card(&db, BOB_CARD);
     let charles = import_persona(&db, "Charles", "An inventor of engines.");
     let mut session = adamantine_core::session::Session {
-        character: character.map(|name| match name {
-            "Ada Lovelace" => ada,
-            "Bob Builder" => bob,
-            other => panic!("no card is named {other:?}"),
-        }),
+        characters: character
+            .map(|name| match name {
+                "Ada Lovelace" => ada,
+                "Bob Builder" => bob,
+                other => panic!("no card is named {other:?}"),
+            })
+            .map(CharacterAttachment::new)
+            .into_iter()
+            .collect(),
         persona: persona.map(|name| match name {
             "Charles" => charles,
             other => panic!("no persona is named {other:?}"),
@@ -2395,8 +2393,8 @@ pub(crate) fn stored_roles(id: &str) -> (Option<String>, Option<String>) {
     let session = sessions_store::open_session(&db, id).expect("session opens");
     (
         session
-            .character
-            .map(|id| db.load_character_name(&id).expect("the name is read")),
+            .character()
+            .map(|id| db.load_character_name(id).expect("the name is read")),
         session
             .persona
             .map(|id| db.load_persona(&id).expect("the persona is read").name),

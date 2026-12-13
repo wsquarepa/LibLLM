@@ -233,7 +233,7 @@ mod tests {
         db.insert_system_prompt(id, "Mystery", "").unwrap();
         let plain = Session::default();
         let solo = Session {
-            character: Some(character("ada")),
+            characters: vec![CharacterAttachment::new(character("ada"))],
             ..Session::default()
         };
         let cast = Session {
@@ -516,7 +516,7 @@ mod tests {
             .tree
             .push(None, Message::new(Role::User, "hi".to_owned()));
         let solo = Session {
-            character: Some(character("ada")),
+            characters: vec![CharacterAttachment::new(character("ada"))],
             ..Session::default()
         };
         let cast = Session {

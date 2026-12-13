@@ -27,14 +27,12 @@ fn to_count(count: i64, context: &str) -> Result<usize> {
     })
 }
 
-/// The sessions the character `id` leads or is in the cast of. A free function because
+/// The sessions with the character `id`, alone or in their cast. A free function because
 /// `release_deleted_character` counts inside its transaction.
 pub(super) fn with_character(conn: &Connection, id: &CharacterId) -> Result<usize> {
     count(
         conn,
-        "SELECT COUNT(*) FROM sessions
-         WHERE character_id = ?1
-            OR id IN (SELECT session_id FROM session_characters WHERE character_id = ?1)",
+        "SELECT COUNT(*) FROM session_characters WHERE character_id = ?1",
         &[&id.to_string()],
         "failed to count the sessions with a character",
     )
@@ -52,7 +50,7 @@ pub(super) fn with_persona(conn: &Connection, id: &PersonaId) -> Result<usize> {
 }
 
 impl Database {
-    /// The sessions the character `id` leads or is in the cast of.
+    /// The sessions with the character `id`, alone or in their cast.
     pub fn count_sessions_with_character(&self, id: &CharacterId) -> Result<usize> {
         with_character(&self.conn, id)
     }

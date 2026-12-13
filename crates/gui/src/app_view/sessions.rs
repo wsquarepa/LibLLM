@@ -74,7 +74,7 @@ fn load_open_session(
         id,
         chosen: Chosen {
             character: ChosenRole {
-                id: session.character.clone(),
+                id: session.character().cloned(),
                 name: authors.character_name().map(str::to_owned),
             },
             persona: ChosenRole {

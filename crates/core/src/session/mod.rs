@@ -17,23 +17,32 @@ use crate::system_prompt::CharacterPresence;
 pub struct Session {
     pub tree: MessageTree,
     pub model: Option<String>,
-    pub character: Option<CharacterId>,
     /// The World books the session attaches, in attaching order.
     pub worldbooks: Vec<uuid::Uuid>,
     pub persona: Option<PersonaId>,
     pub scenario: Option<String>,
+    /// The characters it is with, in order: none, the one of a one-character session, or a
+    /// group's cast.
     pub characters: Vec<crate::group_chat::CharacterAttachment>,
     pub chat_mode: crate::group_chat::ChatMode,
     pub author_note: Option<crate::author_note::AuthorNote>,
 }
 
 impl Session {
+    /// The character of a one-character session. `None` without a character and for a group.
+    pub fn character(&self) -> Option<&CharacterId> {
+        match self.characters.as_slice() {
+            [only] => Some(&only.id),
+            _ => None,
+        }
+    }
+
     /// Whether it has a character, one or a cast, which makes Roleplay its default system prompt.
     pub fn character_presence(&self) -> CharacterPresence {
-        if self.character.is_some() || !self.characters.is_empty() {
-            CharacterPresence::WithCharacter
-        } else {
+        if self.characters.is_empty() {
             CharacterPresence::WithoutCharacter
+        } else {
+            CharacterPresence::WithCharacter
         }
     }
 

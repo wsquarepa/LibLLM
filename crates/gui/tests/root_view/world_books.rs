@@ -10,6 +10,7 @@ use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::sessions_store;
 use adamantine_core::config::{Config, SummarizationConfig};
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::{AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText};
@@ -89,7 +90,7 @@ fn store_chat(
     messages: &[(Role, &str)],
 ) -> String {
     let mut session = Session {
-        character: Some(character_id(ADA_NAME)),
+        characters: vec![CharacterAttachment::new(character_id(ADA_NAME))],
         worldbooks,
         ..Session::default()
     };

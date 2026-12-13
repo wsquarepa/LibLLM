@@ -5,6 +5,7 @@
 use uuid::{Uuid, uuid};
 
 use crate::character::{CharacterCard, CharacterId};
+use crate::group_chat::CharacterAttachment;
 use crate::persona::PersonaFile;
 use crate::preset::ReasoningPreset;
 use crate::session::{Message, Role, Session};
@@ -70,7 +71,9 @@ pub fn sample_persona() -> PersonaFile {
 /// for its reply, in order, with `{{char}}` and `{{user}}` as stored.
 pub fn sample_session() -> Session {
     let mut session = Session {
-        character: Some(CharacterId::from_uuid(CHARACTER_ID)),
+        characters: vec![CharacterAttachment::new(CharacterId::from_uuid(
+            CHARACTER_ID,
+        ))],
         ..Session::default()
     };
     let turns = EXCHANGES

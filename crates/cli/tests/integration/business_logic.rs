@@ -19,9 +19,6 @@ fn session_metadata_loads_without_interface_state() {
         at_top: false,
     });
     let alice = db.insert_character(&card).unwrap();
-    let bob = db
-        .insert_character(&common::simple_character("Bob", ""))
-        .unwrap();
     let me = db
         .insert_persona(&adamantine_core::persona::PersonaFile {
             name: "Player".to_owned(),
@@ -29,11 +26,7 @@ fn session_metadata_loads_without_interface_state() {
         })
         .unwrap();
     let session = Session {
-        character: Some(alice.clone()),
-        characters: vec![
-            CharacterAttachment::new(alice),
-            CharacterAttachment::new(bob),
-        ],
+        characters: vec![CharacterAttachment::new(alice)],
         persona: Some(me),
         ..common::linear_session(vec![common::user_msg("hello")])
     };

@@ -39,7 +39,7 @@ pub fn session_card(
     session: &Session,
     db: Option<&Database>,
 ) -> Result<Option<CharacterCard>, DbError> {
-    let (Some(character), Some(db)) = (session.character.as_ref(), db) else {
+    let (Some(character), Some(db)) = (session.character(), db) else {
         return Ok(None);
     };
     db.load_character(character).map(Some)
@@ -84,7 +84,7 @@ impl RoleNames {
     /// character is named by the name stored for it, and a persona that no longer exists as the
     /// unnamed user. Errors when either cannot be read.
     pub fn of(session: &Session, db: &Database) -> Result<Option<Self>, DbError> {
-        let Some(character) = session.character.as_ref() else {
+        let Some(character) = session.character() else {
             return Ok(None);
         };
         let character = db.resolve_character(character)?;
@@ -113,7 +113,7 @@ fn solo_character_name(
     db: Option<&Database>,
     card: Option<&CharacterCard>,
 ) -> Result<Option<String>, DbError> {
-    match (session.character.as_ref(), card, db) {
+    match (session.character(), card, db) {
         (None, _, _) | (Some(_), None, None) => Ok(None),
         (Some(_), Some(card), _) => Ok(Some(card.name.clone())),
         (Some(character), None, Some(db)) => {
@@ -897,6 +897,7 @@ mod tests {
     use adamantine_core::character::CharacterId;
     use adamantine_core::config::FilesConfig;
     use adamantine_core::files::build_snapshot_body;
+    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
     use adamantine_core::system_block::GroupCast;
@@ -1070,7 +1071,7 @@ mod tests {
 
     fn character_session(character: &CharacterId, persona: Option<&PersonaId>) -> Session {
         Session {
-            character: Some(character.clone()),
+            characters: vec![CharacterAttachment::new(character.clone())],
             persona: persona.cloned(),
             ..Session::default()
         }
@@ -1457,7 +1458,7 @@ mod tests {
 
     fn solo_session(character: &CharacterId) -> Session {
         Session {
-            character: Some(character.clone()),
+            characters: vec![CharacterAttachment::new(character.clone())],
             ..session_with_user_message("hello")
         }
     }

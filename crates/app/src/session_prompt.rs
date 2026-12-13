@@ -127,7 +127,7 @@ pub fn choices_for_session(
     } else {
         match session_card(&session, Some(db)) {
             Ok(card) => {
-                let card = session.character.as_ref().zip(card.as_ref());
+                let card = session.character().zip(card.as_ref());
                 (card_slot(card), card_note(card))
             }
             Err(error) => {

@@ -10,7 +10,10 @@ use adamantine_gui::chat_view::{
     mention_row_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::json;
 use tokio::runtime::Runtime;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
@@ -731,4 +734,52 @@ async fn a_refused_forced_send_comes_back_with_its_mention_chip(cx: &mut TestApp
     assert_eq!(composer_text(&view, &visual), "Bob Builder hi");
     assert_eq!(stored_messages(&id), Vec::new());
     assert_eq!(replies.requests(), 0);
+}
+
+/// A backend whose tokenizer counts 100 tokens in a prompt that ends as Bob's turn does and 1 in
+/// any other.
+fn backend_counting_bobs_turns(runtime: &Runtime) -> MockServer {
+    let server = start_mock_backend(runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().expect("the request is JSON");
+                let prompt = body["content"].as_str().expect("the request has content");
+                let tokens = if prompt.trim_end().ends_with(&format!("{BOB}:")) {
+                    100
+                } else {
+                    1
+                };
+                ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; tokens] }))
+            })
+            .with_priority(1)
+            .mount(&server),
+    );
+    server
+}
+
+#[gpui::test]
+async fn a_draft_that_names_a_member_is_counted_as_that_members_turn(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend_counting_bobs_turns(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &mock_backend_url(&server),
+        GroupSetup::default(),
+        &[(Role::User, None, "Hi")],
+        None,
+    );
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) == Some(1));
+
+    type_message(&mut visual, "@b");
+    press_enter(&mut visual);
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) == Some(100));
+
+    type_into_focus(&mut visual, "hello");
+    visual.run_until_parked();
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip) == Some(100));
 }

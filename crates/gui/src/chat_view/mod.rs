@@ -1626,28 +1626,16 @@ impl ChatView {
         }
     }
 
-    /// The turn that is counted and previewed for what is composed, without its mention and its
-    /// files: one that posts nothing while the composer holds no text or a command. `None`
+    /// The turn that submitting what is composed would run now, which is what is counted and
+    /// previewed: one that posts no text while the composer holds none or a command. `None`
     /// without a shown session.
     fn composed_turn(&self, cx: &App) -> Option<Turn> {
         let composed = self.composer.read(cx).value();
         let text = message_text(&composed);
-        let text = text.to_owned();
-        let ask = match self.composer_edit_node() {
-            Some(node_id) => Ask::Edit {
-                node_id,
-                text,
-                attachments: Vec::new(),
-            },
-            None => Ask::Send {
-                text,
-                attachments: Vec::new(),
-                speaker: None,
-            },
-        };
+        let mention = self.draft_mention(&composed, text, cx);
         Some(Turn {
             session_id: self.shown.as_ref()?.id.clone(),
-            ask,
+            ask: self.composed_ask(text.to_owned(), mention.as_ref()),
             overrides: TurnOverrides::default(),
         })
     }

@@ -108,15 +108,6 @@ fn context_strip_label(tokens: Option<usize>, limit: Option<usize>) -> String {
     }
 }
 
-/// `label`, followed by how many attached files it leaves out because they have no count.
-fn with_uncounted_files(label: String, uncounted: usize) -> String {
-    match uncounted {
-        0 => label,
-        1 => format!("{label} {STATUS_SEPARATOR} 1 file not counted"),
-        files => format!("{label} {STATUS_SEPARATOR} {files} files not counted"),
-    }
-}
-
 fn send_hint_for(send_with_enter: bool) -> &'static str {
     if send_with_enter {
         ENTER_SENDS_HINT
@@ -143,22 +134,14 @@ fn choosing_label(seconds: u64) -> String {
 
 impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
-    /// tokens, with those of each file attached to the draft added, against
+    /// tokens, with the draft and its attached files in it, against
     /// [`NextPrompt::context_limit`], the limit that prompt is trimmed to, which a server's
     /// report can only lower from the configured size. A prompt not yet counted, as in a chat
-    /// with no session or no connection, shows an ellipsis for its count and no limit. Files
-    /// kept by an edit that could not be counted are named after the count, which leaves them
-    /// out.
+    /// with no session or no connection, shows an ellipsis for its count and no limit.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
-        let tokens = self
-            .prompt_tokens
-            .map(|tokens| tokens + self.attachments.tokens());
-        with_uncounted_files(
-            context_strip_label(tokens, self.context_limit),
-            self.attachments.uncounted(),
-        )
+        context_strip_label(self.prompt_tokens, self.context_limit)
     }
 
     /// The hint under the composer that says which keys send.
@@ -668,7 +651,7 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_strip_label, with_uncounted_files};
+    use super::context_strip_label;
 
     #[test]
     fn the_context_strip_separates_thousands_and_names_a_limit_only_when_there_is_one() {
@@ -687,20 +670,6 @@ mod tests {
         ] {
             assert_eq!(context_strip_label(tokens, limit), expected);
         }
-    }
-
-    #[test]
-    fn files_with_no_count_are_named_after_the_count_that_leaves_them_out() {
-        let label = || "14 / 8,192 tokens".to_owned();
-        assert_eq!(with_uncounted_files(label(), 0), "14 / 8,192 tokens");
-        assert_eq!(
-            with_uncounted_files(label(), 1),
-            "14 / 8,192 tokens \u{b7} 1 file not counted"
-        );
-        assert_eq!(
-            with_uncounted_files(label(), 3),
-            "14 / 8,192 tokens \u{b7} 3 files not counted"
-        );
     }
 
     #[test]

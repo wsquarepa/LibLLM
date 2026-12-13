@@ -283,9 +283,7 @@ fn send_unavailable(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
 }
 
 #[gpui::test]
-async fn send_waits_for_a_file_being_read_whose_tokens_the_estimate_then_adds(
-    cx: &mut TestAppContext,
-) {
+async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
@@ -317,7 +315,8 @@ async fn send_waits_for_a_file_being_read_whose_tokens_the_estimate_then_adds(
         thumbnails(&view, visual) == ["slow.md \u{b7} 10 B \u{b7} 40 tokens"]
     });
     assert_eq!(send_unavailable(&view, &visual), None);
-    wait_for_strip_reading(&view, &mut visual, "47 / 8,192 tokens");
+    // The server counts 40 tokens in whatever holds the file's text, the whole prompt here.
+    wait_for_strip_reading(&view, &mut visual, "40 / 8,192 tokens");
 }
 
 #[gpui::test]

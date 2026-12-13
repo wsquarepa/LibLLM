@@ -304,17 +304,17 @@ async fn the_estimate_of_an_edit_counts_the_new_version_in_place_of_the_message(
     wait_for_counted_thumbnails(&view, &mut visual, 1);
     let draft = format!("{COUNTED_WORD} {COUNTED_WORD}");
     type_message(&mut visual, &draft);
-    // The prompt counts the two words of the draft, and the file its one word.
-    let composed = format!("{} / 8,192 tokens", 2 * BASE_TOKENS + 3);
-    wait_for_strip_reading(&view, &mut visual, &composed);
+    // The two words of the draft and the one of the file.
+    let counting = |words: usize| format!("{} / 8,192 tokens", BASE_TOKENS + words);
+    wait_for_strip_reading(&view, &mut visual, &counting(3));
     press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
-    wait_for_strip(&view, &mut visual, |shown| shown != composed);
 
     click(&mut visual, leak(edit_selector(0)));
     wait_for_counted_thumbnails(&view, &mut visual, 1);
+    type_into_focus(&mut visual, &format!(" {COUNTED_WORD}"));
 
-    wait_for_strip_reading(&view, &mut visual, &composed);
+    wait_for_strip_reading(&view, &mut visual, &counting(4));
 }
 
 /// Opens a chat configured with `config` on a server that replies "Read it again.", whose
@@ -402,10 +402,6 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
     wait_until(&mut visual, |visual| {
         thumbnails(&view, visual) == [UNCOUNTED_NOTES]
     });
-    assert!(
-        chat_value(&view, &visual, |chat, _| chat.context_strip()).contains("1 file not counted"),
-        "the estimate says the kept file is not in its count"
-    );
     send_edit(&view, &mut visual, " briefly");
 
     assert_sent_under_the_kept_file(&view, &visual, &id, &runtime, &server);

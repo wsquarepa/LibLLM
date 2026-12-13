@@ -264,7 +264,10 @@ impl ChatView {
                 edit.set_aside_files_mut()
                     .finish(id, outcome, per_message_bytes);
             }
-            _ => self.attachments.finish(id, outcome, per_message_bytes),
+            _ => {
+                self.attachments.finish(id, outcome, per_message_bytes);
+                self.recount_prompt(cx);
+            }
         }
         cx.notify();
     }
@@ -286,6 +289,7 @@ impl ChatView {
             .map(|entry| entry.focus.clone());
         let focus = next.unwrap_or_else(|| self.composer_focus(cx));
         window.focus(&focus, cx);
+        self.recount_prompt(cx);
         cx.notify();
     }
 

@@ -244,23 +244,6 @@ impl PendingAttachments {
             .any(|entry| !matches!(entry.state, EntryState::Read(_)))
     }
 
-    /// The tokens of the files read so far that have a count, which the composer's estimate
-    /// adds.
-    pub(super) fn tokens(&self) -> usize {
-        self.attachments()
-            .iter()
-            .filter_map(Attachment::tokens)
-            .sum()
-    }
-
-    /// How many files read so far have no count, which the composer's estimate names.
-    pub(super) fn uncounted(&self) -> usize {
-        self.attachments()
-            .iter()
-            .filter(|attachment| attachment.tokens().is_none())
-            .count()
-    }
-
     /// The files read so far, in order, whose snapshots a send of the draft stores.
     pub(super) fn attachments(&self) -> Vec<Attachment> {
         self.entries

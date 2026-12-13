@@ -61,12 +61,13 @@ use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit
 use self::condensing::{ActiveCondensing, CondensingRequest};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+pub(crate) use self::in_flight::InFlight;
+use self::in_flight::InFlightGuard;
 pub use self::mention_drawer::{MENTION_DRAWER_SELECTOR, mention_row_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
-pub(crate) use self::prompt_reads::PromptReads;
 use self::steering::WhoSpeaksNext;
 pub use self::steering::{
     NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
@@ -99,6 +100,7 @@ mod condensing;
 mod dock;
 mod external_files;
 mod file_rows;
+mod in_flight;
 mod mention_drawer;
 mod message_actions;
 mod message_row;
@@ -106,7 +108,6 @@ mod pending_attachments;
 mod pending_write;
 mod portrait_viewer;
 mod prompt_rail;
-mod prompt_reads;
 mod steering;
 mod summary_row;
 mod template_banner;
@@ -285,6 +286,8 @@ const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
+const CLOSE_LOSES_REPLY: &str =
+    "The reply is not saved. Close the window again to quit without it.";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -609,12 +612,14 @@ impl Request {
         }
     }
 
-    /// Starts it in the session `session_id`.
+    /// Starts it in the session `session_id`. A turn holds `in_flight` until nothing of it is
+    /// left to store, even once nobody follows it.
     fn run(
         self,
         ctx: ChatContext,
         session_id: String,
         stop: StopHandle,
+        in_flight: InFlightGuard,
     ) -> anyhow::Result<Started> {
         match self {
             Self::Ask { ask, .. } => {
@@ -624,7 +629,10 @@ impl Request {
                     overrides: TurnOverrides::default(),
                 };
                 let (work, events) = run_turn(ctx, turn, stop);
-                tokio::spawn(work);
+                tokio::spawn(async move {
+                    let _in_flight = in_flight;
+                    work.await;
+                });
                 return Ok(Started::Turn(events));
             }
             Self::Edit {
@@ -671,6 +679,8 @@ struct ActiveGeneration {
     /// The condensing the request asks for once the condensing it waits for has ended, unless
     /// Stop cancels the wait first.
     condense_after_wait: Option<CondensingRequest>,
+    /// Held until the view has followed the request to its end.
+    _in_flight: InFlightGuard,
     _events: Task<()>,
     /// Redraws that line as the seconds pass, while a reply is wanted.
     _tick: Option<Task<()>>,
@@ -787,6 +797,8 @@ pub struct ChatView {
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
     unsaved_reply: Option<UnsavedReply>,
+    /// Whether closing the window was refused once for `unsaved_reply`.
+    unsaved_reply_refused_close: bool,
     /// Saving `unsaved_reply`, while that runs.
     reply_save: Option<Task<()>>,
     reasoning: String,
@@ -868,8 +880,8 @@ pub struct ChatView {
     /// The writes under way that move a stored Branch path, during which nothing is sent: a
     /// message sent then would show on the Branch the write leaves.
     path_writes: usize,
-    /// The database reads of counts, which go on after their task is dropped.
-    prompt_reads: PromptReads,
+    /// The turns, and the database reads of counts, which go on after their task is dropped.
+    in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
     /// rather than imports.
     file_drag_over_composer: bool,
@@ -961,6 +973,7 @@ impl ChatView {
             draft: None,
             draft_speaker: None,
             unsaved_reply: None,
+            unsaved_reply_refused_close: false,
             reply_save: None,
             reasoning: String::new(),
             failure: None,
@@ -1002,7 +1015,7 @@ impl ChatView {
             count_task: None,
             last_write: None,
             path_writes: 0,
-            prompt_reads: PromptReads::new(),
+            in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
             paste_lookups: 0,
@@ -1499,6 +1512,7 @@ impl ChatView {
         self.draft = None;
         self.draft_speaker = None;
         self.unsaved_reply = None;
+        self.unsaved_reply_refused_close = false;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
     }
@@ -1801,13 +1815,14 @@ impl ChatView {
         let sent = request.clone();
         let blocking_stop = stop.clone();
         let last_write = self.last_write.clone();
+        let in_flight = self.in_flight.guard();
         let work = move || {
             if let Some(write) = last_write {
                 write.wait();
             }
             let context = connection.read_context()?;
             let display = Arc::new(DisplaySettings::of_turn(&context));
-            let started = sent.run(context, session_id, blocking_stop)?;
+            let started = sent.run(context, session_id, blocking_stop, in_flight)?;
             anyhow::Ok((display, started))
         };
         // Every request waits for condensing: both store messages, so they never run side by
@@ -1882,6 +1897,7 @@ impl ChatView {
             awaits_condensing,
             replies: 0,
             condense_after_wait,
+            _in_flight: self.in_flight.guard(),
             _events: events,
             _tick: tick,
         });
@@ -1915,6 +1931,36 @@ impl ChatView {
             generation.stop.stop();
         }
         cx.notify();
+    }
+
+    /// Stops the request in progress for a window that closes, with nothing more asked of the
+    /// model: what the user asked for is still stored, and so is what arrived of the reply.
+    /// Returns what is over once that is stored, or on screen when it could not be, or `None`
+    /// when no request runs.
+    pub(crate) fn finish_for_close(&mut self, cx: &mut Context<Self>) -> Option<InFlight> {
+        self.stop_generation(cx);
+        // A request still waiting for condensing goes out once that is cancelled, and is then
+        // stopped itself.
+        self.generation.as_ref()?.stop.stop();
+        Some(self.take_in_flight())
+    }
+
+    /// Whether a reply that could not be stored is on screen for which closing the window was not
+    /// refused yet. From then on it was, and a note says how to close.
+    pub(crate) fn refuse_close_for_unsaved_reply(&mut self, cx: &mut Context<Self>) -> bool {
+        let refused = self.unsaved_reply.is_some() && !self.unsaved_reply_refused_close;
+        if refused {
+            self.unsaved_reply_refused_close = true;
+            self.show_note(CLOSE_LOSES_REPLY, cx);
+        }
+        refused
+    }
+
+    /// [`Self::finish_for_close`] for an app that quits without waiting for the window, whose
+    /// views go away at once.
+    pub(crate) fn finish_for_quit(&mut self) -> InFlight {
+        self.generation = None;
+        self.take_in_flight()
     }
 
     /// The request never reached storage, so there is no stored message to retry. The messages
@@ -2470,10 +2516,10 @@ impl ChatView {
         }));
     }
 
-    /// Hands over the prompt reads begun so far, to be waited for. Disconnect first, so that no
-    /// further read opens the database.
-    pub(crate) fn take_prompt_reads(&mut self) -> PromptReads {
-        std::mem::replace(&mut self.prompt_reads, PromptReads::new())
+    /// Hands over the prompt reads and turns begun so far, to be waited for. Disconnect first
+    /// when no further one may open the database.
+    pub(crate) fn take_in_flight(&mut self) -> InFlight {
+        std::mem::replace(&mut self.in_flight, InFlight::new())
     }
 
     /// Reads, off the foreground, what the next prompt would be built from.
@@ -2484,7 +2530,7 @@ impl ChatView {
     {
         let connection = self.connection.clone()?;
         let turn = self.composed_turn(cx)?;
-        let reading = self.prompt_reads.guard();
+        let reading = self.in_flight.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
             let _reading = reading;
             let context = connection.read_context()?;

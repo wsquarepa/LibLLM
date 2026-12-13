@@ -148,7 +148,7 @@ impl AppView {
             chat.disconnect(CHANGING_PASSKEY_REASON.to_owned(), cx);
         });
         // A count already reading the database still has it open under the old key.
-        let reads = self.chat.update(cx, |chat, _| chat.take_prompt_reads());
+        let in_flight = self.chat.update(cx, |chat, _| chat.take_in_flight());
         let store = self
             .process
             .credential_store
@@ -157,7 +157,7 @@ impl AppView {
             .cloned();
         let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
-            reads.wait();
+            in_flight.wait();
             let path = open.directory.path();
             let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
                 .and_then(|()| {

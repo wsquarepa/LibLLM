@@ -26,7 +26,7 @@ impl ChatView {
         impl Future<Output = Result<Result<PreviewRead, ChatError>, TokioBridgeError>> + use<>,
     > {
         let connection = self.connection.clone()?;
-        let reading = self.prompt_reads.guard();
+        let reading = self.in_flight.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
             let _reading = reading;
             let context = connection.read_context()?;

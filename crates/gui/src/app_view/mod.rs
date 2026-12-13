@@ -371,10 +371,7 @@ impl AppView {
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);
             }),
-            cx.on_app_quit(|view, cx| {
-                view.app_quitting(cx);
-                std::future::ready(())
-            }),
+            cx.on_app_quit(|view, cx| view.app_quitting(cx)),
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);
             }),

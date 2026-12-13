@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+use std::future::Future;
 use std::path::Path;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
@@ -6,7 +8,9 @@ use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
 
+use super::work::EveryTime;
 use super::{AppView, Screen, feedback};
+use crate::chat_view::ChatView;
 use crate::library::Leave;
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
@@ -54,9 +58,11 @@ impl AppView {
     /// every further request is held instead, signals included, because closing mid-swap could
     /// leave no database behind: it is answered once the database is back.
     ///
-    /// A note typed in the open Prompt menu is stored before the window goes: before the backup
-    /// is taken, or, when none is, before the window closes, which then waits for the
-    /// writes under way. A further request while it waits closes at once.
+    /// A note typed in the open Prompt menu is stored before the window goes, and so is what has
+    /// arrived of a reply, which is stopped: before the backup is taken, or, when none is, before
+    /// the window closes, which then waits for the writes under way. A further request while it
+    /// waits closes at once. An interactive request that finds a reply that could not be stored on
+    /// screen keeps the window open once, so that its Save can be used, and the next closes.
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
@@ -110,9 +116,9 @@ impl AppView {
                 true
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
-                self.hand_over_note(cx);
+                self.hand_over_unstored(cx);
                 if !self.work.is_writing() {
-                    return true;
+                    return !self.kept_open_for_reply(request, cx);
                 }
                 self.finish_after_writes(request, cx);
                 false
@@ -120,10 +126,45 @@ impl AppView {
         }
     }
 
-    /// Stores the note typed in the open Prompt menu, which is otherwise stored on blur or when
-    /// the menu closes: none of the ways out of the app moves focus first. The write is queued
-    /// at once, so [`Self::after_writes`] called next waits for it. Without a database
-    /// to write to, the note is left in the menu.
+    /// Stores what the user would otherwise lose with the window, so that
+    /// [`Self::after_writes`] called next waits for it. The reply under way is stopped, and what
+    /// arrived of it is stored. The note typed in the open Prompt menu is stored too, which is
+    /// otherwise stored on blur or when the menu closes: none of the ways out of the app moves
+    /// focus first. Without a database to write to, the note is left in the menu.
+    fn hand_over_unstored(&mut self, cx: &mut Context<Self>) {
+        self.hand_over_note(cx);
+        if let Some(turn) = self.chat.update(cx, ChatView::finish_for_close) {
+            let stored = move || {
+                turn.wait();
+                Ok::<_, Infallible>(())
+            };
+            self.write_files(EveryTime, stored, |_, _, _, _| {}, cx);
+        }
+    }
+
+    /// Whether `request` ends here, with the window open, because a reply that could not be
+    /// stored is on screen and no request was refused for it yet. The next request starts over.
+    fn kept_open_for_reply(&mut self, request: CloseRequest, cx: &mut Context<Self>) -> bool {
+        if request == CloseRequest::Signal
+            || !self
+                .chat
+                .update(cx, ChatView::refuse_close_for_unsaved_reply)
+        {
+            return false;
+        }
+        tracing::warn!(
+            result = "refused",
+            reason = "reply_unsaved",
+            "app_view.close"
+        );
+        self.close_progress = CloseProgress::NotStarted;
+        if let Some(availability) = &self.focus_availability {
+            availability.resume();
+        }
+        cx.notify();
+        true
+    }
+
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
         if self.session.open.is_none() {
             return;
@@ -149,8 +190,12 @@ impl AppView {
     /// Saves the window geometry not written yet. A quit that comes from the platform (Dock Quit,
     /// logging out) arrives here without a close request and skips the closing backup: GPUI waits
     /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
-    /// backup here needs a GPUI that can.
-    pub(super) fn app_quitting(&self, cx: &App) {
+    /// backup here needs a GPUI that can. What arrived of a reply is stored in that time: the
+    /// returned future ends once it is.
+    pub(super) fn app_quitting(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = ()> + use<> {
         self.save_window_now(cx);
         let backup_unfinished = match self.close_progress {
             CloseProgress::NotStarted => self.unlocked(),
@@ -164,6 +209,9 @@ impl AppView {
                 "app_view.close_backup"
             );
         }
+        self.chat
+            .update(cx, |chat, _| chat.finish_for_quit())
+            .over()
     }
 
     /// Whether the data directory is unlocked. A passkey change or a restore has the database on
@@ -198,7 +246,7 @@ impl AppView {
             move |view, window, cx| {
                 if view.input_blocked() {
                     view.hold_close(request);
-                } else {
+                } else if !view.kept_open_for_reply(request, cx) {
                     view.close_progress = CloseProgress::BackupAttempted;
                     view.finish_close(request, window, cx);
                 }
@@ -214,8 +262,13 @@ impl AppView {
 
     /// Ends `request`, unless it was asked for interactively and the Library holds a draft that
     /// changed meanwhile: then the unsaved-changes guard asks about the draft, and discarding or
-    /// saving it asks for the close again.
+    /// saving it asks for the close again. A reply asked for meanwhile is stored first.
     fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.read(cx).is_generating() {
+            self.hand_over_unstored(cx);
+            self.finish_after_writes(request, cx);
+            return;
+        }
         if request == CloseRequest::Interactive
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
@@ -232,8 +285,8 @@ impl AppView {
         window.remove_window();
     }
 
-    /// Waits for any running data operation to end, stores the note typed in the open Prompt
-    /// menu and waits for every write, then takes the close backup as a backup data
+    /// Waits for any running data operation to end, stores what is handed over (see
+    /// [`Self::hand_over_unstored`]) and waits for every write, then takes the close backup as a backup data
     /// operation of its own. A running Verify or Rebuild index is cancelled first, since
     /// either stops only where nothing partial is left (a rebuild already saving is waited
     /// for), and a long one would otherwise hold the close back. An open "Replace the backup
@@ -251,10 +304,10 @@ impl AppView {
         let operations = self.data_operations.clone();
         cx.spawn_in(window, async move |this, cx| {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
-            // The database is back from any loan by now, so the note can be written, and the
-            // snapshot then holds it.
+            // The database is back from any loan by now, so the note and the reply can be written,
+            // and the snapshot then holds them.
             this.update(cx, |view, cx| {
-                view.hand_over_note(cx);
+                view.hand_over_unstored(cx);
                 view.after_writes(
                     move |view, window, cx| view.take_close_backup(request, operation, window, cx),
                     cx,
@@ -282,6 +335,9 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
+        if self.kept_open_for_reply(request, cx) {
+            return;
+        }
         if self.backup_index_unavailable() {
             tracing::warn!(
                 result = "skipped",

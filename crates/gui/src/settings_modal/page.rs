@@ -8,14 +8,13 @@ use gpui_component::{
 
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
-    Row, SETTINGS_BACK_SELECTOR, SettingsModal,
+    Row, RowStatus, SETTINGS_BACK_SELECTOR, SettingsModal,
 };
 use crate::dialog_controls::close_button;
 use crate::feedback_line::feedback_line;
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
-/// Names the line of the header that says why something did not happen.
-pub const ERROR_SELECTOR: &str = "settings-error";
+/// Names the line of the header for what no row owns.
 pub const NOTICE_SELECTOR: &str = "settings-notice";
 const HEADER_HEIGHT: Pixels = px(56.);
 const HEADER_GAP: Pixels = px(8.);
@@ -83,15 +82,14 @@ impl SettingsModal {
                     },
                 )),
             ))
-            // Why something that no row owns did not happen, in the room below the breadcrumb,
-            // which is as wide as the page, so that the page stays.
-            .children(self.header_message().map(|(selector, message, tone)| {
+            // In the room below the breadcrumb, which is as wide as the page, so that the page stays.
+            .children(self.header_message().map(|RowStatus { text, tone }| {
                 div()
                     .absolute()
                     .bottom_0()
                     .left(PAGE_PADDING_X)
                     .right(PAGE_PADDING_X)
-                    .child(feedback_line(selector, "Settings", message, tone, cx))
+                    .child(feedback_line(NOTICE_SELECTOR, "Settings", text, tone, cx))
             }))
     }
 

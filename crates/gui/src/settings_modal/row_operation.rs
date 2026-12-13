@@ -17,7 +17,6 @@ use gpui_component::button::Button;
 
 use super::rows::RowStatus;
 use super::{Row, SettingsEvent, SettingsModal};
-use crate::feedback_line::Tone;
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
@@ -117,18 +116,6 @@ impl SettingsModal {
     pub(crate) fn say(&mut self, notice: RowStatus, cx: &mut Context<Self>) {
         self.notice = Some(notice);
         cx.notify();
-    }
-
-    /// What the header says of the last restore or database replace.
-    pub fn notice_text(&self) -> Option<&str> {
-        self.notice.as_ref().map(|notice| notice.text.as_str())
-    }
-
-    /// Whether what the header says of the last restore or database replace is a failure.
-    pub fn notice_failed(&self) -> bool {
-        self.notice
-            .as_ref()
-            .is_some_and(|notice| notice.tone == Tone::Failed)
     }
 
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.

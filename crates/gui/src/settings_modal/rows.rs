@@ -70,6 +70,13 @@ impl RowStatus {
             tone: Tone::Quiet,
         }
     }
+
+    pub(super) fn failed(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: Tone::Failed,
+        }
+    }
 }
 
 /// Show in folder for the file an operation wrote, small and beside what its row says.

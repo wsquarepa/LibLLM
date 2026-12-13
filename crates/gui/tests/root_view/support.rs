@@ -3472,21 +3472,13 @@ pub(crate) fn refusal(
     settings_modal(view, visual).read_with(visual, |s, _| s.refusal(row).map(str::to_owned))
 }
 
-/// What the header says of the last restore or database replace, once there is something to say.
+/// What the header says of the last restore or database replace that went through.
 pub(crate) fn restore_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| {
-        settings.notice_text().map(str::to_owned)
-    })
-}
-
-/// Whether the header says what it says of the last restore or replace as a failure.
-pub(crate) fn notice_failed(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.notice_failed())
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.notice())
 }
 
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual)
-        .read_with(visual, |settings, _| settings.error().map(str::to_owned))
+    settings_modal(view, visual).read_with(visual, |settings, _| settings.error())
 }
 
 /// Room left under a row scrolled into view, clear of Settings' bottom padding.

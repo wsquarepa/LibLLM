@@ -58,7 +58,7 @@ pub use self::catalog::{Row, Section};
 pub use self::choices::option_title_selector;
 use self::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 pub use self::field::{Field, FieldView};
-pub use self::page::{ERROR_SELECTOR, NOTICE_SELECTOR};
+pub use self::page::NOTICE_SELECTOR;
 pub use self::row_operation::{
     CANCEL_OPERATION_SELECTOR, EXPORT_DATABASE_SELECTOR, REBUILD_INDEX_SELECTOR,
 };
@@ -531,9 +531,6 @@ pub struct SettingsModal {
     /// How many templates are dismissed, once read.
     dismissed_templates: Option<u64>,
     about: About,
-    /// Why something that no row owns did not happen, shown in the header until a newer error
-    /// takes its place or a write of settings ends it.
-    error: Option<SharedString>,
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
     os_sign_in: OsSignIn,
@@ -547,8 +544,9 @@ pub struct SettingsModal {
     full_check: bool,
     /// How the last operation of each of the rows that run one ended.
     results: Vec<(Row, RowResult)>,
-    /// What the last restore or database replace said, in the header, which stays in view on
-    /// every page.
+    /// What no row owns: how a restore or a database replace ended, or why something else did not
+    /// happen. The header, which every page shows, says it until a newer one takes its place or
+    /// a write of settings ends it.
     notice: Option<RowStatus>,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
@@ -675,7 +673,6 @@ impl SettingsModal {
             template_match_select,
             dismissed_templates: None,
             about,
-            error: None,
             test: ConnectionTest::Idle,
             pending_auth_switch: None,
             os_sign_in: OsSignIn::default(),
@@ -734,7 +731,7 @@ impl SettingsModal {
             form,
             _redraw: redraw,
         });
-        self.error = None;
+        self.notice = None;
         cx.notify();
     }
 
@@ -808,24 +805,23 @@ impl SettingsModal {
         self.pending_auth_switch.as_deref()
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.shown_error().map(SharedString::as_str)
+    /// What the header says, when it is why something did not happen.
+    pub fn error(&self) -> Option<String> {
+        let shown = self.header_message()?;
+        (shown.tone == Tone::Failed).then_some(shown.text)
     }
 
-    /// What the header says: an error that no row owns, else what the last restore or database
-    /// replace said.
-    fn header_message(&self) -> Option<(&'static str, SharedString, Tone)> {
-        match (self.shown_error(), &self.notice) {
-            (Some(error), _) => Some((ERROR_SELECTOR, error.clone(), Tone::Failed)),
-            (None, Some(notice)) => {
-                Some((NOTICE_SELECTOR, notice.text.clone().into(), notice.tone))
-            }
-            (None, None) => None,
-        }
+    /// What the header says of how an operation without a row of its own ended, unless it failed.
+    pub fn notice(&self) -> Option<String> {
+        let shown = self.header_message()?;
+        (shown.tone != Tone::Failed).then_some(shown.text)
     }
 
-    fn shown_error(&self) -> Option<&SharedString> {
-        self.error.as_ref().or(self.presets.unread.as_ref())
+    /// What the header says, in either tone: [`Self::notice`], else why the presets could not be
+    /// read.
+    fn header_message(&self) -> Option<RowStatus> {
+        let unread = self.presets.unread.as_ref();
+        (self.notice.clone()).or_else(|| Some(RowStatus::failed(unread?.as_str())))
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
@@ -1150,8 +1146,8 @@ impl SettingsModal {
     }
 
     /// Shows why something other than a change of a text setting did not happen.
-    pub(crate) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+    pub(crate) fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.notice = Some(RowStatus::failed(message));
         cx.notify();
     }
 
@@ -1184,13 +1180,13 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        self.error = None;
+        self.notice = None;
         let refusals: &[SettingRefusal] = match outcome {
             Ok(()) => &[],
             Err(error) => match error.downcast_ref() {
                 Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
-                    self.error = Some(format!("{error:#}").into());
+                    self.notice = Some(RowStatus::failed(format!("{error:#}")));
                     return;
                 }
             },
@@ -1209,7 +1205,7 @@ impl SettingsModal {
                 }
             }
             if let Some(refusal) = refusal {
-                self.error = Some(format!("Not saved: {refusal}").into());
+                self.notice = Some(RowStatus::failed(format!("Not saved: {refusal}")));
             }
         }
     }

@@ -16,10 +16,10 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR,
-    ERROR_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR,
-    REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR, backup_point_selector,
-    number_selector, restore_selector, section_selector, settings_row_selector,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, Field,
+    INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
+    Row, Section, VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector,
+    section_selector, settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -274,10 +274,6 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
     assert_eq!(
         restore_result(&view, &visual).as_deref(),
         Some("The backup point is restored. The replaced data is kept as a safety copy.")
-    );
-    assert!(
-        !notice_failed(&view, &visual),
-        "a success is not drawn as a failure"
     );
     assert!(
         rendered(&mut visual, NOTICE_SELECTOR).is_some(),
@@ -959,8 +955,8 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
 
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     draw_again(&mut visual);
-    let line = bounds_of(&mut visual, ERROR_SELECTOR);
-    let details = bounds_of(&mut visual, leak(format!("{ERROR_SELECTOR}-details")));
+    let line = bounds_of(&mut visual, NOTICE_SELECTOR);
+    let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
     let close = bounds_of(&mut visual, CLOSE_SELECTOR);
     assert!(
         line.size.width >= px(200.) && details.right() <= line.right(),

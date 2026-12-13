@@ -162,7 +162,6 @@ dependencies = [
  "clap",
  "crossterm",
  "dialoguer",
- "dirs",
  "regex",
  "reqwest 0.13.2",
  "rpassword",

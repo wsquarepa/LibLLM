@@ -17,7 +17,6 @@ adamantine-protocol.workspace = true
 adamantine-config.workspace = true
 adamantine-backup.workspace = true
 clap.workspace = true
-dirs.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }
 reqwest.workspace = true
 serde.workspace = true

@@ -879,7 +879,7 @@ fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()
     Ok(())
 }
 
-/// The writes of [`append_nodes`], inside the caller's transaction.
+/// The writes of [`Database::append_nodes`], inside the caller's transaction.
 fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Result<()> {
     for node in nodes {
         let taken: bool = tx
@@ -1351,8 +1351,9 @@ impl Database {
         })
     }
 
-    /// The session's author's note as stored, with empty text when it has none. Errors with
-    /// [`DbError::SessionNotFound`] for an unknown session.
+    /// The session's author's note as stored: its text, which is empty when there is no note, and
+    /// the depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`]
+    /// for an unknown session.
     pub fn session_author_note(&self, id: &str) -> Result<AuthorNote> {
         let (text, depth, at_top): (Option<String>, i64, i64) = self.conn
             .query_row(
@@ -1535,9 +1536,9 @@ impl Database {
         })
     }
 
-    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change` to the
-    /// group's action values as they are stored at that moment, so a cast edit made since the change
-    /// was decided is kept. All or nothing. Errors as [`Self::append_nodes`] does.
+    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change`
+    /// to the group's action values as they are stored at that moment, so a cast edit made since
+    /// the change was decided is kept. All or nothing. Errors as [`Self::append_nodes`] does.
     pub fn append_nodes_changing_action_values(
         &mut self,
         session_id: &str,
@@ -1572,7 +1573,8 @@ impl Database {
     /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
     /// the children move under it, it becomes the branch the parent follows, and it follows the
     /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when
-    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken.
+    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken or the database
+    /// cannot be written.
     pub fn splice_message(
         &mut self,
         session_id: &str,

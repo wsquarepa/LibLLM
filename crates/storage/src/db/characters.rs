@@ -95,7 +95,7 @@ pub struct ResolvedCharacter {
 
 /// The character `id`, live or deleted, as a reference to it resolves. Errors with
 /// [`DbError::CharacterNotFound`] when none is stored.
-pub(super) fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
+fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
     conn.query_row(
         "SELECT name, deleted_at IS NOT NULL FROM characters WHERE id = ?1",
         [id.to_string()],
@@ -132,8 +132,9 @@ fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, 
 }
 
 /// Overwrites every field of the live card `id` but its picture, and, when the name changes,
-/// gives the sessions listed under its old name the name it now has. It writes more than once, so a caller that must change
-/// nothing on failure runs it inside a transaction, as [`replace_character`] does.
+/// gives the sessions listed under its old name the name it now has. It writes more than once, so
+/// a caller that must change nothing on failure runs it inside a transaction, as
+/// [`Database::replace_character`] does.
 fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(

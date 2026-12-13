@@ -6,8 +6,8 @@ use std::time::Duration;
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR, edit_selector, previous_selector,
-    retry_row_selector,
+    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR,
+    MESSAGE_LIST_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::launch::Startup;
@@ -462,5 +462,38 @@ async fn an_edit_on_its_way_to_the_database_is_stored_however_the_app_ends(
         wait_until(&mut visual, |_| {
             stored_messages(&ids[1]).last() == Some(&(Role::Assistant, text.to_owned()))
         });
+    }
+}
+
+#[gpui::test]
+async fn a_message_edit_that_is_refused_comes_back_where_it_was(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for window in [size(px(520.), px(400.)), size(px(1200.), px(800.))] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        visual.simulate_resize(window);
+        let text = Place::Composer.edit(&mut visual);
+        let parts = [
+            MESSAGE_LIST_SELECTOR,
+            COMPOSER_EDIT_SELECTOR,
+            COMPOSER_CARD_SELECTOR,
+        ];
+        draw_again(&mut visual);
+        let place = parts.map(|part| bounds_of(&mut visual, part));
+        let (release, holder) = hold_write_lock_then(refusing_message(text));
+
+        press_enter(&mut visual);
+        draw_again(&mut visual);
+        assert!(rendered(&mut visual, COMPOSER_EDIT_SELECTOR).is_none());
+        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), place[2]);
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+        wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+        settle_stored_work(&mut visual);
+        draw_again(&mut visual);
+
+        assert_eq!(Place::Composer.text(&view, &visual).as_deref(), Some(text));
+        assert_eq!(parts.map(|part| bounds_of(&mut visual, part)), place);
     }
 }

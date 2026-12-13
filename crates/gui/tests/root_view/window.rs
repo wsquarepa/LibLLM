@@ -143,21 +143,26 @@ async fn the_narrowest_window_keeps_the_chat_and_send_on_screen(cx: &mut TestApp
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) = open_visual_app(cx, Config::default());
 
-    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    visual.run_until_parked();
+    // A floating Linux window uses 20 px on each side for its shadow.
+    for frame in [0., 40.] {
+        visual.simulate_resize(size(
+            px(MIN_WINDOW_WIDTH - frame),
+            px(MIN_WINDOW_HEIGHT - frame),
+        ));
+        visual.run_until_parked();
 
-    let window = visual.update(|window, _| window.viewport_size());
-    let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
-    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
-    let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
-    assert_eq!(chat.right(), window.width);
-    assert!(
-        chat.size.width >= px(320.),
-        "the chat keeps its minimum width"
-    );
-    assert!(send.right() <= window.width, "Send is on screen");
-    assert!(sidebar.size.width < px(260.));
-
+        let window = visual.update(|window, _| window.viewport_size());
+        let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
+        let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+        let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
+        assert_eq!(chat.right(), window.width);
+        assert!(
+            chat.size.width >= px(320.),
+            "the chat keeps its minimum width"
+        );
+        assert!(send.right() <= window.width, "Send is on screen");
+        assert!(sidebar.size.width < px(260.));
+    }
     visual.simulate_resize(size(px(1000.), px(700.)));
     visual.run_until_parked();
 

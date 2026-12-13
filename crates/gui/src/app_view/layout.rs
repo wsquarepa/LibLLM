@@ -6,8 +6,8 @@ use std::ops::Range;
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, IntoElement, Pixels, Window, div, prelude::*, px,
 };
-use gpui_component::WindowExt as _;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_component::{WindowExt as _, window_paddings};
 
 use super::{AppView, Screen};
 use crate::keyboard::Pane;
@@ -15,14 +15,11 @@ use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
 
 const SIDEBAR_MAX_WIDTH: Pixels = px(480.);
 
-/// The widths the sidebar may take in a window `window_width` wide: never so wide that the chat
-/// drops under its minimum, and never under its own minimum, which the window's minimum width
-/// leaves room for. The saved width is clamped into this range, not replaced, so it comes back
-/// once the window widens again.
-fn sidebar_width_range(window_width: Pixels) -> Range<Pixels> {
-    let widest =
-        (window_width - px(CHAT_MIN_WIDTH)).clamp(px(SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH);
-    px(SIDEBAR_MIN_WIDTH)..widest
+/// A floating window's shadow can eat into the minimum width. Let the sidebar
+/// give up that space without changing the saved preference.
+fn sidebar_width_range(content_width: Pixels) -> Range<Pixels> {
+    let widest = (content_width - px(CHAT_MIN_WIDTH)).clamp(px(0.), SIDEBAR_MAX_WIDTH);
+    px(SIDEBAR_MIN_WIDTH).min(widest)..widest
 }
 
 /// The sidebar's position in the horizontal group of panes.
@@ -108,7 +105,9 @@ impl AppView {
 
     pub(super) fn render_layout(&self, window: &Window) -> AnyElement {
         let layout = self.settings.window();
-        let width_range = sidebar_width_range(window.viewport_size().width);
+        let padding = window_paddings(window);
+        let width_range =
+            sidebar_width_range(window.viewport_size().width - padding.left - padding.right);
         let sidebar = resizable_panel()
             .size(px(layout.sidebar_width).clamp(width_range.start, width_range.end))
             .size_range(width_range)
@@ -137,9 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_never_drops_under_its_own_minimum() {
-        let range = sidebar_width_range(px(300.));
-        assert_eq!(range, px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MIN_WIDTH));
+    fn only_a_shortage_of_space_can_shrink_the_sidebar_below_its_drag_limit() {
+        assert_eq!(sidebar_width_range(px(540.)).start, px(SIDEBAR_MIN_WIDTH));
+        assert_eq!(sidebar_width_range(px(480.)), px(160.)..px(160.));
     }
 
     #[test]

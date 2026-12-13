@@ -56,6 +56,7 @@ impl Sidebar {
         );
 
         h_flex()
+            .flex_wrap()
             .flex_shrink_0()
             .gap(ACTION_GAP)
             .child(
@@ -63,7 +64,7 @@ impl Sidebar {
                     .id("sidebar-search-field")
                     .debug_selector(|| SEARCH_FIELD_SELECTOR.to_owned())
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(88.))
                     .tooltip(|window, cx| {
                         Tooltip::element(|_, _| {
                             div()
@@ -80,8 +81,13 @@ impl Sidebar {
                     }))
                     .child(search),
             )
-            .child(named(LIBRARY_BUTTON_SELECTOR, library))
-            .child(named(NEW_CHAT_SELECTOR, new_chat))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(ACTION_GAP)
+                    .child(named(LIBRARY_BUTTON_SELECTOR, library))
+                    .child(named(NEW_CHAT_SELECTOR, new_chat)),
+            )
     }
 }
 

@@ -54,6 +54,10 @@ pub enum VerifyError {
         source: Box<BackupError>,
     },
 
+    /// The archived passkey given does not open the chain. The message names the point itself.
+    #[error(transparent)]
+    Passkey(Box<BackupError>),
+
     /// The replayed chain does not hash to the content hash recorded for the point.
     #[error(
         "plaintext hash mismatch after chain replay for id {id}: expected {expected}, got {actual}"
@@ -96,7 +100,7 @@ pub fn check_point_file(
 
 /// Replays `point` under `kek` (`None` for an unencrypted chain) and compares the result with the
 /// content hash recorded for it, as [`crate::index::expected_plaintext_hash`] asks. Errors with
-/// [`VerifyError::Replay`] or [`VerifyError::PlaintextHashMismatch`].
+/// [`VerifyError::Passkey`], [`VerifyError::Replay`] or [`VerifyError::PlaintextHashMismatch`].
 pub fn check_point_replay(
     backups_dir: &Path,
     point: Point<'_>,
@@ -104,9 +108,13 @@ pub fn check_point_replay(
 ) -> std::result::Result<(), VerifyError> {
     let entry = point.entry();
     let plaintext =
-        crate::restore::replay(backups_dir, point, kek).map_err(|source| VerifyError::Replay {
-            id: entry.id.clone(),
-            source: Box::new(source),
+        crate::restore::replay(backups_dir, point, kek).map_err(|source| match source {
+            BackupError::WrongArchivedPasskey { .. }
+            | BackupError::ArchivedPasskeyRefused { .. } => VerifyError::Passkey(Box::new(source)),
+            _ => VerifyError::Replay {
+                id: entry.id.clone(),
+                source: Box::new(source),
+            },
         })?;
     let actual = crate::hash::hash_bytes(&plaintext);
     match crate::index::expected_plaintext_hash(point.base, entry) {
@@ -136,7 +144,7 @@ pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -
             check_point_file(backups_dir, root).is_err()
                 || !matches!(
                     crate::restore::replay(backups_dir, Point::of_base(root), Some(kek)),
-                    Err(BackupError::ChainLocked { .. })
+                    Err(BackupError::ArchivedPasskeyRefused { .. })
                 )
         }
     }

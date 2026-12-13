@@ -346,6 +346,15 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
             && !stderr.contains("aead"),
         "{stderr}"
     );
+    let checked = recover(&["verify", "--full", "--archived-passkey", "old"]);
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!(
+            "error: the archived passkey given does not open backup chain {point}"
+        )) && !stderr.contains("aead"),
+        "{stderr}"
+    );
     let right = restore("new");
     assert!(right.status.success(), "{right:?}");
 }

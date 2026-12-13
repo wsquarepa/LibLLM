@@ -15,18 +15,17 @@ use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
 use crate::format::decode_base_blob;
 use crate::hash::hash_bytes;
-use crate::index::{
-    BackupEntry, FingerprintField, Point, chain_key, expected_plaintext_hash, open_index,
-};
+use crate::index::{FingerprintField, Point, chain_key, expected_plaintext_hash, open_index};
 use crate::kill_point;
 
 /// The plaintext database `point` holds: its base, decrypted under the chain's key and
 /// decompressed, with its diff applied. `backup_key` opens the chain, see [`crate::index::chain_key`].
 ///
 /// Errors with [`BackupError::SaltMissing`] or [`BackupError::EncryptedWithoutPasskey`] when an
-/// encrypted chain is given no key, with [`BackupError::ChainLocked`] when `backup_key` does not
-/// open the chain, and with [`BackupError::DamagedFile`] when it does and a file still does not
-/// decrypt.
+/// encrypted chain is given no key, and with [`BackupError::DamagedFile`] when `backup_key` opens
+/// the chain and a file still does not decrypt. When it does not open the chain, errors with
+/// [`BackupError::WrongArchivedPasskey`], [`BackupError::ArchivedPasskeyRefused`] or, for the
+/// passkey the index names, [`BackupError::ChainLocked`].
 pub(crate) fn replay(
     backups_dir: &Path,
     point: Point<'_>,
@@ -46,7 +45,7 @@ pub(crate) fn replay(
         .map_err(BackupError::io("failed to read base backup:", &base_path))?;
     let (base_plaintext, chain_dek) = match backup_key {
         Some(kek) if point.base.encrypted => {
-            let (compressed, dek) = open_base(point.base, &base_file, &base_path, kek)?;
+            let (compressed, dek) = open_base(point, &base_file, &base_path, kek)?;
             (decompress(&compressed)?, Some(dek))
         }
         _ => (decompress(&base_file)?, None),
@@ -65,21 +64,19 @@ pub(crate) fn replay(
     apply_patch(&base_plaintext, &patch)
 }
 
-/// What the encrypted base file `file`, read from `path`, holds, still compressed, and the key of
-/// its chain: the one in its header, else the one in the index, else `kek` itself, which 2.0
+/// What the encrypted base file `file` of `point`, read from `path`, holds, still compressed, and
+/// the key of its chain: the one in its header, else the one in the index, else `kek` itself, which 2.0
 /// encrypted files with. A header that `kek` does not open was left by an older build that was
 /// killed after it re-wrapped headers and before its journal, or is damaged; the payload follows
 /// it all the same.
 fn open_base(
-    base: &BackupEntry,
+    point: Point<'_>,
     file: &[u8],
     path: &Path,
     kek: &[u8; 32],
 ) -> Result<(Vec<u8>, [u8; 32])> {
-    let locked = |source| BackupError::ChainLocked {
-        id: base.id.clone(),
-        source: Box::new(source),
-    };
+    let base = point.base;
+    let locked = |source| locked_chain_error(point, kek, source);
     let (in_header, payload) = match decode_base_blob(file) {
         Some((wrapped, payload)) => (unwrap_dek(&wrapped, kek).ok(), payload),
         None => (None, file),
@@ -126,12 +123,7 @@ pub fn replay_point(
     let key = chain_key(point.base, keys, archived_keys)
         .map_err(|made_with| archived_chain_error(target_id, made_with))?;
 
-    let plaintext = replay(&backups_dir, point, key).map_err(|error| match (error, key) {
-        (locked @ BackupError::ChainLocked { .. }, Some(key)) => {
-            locked_chain_error(target_id, point.base.kek_fingerprint.as_ref(), key, locked)
-        }
-        (error, _) => error,
-    })?;
+    let plaintext = replay(&backups_dir, point, key)?;
 
     let actual = hash_bytes(&plaintext);
     if let Some(expected) = expected_plaintext_hash(point.base, point.entry())
@@ -527,28 +519,26 @@ fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(P
     }
 }
 
-/// Why `key`, which does not open the chain of `target_id`, was refused: `made_with`, what the
-/// index says of the chain's passkey, tells another passkey from a damaged chain. `locked` is the
-/// error of trying it.
-fn locked_chain_error(
-    target_id: &str,
-    made_with: Option<&FingerprintField>,
-    key: &[u8; 32],
-    locked: BackupError,
-) -> BackupError {
+/// Why `key`, which does not open the chain of `point`, was refused: what the index says of the
+/// chain's passkey tells another passkey from a damaged chain. `source` is the error of trying it.
+fn locked_chain_error(point: Point<'_>, key: &[u8; 32], source: BackupError) -> BackupError {
+    let target_id = &point.entry().id;
     let given = compute_kek_fingerprint(key);
-    match made_with {
+    match &point.base.kek_fingerprint {
         Some(FingerprintField::Known(needed)) if *needed != given => {
             BackupError::WrongArchivedPasskey {
-                target_id: target_id.to_owned(),
+                target_id: target_id.clone(),
                 needed: needed.clone(),
                 given,
             }
         }
         Some(FingerprintField::Unknown) => BackupError::ArchivedPasskeyRefused {
-            target_id: target_id.to_owned(),
+            target_id: target_id.clone(),
         },
-        Some(FingerprintField::Known(_)) | None => locked,
+        Some(FingerprintField::Known(_)) | None => BackupError::ChainLocked {
+            id: point.base.id.clone(),
+            source: Box::new(source),
+        },
     }
 }
 

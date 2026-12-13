@@ -1175,18 +1175,32 @@ mod tests {
         chips.show_chain_turn(ChainTurn::Running { speaking }, cx);
     }
 
-    fn show_presets(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+    /// Offers one preset per name, with the second linked to the session.
+    fn show_presets_named(
+        names: &[&str],
+        chips: &mut ComposerChips,
+        cx: &mut Context<ComposerChips>,
+    ) {
         show_chosen(Chosen::default(), chips, cx);
-        let preset = |number: u128, name: &str| SamplingPreset {
+        let preset = |(number, name): (u128, &&str)| SamplingPreset {
             id: uuid(number),
-            name: name.to_owned(),
+            name: (*name).to_owned(),
             params: SamplingParams::default(),
         };
         let listed = SamplingChoices {
-            presets: vec![preset(1, "Default"), preset(2, "Warm")],
+            presets: (1..).zip(names).map(preset).collect(),
             active: Some(uuid(2)),
         };
         chips.show_sampling(Ok(listed), cx);
+    }
+
+    fn show_presets(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_presets_named(&["Default", "Warm"], chips, cx);
+    }
+
+    /// One preset more than the menu shows at once.
+    fn show_scrolling_presets(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_presets_named(&["A", "B", "C", "D", "E", "F", "G"], chips, cx);
     }
 
     /// Books that the session attaches itself, does not attach, and that every chat attaches.
@@ -1436,13 +1450,20 @@ mod tests {
         let chips = chip_selectors();
         let menus = menu_selectors();
         let character = Some(ChipKind::Character);
-        let cases: [(&str, Show, Option<ChipKind>, &[String]); 8] = [
+        let sampling = Some(ChipKind::Sampling);
+        let cases: [(&str, Show, Option<ChipKind>, &[String]); 9] = [
             ("loading", show_loading, None, &chips),
             ("failed", show_failed, None, &chips),
             ("deleted character", show_deleted, character, &menus),
             ("cast", show_cast, character, &menus),
             ("speaking cast", show_speaking_cast, character, &menus),
-            ("sampling", show_presets, Some(ChipKind::Sampling), &menus),
+            ("sampling", show_presets, sampling, &menus),
+            (
+                "scrolling sampling",
+                show_scrolling_presets,
+                sampling,
+                &menus,
+            ),
             (
                 "world books",
                 show_books,

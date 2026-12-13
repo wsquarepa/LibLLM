@@ -87,6 +87,42 @@ Button "Edit Warm"
 Button "Duplicate Warm"
 ListBoxOption "Warm"
 Button "New preset…"
+# scrolling sampling
+chip-menu | 756,346 320x377 | 76,8 320x315
+SAMPLING PRESET | 761,351 310x27 | 81,13 310x27
+chip-menu-checked-choice | 769,447 14x14 | 89,109 14x14
+sampling-option-#1 | 761,380 310x48 | 81,42 310x48
+sampling-edit-#1 | 1003,391 26x26 | 323,53 26x26
+sampling-duplicate-#1 | 1037,391 26x26 | 357,53 26x26
+sampling-option-#2 | 761,430 310x48 | 81,92 310x48
+sampling-edit-#2 | 1003,441 26x26 | 323,103 26x26
+sampling-duplicate-#2 | 1037,441 26x26 | 357,103 26x26
+sampling-option-#3 | 761,480 310x48 | 81,142 310x48
+sampling-edit-#3 | 1003,491 26x26 | 323,153 26x26
+sampling-duplicate-#3 | 1037,491 26x26 | 357,153 26x26
+sampling-new | 761,683 310x35 | 81,283 310x35
+Button "Edit A"
+Button "Duplicate A"
+ListBoxOption "A"
+Button "Edit B"
+Button "Duplicate B"
+ListBoxOption "B"
+Button "Edit C"
+Button "Duplicate C"
+ListBoxOption "C"
+Button "Edit D"
+Button "Duplicate D"
+ListBoxOption "D"
+Button "Edit E"
+Button "Duplicate E"
+ListBoxOption "E"
+Button "Edit F"
+Button "Duplicate F"
+ListBoxOption "F"
+Button "Edit G"
+Button "Duplicate G"
+ListBoxOption "G"
+Button "New preset…"
 # world books
 chip-menu | 810,396 320x327 | 130,8 320x315
 WORLD BOOKS IN THIS CHAT | 815,401 310x27 | 135,13 310x27

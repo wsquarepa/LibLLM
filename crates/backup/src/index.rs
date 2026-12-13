@@ -420,7 +420,9 @@ pub fn parse_backup_filename(filename: &str) -> Option<(String, BackupFileKind)>
     Some((id.to_owned(), kind))
 }
 
-/// The id of every file in `backups_dir` named as a backup, whatever the index lists. A missing
+/// The id of every file in `backups_dir` named as a backup, whatever the index lists. A name whose
+/// id does not say when it was taken (see [`backup_id_time`]), such as another program's
+/// "mysql-base.bak", is not one: no build has written it, and a rebuild skips it. A missing
 /// directory has none.
 pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
     let entries = match std::fs::read_dir(backups_dir) {
@@ -430,7 +432,9 @@ pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
     };
     let mut ids = HashSet::new();
     for entry in entries {
-        if let Some((id, _)) = parse_backup_filename(&entry?.file_name().to_string_lossy()) {
+        if let Some((id, _)) = parse_backup_filename(&entry?.file_name().to_string_lossy())
+            && backup_id_time(&id).is_some()
+        {
             ids.insert(id);
         }
     }

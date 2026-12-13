@@ -350,6 +350,45 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
     assert!(right.status.success(), "{right:?}");
 }
 
+#[expect(clippy::unwrap_used, reason = "the test binary's own program runs")]
+fn recover(data_dir: &Path, options: &[&str], arguments: &[&str]) -> Output {
+    Command::new(client_bin())
+        .arg("-d")
+        .arg(data_dir)
+        .args(options)
+        .arg("recover")
+        .args(arguments)
+        .env_remove("ADAMANTINE_ASKPASS")
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ARCHIVED_PASSKEY")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn recover_rejects_a_foreign_directory_without_changing_it() {
+    let dir = common::temp_dir();
+    let backups_dir = dir.path().join("backups");
+    std::fs::create_dir(&backups_dir).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "keep this content").unwrap();
+    std::fs::write(backups_dir.join("mysql-base.bak"), "a dump").unwrap();
+    std::fs::write(backups_dir.join("index.json"), "another program's").unwrap();
+    let before = backup_files(&backups_dir);
+
+    for arguments in [&["rebuild-index"][..], &["restore", "mysql", "--yes"]] {
+        let output = recover(dir.path(), &["--no-encrypt"], arguments);
+
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("does not appear to be an Adamantine Chat data directory"),
+            "{output:?}"
+        );
+        assert!(backup_files(&backups_dir) == before, "{arguments:?}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
 #[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
     for (rekeyed, opening, other, cut_short) in [

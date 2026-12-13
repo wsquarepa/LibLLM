@@ -359,6 +359,29 @@ fn a_damaged_database_settles_a_pending_change_only_while_it_shows_its_passkey()
     assert_points_restore(dir.path(), &old, None, "second page damaged");
     assert_not_locked_out(dir.path(), &old, "second page damaged");
 
+    let (dir, old, new) = pending();
+    let database = std::fs::File::options()
+        .write(true)
+        .open(dir.path().join("data.db"))
+        .unwrap();
+    database.set_len(PAGE as u64).unwrap();
+    let refusal = open_index_as(dir.path(), &new).unwrap_err();
+    assert!(
+        matches!(refusal, BackupError::RekeyWrongPasskey { .. }),
+        "{refusal:?}"
+    );
+    assert_points_restore(dir.path(), &old, None, "cut short");
+    assert_not_locked_out(dir.path(), &old, "cut short");
+
+    // An empty file shows no passkey, as no file does.
+    for passkey in [FIXTURE_OLD, FIXTURE_NEW] {
+        let (dir, ..) = pending();
+        std::fs::write(dir.path().join("data.db"), "").unwrap();
+        let given = keys(dir.path(), passkey);
+        assert_points_restore(dir.path(), &given, None, passkey);
+        assert_not_locked_out(dir.path(), &given, passkey);
+    }
+
     // Nothing left to tell the passkey by: the person has to say so by moving the file away.
     for passkey in [FIXTURE_OLD, FIXTURE_NEW] {
         let (dir, old, new) = pending();

@@ -160,9 +160,9 @@ pub fn settle_rekey(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     remove(&journal_path(&backups_dir), "journal removed")
 }
 
-/// Whether `keys` open the database at `path`, or there is none. Only its first page is read, so
-/// damage further in does not hide which key is the right one. Damage to the first page cannot be
-/// told from a wrong key.
+/// Whether `keys` open the database at `path`, or there is none. An empty file is none: it opens
+/// with any key. Only the first page is read, so damage further in does not hide which key is the
+/// right one. Damage to the first page cannot be told from a wrong key.
 fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
     let probe = || {
         let connection =
@@ -181,11 +181,16 @@ fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
     }
     match probe() {
         Ok(()) => Ok(true),
-        Err(error) if error.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Ok(false),
-        Err(source) => Err(BackupError::ProbeDatabase {
-            path: path.to_owned(),
-            source,
-        }),
+        Err(source) => match source.sqlite_error_code() {
+            Some(ErrorCode::NotADatabase) => Ok(false),
+            // SQLite looks at what the first page says, here that the file is longer than it is,
+            // only once the key has authenticated that page.
+            Some(ErrorCode::DatabaseCorrupt) => Ok(true),
+            _ => Err(BackupError::ProbeDatabase {
+                path: path.to_owned(),
+                source,
+            }),
+        },
     }
 }
 

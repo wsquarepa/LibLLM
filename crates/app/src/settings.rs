@@ -793,6 +793,24 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_variable_is_a_value_that_replaces_the_saved_one() {
+        let env = environment(&[("ADAMANTINE_AUTH_BEARER_TOKEN", "")]);
+
+        let connection = resolve_connection(&bearer_config(), &env, &ConnectionFlags::default());
+
+        assert_eq!(
+            connection.auth,
+            Auth::Bearer {
+                token: String::new()
+            }
+        );
+        assert_eq!(
+            env.variable_for(EnvironmentSetting::BearerToken),
+            Some("ADAMANTINE_AUTH_BEARER_TOKEN")
+        );
+    }
+
+    #[test]
     fn a_flag_for_another_mode_leaves_the_saved_credentials_out() {
         let env = environment(&[("ADAMANTINE_AUTH_HEADER_VALUE", "environment")]);
         let resolve = |kind, env: &Environment| {
@@ -1015,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_values_are_refused_with_the_field_named() {
+    fn a_url_without_a_scheme_is_refused_by_its_field_without_being_quoted() {
         let _dir = isolated_data_dir();
         let write = |change| {
             write_settings(

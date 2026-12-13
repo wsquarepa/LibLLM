@@ -448,10 +448,7 @@ impl AppView {
             let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.reopen_import(import.clone(), window, cx);
             };
-            match aborted {
-                Some(reason) => feedback::import_aborted(reason, reopen, window, cx),
-                None => feedback::import_finished(imported, total, reopen, window, cx),
-            }
+            feedback::import_ended(aborted, imported, total, reopen, window, cx);
         }
     }
 

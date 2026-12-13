@@ -179,44 +179,25 @@ pub(super) fn success_with_details(
     );
 }
 
-/// The toast for a commit that finished after the Library closed: "Imported N of M", with
-/// Details, which runs `details` to show the result again. It stays while any row failed.
-pub(super) fn import_finished(
+/// The toast for a commit that ended after the Library closed: "Imported N of M", or why it was
+/// `aborted`, such as by a failed guarding backup, with Details, which runs `details` to show the
+/// result again. It stays unless every row was imported.
+pub(super) fn import_ended(
+    aborted: Option<SharedString>,
     imported: usize,
     total: usize,
     details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
-    let message: SharedString = format!("Imported {imported} of {total}").into();
+    let succeeded = aborted.is_none() && imported == total;
+    let message = aborted.unwrap_or_else(|| format!("Imported {imported} of {total}").into());
     observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = if imported == total {
+    let notification = if succeeded {
         Notification::success(message)
     } else {
         Notification::error(message)
     };
-    push_with_import_details(notification, details, window, cx);
-}
-
-/// The toast for a commit that was aborted after the Library closed, such as by a failed
-/// guarding backup: it says why, and its Details runs `details` to show the result again.
-pub(super) fn import_aborted(
-    reason: SharedString,
-    details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
-    observe(cx, || FeedbackText::Toast(reason.clone()));
-    push_with_import_details(Notification::error(reason), details, window, cx);
-}
-
-/// Shows `notification` with a Details button, which runs `details`.
-fn push_with_import_details(
-    notification: Notification,
-    details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
     let notification = with_view_action(
         notification,
         FEEDBACK_DETAILS_SELECTOR,

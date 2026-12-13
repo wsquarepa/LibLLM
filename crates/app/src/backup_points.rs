@@ -1,7 +1,7 @@
-//! The backup points of a data directory as the desktop app lists them, and taking one on
-//! demand.
+//! The backup points of a data directory as the desktop app and `admc recover` show them, and
+//! taking one on demand.
 //!
-//! Both open the backup index for writing, which can resolve a re-key journal, migrate the index
+//! [`list_backup_points`] and [`back_up_now`] open the backup index for writing, which can resolve a re-key journal, migrate the index
 //! and save it (ADR-0024). The caller holds the writer lock and runs each as a data operation
 //! (see [`crate::data_operation`]), so no other writer to the index runs meanwhile.
 
@@ -12,7 +12,7 @@ use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
 pub use adamantine_backup::index::KeyStatus;
 use adamantine_backup::index::{
-    BackupEntry, BackupIndex, BackupType, chain_root, key_status, open_index,
+    BackupEntry, BackupIndex, BackupType, chain_root, key_status, known_plaintext_size, open_index,
 };
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
@@ -32,6 +32,11 @@ pub struct BackupPoint {
     pub id: String,
     pub created_at: DateTime<Utc>,
     pub is_base: bool,
+    /// The id of the chain's base, or of the point itself when its base is missing.
+    pub chain_root: String,
+    /// The size of the database the point restores to, or `None` for a point a rebuild of the
+    /// index could not read.
+    pub plaintext_size: Option<u64>,
     pub stored_size: u64,
     pub encrypted: bool,
     pub key_status: KeyStatus,
@@ -169,7 +174,9 @@ pub fn list_backup_points(
     let kek = resolve_backup_key(keys);
     let index = open_index(&data_dir.join("backups").join("index.json"), keys)?;
     let current = kek.map(compute_kek_fingerprint);
-    Ok(backup_points(&index, current.as_deref()))
+    let mut points = backup_points(&index, current.as_deref());
+    points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
+    Ok(points)
 }
 
 /// Takes a backup point of `data_dir` now, whatever `config.enabled` says, then thins the
@@ -183,15 +190,14 @@ pub fn back_up_now(
     create_snapshot(data_dir, keys, config)
 }
 
-/// The points of `index`, newest first, judged against the key whose fingerprint is `current`.
-fn backup_points(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint> {
-    let mut points: Vec<BackupPoint> = index
+/// The points of `index` in its order, the one they were taken in, judged against the key whose
+/// fingerprint is `current`, or `None` for a plaintext directory.
+pub fn backup_points(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint> {
+    index
         .entries
         .iter()
         .map(|entry| backup_point(index, entry, current))
-        .collect();
-    points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
-    points
+        .collect()
 }
 
 /// `entry` of `index` as a point, judged against the key whose fingerprint is `current`.
@@ -200,13 +206,16 @@ pub(crate) fn backup_point(
     entry: &BackupEntry,
     current: Option<&str>,
 ) -> BackupPoint {
+    let root = chain_root(index, entry);
     BackupPoint {
         id: entry.id.clone(),
         created_at: entry.created_at,
         is_base: entry.entry_type == BackupType::Base,
+        chain_root: root.id.clone(),
+        plaintext_size: known_plaintext_size(root, entry),
         stored_size: entry.stored_size,
         encrypted: entry.encrypted,
-        key_status: key_status(chain_root(index, entry), current),
+        key_status: key_status(root, current),
     }
 }
 
@@ -392,13 +401,13 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("now".to_owned(), "Current".to_owned()),
+                ("old".to_owned(), "Archived (unknown key)".to_owned()),
+                ("archived".to_owned(), "Archived (key 99887766)".to_owned()),
                 (
                     "archived-diff".to_owned(),
                     "Archived (key 99887766)".to_owned()
                 ),
-                ("archived".to_owned(), "Archived (key 99887766)".to_owned()),
-                ("old".to_owned(), "Archived (unknown key)".to_owned()),
+                ("now".to_owned(), "Current".to_owned()),
             ]
         );
     }
@@ -433,8 +442,8 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("encrypted-diff".to_owned(), "Base missing".to_owned()),
                 ("plain-diff".to_owned(), "Unencrypted".to_owned()),
+                ("encrypted-diff".to_owned(), "Base missing".to_owned()),
             ]
         );
     }

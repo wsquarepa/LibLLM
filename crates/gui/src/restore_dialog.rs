@@ -8,7 +8,7 @@
 //! typed passkey leaves the field when it is taken, so the form never holds it while it is
 //! checked.
 
-use adamantine_app::backup_points::{BackupPoint, KeyStatus};
+use adamantine_app::backup_points::BackupPoint;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement, Render, SharedString, Styled, Window, div,
@@ -67,14 +67,13 @@ fn consequence(point: &BackupPoint) -> String {
 
 impl RestoreDialog {
     pub fn new(point: &BackupPoint, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let archived = matches!(
-            point.key_status,
-            KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
-        );
         Self {
             point_id: point.id.clone(),
             consequence: consequence(point).into(),
-            passkey: archived.then(|| passkey_input("Passkey", window, cx)),
+            passkey: point
+                .key_status
+                .is_archived()
+                .then(|| passkey_input("Passkey", window, cx)),
             cancel_focus: cx.focus_handle().tab_stop(true),
             error: None,
             busy: false,

@@ -299,6 +299,13 @@ pub enum KeyStatus {
     BaseMissing,
 }
 
+impl KeyStatus {
+    /// Whether the chain opens only with another passkey than the directory uses now.
+    pub fn is_archived(&self) -> bool {
+        matches!(self, Self::Archived(_) | Self::ArchivedUnknown)
+    }
+}
+
 /// The base of `entry`'s chain in `index`: `entry` itself for a base, its base for a diff, and
 /// `entry` again for a diff whose base is not in `index`.
 pub fn chain_root<'a>(index: &'a BackupIndex, entry: &'a BackupEntry) -> &'a BackupEntry {

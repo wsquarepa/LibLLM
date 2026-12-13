@@ -9,9 +9,7 @@
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::{
-    BackupPoint, IndexUnavailable, KeyStatus, ListBackupPointsError,
-};
+use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, ListBackupPointsError};
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -104,10 +102,7 @@ impl PointAction {
     fn offered_for(self, point: &BackupPoint) -> bool {
         match self {
             PointAction::Restore => true,
-            PointAction::CheckWithPasskey => matches!(
-                point.key_status,
-                KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
-            ),
+            PointAction::CheckWithPasskey => point.key_status.is_archived(),
         }
     }
 

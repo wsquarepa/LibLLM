@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
-use adamantine_backup::index::{BackupEntry, BackupIndex, KeyStatus, chain_root, open_index};
+use adamantine_backup::index::{BackupEntry, BackupIndex, chain_root, open_index};
 use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain,
 };
@@ -137,10 +137,9 @@ pub fn verify_backups(
     let kek = resolve_backup_key(keys);
     let current = kek.map(compute_kek_fingerprint);
     let archived = |entry: &BackupEntry| {
-        matches!(
-            backup_point(&index, entry, current.as_deref()).key_status,
-            KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown
-        )
+        backup_point(&index, entry, current.as_deref())
+            .key_status
+            .is_archived()
     };
     let points: Vec<&BackupEntry> = index.entries.iter().collect();
     let mut report = check_points(&backups_dir(data_dir), &index, &points, progress, |entry| {

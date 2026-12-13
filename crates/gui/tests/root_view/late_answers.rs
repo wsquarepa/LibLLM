@@ -28,9 +28,12 @@ use adamantine_gui::edit_group::{
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
+#[cfg(unix)]
 use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+};
+use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
     rail_selector,
 };

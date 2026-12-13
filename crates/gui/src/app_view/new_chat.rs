@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adamantine_app::characters;
+use adamantine_app::characters::{self, LibraryEntries};
 use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
@@ -152,6 +152,12 @@ impl AppView {
                 WizardEvent::Create(chosen) => {
                     view.create_chosen_chat(wizard, chosen, window, cx);
                 }
+                WizardEvent::StartWithoutCharacter => {
+                    view.close_new_chat(wizard, window, cx);
+                    view.create_session(cx);
+                }
+                WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
+                WizardEvent::CreateCharacter => view.open_new_character_editor(window, cx),
                 WizardEvent::NewSamplingPreset => {
                     view.preset_for_wizard = Some(wizard.downgrade());
                     let blank = EditorStart::Unsaved(PresetDraft::default());
@@ -266,14 +272,40 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The wizard may have been cancelled while its chat was being stored.
+        self.close_new_chat(wizard, window, cx);
+        self.show_sessions(Opening::Session(id), cx);
+    }
+
+    /// Closes `wizard` for the chat it led to, unless it was cancelled while the chat was being
+    /// stored.
+    fn close_new_chat(
+        &mut self,
+        wizard: &Entity<NewChatWizard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.new_chat.as_ref() == Some(wizard) {
             // Closing the dialog this way runs none of its close handlers.
             self.forget_new_chat();
             window.close_dialog(cx);
             self.focus_shown_chat(window, cx);
         }
-        self.show_sessions(Opening::Session(id), cx);
+    }
+
+    /// Lists the characters among `entries` in an open wizard, which the Library covers while it
+    /// changes them.
+    pub(super) fn relist_new_chat(
+        &self,
+        entries: &anyhow::Result<LibraryEntries>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(wizard), Ok(entries)) = (&self.new_chat, entries) {
+            let characters = entries.characters.clone();
+            wizard.update(cx, |wizard, cx| {
+                wizard.list_characters(characters, window, cx);
+            });
+        }
     }
 }
 

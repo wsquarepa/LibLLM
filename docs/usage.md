@@ -141,6 +141,11 @@ character's greeting. Tab moves from the search field into the grid, where the a
 between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
 the one before, and Escape or the close button closes the wizard without creating anything.
 
+While no character is stored, the first step offers three ways on instead of the grid: **Start
+without a character** opens an empty session at once, and **Import a character…** and **Create a
+character…** open the Library over the wizard, which lists the new character when the Library
+closes.
+
 With no session open, sending a message starts an empty session and sends the message in it.
 
 The character and persona picked here are the session's for good: the prompt is built from the

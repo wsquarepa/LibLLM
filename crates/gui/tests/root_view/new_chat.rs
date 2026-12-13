@@ -14,22 +14,26 @@ use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::chat_view::next_selector;
 use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
+use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::Kind;
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
-    WIZARD_CLOSE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR, WIZARD_FILTER_SELECTOR,
-    WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR, WIZARD_HEADER_SELECTOR,
-    WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
-    WIZARD_SUMMARY_SELECTOR, new_chat_preset_selector,
+    WIZARD_CLOSE_SELECTOR, WIZARD_CREATE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
+    WIZARD_FILTER_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR,
+    WIZARD_HEADER_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEW_PRESET_SELECTOR,
+    WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
+    WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_preset_selector,
 };
 use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
 use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_SELECTOR, Section, default_persona_option_selector,
 };
-use adamantine_gui::sidebar::NEW_CHAT_SELECTOR;
+use adamantine_gui::sidebar::{EMPTY_NEW_CHAT_SELECTOR, NEW_CHAT_SELECTOR};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 use crate::support::*;
@@ -1165,4 +1169,139 @@ async fn an_offer_that_cannot_be_read_says_so_in_a_toast_and_opens_no_wizard(
     assert_toast_text(&shown, "Could not start a new session");
     assert!(!dialog_open(&mut visual));
     assert!(!wizard_is_open(&view, &visual));
+}
+
+/// The cards the wizard lists once it has any, with the keyboard in their search field.
+fn listed_cards(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
+    wait_until(visual, |visual| !wizard_cards(view, visual).is_empty());
+    assert!(library_closed(view, visual));
+    type_text(visual, "grace");
+    wizard_cards(view, visual)
+}
+
+#[gpui::test]
+async fn a_new_user_reaches_a_chat_without_a_character_in_two_actions(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+
+    click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
+    wait_until(&mut visual, dialog_open);
+    activate_focused(&mut visual);
+    wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
+
+    assert!(!wizard_is_open(&view, &visual));
+    assert_typing_reaches_the_composer(&view, &mut visual);
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    let [session] = stored_sessions().try_into().expect("one session is stored");
+    assert_eq!(
+        stored_messages(&session.id),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "ok".to_owned())
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_wizard(&view, &mut visual);
+    allow_library_reads(&visual);
+
+    click(&mut visual, WIZARD_CREATE_SELECTOR);
+    type_into_focus(&mut visual, "Grace Hopper");
+    save(&mut visual);
+
+    assert_eq!(
+        listed_cards(&view, &mut visual),
+        ["Grace Hopper, In 0 sessions"]
+    );
+}
+
+#[gpui::test]
+async fn characters_imported_from_the_empty_wizard_are_listed_in_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_wizard(&view, &mut visual);
+    allow_library_reads(&visual);
+    let (_files, paths) =
+        files_to_import(&[("grace.json", r#"{"name": "Grace", "description": "d"}"#)]);
+
+    click(&mut visual, WIZARD_IMPORT_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(paths));
+    settle_stored_work(&mut visual);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    assert_eq!(listed_cards(&view, &mut visual), ["Grace, In 0 sessions"]);
+}
+
+#[gpui::test]
+async fn an_import_that_ends_after_the_library_closed_still_lists_its_characters_in_the_wizard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_wizard(&view, &mut visual);
+    allow_library_reads(&visual);
+    let (_files, paths) =
+        files_to_import(&[("grace.json", r#"{"name": "Grace", "description": "d"}"#)]);
+    click(&mut visual, WIZARD_IMPORT_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(paths));
+    settle_stored_work(&mut visual);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    assert!(wizard_cards(&view, &visual).is_empty());
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+
+    assert_eq!(listed_cards(&view, &mut visual), ["Grace, In 0 sessions"]);
+}
+
+#[gpui::test]
+async fn the_ways_on_without_a_character_are_one_aligned_column_at_every_window_size(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_wizard(&view, &mut visual);
+
+    for (width, height) in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
+        visual.simulate_resize(size(px(width), px(height)));
+        let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
+        let header = bounds_of(&mut visual, WIZARD_HEADER_SELECTOR);
+        let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
+        let [without, import, create] = [
+            WIZARD_WITHOUT_CHARACTER_SELECTOR,
+            WIZARD_IMPORT_SELECTOR,
+            WIZARD_CREATE_SELECTOR,
+        ]
+        .map(|selector| bounds_of(&mut visual, selector));
+
+        assert!(without.top() > header.bottom() && create.bottom() < footer.top());
+        assert_eq!(
+            import.top() - without.bottom(),
+            create.top() - import.bottom()
+        );
+        for choice in [without, import, create] {
+            assert_eq!(choice.size, without.size);
+            assert_eq!(choice.center().x, dialog.center().x);
+        }
+        assert!(without.left() > dialog.left());
+    }
 }

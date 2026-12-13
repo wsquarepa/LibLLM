@@ -423,9 +423,9 @@ impl AppView {
         self.publish_world_book_chip(cx);
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
+        self.reload_library_entries(window, cx);
         let library = self.library.clone();
         if let Some(library) = &library {
-            self.reload_library_entries(library, cx);
             self.show_library_presets(library, None, window, cx);
             self.show_library_global_presets::<InstructPreset>(library, &mut None, window, cx);
             self.show_library_global_presets::<ContextPreset>(library, &mut None, window, cx);

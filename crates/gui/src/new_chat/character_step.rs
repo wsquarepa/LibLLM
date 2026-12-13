@@ -8,17 +8,20 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{MAX_GROUP_SIZE, MIN_GROUP_SIZE};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels,
-    SharedString, Subscription, Window, div, prelude::*,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING,
-    WIZARD_FIRST_MESSAGE_SELECTOR, WizardEvent, filter_field, new_chat_card_selector,
+    CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING, Step,
+    WIZARD_CREATE_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_IMPORT_SELECTOR,
+    WIZARD_WITHOUT_CHARACTER_SELECTOR, WizardEvent, filter_field, new_chat_card_selector,
     on_keyboard_focus, picker_grid_width, picker_note, side_panel,
 };
 use crate::detail_panel::{self, section_label};
+use crate::dialog_controls::{labelled_button, tab_stop_focus};
 use crate::library::{
     CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
     PictureRequest, matching_positions, render_card_grid,
@@ -29,6 +32,9 @@ use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const SEARCH_LABEL: &str = "Search characters";
 const NOTHING_LISTED: &str = "No character to show";
+const WAYS_ON: &str = "Start right away, or add a character first.";
+/// The column of the ways on from a Library without characters.
+const WAYS_ON_WIDTH: Pixels = px(280.);
 
 /// Where the check that the chosen characters can make a group stands.
 enum CastCheck {
@@ -43,6 +49,9 @@ enum CastCheck {
 pub(super) struct CharacterStep {
     grid: CardGrid,
     filter: Entity<InputState>,
+    /// The focus of "Start without a character", which the step starts on while no character is
+    /// stored.
+    without_character: FocusHandle,
     /// The character whose texts `detail_text` holds.
     described: Option<CharacterId>,
     detail_text: DetailText,
@@ -70,6 +79,7 @@ impl CharacterStep {
         Self {
             grid,
             filter,
+            without_character: tab_stop_focus(cx),
             described: None,
             detail_text: DetailText::default(),
             chosen: Vec::new(),
@@ -94,6 +104,10 @@ impl CharacterStep {
     /// a group whose check has answered that it can.
     pub(super) fn cast_passed(&self) -> bool {
         !self.chosen.is_empty() && matches!(self.cast_check, CastCheck::Passed)
+    }
+
+    pub(super) fn without_character_focus(&self) -> FocusHandle {
+        self.without_character.clone()
     }
 
     pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
@@ -169,6 +183,32 @@ impl NewChatWizard {
             .as_deref()
     }
 
+    /// Lists `characters`, which the store holds by now, while the step that chooses among them
+    /// shows. A chosen one that is gone is dropped. The focus stays in the step when its choices
+    /// give way to the grid or the other way round.
+    pub(crate) fn list_characters(
+        &mut self,
+        characters: Vec<LibraryEntry<CharacterId>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.step != Step::Character {
+            return;
+        }
+        let was_empty = self.offer.characters.is_empty();
+        self.offer.characters = characters;
+        let stored = &self.offer.characters;
+        self.character
+            .chosen
+            .retain(|chosen| stored.iter().any(|entry| entry.id == *chosen));
+        self.check_cast(cx);
+        self.refilter(cx);
+        if was_empty != self.offer.characters.is_empty() && self.focus.contains_focused(window, cx)
+        {
+            window.focus(&self.step_focus(cx), cx);
+        }
+    }
+
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
         self.character.grid.place_cursor(None);
         let kept = matching_positions(self.all_cards(), &self.character.filter.read(cx).value());
@@ -215,6 +255,46 @@ impl NewChatWizard {
             self.check_cast(cx);
         }
         cx.notify();
+    }
+
+    /// The step while no character is stored: the ways on, in place of the grid.
+    pub(super) fn no_characters_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let way_on = |selector: &'static str, label, event: fn() -> WizardEvent| {
+            labelled_button(selector, None, label, None)
+                .debug_selector(move || selector.to_owned())
+                .w_full()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
+        };
+        v_flex().size_full().items_center().justify_center().child(
+            v_flex()
+                .w(WAYS_ON_WIDTH)
+                .gap(PICKER_GAP)
+                .child(
+                    div()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(WAYS_ON),
+                )
+                .child(
+                    way_on(
+                        WIZARD_WITHOUT_CHARACTER_SELECTOR,
+                        "Start without a character",
+                        || WizardEvent::StartWithoutCharacter,
+                    )
+                    .track_focus(&self.character.without_character)
+                    .primary(),
+                )
+                .child(way_on(
+                    WIZARD_IMPORT_SELECTOR,
+                    "Import a character…",
+                    || WizardEvent::ImportCharacter,
+                ))
+                .child(way_on(
+                    WIZARD_CREATE_SELECTOR,
+                    "Create a character…",
+                    || WizardEvent::CreateCharacter,
+                )),
+        )
     }
 
     pub(super) fn character_body(

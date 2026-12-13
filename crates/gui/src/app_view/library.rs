@@ -316,7 +316,8 @@ impl AppView {
         }
     }
 
-    /// Lets the view of the closed Library go and shows what it may have changed.
+    /// Lets the view of the closed Library go and shows what it may have changed. A wizard it
+    /// covered starts its step anew, as what had the focus there may be gone.
     fn library_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.library = None;
         self._library_subscription = None;
@@ -325,6 +326,9 @@ impl AppView {
         self.publish_prompt_chip(cx);
         self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
         self.end_theme_preview(window, cx);
+        if let Some(wizard) = &self.new_chat {
+            window.focus(&wizard.read(cx).step_focus(cx), cx);
+        }
     }
 
     pub(super) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -520,7 +524,7 @@ impl AppView {
             }
             None => {}
         }
-        self.reload_library_entries(&library, cx);
+        self.reload_library_entries(window, cx);
         if !reads {
             self.reveal_library(&library, window, cx);
         }
@@ -576,21 +580,28 @@ impl AppView {
         }
     }
 
-    /// Reads the characters and personas the Library lists, off the foreground thread.
-    pub(super) fn reload_library_entries(&self, library: &Entity<Library>, cx: &mut Context<Self>) {
+    /// Reads the characters and personas that the open Library and the wizard list, off the
+    /// foreground thread.
+    pub(super) fn reload_library_entries(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.is_none() && self.new_chat.is_none() {
+            return;
+        }
         let Some(location) = self.database_location() else {
             return;
         };
         let listing = read_database(cx, location, characters::list_library);
-        let loading = library.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let entries = listing.await;
             if let Err(error) = &entries {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.library_list");
             }
-            loading
-                .update(cx, |library, cx| library.load(entries, cx))
-                .ok();
+            this.update_in(cx, |view, window, cx| {
+                view.relist_new_chat(&entries, window, cx);
+                if let Some(library) = &view.library {
+                    library.update(cx, |library, cx| library.load(entries, cx));
+                }
+            })
+            .ok();
         })
         .detach();
     }

@@ -337,6 +337,7 @@ impl AppView {
                 library.show_changed_picture(target, picture, cx);
             });
         }
+        self.relist_new_chat(&entries, window, cx);
         library.update(cx, |library, cx| {
             library.role_saved(card, entries, window, cx);
         });
@@ -434,6 +435,7 @@ impl AppView {
             move |view, done, window, cx| {
                 let failure = match done {
                     Ok((outcome, entries)) => {
+                        view.relist_new_chat(&entries, window, cx);
                         library.update(cx, |library, cx| library.card_deleted(entries, cx));
                         view.relist_sessions(cx);
                         match outcome {

@@ -52,6 +52,10 @@ pub const WIZARD_DETAIL_SELECTOR: &str = "new-chat-detail";
 pub const WIZARD_NOTE_SELECTOR: &str = "new-chat-note";
 pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
 const WIZARD_ERROR_DETAILS_SELECTOR: &str = "new-chat-error-details";
+/// The ways on from a Library without characters.
+pub const WIZARD_WITHOUT_CHARACTER_SELECTOR: &str = "new-chat-without-character";
+pub const WIZARD_IMPORT_SELECTOR: &str = "new-chat-import";
+pub const WIZARD_CREATE_SELECTOR: &str = "new-chat-create";
 pub const WIZARD_SUMMARY_SELECTOR: &str = "new-chat-summary";
 pub const WIZARD_FIRST_MESSAGE_SELECTOR: &str = "new-chat-first-message";
 pub const WIZARD_PRESET_SELECTOR: &str = "new-chat-preset";
@@ -82,6 +86,7 @@ const PICKER_GAP: Pixels = px(12.);
 const CARD_WIDTH: Pixels = px(104.);
 
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
+const NO_CHARACTERS: &str = "No characters yet";
 const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
 
 actions!(new_chat, [NextStep]);
@@ -139,6 +144,11 @@ pub(crate) enum ChosenCast {
 }
 
 pub(crate) enum WizardEvent {
+    /// Answered by closing the wizard and opening a session without a character.
+    StartWithoutCharacter,
+    /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_characters`].
+    ImportCharacter,
+    CreateCharacter,
     LoadPictures(Vec<PictureRequest>),
     /// Whether these characters can make a group. Answered by [`NewChatWizard::cast_checked`].
     CheckCast(Vec<CharacterId>),
@@ -314,6 +324,7 @@ impl NewChatWizard {
     /// on the last step what finishing creates. A step with nothing chosen says what to do.
     pub fn summary(&self) -> Option<String> {
         match self.step {
+            Step::Character if self.offer.characters.is_empty() => Some(NO_CHARACTERS.to_owned()),
             Step::Character => Some(match self.chosen_characters().len() {
                 0 => CHOOSE_A_CHARACTER.to_owned(),
                 1 => "1 character selected".to_owned(),
@@ -354,6 +365,9 @@ impl NewChatWizard {
     /// The control the current step starts on.
     pub(crate) fn step_focus(&self, cx: &App) -> FocusHandle {
         match self.step {
+            Step::Character if self.offer.characters.is_empty() => {
+                self.character.without_character_focus()
+            }
             Step::Character => self.character.filter_focus(cx),
             Step::Persona => self.persona.filter_focus(cx),
             Step::Finalize => self.finalize_focus(cx),
@@ -456,6 +470,9 @@ impl NewChatWizard {
 
     fn body(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
         match self.step {
+            Step::Character if self.offer.characters.is_empty() => {
+                self.no_characters_body(cx).into_any_element()
+            }
             Step::Character => self.character_body(width, window, cx).into_any_element(),
             Step::Persona => self.persona_body(width, window, cx).into_any_element(),
             Step::Finalize => self.finalize_body(cx).into_any_element(),

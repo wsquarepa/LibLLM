@@ -120,7 +120,7 @@ pub enum Storing {
     MessageFirst,
     /// Together with the reply, once that is whole and the receiver has handled every event before
     /// [`TurnEvent::ReplyWhole`]. A turn that ends in any other way stores nothing but a Summary.
-    /// A turn chain, whose replies are stored one by one, stores its message first all the same.
+    /// Not for a turn chain, whose replies are stored one by one.
     WithReply {
         /// The session the turn starts, stored with them. `None` when it is stored already.
         new_session: Option<Box<Session>>,
@@ -130,8 +130,8 @@ pub enum Storing {
 /// What a turn reports, in order.
 #[derive(Debug)]
 pub enum TurnEvent {
-    /// The older part of the branch is being condensed, and the Summary is asked for. What the
-    /// turn posts is stored already.
+    /// The older part of the branch is being condensed, and the Summary is asked for. With
+    /// [`Storing::MessageFirst`], what the turn posts is stored already.
     Condensing,
     /// That ended, with the Summary stored or not; or condensing failed before one was asked for.
     /// A turn goes on either way, and condensing on its own is over.
@@ -152,9 +152,9 @@ pub enum TurnEvent {
     ReasoningToken(String),
     /// The closing marker arrived. Subsecond thinking has no recorded duration.
     ReasoningFinished { seconds: Option<u32> },
-    /// The request for a reply that is stored with its message ([`Storing::WithReply`]) completed,
-    /// and both are stored once the receiver asks for the next event. Dropping the events instead
-    /// stores nothing.
+    /// The request for a reply that is stored with its message ([`Storing::WithReply`]) completed.
+    /// Taking this event stores both, so a receiver takes it only once it is done with the events
+    /// before it. One that dropped the events by then stores nothing.
     ReplyWhole,
     /// The reply is complete and stored as this node.
     ReplyStored { node_id: NodeId },
@@ -178,10 +178,11 @@ pub enum TurnEnd {
     /// message's budget.
     TimeBudgetSpent,
     /// The turn was stopped. The reply that was streaming is stored as this node, or `None` when
-    /// none was or nothing of it had arrived.
+    /// none was, nothing of it had arrived, or the turn stores only a whole reply.
     Stopped { node_id: Option<NodeId> },
     /// The reply's request did not complete. The partial reply is stored as this node, as it is
-    /// when the turn is stopped, or `None` when nothing had arrived yet.
+    /// when the turn is stopped, or `None` when nothing had arrived yet or the turn stores only a
+    /// whole reply.
     Failed {
         failure: ReplyFailure,
         node_id: Option<NodeId>,
@@ -577,7 +578,6 @@ impl TurnSource {
             (asked.session.is_group(), &asked.speaker, &asked.placement)
         {
             source.is_chain = true;
-            source.turn.storing = Storing::MessageFirst;
             renormalise = Some(ActionValueChange::Renormalise);
         } else {
             db = source.answer(db, asked)?.storage.db;

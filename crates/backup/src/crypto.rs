@@ -13,7 +13,6 @@ use rand::Rng;
 use sha2::Sha256;
 
 use crate::error::{BackupError, Result};
-use crate::format::decode_base_blob;
 use crate::index::WrappedDek;
 
 const NONCE_LEN: usize = 24;
@@ -34,29 +33,6 @@ pub(crate) fn require_salt(backups_dir: &Path) -> Result<()> {
     } else {
         Err(BackupError::SaltMissing { path })
     }
-}
-
-/// Errors with [`BackupError::SaltMissing`] when `data_dir` has encrypted backups but no `.salt`,
-/// and so only looks like a plaintext directory. Only a base file with a header shows that it is
-/// encrypted. Errors too when the backup files cannot be read.
-pub fn require_salt_of_encrypted_backups(data_dir: &Path) -> Result<()> {
-    let backups_dir = data_dir.join("backups");
-    let read_error = BackupError::io("look for encrypted backups in", &backups_dir);
-    let entries = match std::fs::read_dir(&backups_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(read_error(error)),
-    };
-    for entry in entries {
-        let path = entry.map_err(&read_error)?.path();
-        if path.is_file() {
-            let bytes = std::fs::read(&path).map_err(&read_error)?;
-            if decode_base_blob(&bytes).is_some() {
-                return require_salt(&backups_dir);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Encrypts plaintext with XChaCha20-Poly1305.

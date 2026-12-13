@@ -1008,7 +1008,7 @@ fn passkey_is_rejected_for_plaintext_data_directory() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
         assert!(
-            stderr.contains("Data directory is not encrypted; --passkey cannot be used with it."),
+            stderr.contains("--passkey cannot be used: the data directory has no .salt file"),
             "{command:?}: {stderr}"
         );
     }

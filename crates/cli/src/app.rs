@@ -11,7 +11,6 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::{Environment, resolve_connection};
 use adamantine_app::writer_lock::WriterLock;
-use adamantine_backup::crypto::require_salt_of_encrypted_backups;
 use adamantine_backup::index::backup_file_ids;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
@@ -474,8 +473,10 @@ fn validate_directory_encryption(
         anyhow::bail!("Data directory is encrypted; --no-encrypt cannot be used with it.");
     }
     if !is_encrypted_dir && passkey.is_some() {
-        require_salt_of_encrypted_backups(data_dir)?;
-        anyhow::bail!("Data directory is not encrypted; --passkey cannot be used with it.");
+        anyhow::bail!(
+            "--passkey cannot be used: the data directory has no .salt file, so it is either not \
+             encrypted or has lost that file, without which no encrypted backup opens."
+        );
     }
     Ok(())
 }

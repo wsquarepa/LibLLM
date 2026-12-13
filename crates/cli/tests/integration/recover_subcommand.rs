@@ -438,7 +438,10 @@ fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
         assert_eq!(output.status.code(), Some(1), "{options:?} {arguments:?}");
         assert!(
             stderr.contains(".salt is missing, and no encrypted backup opens without it")
-                && !stderr.contains("--passkey"),
+                || stderr.contains(
+                    "has no .salt file, so it is either not encrypted or has lost that file, \
+                     without which no encrypted backup opens"
+                ),
             "{options:?} {arguments:?}: {stderr}"
         );
         assert!(!dir.path().join(".salt").exists(), "{arguments:?}");

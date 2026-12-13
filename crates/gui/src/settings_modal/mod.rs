@@ -20,7 +20,6 @@ mod field;
 mod navigation;
 mod os_sign_in;
 mod page;
-mod prompt;
 mod rebuild_index;
 mod row_operation;
 mod rows;
@@ -604,7 +603,7 @@ impl SettingsModal {
             }
         });
         let texts = TextSetting::all()
-            .map(|setting| TextEntry::new(setting, window, cx, Self::commit))
+            .map(|setting| TextEntry::new(setting, window, cx))
             .collect();
 
         let modes =
@@ -909,25 +908,11 @@ impl SettingsModal {
     }
 
     fn entry(&self, setting: TextSetting) -> &TextEntry {
-        #[expect(
-            clippy::expect_used,
-            reason = "`texts` holds an entry for every text setting"
-        )]
-        self.texts
-            .iter()
-            .find(|entry| entry.setting == setting)
-            .expect("every text setting has an entry")
+        &self.texts[setting.position()]
     }
 
     fn entry_mut(&mut self, setting: TextSetting) -> &mut TextEntry {
-        #[expect(
-            clippy::expect_used,
-            reason = "`texts` holds an entry for every text setting"
-        )]
-        self.texts
-            .iter_mut()
-            .find(|entry| entry.setting == setting)
-            .expect("every text setting has an entry")
+        &mut self.texts[setting.position()]
     }
 
     /// What the text area of the `kind` prompt holds now, saved or not.
@@ -937,7 +922,7 @@ impl SettingsModal {
 
     /// Whether the text area of the `kind` prompt is expanded.
     pub fn prompt_expanded(&self, kind: PromptKind) -> bool {
-        self.entry(TextSetting::Prompt(kind)).is_expanded()
+        self.entry(TextSetting::Prompt(kind)).expanded
     }
 
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
@@ -1253,7 +1238,8 @@ impl SettingsModal {
             .collect()
     }
 
-    fn commit(&mut self, setting: TextSetting, text: String, cx: &mut Context<Self>) {
+    fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
+        let text = self.entry(setting).text(cx);
         match setting.change(&text, self.settings.read(cx)) {
             Some(change) => cx.emit(SettingsEvent::Change(change)),
             None => {
@@ -1268,12 +1254,13 @@ impl SettingsModal {
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
         let default = kind.default_text();
         self.entry(TextSetting::Prompt(kind))
-            .set_text(&default, window, cx);
+            .set_text(default.clone(), window, cx);
         cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
-        self.entry_mut(TextSetting::Prompt(kind)).toggle_expanded();
+        let entry = self.entry_mut(TextSetting::Prompt(kind));
+        entry.expanded = !entry.expanded;
         cx.notify();
     }
 

@@ -648,7 +648,7 @@ impl SettingsModal {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let expanded = self.entry(TextSetting::Prompt(kind)).is_expanded();
+        let expanded = self.entry(TextSetting::Prompt(kind)).expanded;
         h_flex()
             .gap(ROW_TEXT_GAP)
             .child(button_box(

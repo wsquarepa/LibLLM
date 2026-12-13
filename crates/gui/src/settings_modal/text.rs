@@ -3,14 +3,20 @@
 
 use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::AuthKind;
-use gpui::{AnyElement, App, Context, IntoElement as _, SharedString, Styled, Window};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString,
+    Styled, Subscription, Window, px,
+};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 
 use super::field::Field;
-use super::prompt::PromptField;
 use super::rows::CONTROL_HEIGHT;
-use super::{Row, SUMMARY_API_URL_SELECTOR, number_selector, prompt_selector};
-use crate::form::CommitInput;
+use super::{Row, SUMMARY_API_URL_SELECTOR, SettingsModal, number_selector, prompt_selector};
 use crate::settings::SettingsStore;
+
+/// The height of a prompt's text area while it shows a few lines, and while it is expanded.
+const COLLAPSED_HEIGHT: Pixels = px(72.);
+const EXPANDED_HEIGHT: Pixels = px(240.);
 
 /// A setting that is typed as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +35,14 @@ impl TextSetting {
             .chain(NumberSetting::ALL.map(Self::Number))
             .chain([Self::SummaryUrl])
             .chain(PromptKind::ALL.map(Self::Prompt))
+    }
+
+    /// Its place in [`Self::all`].
+    #[expect(clippy::expect_used, reason = "`all` lists every text setting")]
+    pub(super) fn position(self) -> usize {
+        Self::all()
+            .position(|setting| setting == self)
+            .expect("every text setting is listed")
     }
 
     /// The row that shows it.
@@ -54,14 +68,6 @@ impl TextSetting {
             Self::SummaryUrl => SUMMARY_API_URL_SELECTOR,
             Self::Prompt(kind) => prompt_selector(kind),
         }
-    }
-
-    fn is_secret(self) -> bool {
-        matches!(self, Self::Field(field) if field.is_secret())
-    }
-
-    fn is_multiline(self) -> bool {
-        matches!(self, Self::Prompt(_))
     }
 
     /// Whether the input is on offer with `kind` the authentication mode: the fields of the other
@@ -112,80 +118,85 @@ impl TextSetting {
 
 /// The input of a text setting.
 enum TextInput {
-    Line(CommitInput),
-    Area(PromptField),
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
 }
 
 /// A text setting with its input.
 pub(super) struct TextEntry {
     pub(super) setting: TextSetting,
     input: TextInput,
+    /// Whether the text area of a prompt is drawn at its full height.
+    pub(super) expanded: bool,
     /// The text last put into the input from the settings. Text that differs from it, and from
     /// what the settings say, was typed since, and is not replaced.
     shown: String,
     /// Why the last change of the setting was refused, until the next write of it.
     pub(super) refusal: Option<SharedString>,
+    _events: Subscription,
 }
 
 impl TextEntry {
-    /// An input for `setting` that reports the text committed to it to `on_commit`.
-    pub(super) fn new<V: 'static>(
+    /// An input for `setting`, whose text is committed when the user leaves it, and by Enter where
+    /// Enter adds no line.
+    pub(super) fn new(
         setting: TextSetting,
         window: &mut Window,
-        cx: &mut Context<V>,
-        on_commit: fn(&mut V, TextSetting, String, &mut Context<V>),
+        cx: &mut Context<SettingsModal>,
     ) -> Self {
-        let input = if setting.is_multiline() {
-            TextInput::Area(PromptField::new(window, cx, move |view, text, _, cx| {
-                on_commit(view, setting, text, cx);
-            }))
-        } else {
-            TextInput::Line(CommitInput::new(
-                setting.is_secret(),
-                window,
-                cx,
-                move |view, text, _, cx| on_commit(view, setting, text, cx),
-            ))
+        let (input, events) = match setting {
+            TextSetting::Prompt(_) => {
+                let state = cx.new(|cx| TextareaState::new(window, cx));
+                let events = cx.subscribe(&state, move |view, _, event, cx| {
+                    if matches!(event, InputEvent::Blur) {
+                        view.commit(setting, cx);
+                    }
+                });
+                (TextInput::Area(state), events)
+            }
+            TextSetting::Field(_) | TextSetting::Number(_) | TextSetting::SummaryUrl => {
+                let secret = matches!(setting, TextSetting::Field(field) if field.is_secret());
+                let state = cx.new(|cx| InputState::new(window, cx).masked(secret));
+                let events = cx.subscribe(&state, move |view, _, event, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        view.commit(setting, cx);
+                    }
+                });
+                (TextInput::Line(state), events)
+            }
         };
         Self {
             setting,
             input,
+            expanded: false,
             shown: String::new(),
             refusal: None,
+            _events: events,
         }
     }
 
     pub(super) fn text(&self, cx: &App) -> String {
         match &self.input {
-            TextInput::Line(input) => input.text(cx),
-            TextInput::Area(area) => area.text(cx),
+            TextInput::Line(state) => state.read(cx).value().to_string(),
+            TextInput::Area(state) => state.read(cx).value().to_string(),
         }
     }
 
     pub(super) fn is_masked(&self, cx: &App) -> bool {
         match &self.input {
-            TextInput::Line(input) => input.is_masked(cx),
+            TextInput::Line(state) => state.read(cx).presentation().is_masked(),
             TextInput::Area(_) => false,
         }
     }
 
-    pub(super) fn is_expanded(&self) -> bool {
+    pub(super) fn set_text(&self, text: String, window: &mut Window, cx: &mut App) {
         match &self.input {
-            TextInput::Line(_) => false,
-            TextInput::Area(area) => area.is_expanded(),
-        }
-    }
-
-    pub(super) fn toggle_expanded(&mut self) {
-        if let TextInput::Area(area) = &mut self.input {
-            area.toggle_expanded();
-        }
-    }
-
-    pub(super) fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
-        match &self.input {
-            TextInput::Line(input) => input.set_text(text, window, cx),
-            TextInput::Area(area) => area.set_text(text, window, cx),
+            TextInput::Line(state) => {
+                state.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+            TextInput::Area(state) => {
+                state.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
         }
     }
 
@@ -201,7 +212,7 @@ impl TextEntry {
     /// Sets the input to `saved`, which [`Self::follow`] returned.
     pub(super) fn follow_to(&mut self, saved: String, window: &mut Window, cx: &mut App) {
         if self.text(cx) != saved {
-            self.set_text(&saved, window, cx);
+            self.set_text(saved.clone(), window, cx);
         }
         self.shown = saved;
     }
@@ -210,17 +221,20 @@ impl TextEntry {
     /// technology.
     pub(super) fn element(&self, read_only: bool, label: &'static str) -> AnyElement {
         match &self.input {
-            TextInput::Line(input) => Styled::h(
-                input
-                    .element(read_only)
+            TextInput::Line(state) => {
+                let input = Input::new(state)
+                    .disabled(read_only)
                     .py_0()
                     .text_base()
-                    .aria_label(label),
-                CONTROL_HEIGHT,
-            )
-            .into_any_element(),
-            TextInput::Area(area) => area
-                .element()
+                    .aria_label(label);
+                Styled::h(input, CONTROL_HEIGHT).into_any_element()
+            }
+            TextInput::Area(state) => Textarea::new(state)
+                .h(if self.expanded {
+                    EXPANDED_HEIGHT
+                } else {
+                    COLLAPSED_HEIGHT
+                })
                 .disabled(read_only)
                 .aria_label(label)
                 .into_any_element(),

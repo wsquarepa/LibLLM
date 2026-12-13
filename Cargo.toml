@@ -114,3 +114,8 @@ debug = "line-tables-only"
 # incremental test-binary relink times by about two thirds.
 [profile.dev.package."*"]
 debug = false
+
+# Many GUI tests migrate a fresh database. Optimizing bundled SQLCipher
+# cut CPU time for opening an empty store by about a fifth.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1

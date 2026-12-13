@@ -574,7 +574,9 @@ impl Rebuild<'_> {
 
     fn rewrite(&self, file: &BackupFile, contents: &[u8]) -> std::result::Result<(), Skipped> {
         write_atomic(&self.backups_dir.join(&file.name), contents)
-            .map_err(because("failed to persist re-encrypted file"))
+            .map_err(because("failed to persist re-encrypted file"))?;
+        crate::kill_point::reached("backup file rewritten");
+        Ok(())
     }
 
     /// The entry of `file`, which holds `stored`, without what only a base or a diff has.

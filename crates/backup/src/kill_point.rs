@@ -1,7 +1,7 @@
-//! The moments a kill can separate. A passkey change, a restore and the migration of an older
-//! index call [`reached`] after the changes they make on disk, and a test records the directory at
-//! every one (`recording::states_during`) to check that each state recovers. Outside tests it does
-//! nothing.
+//! The moments a kill can separate. A passkey change, a restore, the migration of an older index and
+//! a rebuild call [`reached`] after the changes they make on disk, and a test records the directory
+//! at every one (`recording::states_during`) to check that each state recovers. Outside tests it
+//! does nothing.
 //!
 //! Two kinds of change have no call: the deletion of pruned backup files, which leaves files the
 //! index does not list, like a backup point killed before the index; and the deletion of the

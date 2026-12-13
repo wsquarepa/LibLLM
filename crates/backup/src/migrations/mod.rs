@@ -210,6 +210,9 @@ mod tests {
                     let (recovered, again) = states_during(dir, || recover(dir, &keys));
                     let index = recovered.unwrap_or_else(|error| panic!("{name}: {error:?}"));
                     assert_every_point_opens(dir, &keys, &index, &name);
+                    if n == 0 {
+                        assert_eq!(again.len(), files_rewritten, "{name}: changes recorded");
+                    }
                     for killed in again {
                         let name = format!("{name}, killed again");
                         let dir = killed.dir.path();

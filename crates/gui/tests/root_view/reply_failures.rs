@@ -9,8 +9,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, previous_selector,
-    retry_row_selector,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector,
+    previous_selector, retry_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
@@ -263,6 +263,62 @@ async fn enter_while_a_reply_is_saved_costs_neither_the_reply_nor_the_message(
         .map(|message| message.content.clone())
         .collect();
     assert_eq!(branch, ["Hello", "Half a", "And then", "Whole"]);
+}
+
+#[gpui::test]
+async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppContext) {
+    const WAITS: &str = "Wait for the reply to be saved.";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &[]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
+    );
+    refuse_replies();
+    send_message(&view, &mut visual, "More");
+    let note = |visual: &mut VisualTestContext| {
+        chat_value(&view, visual, |chat, _| chat.note().map(str::to_owned))
+    };
+    let editor =
+        |visual: &VisualTestContext| chat_value(&view, visual, |chat, cx| chat.editor_text(cx));
+    let send_button = bounds_of(&mut visual, SEND_SELECTOR);
+
+    let (release, holder) = hold_write_lock_then("DROP TRIGGER refuse_replies;".to_owned());
+    click(&mut visual, SAVE_UNSAVED_SELECTOR);
+    for typed in ["And then", "/retry", "/continue"] {
+        paste_into_composer(&mut visual, typed);
+        assert_eq!(note(&mut visual), None);
+        press_enter(&mut visual);
+        assert_eq!(note(&mut visual).as_deref(), Some(WAITS), "{typed}");
+        assert_eq!(composer_text(&view, &visual), typed);
+        press(&mut visual, &["backspace"].repeat(typed.len()).join(" "));
+    }
+    assert_eq!(bounds_of(&mut visual, SEND_SELECTOR), send_button);
+    assert_eq!(note(&mut visual), None);
+    click(&mut visual, leak(retry_row_selector(1)));
+    assert_eq!(note(&mut visual).as_deref(), Some(WAITS));
+    click(&mut visual, leak(edit_selector(1)));
+    visual.simulate_input(" there");
+    press_enter(&mut visual);
+    assert_eq!(note(&mut visual).as_deref(), Some(WAITS));
+    assert_eq!(editor(&visual).as_deref(), Some("Hi there"));
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| draft(&view, visual).is_none());
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        stored_messages(&id).last(),
+        Some(&(Role::Assistant, "Half a".to_owned()))
+    );
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(editor(&visual), None);
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "Hi there"]);
 }
 
 #[gpui::test]

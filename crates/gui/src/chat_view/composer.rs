@@ -72,6 +72,7 @@ const STATUS_SEPARATOR: &str = "\u{b7}";
 const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
 const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
+pub(super) const SAVING_REPLY_REASON: &str = "Wait for the reply to be saved.";
 const MOVING_BRANCH_REASON: &str = "Wait for the Branch to be stored.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";

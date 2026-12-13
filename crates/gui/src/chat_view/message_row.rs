@@ -637,8 +637,8 @@ impl ChatView {
                                     .xsmall()
                                     .loading(self.reply_save.is_some())
                                     .disabled(self.condensing.is_some())
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.save_unsaved_reply(window, cx);
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.save_unsaved_reply(cx);
                                     })),
                             ),
                     )

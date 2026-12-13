@@ -448,12 +448,11 @@ impl NewChatWizard {
             PersonaPick::Without => None,
             PersonaPick::Persona(persona) => Some(persona.clone()),
         };
-        let chosen = ChosenChat {
+        cx.emit(WizardEvent::Create(ChosenChat {
             cast,
             persona,
             sampling_preset: self.sampling_preset(),
-        };
-        cx.emit(WizardEvent::Create(chosen));
+        }));
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

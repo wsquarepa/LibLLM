@@ -423,11 +423,11 @@ impl AppView {
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
                 }
-                ChatViewEvent::Fork { node_id } => view.leave_session(
-                    move |view, _, cx| view.fork_session(node_id, cx),
-                    window,
-                    cx,
-                ),
+                ChatViewEvent::Fork { node_id } => {
+                    view.leave_session(window, cx, move |view, _, cx| {
+                        view.fork_session(node_id, cx)
+                    })
+                }
                 ChatViewEvent::Export { node_id, format } => {
                     if let Some(id) = view.open_session_id().map(str::to_owned) {
                         view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
@@ -593,7 +593,7 @@ impl AppView {
         }
         match command.action {
             Action::NewChat => {
-                self.leave_session(|view, _, cx| view.create_session(cx), window, cx);
+                self.leave_session(window, cx, |view, _, cx| view.create_session(cx));
             }
             Action::Retry => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
             Action::Continue => self
@@ -637,11 +637,9 @@ impl AppView {
             SidebarEvent::Open(id) if self.open_session_id() == Some(id.as_str()) => {
                 self.show_sessions(Opening::Session(id), cx);
             }
-            SidebarEvent::Open(id) => self.leave_session(
-                move |view, _, cx| view.show_sessions(Opening::Session(id.clone()), cx),
-                window,
-                cx,
-            ),
+            SidebarEvent::Open(id) => self.leave_session(window, cx, move |view, _, cx| {
+                view.show_sessions(Opening::Session(id.clone()), cx)
+            }),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
             SidebarEvent::Delete(id) => self.delete_session(&id, cx),
             SidebarEvent::Export { id, format } => {

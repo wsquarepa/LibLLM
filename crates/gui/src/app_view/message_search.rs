@@ -19,6 +19,7 @@ const SEARCH_FAILED: &str = "Message search failed";
 const OPEN_MESSAGE_FAILED: &str = "Could not open the message";
 
 /// The message a jump opens its session at, until the session is shown.
+#[derive(Clone)]
 pub(super) struct MessageToReveal {
     session_id: String,
     message: NodeId,
@@ -117,12 +118,17 @@ impl AppView {
             );
             return;
         };
-        if self.open_session_id() == Some(session_id.as_str()) {
+        let target = MessageToReveal {
+            session_id,
+            message,
+            first_match,
+        };
+        if self.open_session_id() == Some(target.session_id.as_str()) {
             let jump = self.chat.update(cx, |chat, cx| {
                 chat.make_way_for_jump(message, first_match, window, cx)
             });
             match jump {
-                JumpInShown::Store => self.jump_to(session_id, message, first_match, cx),
+                JumpInShown::Store => self.jump_to(target, cx),
                 JumpInShown::Revealed => {
                     self.sidebar
                         .update(cx, |sidebar, cx| sidebar.hit_opened(cx));
@@ -133,23 +139,15 @@ impl AppView {
                 }
             }
         } else {
-            self.leave_session(
-                move |view, _, cx| view.jump_to(session_id.clone(), message, first_match, cx),
-                window,
-                cx,
-            );
+            self.leave_session(window, cx, move |view, _, cx| {
+                view.jump_to(target.clone(), cx)
+            });
         }
     }
 
-    /// Stores the jump to `message`, then shows its session there.
-    fn jump_to(
-        &mut self,
-        session_id: String,
-        message: NodeId,
-        first_match: Option<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let id = session_id.clone();
+    /// Stores the jump to `target`, then shows its session there.
+    fn jump_to(&mut self, target: MessageToReveal, cx: &mut Context<Self>) {
+        let (id, message) = (target.session_id.clone(), target.message);
         let asked = SessionWrite::JumpTo {
             session: id.clone(),
             message,
@@ -158,9 +156,7 @@ impl AppView {
             "jump_to_message",
             asked,
             move |db| anyhow::Ok(branches::jump_to_message(db, &id, message)),
-            move |view, jumped, window, cx| {
-                view.jumped(session_id, message, first_match, jumped, window, cx);
-            },
+            move |view, jumped, window, cx| view.jumped(target, jumped, window, cx),
             |_, report, window, cx| feedback::failure(OPEN_MESSAGE_FAILED, report, window, cx),
             cx,
         );
@@ -168,24 +164,19 @@ impl AppView {
 
     fn jumped(
         &mut self,
-        session_id: String,
-        message: NodeId,
-        first_match: Option<usize>,
+        target: MessageToReveal,
         jumped: Result<NodeId, ChatError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (session_id, message) = (target.session_id.clone(), target.message);
         match jumped {
             Ok(head) => {
                 if self.open_session_id() == Some(session_id.as_str()) {
                     self.chat
                         .update(cx, |chat, cx| chat.jumped(head, window, cx));
                 }
-                self.message_to_reveal = Some(MessageToReveal {
-                    session_id: session_id.clone(),
-                    message,
-                    first_match,
-                });
+                self.message_to_reveal = Some(target);
                 self.show_sessions(Opening::Session(session_id), cx);
             }
             Err(ChatError::SessionNotFound { .. }) => {

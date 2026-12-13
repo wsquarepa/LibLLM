@@ -19,7 +19,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{Context, EntityId, Window};
+use gpui::{App, Context, EntityId, Window};
 use uuid::Uuid;
 
 use super::AppView;
@@ -425,37 +425,30 @@ impl AppView {
     /// about the rest, an edit and then a reply. Cancel stores nothing and stays.
     pub(super) fn leave_session(
         &mut self,
-        leave: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
+        leave: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) {
-        let Some(unsaved) = self.chat.read(cx).all_unsaved(cx).next() else {
-            leave(self, window, cx);
-            return;
-        };
-        if self.work.is_writing() {
-            self.after_writes(
-                move |view, window, cx| view.leave_session(leave, window, cx),
+        match self.chat.read(cx).all_unsaved(cx).next() {
+            None => leave(self, window, cx),
+            Some(_) if self.work.is_writing() => self.after_writes(
+                move |view, window, cx| view.leave_session(window, cx, leave),
                 cx,
-            );
-            return;
+            ),
+            Some(unsaved) => {
+                let (this, title) = (cx.weak_entity(), unsaved.title());
+                let consequence = "Leaving this session discards it.";
+                let discard = move |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |view, cx| {
+                        view.chat
+                            .update(cx, |chat, cx| chat.discard(&unsaved, window, cx));
+                        view.leave_session(window, cx, leave.clone());
+                    })
+                    .ok();
+                };
+                confirm::destructive(title, consequence, "Discard", window, cx, discard);
+            }
         }
-        let this = cx.weak_entity();
-        confirm::destructive(
-            unsaved.title(),
-            "Leaving this session discards it.",
-            "Discard",
-            window,
-            cx,
-            move |window, cx| {
-                this.update(cx, |view, cx| {
-                    view.chat
-                        .update(cx, |chat, cx| chat.discard(&unsaved, window, cx));
-                    view.leave_session(leave.clone(), window, cx);
-                })
-                .ok();
-            },
-        );
     }
 
     /// Opens the session remembered in the settings if it still exists, otherwise the most

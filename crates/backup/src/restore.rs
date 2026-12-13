@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
 use zeroize::Zeroizing;
 
-use crate::crypto::{compute_kek_fingerprint, decrypt_payload, unwrap_dek};
+use crate::crypto::{compute_kek_fingerprint, decrypt_payload, require_salt, unwrap_dek};
 use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
 use crate::format::decode_base_blob;
@@ -23,8 +23,10 @@ use crate::kill_point;
 /// The plaintext database `point` holds: its base, decrypted under the chain's key and
 /// decompressed, with its diff applied. `backup_key` opens the chain, see [`crate::index::chain_key`].
 ///
-/// Errors with [`BackupError::ChainLocked`] when `backup_key` does not open the chain, and with
-/// [`BackupError::DamagedFile`] when it does and a file still does not decrypt.
+/// Errors with [`BackupError::SaltMissing`] or [`BackupError::EncryptedWithoutPasskey`] when an
+/// encrypted chain is given no key, with [`BackupError::ChainLocked`] when `backup_key` does not
+/// open the chain, and with [`BackupError::DamagedFile`] when it does and a file still does not
+/// decrypt.
 pub(crate) fn replay(
     backups_dir: &Path,
     point: Point<'_>,
@@ -33,6 +35,7 @@ pub(crate) fn replay(
     if backup_key.is_none()
         && let Some(encrypted) = point.entries().find(|entry| entry.encrypted)
     {
+        require_salt(backups_dir)?;
         return Err(BackupError::EncryptedWithoutPasskey {
             id: encrypted.id.clone(),
         });

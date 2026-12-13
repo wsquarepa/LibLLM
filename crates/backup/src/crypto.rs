@@ -1,6 +1,7 @@
 //! Backup-specific encryption using XChaCha20-Poly1305 with Argon2id key derivation.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
 use chacha20poly1305::{
@@ -12,14 +13,50 @@ use rand::Rng;
 use sha2::Sha256;
 
 use crate::error::{BackupError, Result};
+use crate::format::decode_base_blob;
 use crate::index::WrappedDek;
 
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const MIN_CIPHERTEXT_LEN: usize = NONCE_LEN + TAG_LEN;
+
 /// Borrows the backup key, or returns `None` for a plaintext data directory.
 pub fn resolve_backup_key(keys: Option<&KeySet>) -> Option<&[u8; 32]> {
     keys.map(KeySet::backup_key)
+}
+
+/// Errors with [`BackupError::SaltMissing`] when the data directory of `backups_dir` has no
+/// `.salt`. For where an encrypted backup is at hand.
+pub(crate) fn require_salt(backups_dir: &Path) -> Result<()> {
+    let path = backups_dir.with_file_name(".salt");
+    if path.exists() {
+        Ok(())
+    } else {
+        Err(BackupError::SaltMissing { path })
+    }
+}
+
+/// Errors with [`BackupError::SaltMissing`] when `data_dir` has encrypted backups but no `.salt`,
+/// and so only looks like a plaintext directory. Only a base file with a header shows that it is
+/// encrypted. Errors too when the backup files cannot be read.
+pub fn require_salt_of_encrypted_backups(data_dir: &Path) -> Result<()> {
+    let backups_dir = data_dir.join("backups");
+    let read_error = BackupError::io("look for encrypted backups in", &backups_dir);
+    let entries = match std::fs::read_dir(&backups_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(read_error(error)),
+    };
+    for entry in entries {
+        let path = entry.map_err(&read_error)?.path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).map_err(&read_error)?;
+            if decode_base_blob(&bytes).is_some() {
+                return require_salt(&backups_dir);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Encrypts plaintext with XChaCha20-Poly1305.

@@ -8,7 +8,9 @@ use adamantine_core::text::{error_chain, strip_terminal_controls};
 use chrono::{DateTime, Utc};
 
 use crate::BackupConfig;
-use crate::crypto::{compute_kek_fingerprint, decrypt_payload, encrypt_payload, unwrap_dek};
+use crate::crypto::{
+    compute_kek_fingerprint, decrypt_payload, encrypt_payload, require_salt, unwrap_dek,
+};
 use crate::error::{BackupError, Result};
 use crate::format::{decode_base_blob, encode_base_blob, seal_base};
 use crate::hash::hash_bytes;
@@ -445,6 +447,9 @@ impl Rebuild<'_> {
             crate::diff::decompress(compressed).map_err(because("decompression failed"))
         };
         let Some(kek) = self.kek()? else {
+            if decode_base_blob(stored).is_some() {
+                require_salt(self.backups_dir).map_err(because("it is encrypted"))?;
+            }
             return Ok(self.entry(file, stored, Some(&unpack(stored)?)));
         };
         let current = Some(FingerprintField::Known(compute_kek_fingerprint(kek)));

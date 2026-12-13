@@ -118,6 +118,13 @@ pub enum BackupError {
     #[error("backup entry {id} is encrypted but no passkey was provided")]
     EncryptedWithoutPasskey { id: String },
 
+    /// There is an encrypted backup, but not the salt that every key is derived with.
+    #[error(
+        "{path} is missing, and no encrypted backup opens without it, whatever the passkey; put \
+         it back from a copy of the data directory, then try again"
+    )]
+    SaltMissing { path: PathBuf },
+
     /// The backup chain is archived under a different passkey.
     #[error(
         "backup chain {target_id} is archived under passkey fingerprint {fingerprint}. \

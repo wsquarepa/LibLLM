@@ -406,8 +406,12 @@ impl Recovery<'_> {
     }
 
     /// The keys of an archived chain, from `passkey` or the one the user is asked for, or `None`
-    /// when there is nobody to ask. Errors for an empty passkey.
+    /// when there is nobody to ask, or no salt to derive them with, which deriving would replace
+    /// with a new one. Errors for an empty passkey.
     fn archived_keys(&self, passkey: Option<Zeroizing<String>>) -> Result<Option<KeySet>> {
+        if !self.data_dir.join(".salt").exists() {
+            return Ok(None);
+        }
         let interactive = crate::interactive::is_interactive();
         let passkey = match passkey {
             Some(passkey) => passkey,

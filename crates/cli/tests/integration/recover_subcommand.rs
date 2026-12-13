@@ -390,6 +390,47 @@ fn recover_rejects_a_foreign_directory_without_changing_it() {
 }
 
 #[test]
+fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
+    let dir = directory_with_a_pending_passkey_change(false);
+    let rebuilt = recover(dir.path(), &["--passkey", "old"], &["rebuild-index"]);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+    let point = index.entries[0].id.clone();
+    for lost in [".salt", "data.db"] {
+        std::fs::remove_file(dir.path().join(lost)).unwrap();
+    }
+    let before = backup_files(&dir.path().join("backups"));
+    let restore = ["restore", point.as_str(), "--yes"];
+    let archived = ["--archived-passkey", "old"];
+    let passkey = ["--passkey", "old"];
+    for (options, arguments) in [
+        (&[][..], &["verify", "--full"][..]),
+        (&[], &[&["verify", "--full"], &archived[..]].concat()),
+        (&[], &restore),
+        (&[], &[&restore[..], &archived].concat()),
+        (&[], &["rebuild-index"]),
+        (&passkey, &["verify", "--full"]),
+        (&passkey, &restore),
+        (&passkey, &["rebuild-index"]),
+    ] {
+        let output = recover(dir.path(), options, arguments);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{options:?} {arguments:?}");
+        assert!(
+            stderr.contains(".salt is missing, and no encrypted backup opens without it")
+                && !stderr.contains("--passkey"),
+            "{options:?} {arguments:?}: {stderr}"
+        );
+        assert!(!dir.path().join(".salt").exists(), "{arguments:?}");
+        assert!(
+            backup_files(&dir.path().join("backups")) == before,
+            "{options:?} {arguments:?}"
+        );
+    }
+}
+
+#[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
     for (rekeyed, opening, other, cut_short) in [
         (false, "old", "new", false),

@@ -10,6 +10,7 @@ use std::path::Path;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 
+use crate::crypto::require_salt;
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, FingerprintField, Point, chain_key};
 
@@ -186,11 +187,12 @@ pub fn verify_chain_with_index(
     let checked_count = index.entries.len();
 
     if full_replay && keys.is_none() && index.entries.iter().any(|entry| entry.encrypted) {
-        errors.push(
-            "cannot replay encrypted backup chain without a passkey: \
-             re-run the verify command with --passkey (or set ADAMANTINE_PASSKEY)"
+        errors.push(match require_salt(backups_dir) {
+            Ok(()) => "cannot replay encrypted backup chain without a passkey: \
+                       re-run the verify command with --passkey (or set ADAMANTINE_PASSKEY)"
                 .to_owned(),
-        );
+            Err(missing) => error_chain(&missing),
+        });
     } else if full_replay {
         for entry in &index.entries {
             let point = match index.point(&entry.id) {

@@ -246,8 +246,10 @@ impl ChatView {
             return;
         }
         match action {
-            MessageAction::PreviousBranch => self.switch_branch(index, Direction::Previous, cx),
-            MessageAction::NextBranch => self.switch_branch(index, Direction::Next, cx),
+            MessageAction::PreviousBranch => {
+                self.switch_branch(index, Direction::Previous, window, cx)
+            }
+            MessageAction::NextBranch => self.switch_branch(index, Direction::Next, window, cx),
             MessageAction::Retry => self.retry_message(index, window, cx),
             MessageAction::Copy => self.copy_message(index, cx),
             MessageAction::Edit => self.open_editor(index, window, cx),

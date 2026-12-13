@@ -25,6 +25,8 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::message_edits::two_chats;
+use crate::message_search::jump_to_first_hit;
 use crate::support::*;
 
 const SERVER_ERROR: &str =
@@ -701,5 +703,40 @@ async fn what_a_turn_left_for_another_session_cannot_store_is_in_a_report(cx: &m
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, title, &["injected message failure", text]);
         assert_eq!(chat_error(&view, &visual), None);
+    }
+}
+
+#[gpui::test]
+async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for way in ["next message", "Retry", "branch switch", "hit"] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = two_chats();
+        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+        visual.simulate_resize(size(px(1200.), px(1200.)));
+        refuse_replies();
+        send_message(&view, &mut visual, "Hello");
+        assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+
+        match way {
+            "next message" => submit(&mut visual, "And then"),
+            "Retry" => click(&mut visual, RETRY_SELECTOR),
+            "branch switch" => click(&mut visual, leak(previous_selector(1))),
+            _ => jump_to_first_hit(&mut visual, "another"),
+        }
+
+        wait_until(&mut visual, |visual| {
+            rendered(visual, FEEDBACK_DETAILS_SELECTOR).is_some()
+        });
+        assert_eq!(toast_count(&mut visual), 1, "{way}");
+        // A toast takes its clicks once it has finished appearing.
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+        assert_report_text(&feedback, "A reply is not saved", &["Half a"]);
     }
 }

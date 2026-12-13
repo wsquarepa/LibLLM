@@ -11,6 +11,7 @@ use gpui::{App, Context, Window};
 use super::ChatView;
 use super::composer::SAVING_EDIT_REASON;
 use super::row_edit::Editing;
+use super::turn;
 
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
@@ -60,13 +61,27 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         match unsaved {
-            Unsaved::Edit(_) => {
-                self.editing = None;
-                self.end_composer_edit(window, cx);
+            Unsaved::Edit(_) => self.end_edit(window, cx),
+            Unsaved::Reply(_) => {
+                self.unsaved_reply = None;
+                self.forget_draft(window, cx);
             }
-            Unsaved::Reply(_) => self.forget_draft(),
         }
         cx.notify();
+    }
+
+    fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.end_composer_edit(window, cx);
+    }
+
+    /// Ends the open edit, whose message is no longer shown. Text that is not stored is reported.
+    pub(super) fn drop_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.unsaved_edit(cx) {
+            let reason = "Its message is no longer shown.";
+            turn::report_lost("An edit is not saved", reason, &text, window, cx);
+        }
+        self.end_edit(window, cx);
     }
 
     /// The first thing that is not stored and that no close of the window was refused for yet.

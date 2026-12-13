@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR, edit_selector, previous_selector,
     retry_row_selector,
@@ -334,6 +334,32 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
             assert_eq!(place.text(&view, &visual), None, "{case}");
             assert_eq!(stored_messages(&ids[1]).len(), 5, "{case}");
         }
+    }
+}
+
+#[gpui::test]
+async fn an_open_session_that_cannot_be_loaded_says_so_and_its_edit_is_in_a_report(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for place in [Place::Row, Place::Composer] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+        stored_database()
+            .execute_batch("UPDATE sessions SET model = x'00'")
+            .expect("the model is changed");
+
+        click_row(&mut visual, &ids[1]);
+
+        assert!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR).is_none());
+        assert!(sidebar_error(&view, &visual).is_some(), "{place:?}");
+        // A toast takes its clicks once it has finished appearing.
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+        assert_report_text(&feedback, "An edit is not saved", &[text]);
     }
 }
 

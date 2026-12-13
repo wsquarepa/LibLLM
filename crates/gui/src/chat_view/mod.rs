@@ -1303,7 +1303,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reloaded = self.end_awaited_reload();
+        let reloaded = self.end_awaited_reload(window, cx);
         self.close_stored_edit(window, cx);
         let same_session = self.shown.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
         let shown = match (shown, self.shown.take()) {
@@ -1323,9 +1323,9 @@ impl ChatView {
             self.dismissed_role_problem = None;
         }
         if !same_session {
-            self.end_composer_edit(window, cx);
+            self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
-            self.abandon_generation();
+            self.abandon_generation(window, cx);
             self.show_chain_turn(ChainTurn::Idle, cx);
             self.forget_condensing();
             self.failure = None;
@@ -1334,7 +1334,6 @@ impl ChatView {
             self.message_focus.clear();
             self.portrait_focus.clear();
             self.chip_focus.clear();
-            self.editing = None;
             self.raw.clear();
             self.expanded_summaries.clear();
             self.cut_summaries.clear();
@@ -1352,21 +1351,10 @@ impl ChatView {
             self.show_active_entries(cx);
         }
         self.sync_placeholder(cx);
-        let editing_is_shown = self.editing.as_ref().is_none_or(|editing| {
-            self.messages()
-                .iter()
-                .any(|message| message.node_id == Some(editing.node_id))
-        });
-        if !editing_is_shown {
-            self.editing = None;
-        }
-        let composer_edit_is_shown = self.composer_edit_node().is_none_or(|node_id| {
-            self.messages()
-                .iter()
-                .any(|message| message.node_id == Some(node_id))
-        });
-        if !composer_edit_is_shown {
-            self.end_composer_edit(window, cx);
+        let edited = self.editing.as_ref().map(|editing| editing.node_id);
+        let edited = edited.or_else(|| self.composer_edit_node());
+        if edited.is_some_and(|node_id| self.row_of(node_id).is_none()) {
+            self.drop_edit(window, cx);
         }
         self.recount_prompt(cx);
         cx.notify();
@@ -1377,12 +1365,12 @@ impl ChatView {
 
     /// Ends the wait for the owner to show what a generation or a Save stored, dropping the reply
     /// shown as it streamed unless it could not be stored. Returns whether there was such a wait.
-    fn end_awaited_reload(&mut self) -> bool {
+    fn end_awaited_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let awaited = std::mem::take(&mut self.awaiting_reload);
         // While a reply is unsaved, a Save under way has not ended: the wait was for what came
         // before it.
         if awaited && self.unsaved_reply.is_none() {
-            self.forget_draft();
+            self.forget_draft(window, cx);
         }
         awaited
     }
@@ -1391,7 +1379,7 @@ impl ChatView {
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_stored_edit(window, cx);
-        if self.end_awaited_reload()
+        if self.end_awaited_reload(window, cx)
             && let Some(request) = self.queued.take()
         {
             self.start(request, window, cx);
@@ -1408,19 +1396,23 @@ impl ChatView {
 
     /// Ends the generation for another session to be shown. What it cannot store is still
     /// reported.
-    fn abandon_generation(&mut self) {
+    fn abandon_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut generation) = self.generation.take() {
             generation.left.set(true);
             std::mem::replace(&mut generation.events, Task::ready(())).detach();
         }
         self.queued = None;
-        self.forget_draft();
+        self.forget_draft(window, cx);
     }
 
-    fn forget_draft(&mut self) {
+    /// Clears the reply on screen. One that is not stored is reported with its text.
+    fn forget_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reply) = self.unsaved_reply.take() {
+            let reason = "The chat went on before it was saved.";
+            turn::report_lost(turn::REPLY_NOT_SAVED, reason, reply.text(), window, cx);
+        }
         self.draft = None;
         self.draft_speaker = None;
-        self.unsaved_reply = None;
         self.saving_reply = false;
         self.reasoning.clear();
         self.draft_reasoning = DraftReasoning::Thinking;
@@ -1715,7 +1707,7 @@ impl ChatView {
         self.failure = None;
         self.note = None;
         self.who_speaks_next = WhoSpeaksNext::Hidden;
-        self.forget_draft();
+        self.forget_draft(window, cx);
         self.show_who_answers(&request.ask, cx);
         self.draft_reasoning_choice = None;
         self.follow.resume();
@@ -1968,23 +1960,31 @@ impl ChatView {
             .and_then(|message| message.node_id)
     }
 
-    fn switch_branch(&mut self, index: usize, direction: Direction, cx: &mut Context<Self>) {
+    fn switch_branch(
+        &mut self,
+        index: usize,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.generation.is_some() || self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
         if let Some(node_id) = self.message_node(index) {
-            self.leave_branch();
+            self.leave_branch(window, cx);
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
     }
 
-    /// Drops what belongs to the Branch on screen before the stored path moves away from it.
-    fn leave_branch(&mut self) {
-        self.editing = None;
+    /// Drops what belongs to the Branch on screen before the stored path moves away from it. An
+    /// edit that has changed meanwhile stays for as long as its message is shown.
+    fn leave_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing
+            .take_if(|editing| editing.unsaved_text(cx).is_none());
         // A reply that failed or could not be stored answers the branch on screen, not the next
         // one.
         self.failure = None;
-        self.forget_draft();
+        self.forget_draft(window, cx);
     }
 
     /// What a jump to message `node` of the shown session may do. While a reply generates or is
@@ -2014,12 +2014,12 @@ impl ChatView {
 
     /// Drops what belonged to the Branch on screen, as a Branch switch does, unless the jump that
     /// stored `head` as the end of the shown session's path left it on that Branch.
-    pub(crate) fn jumped(&mut self, head: NodeId, cx: &mut Context<Self>) {
+    pub(crate) fn jumped(&mut self, head: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let stayed = self
             .row_of(head)
             .is_some_and(|row| row + 1 == self.messages().len());
         if !stayed {
-            self.leave_branch();
+            self.leave_branch(window, cx);
             cx.notify();
         }
     }

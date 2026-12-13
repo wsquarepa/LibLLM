@@ -178,7 +178,8 @@ impl AppView {
         match jumped {
             Ok(head) => {
                 if self.open_session_id() == Some(session_id.as_str()) {
-                    self.chat.update(cx, |chat, cx| chat.jumped(head, cx));
+                    self.chat
+                        .update(cx, |chat, cx| chat.jumped(head, window, cx));
                 }
                 self.message_to_reveal = Some(MessageToReveal {
                     session_id: session_id.clone(),

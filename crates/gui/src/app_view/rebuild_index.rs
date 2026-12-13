@@ -9,9 +9,7 @@
 
 use std::path::Path;
 
-use adamantine_app::backup_rebuild::{
-    self, PRE_REBUILD_COPY, Rebuild, RebuildEnd, RebuildReport, RebuiltIndex,
-};
+use adamantine_app::backup_rebuild::{self, Rebuild, RebuildEnd, RebuildReport, RebuiltIndex};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
 use adamantine_core::crypto::KeySet;
@@ -132,7 +130,7 @@ impl AppView {
         else {
             return;
         };
-        let work = run_blocking(cx, move || rebuilt.save(PRE_REBUILD_COPY));
+        let work = run_blocking(cx, move || rebuilt.save());
         cx.spawn_in(window, async move |this, cx| {
             let outcome = work.await;
             this.update_in(cx, |view, window, cx| {
@@ -256,9 +254,7 @@ fn replace_question(rebuilt: &RebuiltIndex) -> String {
 fn rebuild(data_dir: &Path, keys: Option<&KeySet>, progress: &OperationProgress) -> Rebuilt {
     match backup_rebuild::rebuild_backup_index(data_dir, keys, progress) {
         Ok(Rebuild::Ready(rebuilt)) if rebuilt.needs_confirming() => Rebuilt::Unconfirmed(rebuilt),
-        Ok(Rebuild::Ready(rebuilt)) => {
-            Rebuilt::Ended(rebuilt.save(PRE_REBUILD_COPY).map_err(anyhow::Error::from))
-        }
+        Ok(Rebuild::Ready(rebuilt)) => Rebuilt::Ended(rebuilt.save().map_err(anyhow::Error::from)),
         Ok(Rebuild::Cancelled(report)) => Rebuilt::Ended(Ok(report)),
         Err(error) => Rebuilt::Ended(Err(error.into())),
     }

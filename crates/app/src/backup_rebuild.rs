@@ -12,18 +12,13 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
-use adamantine_backup::index::{BackupIndex, load_index, save_index};
+use adamantine_backup::index::{BackupIndex, generate_backup_id, load_index, save_index};
 use adamantine_backup::snapshot::rebuild_index_stepwise;
 use adamantine_core::crypto::{CryptoError, KeySet, write_atomic};
 use adamantine_core::text::error_chain;
 use thiserror::Error;
 
 use crate::operation_progress::OperationProgress;
-
-/// The copy of the backup index the desktop app takes before a rebuild saves, beside it in
-/// `backups/`. Each saving rebuild overwrites the copy the one before took; a rebuild that saves
-/// nothing leaves it alone.
-pub const PRE_REBUILD_COPY: &str = "index.json.pre-rebuild.bak";
 
 /// Why a rebuild could not run.
 #[derive(Debug, Error)]
@@ -167,13 +162,14 @@ impl RebuiltIndex {
         &self.warnings
     }
 
-    /// Copies the old index aside to the file `name` beside it and returns where that is, or
-    /// `None` when there was no index. Errors with [`RebuildError::CopyAside`].
-    pub fn copy_old(&self, name: &str) -> Result<Option<PathBuf>, RebuildError> {
+    /// Copies the old index aside to a file beside it, named with the time, and returns where that
+    /// is, or `None` when there was no index. No rebuild replaces the copy another took, which may
+    /// hold the only keys of old chains. Errors with [`RebuildError::CopyAside`].
+    pub fn copy_old(&self) -> Result<Option<PathBuf>, RebuildError> {
         let Some(bytes) = &self.old else {
             return Ok(None);
         };
-        let path = self.index_path.with_file_name(name);
+        let path = free_copy_path(&self.index_path);
         match write_atomic(&path, bytes) {
             Ok(()) => Ok(Some(path)),
             Err(source) => Err(RebuildError::CopyAside { path, source }),
@@ -183,8 +179,8 @@ impl RebuiltIndex {
     /// Copies the old index aside as [`Self::copy_old`] does, then saves the rebuilt index in its
     /// place. Errors as the copy does, or with the [`BackupError`] of writing the index; either
     /// leaves the old index in place.
-    pub fn save(self, copy_name: &str) -> Result<RebuildReport, RebuildError> {
-        let copy = self.copy_old(copy_name)?;
+    pub fn save(self) -> Result<RebuildReport, RebuildError> {
+        let copy = self.copy_old()?;
         save_index(&self.index_path, &self.index)?;
         let end = RebuildEnd::Saved {
             points: self.points(),
@@ -192,7 +188,7 @@ impl RebuiltIndex {
         Ok(self.report(end, copy))
     }
 
-    /// Drops the rebuilt index and keeps the old one, and the copy an earlier rebuild took.
+    /// Drops the rebuilt index and keeps the old one.
     pub fn keep_old(self) -> RebuildReport {
         let end = RebuildEnd::KeptOld {
             points: self.points(),
@@ -207,6 +203,17 @@ impl RebuiltIndex {
             warnings: self.warnings,
             copy,
             unreadable: self.previous.err(),
+        }
+    }
+}
+
+/// Where the next copy of `index_path` goes. Two rebuilds in one millisecond would get the same
+/// name, so it waits for one that is free, which stays free under the writer lock.
+fn free_copy_path(index_path: &Path) -> PathBuf {
+    loop {
+        let path = index_path.with_file_name(format!("index.json.{}.bak", generate_backup_id()));
+        if !path.exists() {
+            return path;
         }
     }
 }
@@ -291,7 +298,7 @@ mod tests {
     use adamantine_core::crypto::derive_key_set;
     use zeroize::Zeroizing;
 
-    use super::{PRE_REBUILD_COPY, Rebuild, RebuildEnd, rebuild_backup_index};
+    use super::{Rebuild, RebuildEnd, rebuild_backup_index};
     use crate::backup_points::back_up_now;
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
@@ -335,11 +342,10 @@ mod tests {
         assert_eq!(progress.progress(), Progress { done: 2, total: 2 });
         assert_eq!((rebuilt.points(), rebuilt.previous_points()), (2, Some(2)));
         assert!(!rebuilt.needs_confirming());
-        let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
+        let report = rebuilt.save().expect("saved");
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 2 });
-        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
-        assert_eq!(report.copy.as_deref(), Some(copy.as_path()));
+        let copy = report.copy.clone().expect("there was an index");
         assert_eq!(std::fs::read(&copy).expect("the copy reads"), old);
         assert_eq!(
             load_index(&dir.path().join("backups/index.json"))
@@ -379,7 +385,7 @@ mod tests {
             panic!("nothing cancelled the rebuild");
         };
         let copy = rebuilt
-            .copy_old(PRE_REBUILD_COPY)
+            .copy_old()
             .expect("copied")
             .expect("there was an index");
 
@@ -430,7 +436,7 @@ mod tests {
                 rebuilt.warnings()[0].starts_with(&format!("skipping {name}: ")),
                 "{case}"
             );
-            let copy = rebuilt.save(PRE_REBUILD_COPY).expect("saved").copy;
+            let copy = rebuilt.save().expect("saved").copy;
 
             back_up().unwrap_or_else(|error| panic!("{case}: {error:?}"));
             let points = load_index(&index).expect("the index loads").entries.len();
@@ -443,32 +449,26 @@ mod tests {
     }
 
     #[test]
-    fn a_second_rebuild_overwrites_the_copy_of_the_first() {
+    fn two_rebuilds_leave_both_copies_of_the_old_index() {
         let dir = plaintext_points(1);
-        rebuilt(dir.path(), &OperationProgress::default())
-            .save(PRE_REBUILD_COPY)
-            .expect("saved");
-        std::fs::write(dir.path().join("backups/index.json"), b"damaged").expect("damaged");
+        let index = dir.path().join("backups/index.json");
 
-        let rebuilt = rebuilt(dir.path(), &OperationProgress::default());
+        let copies = [&b"damaged once"[..], b"damaged twice"].map(|damaged| {
+            std::fs::write(&index, damaged).expect("the index is damaged");
+            let rebuilt = rebuilt(dir.path(), &OperationProgress::default());
+            assert_eq!(rebuilt.previous_points(), None, "it is not counted");
+            assert!(!rebuilt.needs_confirming());
+            let report = rebuilt.save().expect("saved");
+            let details = report.details();
+            assert!(
+                details.contains("The old index could not be read, so its points were not counted"),
+                "{details}"
+            );
+            report.copy.expect("there was an index")
+        });
 
-        assert_eq!(
-            rebuilt.previous_points(),
-            None,
-            "a damaged index is not counted"
-        );
-        assert!(!rebuilt.needs_confirming());
-        let report = rebuilt.save(PRE_REBUILD_COPY).expect("saved");
-        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
-        assert_eq!(std::fs::read(copy).expect("the copy reads"), b"damaged");
-        assert!(report.unreadable.is_some());
-        assert!(
-            report
-                .details()
-                .contains("The old index could not be read, so its points were not counted"),
-            "{}",
-            report.details()
-        );
+        let copied = copies.map(|copy| std::fs::read(copy).expect("the copy reads"));
+        assert_eq!(copied, [&b"damaged once"[..], b"damaged twice"]);
     }
 
     #[test]
@@ -494,6 +494,7 @@ mod tests {
             report.summary(),
             "Kept the old index of 3 backup points; the rebuild found 2."
         );
+        assert_eq!(report.copy, None);
         assert_eq!(index_bytes(dir.path()), old);
     }
 
@@ -520,32 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rebuild_that_saves_nothing_keeps_the_copy_the_last_save_took() {
-        let dir = plaintext_points(3);
-        rebuilt(dir.path(), &OperationProgress::default())
-            .save(PRE_REBUILD_COPY)
-            .expect("saved");
-        let copy = dir.path().join("backups").join(PRE_REBUILD_COPY);
-        let kept = b"the copy the last save took";
-        std::fs::write(&copy, kept).expect("the copy is written");
-        let index = load_index(&dir.path().join("backups/index.json")).expect("index reads");
-        std::fs::remove_file(dir.path().join("backups").join(&index.entries[2].filename))
-            .expect("a point's file is removed");
-        let cancelled = OperationProgress::default();
-        cancelled.cancel();
-
-        let Rebuild::Cancelled(_) =
-            rebuild_backup_index(dir.path(), None, &cancelled).expect("the rebuild runs")
-        else {
-            panic!("the rebuild was cancelled");
-        };
-        let report = rebuilt(dir.path(), &OperationProgress::default()).keep_old();
-
-        assert_eq!(report.copy, None);
-        assert_eq!(std::fs::read(&copy).expect("the copy reads"), kept);
-    }
-
-    #[test]
     fn a_file_that_cannot_be_used_is_a_warning() {
         let dir = plaintext_points(1);
         std::fs::write(
@@ -555,7 +530,7 @@ mod tests {
         .expect("a stray file is written");
 
         let report = rebuilt(dir.path(), &OperationProgress::default())
-            .save(PRE_REBUILD_COPY)
+            .save()
             .expect("saved");
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 1 });

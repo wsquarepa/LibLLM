@@ -4,7 +4,6 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
 
-use adamantine_app::backup_rebuild::PRE_REBUILD_COPY;
 use adamantine_app::data_operation::DataOperation;
 use adamantine_gui::app_view::{AppView, FeedbackText};
 #[cfg(unix)]
@@ -25,16 +24,30 @@ fn wait_for_rebuild_result(view: &Entity<AppView>, visual: &mut VisualTestContex
     rebuild_result(view, visual).expect("the result is shown")
 }
 
-fn pre_rebuild_copy() -> PathBuf {
-    adamantine_config::data_dir()
-        .join("backups")
-        .join(PRE_REBUILD_COPY)
+/// The copies of the old index that rebuilds left in the backups folder.
+fn old_index_copies() -> Vec<PathBuf> {
+    std::fs::read_dir(adamantine_config::data_dir().join("backups"))
+        .expect("the backups folder lists")
+        .map(|entry| entry.expect("an entry reads").path())
+        .filter(|path| {
+            let name = path.file_name().expect("a file").to_string_lossy();
+            name.starts_with("index.json.") && name.ends_with(".bak")
+        })
+        .collect()
+}
+
+fn only_index_copy() -> PathBuf {
+    let copies = old_index_copies();
+    let [copy] = copies.as_slice() else {
+        panic!("one copy was taken: {copies:?}");
+    };
+    copy.clone()
 }
 
 fn copied_aside_line() -> String {
     format!(
         "The old index was copied to {}.",
-        pre_rebuild_copy().display()
+        only_index_copy().display()
     )
 }
 
@@ -68,7 +81,7 @@ async fn rebuild_index_reconstructs_a_lost_index_copies_the_old_one_aside_and_li
         )
     );
     assert_eq!(
-        std::fs::read(pre_rebuild_copy()).expect("the copy reads"),
+        std::fs::read(only_index_copy()).expect("the copy reads"),
         lost
     );
     assert_eq!(indexed_points_newest_first(), points);
@@ -160,7 +173,7 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     );
     assert_eq!(backup_index_bytes(), old);
     assert!(
-        !pre_rebuild_copy().exists(),
+        old_index_copies().is_empty(),
         "only a save copies the index aside"
     );
     assert_eq!(
@@ -229,7 +242,7 @@ async fn a_smaller_rebuild_is_saved_once_confirmed(cx: &mut TestAppContext) {
     );
     assert_eq!(indexed_points_newest_first().len(), 2);
     assert_eq!(
-        std::fs::read(pre_rebuild_copy()).expect("the copy reads"),
+        std::fs::read(only_index_copy()).expect("the copy reads"),
         old
     );
     wait_until(&mut visual, |visual| {
@@ -270,7 +283,7 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
     );
     assert_eq!(backup_index_bytes(), old);
     assert!(
-        !pre_rebuild_copy().exists(),
+        old_index_copies().is_empty(),
         "only a save copies the index aside"
     );
     assert_eq!(operation_progress(&view, &visual), None);

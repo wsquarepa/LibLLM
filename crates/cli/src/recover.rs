@@ -348,12 +348,10 @@ impl Recovery<'_> {
             if let Some(unreadable) = rebuilt.unreadable() {
                 eprintln!("Warning: {}", error_chain(unreadable));
             }
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S.%3fZ");
-            let copy_name = format!("index.json.{stamp}.bak");
             if rebuilt.needs_confirming() {
                 let interactive = crate::interactive::is_interactive();
                 if !interactive || !confirm_replacing(&rebuilt)? {
-                    let copy = rebuilt.copy_old(&copy_name)?;
+                    let copy = rebuilt.copy_old()?;
                     let refusal = refuse_replacing(&rebuilt, copy.as_deref());
                     return Err(if interactive {
                         anyhow::anyhow!(refusal)
@@ -367,7 +365,7 @@ impl Recovery<'_> {
                 }
             }
             let points = rebuilt.points();
-            let report = rebuilt.save(&copy_name)?;
+            let report = rebuilt.save()?;
             tracing::info!(
                 phase = "summary",
                 file_count = points,

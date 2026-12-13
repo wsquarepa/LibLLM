@@ -1417,21 +1417,6 @@ async fn cancelling_a_mode_switch_keeps_the_saved_credentials(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn enter_on_the_question_about_the_saved_credentials_keeps_them(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let bearer = Auth::Bearer {
-        token: BEARER_TOKEN.to_owned(),
-    };
-    let (_view, mut visual) = open_with_saved_auth(cx, bearer.clone());
-
-    choose_auth(&mut visual, AuthKind::None);
-    assert!(dialog_open(&mut visual), "the switch asks first");
-    activate_focused(&mut visual);
-
-    assert_eq!(saved_config().auth, bearer, "Enter pressed Cancel");
-}
-
-#[gpui::test]
 async fn confirming_a_mode_switch_deletes_the_saved_credentials(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

@@ -60,6 +60,14 @@ fn last_question(shown: &RefCell<Vec<FeedbackText>>) -> (&'static str, String) {
         .expect("a question was asked")
 }
 
+/// Waits until a confirmed restore asks about the newer data it would discard.
+fn wait_for_discard_question(visual: &mut VisualTestContext, shown: &RefCell<Vec<FeedbackText>>) {
+    wait_until(visual, |visual| {
+        last_question(shown).0 == DISCARD_QUESTION
+            && rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+}
+
 fn questions_asked(shown: &RefCell<Vec<FeedbackText>>, title: &str) -> usize {
     shown
         .borrow()
@@ -458,7 +466,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
 
 /// Rewinds the plaintext database of the data directory to schema 15, from before the
 /// instruct, context and reasoning presets moved into it.
-fn rewind_to_before_the_preset_import() {
+pub(crate) fn rewind_to_before_the_preset_import() {
     let connection = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("database opens");
     rewind_schema(&connection, 15).expect("rewound");
@@ -515,9 +523,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
 
     click(&mut visual, leak(restore_selector(&point)));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-    });
+    wait_for_discard_question(&mut visual, &shown);
 
     let (title, body) = last_question(&shown);
     assert_eq!(title, DISCARD_QUESTION);
@@ -543,9 +549,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
 
     click(&mut visual, leak(restore_selector(&point)));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-    });
+    wait_for_discard_question(&mut visual, &shown);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
@@ -732,9 +736,7 @@ async fn a_restore_over_data_that_cannot_be_counted_asks_and_then_goes_through(
 
     click(&mut visual, leak(restore_selector(&point)));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-    });
+    wait_for_discard_question(&mut visual, &shown);
 
     let (title, body) = last_question(&shown);
     assert_eq!(title, DISCARD_QUESTION);
@@ -789,9 +791,7 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     drop(rebuilding);
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-    });
+    wait_for_discard_question(&mut visual, &shown);
     let rebuilding = begin_rebuild(&visual);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(

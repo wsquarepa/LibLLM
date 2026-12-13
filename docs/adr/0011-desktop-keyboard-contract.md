@@ -8,7 +8,7 @@ Every surface follows one key contract so users never relearn navigation per dia
 |-----|--------|
 | `Tab` / `Shift+Tab` | Move focus between controls. Modals trap it. |
 | Arrow keys | Move only inside composite widgets: lists, grids, radio groups, tabs, rails. |
-| `Enter` | Activate the focused control. Never confirms a destructive dialog by default. |
+| `Enter` | Activate the focused control. In a passkey field, submit the passkey. Never confirms a destructive dialog by default: one opens with the focus on Cancel. |
 | `Space` | Toggle, or select a row in a multi-select list. |
 | `Ctrl/Cmd+S` | Save the open draft. |
 | `Esc` | Close one layer: popup, then dialog, then the unsaved-changes guard, then the modal. Stops generation in the chat. |
@@ -23,7 +23,7 @@ Every surface follows one key contract so users never relearn navigation per dia
 | `Ctrl/Cmd+O` | Attach files to the composer draft. Inactive while a modal is open. |
 | `Cmd+Q` (macOS only) | Quit, through the same steps as closing the window. |
 
-A focused message takes `Left`/`Right` (branch), `R` (retry), `E` (edit), `C` (copy), `F` (fork), and shows its hover actions. Every action is either a slash command or a visible control with a shortcut, and every hover action also appears in a context menu, so nothing is reachable only by mouse. A dirty draft is never closed by `Esc` directly: the unsaved-changes guard (Save, Discard, Cancel) is the only place that question is asked. The composer has the focus whenever a chat comes on screen: after setup, after unlocking and after the New chat wizard. Closing Settings, the Library, the New chat wizard or Edit group returns the focus to where it was if the modal was opened by key, or while a text field had the focus. If it was opened by mouse, closing it gives the focus to the composer, because a pressed button takes no focus and typed text would otherwise go nowhere. One of these that takes the place of another gives the focus back where the first one would have. Confirmations and viewers do not follow this rule: they return the focus to where it was.
+A focused message takes `Left`/`Right` (branch), `R` (retry), `E` (edit), `C` (copy), `F` (fork), and shows its hover actions. Every action is either a slash command or a visible control with a shortcut, and every hover action also appears in a context menu, so nothing is reachable only by mouse. A dirty draft is never closed by `Esc` directly: the unsaved-changes guard (Save, Discard, Cancel) is the only place that question is asked. The composer has the focus whenever a chat comes on screen: after setup, after unlocking and after the New chat wizard. Closing Settings, the Library, the New chat wizard or Edit group returns the focus to where it was if the modal was opened by key, or while a text field had the focus. If it was opened by mouse, closing it gives the focus to the composer, because a pressed button takes no focus and typed text would otherwise go nowhere. One of these that takes the place of another gives the focus back where the first one would have. Confirmations and viewers do not follow this rule: they return the focus to where it was. While the work of a confirmation runs in its dialog, the dialog takes no key.
 
 The terminal contract's Up/Down field navigation was not carried over, because platform users expect Tab to move focus and arrow keys to stay inside widgets.
 

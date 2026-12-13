@@ -36,6 +36,7 @@ mod passkey;
 mod personas;
 mod presets;
 mod prompt_rail;
+mod questions;
 mod rebuild;
 mod regex_rules;
 mod remembered_device;

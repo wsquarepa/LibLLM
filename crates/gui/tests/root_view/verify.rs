@@ -42,7 +42,7 @@ fn a_held_file_read_by_the_thread_that_would_release_it_is_let_go_and_fails() {
 /// An encrypted directory unlocked with [`PASSKEY`] holding one point under it and, made earlier
 /// with the directory's salt as a passkey change leaves it, a chain of a base and a diff under
 /// [`ARCHIVED_PASSKEY`]. Returns the ids of the archived base and diff and the current point.
-fn open_with_an_archived_chain(
+pub(crate) fn open_with_an_archived_chain(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext, [String; 3]) {
     let dir = adamantine_config::data_dir();

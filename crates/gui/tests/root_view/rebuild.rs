@@ -13,7 +13,7 @@ use adamantine_gui::confirm::{
 };
 #[cfg(unix)]
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
-use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, SETTINGS_SELECTOR, Section};
+use adamantine_gui::settings_modal::{REBUILD_INDEX_SELECTOR, Section};
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -185,35 +185,6 @@ async fn a_smaller_rebuild_asks_first_and_cancel_keeps_the_old_index(cx: &mut Te
     wait_until(&mut visual, |visual| {
         listed_point_count(&view, visual) == Some(3)
     });
-}
-
-#[gpui::test]
-async fn escape_on_a_smaller_rebuilds_question_keeps_the_old_index(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let startup = plaintext_startup();
-    take_points(3);
-    std::fs::remove_file(point_file(2)).expect("a point's file is removed");
-    let old = backup_index_bytes();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    open_settings_at(&mut visual, Section::DataSecurity);
-    click(&mut visual, REBUILD_INDEX_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-    });
-
-    keys(&mut visual, "escape");
-
-    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
-    assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
-    assert_eq!(
-        wait_for_rebuild_result(&view, &mut visual),
-        "Kept the old index of 3 backup points; the rebuild found 2."
-    );
-    assert_eq!(backup_index_bytes(), old);
-    assert_eq!(
-        view.read_with(&visual, |view, _| view.data_operations().running()),
-        None
-    );
 }
 
 #[gpui::test]

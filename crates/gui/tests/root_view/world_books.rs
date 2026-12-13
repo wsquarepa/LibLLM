@@ -38,9 +38,9 @@ use adamantine_gui::library::{
     ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
-    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
-    WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR,
-    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR,
+    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, RENAME_ERROR_SELECTOR,
+    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
+    WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
     WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
@@ -382,7 +382,7 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     type_into_focus(&mut visual, "BETA");
     activate_focused(&mut visual);
 
-    assert!(rendered(&mut visual, WORLD_BOOK_RENAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, RENAME_ERROR_SELECTOR).is_some());
     assert_eq!(
         rename_error(&view, &visual).as_deref(),
         Some("a World book named \"BETA\" already exists")

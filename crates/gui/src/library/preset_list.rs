@@ -7,12 +7,13 @@ use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
 use super::row_list::RENAMABLE_ROW_HEIGHT;
-use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
+use super::row_list::{
+    Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
+};
 use super::{Layout, Library, LibraryEvent, PresetRequest};
 use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
 
-pub const PRESET_RENAME_ERROR_SELECTOR: &str = "library-preset-rename-error";
 /// The title of the toast about a name that was not stored once its row is left.
 pub(super) const PRESET_NOT_RENAMED: &str = "Could not rename the preset";
 pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be deleted";
@@ -32,6 +33,18 @@ impl Row for SamplingPreset {
 
     fn name(&self) -> &str {
         &self.name
+    }
+}
+
+impl Renamable for SamplingPreset {
+    const NOT_RENAMED: &'static str = PRESET_NOT_RENAMED;
+
+    fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
+        &mut library.presets
+    }
+
+    fn rename(id: Uuid, name: String) -> LibraryEvent {
+        LibraryEvent::SamplingPreset(PresetRequest::Rename { id, name })
     }
 }
 
@@ -140,59 +153,6 @@ impl Library {
         }
     }
 
-    /// Replaces the row's name with an input holding it. Enter commits and Escape cancels.
-    pub(super) fn begin_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .presets
-            .begin_rename(id, Self::commit_rename, window, cx)
-        {
-            self.detail_view = false;
-            cx.notify();
-        }
-    }
-
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, name)) = self.presets.typed_name(cx) {
-            cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Rename {
-                id,
-                name,
-            }));
-        }
-    }
-
-    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presets.end_rename(window, cx) {
-            cx.notify();
-        }
-    }
-
-    /// Ends the rename of the preset `id` to `name`, which was stored, with the cursor on it. A
-    /// name typed since stays as it is.
-    pub(crate) fn preset_renamed(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.presets.finish_rename(id, name, window, cx) {
-            self.select_preset(id, cx);
-        }
-    }
-
-    pub(crate) fn fail_rename(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.presets
-            .fail_rename(id, name, PRESET_NOT_RENAMED, reason, window, cx);
-        cx.notify();
-    }
-
     pub(super) fn duplicate_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
         cx.emit(LibraryEvent::SamplingPreset(PresetRequest::Duplicate(id)));
     }
@@ -219,7 +179,7 @@ impl Library {
         let item = menu_item(id, cx);
         let items = vec![
             item("Edit\u{2026}", Library::edit_preset),
-            item("Rename", Library::begin_rename),
+            item("Rename", Library::begin_rename::<SamplingPreset>),
             item("Duplicate", |library, id, _, cx| {
                 library.duplicate_preset(id, cx);
             }),
@@ -251,7 +211,7 @@ impl Library {
             row: Self::preset_row,
             move_cursor: Self::move_preset_cursor,
             open: Self::open_preset_row,
-            rename: Self::begin_rename,
+            rename: Self::begin_rename::<SamplingPreset>,
             delete: |library, id, _, cx| library.delete_preset(id, cx),
             show_menu: Self::show_row_menu,
             state: |library| &library.presets.rows,
@@ -281,9 +241,7 @@ impl Library {
             selector: preset_row_selector(id),
             label: preset.name.clone(),
             summary: sampling_summary(&preset.params),
-            error_selector: PRESET_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_row_menu,
-            cancel: Self::cancel_rename,
         };
         Some(
             renamable_row(&self.presets, position, row, cx)?.on_click(cx.listener(

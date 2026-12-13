@@ -17,11 +17,12 @@ use super::instruct_editor::InstructEditor;
 use super::preset_list::PRESET_NOT_RENAMED;
 use super::reasoning_editor::ReasoningEditor;
 use super::row_list::RENAMABLE_ROW_HEIGHT;
-use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
+use super::row_list::{
+    Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
+};
 use super::{Kind, Layout, Library, LibraryEvent};
 use crate::keyboard::CursorDirection;
 
-pub const GLOBAL_PRESET_RENAME_ERROR_SELECTOR: &str = "library-global-preset-rename-error";
 pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 const BADGE_SEPARATOR: &str = ", ";
@@ -41,6 +42,18 @@ impl<T: NamedPreset> Row for PresetEntry<T> {
     }
 }
 
+impl<T: LibraryPreset> Renamable for PresetEntry<T> {
+    const NOT_RENAMED: &'static str = PRESET_NOT_RENAMED;
+
+    fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
+        T::shelf_mut(library)
+    }
+
+    fn rename(id: Uuid, name: String) -> LibraryEvent {
+        T::request(GlobalPresetChange::Rename { id, name })
+    }
+}
+
 pub(crate) type PresetShelf<T> = RenamableList<PresetEntry<T>>;
 
 /// What a save stores. `id` is `None` for a preset that does not exist yet.
@@ -55,7 +68,7 @@ pub(crate) struct GlobalDraft<T> {
 pub(crate) enum GlobalPresetChange<T> {
     /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, GlobalDraft<T>),
-    /// Answered by [`Library::global_preset_renamed`] or [`Library::fail_global_rename`].
+    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
     Rename {
         id: Uuid,
         name: String,
@@ -476,55 +489,9 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.refuse_locked::<T>(id, cx) {
-            return;
+        if !self.refuse_locked::<T>(id, cx) {
+            self.begin_rename::<PresetEntry<T>>(id, window, cx);
         }
-        if T::shelf_mut(self).begin_rename(id, Self::commit_global_rename::<T>, window, cx) {
-            self.detail_view = false;
-            cx.notify();
-        }
-    }
-
-    fn commit_global_rename<T: LibraryPreset>(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, name)) = T::shelf(self).typed_name(cx) {
-            cx.emit(T::request(GlobalPresetChange::Rename { id, name }));
-        }
-    }
-
-    fn cancel_global_rename<T: LibraryPreset>(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if T::shelf_mut(self).end_rename(window, cx) {
-            cx.notify();
-        }
-    }
-
-    /// Ends the rename of the preset `id` to `name`, which was stored, with the cursor on it. A
-    /// name typed since stays as it is.
-    pub(crate) fn global_preset_renamed<T: LibraryPreset>(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if T::shelf_mut(self).finish_rename(id, name, window, cx) {
-            self.select_global_preset::<T>(id, cx);
-        }
-    }
-
-    pub(crate) fn fail_global_rename<T: LibraryPreset>(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        T::shelf_mut(self).fail_rename(id, name, PRESET_NOT_RENAMED, reason, window, cx);
-        cx.notify();
     }
 
     pub(super) fn duplicate_selected_global_preset<T: LibraryPreset>(
@@ -664,9 +631,7 @@ impl Library {
             selector: global_preset_row_selector(T::LIBRARY_KIND, id),
             label: row_label(entry, settings_default),
             summary: badges(entry, settings_default).join(BADGE_SEPARATOR),
-            error_selector: GLOBAL_PRESET_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_global_menu::<T>,
-            cancel: Self::cancel_global_rename::<T>,
         };
         Some(
             renamable_row(shelf, position, row, cx)?.on_click(cx.listener(

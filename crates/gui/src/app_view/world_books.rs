@@ -138,13 +138,13 @@ impl AppView {
                 Ok(listed) => {
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.world_book_renamed(id, &typed, window, cx);
+                        library.renamed::<WorldBookSummary>(id, &typed, window, cx);
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_rename");
                     library.update(cx, |library, cx| {
-                        library.fail_world_book_rename(id, &typed, format!("{error:#}"), window, cx);
+                        library.rename_refused::<WorldBookSummary>(id, &typed, format!("{error:#}"), window, cx);
                     });
                 }
             },

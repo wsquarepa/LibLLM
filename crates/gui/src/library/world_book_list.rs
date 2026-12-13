@@ -6,11 +6,11 @@ use gpui::{App, ClickEvent, Context, Div, Pixels, Point, Stateful, Window, prelu
 use uuid::Uuid;
 
 use super::row_list::RENAMABLE_ROW_HEIGHT;
-use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
+use super::row_list::{
+    Renamable, RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row,
+};
 use super::{Layout, Library, LibraryEvent, WorldBookRequest};
 use crate::keyboard::CursorDirection;
-
-pub const WORLD_BOOK_RENAME_ERROR_SELECTOR: &str = "library-world-book-rename-error";
 
 /// What the list holds, as its status line names it.
 const WORLD_BOOKS: &str = "World books";
@@ -29,6 +29,18 @@ impl Row for WorldBookSummary {
 
     fn name(&self) -> &str {
         &self.name
+    }
+}
+
+impl Renamable for WorldBookSummary {
+    const NOT_RENAMED: &'static str = "Could not rename the World book";
+
+    fn list_mut(library: &mut Library) -> &mut RenamableList<Self> {
+        &mut library.world_books
+    }
+
+    fn rename(id: Uuid, name: String) -> LibraryEvent {
+        LibraryEvent::WorldBook(WorldBookRequest::Rename { id, name })
     }
 }
 
@@ -136,64 +148,6 @@ impl Library {
         }
     }
 
-    fn begin_world_book_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .world_books
-            .begin_rename(id, Self::commit_world_book_rename, window, cx)
-        {
-            self.detail_view = false;
-            cx.notify();
-        }
-    }
-
-    fn commit_world_book_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, name)) = self.world_books.typed_name(cx) {
-            cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Rename {
-                id,
-                name,
-            }));
-        }
-    }
-
-    fn cancel_world_book_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.world_books.end_rename(window, cx) {
-            cx.notify();
-        }
-    }
-
-    /// Ends the rename of the book `id` to `name`, which was stored, with the cursor on it. A
-    /// name typed since stays as it is.
-    pub(crate) fn world_book_renamed(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.world_books.finish_rename(id, name, window, cx) {
-            self.select_world_book(id, cx);
-        }
-    }
-
-    pub(crate) fn fail_world_book_rename(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.world_books.fail_rename(
-            id,
-            name,
-            "Could not rename the World book",
-            reason,
-            window,
-            cx,
-        );
-        cx.notify();
-    }
-
     pub(super) fn duplicate_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
         cx.emit(LibraryEvent::WorldBook(WorldBookRequest::Duplicate(id)));
     }
@@ -221,7 +175,7 @@ impl Library {
             item("Edit\u{2026}", |library, id, _, cx| {
                 library.edit_world_book(id, cx);
             }),
-            item("Rename", Library::begin_world_book_rename),
+            item("Rename", Library::begin_rename::<WorldBookSummary>),
             item("Duplicate", |library, id, _, cx| {
                 library.duplicate_world_book(id, cx);
             }),
@@ -253,7 +207,7 @@ impl Library {
             row: Self::world_book_row,
             move_cursor: Self::move_world_book_cursor,
             open: Self::open_world_book_row,
-            rename: Self::begin_world_book_rename,
+            rename: Self::begin_rename::<WorldBookSummary>,
             delete: |library, id, _, cx| library.delete_world_book(id, cx),
             show_menu: Self::show_world_book_menu,
             state: |library| &library.world_books.rows,
@@ -273,9 +227,7 @@ impl Library {
             selector: world_book_row_selector(id),
             label: row_label(book),
             summary: entry_count(book.entries),
-            error_selector: WORLD_BOOK_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_world_book_menu,
-            cancel: Self::cancel_world_book_rename,
         };
         Some(
             renamable_row(&self.world_books, position, row, cx)?.on_click(cx.listener(

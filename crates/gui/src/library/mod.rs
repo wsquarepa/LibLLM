@@ -102,8 +102,7 @@ pub use self::global_preset_detail::{
 };
 use self::global_preset_list::PresetShelf;
 pub use self::global_preset_list::{
-    GLOBAL_PRESET_RENAME_ERROR_SELECTOR, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
-    global_preset_row_selector,
+    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, global_preset_row_selector,
 };
 pub(crate) use self::global_preset_list::{GlobalDraft, GlobalPresetChange, LibraryPreset};
 pub(crate) use self::grid::{
@@ -130,7 +129,7 @@ pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
 };
 use self::preset_list::PresetList;
-pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
+pub use self::preset_list::preset_row_selector;
 pub use self::reasoning_editor::{
     REASONING_EDITOR_PREFIX_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
     ReasoningEditor,
@@ -149,6 +148,7 @@ use self::regex_list::RegexList;
 pub use self::regex_list::{
     REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
 };
+pub use self::row_list::RENAME_ERROR_SELECTOR;
 pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
     EDITOR_RESET_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
@@ -185,7 +185,7 @@ pub use self::world_book_editor::{
     WorldBookEditor, entry_row_selector, key_chip_selector,
 };
 use self::world_book_list::WorldBookList;
-pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
+pub use self::world_book_list::world_book_row_selector;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
@@ -501,7 +501,7 @@ pub(crate) enum PersonaRequest {
 pub(crate) enum PresetRequest {
     /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, PresetDraft),
-    /// Answered by [`Library::preset_renamed`] or [`Library::fail_rename`].
+    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
     Rename {
         id: Uuid,
         name: String,
@@ -556,8 +556,7 @@ pub(crate) enum WorldBookRequest {
     Edit(Uuid),
     /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, WorldBookDraft),
-    /// Answered by [`Library::world_book_renamed`] or
-    /// [`Library::fail_world_book_rename`].
+    /// Answered by [`Library::renamed`] or [`Library::rename_refused`].
     Rename {
         id: Uuid,
         name: String,

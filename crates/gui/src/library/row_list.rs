@@ -17,7 +17,8 @@ use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, v_flex, v_virtua
 use uuid::Uuid;
 
 use super::{
-    DeleteItem, EMPTY_SELECTOR, Layout, Library, OpenCard, RenameItem, ShowItemMenu, name_matches,
+    DeleteItem, EMPTY_SELECTOR, Layout, Library, LibraryEvent, OpenCard, RenameItem, ShowItemMenu,
+    name_matches,
 };
 use crate::app_view::feedback;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
@@ -299,6 +300,9 @@ impl<T: Row<I>, I: Clone + PartialEq, S: RowScroll> RowList<T, I, S> {
     }
 }
 
+/// Why the name typed into the row being renamed was refused.
+pub const RENAME_ERROR_SELECTOR: &str = "library-rename-error";
+
 /// The height of a renamable list's row.
 pub(super) const RENAMABLE_ROW_HEIGHT: Pixels = px(52.);
 
@@ -369,103 +373,116 @@ impl<T: Row> RenamableList<T> {
             .is_some_and(|renaming| renaming.id == id)
     }
 
-    /// Replaces the name of the row `id` with an input holding it and focuses it. `committed`
-    /// runs when Enter is pressed in it. Returns whether the rename began.
-    pub(super) fn begin_rename(
-        &mut self,
-        id: Uuid,
-        committed: fn(&mut Library, &mut Context<Library>),
-        window: &mut Window,
-        cx: &mut Context<Library>,
-    ) -> bool {
-        if self.is_renaming_row(id) {
-            return false;
-        }
-        let Some(name) = self.rows.get(id).map(|row| row.name().to_owned()) else {
-            return false;
-        };
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |input, cx| {
-            input.set_value(name, window, cx);
-            input.focus(window, cx);
-        });
-        let enter_subscription = cx.subscribe(&input, move |library, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                committed(library, cx);
-            }
-        });
-        self.settle(cx);
-        self.select_id(id);
-        self.renaming = Some(Renaming {
-            id,
-            input,
-            error: None,
-            _enter_subscription: enter_subscription,
-        });
-        true
-    }
-
-    /// The row being renamed and the name typed into it.
-    pub(super) fn typed_name(&self, cx: &App) -> Option<(Uuid, String)> {
-        let renaming = self.renaming.as_ref()?;
-        Some((renaming.id, renaming.input.read(cx).value().to_string()))
-    }
-
-    /// Whether the row `id` is being renamed and its input holds `name`. Once it holds another
-    /// name, the answer about `name` is not about what is being typed.
-    fn is_typed(&self, id: Uuid, name: &str, cx: &App) -> bool {
-        self.renaming
-            .as_ref()
-            .is_some_and(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
-    }
-
-    /// Ends the rename of the row `id` to `name`, which was stored, giving the list the focus
-    /// back. Returns whether `name` was still in the row's input.
-    pub(super) fn finish_rename(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        self.is_typed(id, name, cx) && self.end_rename(window, cx)
-    }
-
-    /// Ends the rename under way, giving the list the focus back. Returns whether there was one.
-    pub(super) fn end_rename(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        if self.renaming.take().is_some() {
-            window.focus(&self.rows.focus, cx);
-            return true;
-        }
-        false
-    }
-
     /// Stops a rename without moving the focus, as a click on another row does.
     pub(super) fn drop_rename(&mut self) {
         self.renaming = None;
     }
 
-    /// Shows at the row `id` why `name` was refused, or, once its input no longer holds that
-    /// name, in a toast titled `title`.
-    pub(super) fn fail_rename(
-        &mut self,
-        id: Uuid,
-        name: &str,
-        title: &'static str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let is_typed = self.is_typed(id, name, cx);
-        match self.renaming.as_mut().filter(|_| is_typed) {
-            Some(renaming) => renaming.error = Some(reason.into()),
-            None => feedback::failure(title, reason, window, cx),
-        }
+    /// The rename of the row `id`, while its input holds `name`. Once it holds another name, the
+    /// answer about `name` is not about what is being typed.
+    fn renaming_to(&mut self, id: Uuid, name: &str, cx: &App) -> Option<&mut Renaming> {
+        self.renaming
+            .as_mut()
+            .filter(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
     }
 
     /// Why the name typed into the row being renamed was refused.
     pub(super) fn rename_error(&self) -> Option<&str> {
         self.renaming.as_ref()?.error.as_deref()
+    }
+}
+
+/// An object whose name is changed in its row of the Library's list.
+pub(crate) trait Renamable: Row + Sized + 'static {
+    /// The title of the toast about a name that was not stored once its row is left.
+    const NOT_RENAMED: &'static str;
+
+    fn list_mut(library: &mut Library) -> &mut RenamableList<Self>;
+
+    /// The request that names the object `id` `name`. Answered by [`Library::renamed`] or
+    /// [`Library::rename_refused`].
+    fn rename(id: Uuid, name: String) -> LibraryEvent;
+}
+
+impl Library {
+    /// Replaces the name in the row `id` with an input holding it. Enter asks for the name typed
+    /// to be stored, and Escape cancels.
+    pub(super) fn begin_rename<R: Renamable>(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = R::list_mut(self);
+        if list.is_renaming_row(id) {
+            return;
+        }
+        let Some(name) = list.rows.get(id).map(|row| row.name().to_owned()) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(name, window, cx);
+            input.focus(window, cx);
+            input
+        });
+        let enter_subscription = cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let name = input.read(cx).value().to_string();
+                cx.emit(R::rename(id, name));
+            }
+        });
+        list.settle(cx);
+        list.select_id(id);
+        list.renaming = Some(Renaming {
+            id,
+            input,
+            error: None,
+            _enter_subscription: enter_subscription,
+        });
+        self.detail_view = false;
+        cx.notify();
+    }
+
+    /// Ends the rename under way, giving the list the focus back.
+    fn end_rename<R: Renamable>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = R::list_mut(self);
+        if list.renaming.take().is_some() {
+            window.focus(&list.rows.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends the rename of the object `id` to `name`, which was stored, with the cursor on it. A
+    /// name typed since stays as it is.
+    pub(crate) fn renamed<R: Renamable>(
+        &mut self,
+        id: Uuid,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if R::list_mut(self).renaming_to(id, name, cx).is_some() {
+            self.end_rename::<R>(window, cx);
+            R::list_mut(self).select_id(id);
+        }
+    }
+
+    /// Says at the row `id` why `name` was refused, or, once its input no longer holds that name,
+    /// in a toast.
+    pub(crate) fn rename_refused<R: Renamable>(
+        &mut self,
+        id: Uuid,
+        name: &str,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match R::list_mut(self).renaming_to(id, name, cx) {
+            Some(renaming) => renaming.error = Some(reason.into()),
+            None => feedback::failure(R::NOT_RENAMED, reason, window, cx),
+        }
+        cx.notify();
     }
 }
 
@@ -476,16 +493,12 @@ pub(super) struct RenamableRow {
     pub(super) label: String,
     /// The muted line under the name.
     pub(super) summary: String,
-    /// Names the line saying why a new name was refused.
-    pub(super) error_selector: &'static str,
     pub(super) show_menu: ShowMenu,
-    /// Escape in the rename input.
-    pub(super) cancel: fn(&mut Library, &mut Window, &mut Context<Library>),
 }
 
 /// The row at `position` of `list`: its name, or the input renaming it, over `row.summary` or
 /// why the new name was refused.
-pub(super) fn renamable_row<T: Row>(
+pub(super) fn renamable_row<T: Renamable>(
     list: &RenamableList<T>,
     position: usize,
     row: RenamableRow,
@@ -495,11 +508,10 @@ pub(super) fn renamable_row<T: Row>(
     let id = object.id();
     let selected = list.rows.cursor == Some(position);
     let renaming = list.renaming.as_ref().filter(|renaming| renaming.id == id);
-    let cancel = row.cancel;
     let name = match renaming {
         Some(renaming) => div()
-            .capture_action(cx.listener(move |library, _: &Escape, window, cx| {
-                cancel(library, window, cx);
+            .capture_action(cx.listener(|library, _: &Escape, window, cx| {
+                library.end_rename::<T>(window, cx);
                 cx.stop_propagation();
             }))
             .child(Input::new(&renaming.input).aria_label("New name"))
@@ -510,7 +522,6 @@ pub(super) fn renamable_row<T: Row>(
             .into_any_element(),
     };
     let error = renaming.and_then(|renaming| renaming.error.clone());
-    let error_selector = row.error_selector;
     Some(
         row_frame(
             row.selector,
@@ -531,11 +542,9 @@ pub(super) fn renamable_row<T: Row>(
                     .child(row.summary),
             ),
             // Kept while renaming, so a refusal does not move the input.
-            Some(_) => {
-                frame.child(kept_line(error.map(|error| {
-                    feedback_line(error_selector, "Rename", error, Tone::Failed, cx)
-                })))
-            }
+            Some(_) => frame.child(kept_line(error.map(|error| {
+                feedback_line(RENAME_ERROR_SELECTOR, "Rename", error, Tone::Failed, cx)
+            }))),
         }),
     )
 }

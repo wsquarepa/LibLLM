@@ -37,8 +37,8 @@ use adamantine_gui::library::{
     GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
     InstructField, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR,
-    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR,
-    PreviewSourceKind, REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor, SamplingEditor,
+    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PreviewSourceKind,
+    REASONING_EDITOR_SUFFIX_SELECTOR, RENAME_ERROR_SELECTOR, ReasoningEditor, SamplingEditor,
     TurnPromptPreviewPane, editor_diagnostic_selector, global_preset_row_selector,
     instruct_field_selector, rail_selector, slider_selector,
 };
@@ -256,7 +256,7 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
 
     assert_eq!(bounds_of(&mut visual, preset_row(creative)), before);
 
-    assert!(rendered(&mut visual, PRESET_RENAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, RENAME_ERROR_SELECTOR).is_some());
     let refusal = library(&view, &visual).read_with(&visual, |library, _| {
         library.rename_error().map(str::to_owned)
     });
@@ -268,7 +268,7 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
     assert_eq!(stored_preset(creative).name, "Creative");
 
     press(&mut visual, "escape");
-    assert_eq!(rendered(&mut visual, PRESET_RENAME_ERROR_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, RENAME_ERROR_SELECTOR), None);
     assert!(!library_closed(&view, &visual));
 
     press(&mut visual, "f2");

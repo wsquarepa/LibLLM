@@ -259,13 +259,13 @@ impl AppView {
                 Ok(listed) => {
                     view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.preset_renamed(id, &typed, window, cx);
+                        library.renamed::<SamplingPreset>(id, &typed, window, cx);
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_rename");
                     library.update(cx, |library, cx| {
-                        library.fail_rename(id, &typed, format!("{error:#}"), window, cx);
+                        library.rename_refused::<SamplingPreset>(id, &typed, format!("{error:#}"), window, cx);
                     });
                 }
             },

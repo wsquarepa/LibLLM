@@ -325,13 +325,13 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
-                        library.global_preset_renamed::<T>(id, &typed, window, cx);
+                        library.renamed::<PresetEntry<T>>(id, &typed, window, cx);
                     });
                 }
                 Err(error) => {
                     log_failure::<T>("rename", &error);
                     library.update(cx, |library, cx| {
-                        library.fail_global_rename::<T>(
+                        library.rename_refused::<PresetEntry<T>>(
                             id,
                             &typed,
                             format!("{error:#}"),

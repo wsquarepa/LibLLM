@@ -258,12 +258,18 @@ impl AppView {
     }
 
     /// Answers a close request held while the database was lent, now that it is back. A close
-    /// backup already waiting takes the held request with it when it begins.
+    /// backup already waiting takes the held request with it when it begins. A close that was
+    /// waiting for writes when the loan began has no backup to take: it asks again as the
+    /// request that follows an attempted backup, and is not mistaken for a second request that
+    /// closes at once.
     pub(super) fn release_held_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_progress == CloseProgress::BackingUp {
             return;
         }
         if let Some(request) = self.held_close.take() {
+            if self.close_progress == CloseProgress::FinishingWrites {
+                self.close_progress = CloseProgress::BackupAttempted;
+            }
             self.close(request, window, cx);
         }
     }

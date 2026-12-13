@@ -245,6 +245,7 @@ async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let (logged, _guard) = capture_log_messages();
     let startup = startup_after(prepare_database);
     take_points(1);
     let point = indexed_points_newest_first().remove(0);
@@ -273,6 +274,13 @@ async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
 
     assert!(Write::Fork.is_stored_in(&safety_copy()), "the restore ran");
     assert!(!Write::Fork.is_stored_in(&stored_database()));
+    assert!(
+        !logged
+            .lock()
+            .expect("the log is not poisoned")
+            .contains(&"app_view.close_writes".to_owned()),
+        "the close the restore held is answered as a new request, not abandoned"
+    );
 }
 
 /// The database a restore replaced, opened as the safety copy it left.

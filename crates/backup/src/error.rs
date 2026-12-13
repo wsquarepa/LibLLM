@@ -599,9 +599,9 @@ pub enum BackupError {
 /// enum so the common `BackupError` stays small (clippy `result_large_err`).
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "rekey journal present but current passkey fingerprint ({current}) matches neither \
-     old_fp ({old_fp}) nor new_fp ({new_fp}); cannot auto-recover. \
-     To abandon the rekey manually: {}",
+    "a passkey change was interrupted, and this passkey (fingerprint {current}) is neither the \
+     old one ({old_fp}) nor the new one ({new_fp}); check the passkey and try again. \
+     If it is right, abandon the change by hand: {}",
     self.manual_steps()
 )]
 pub struct RekeyJournalUnresolvable {

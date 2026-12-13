@@ -482,17 +482,17 @@ mod tests {
         std::fs::write(sidecar_path(&backups_dir), "").unwrap();
         let with_sidecar = refusal();
 
-        assert!(without_sidecar.contains("matches neither"));
+        assert!(without_sidecar.contains("check the passkey and try again"));
         assert!(
             without_sidecar.ends_with(&format!(
-                "To abandon the rekey manually: delete '{}' to remove the journal.",
+                "abandon the change by hand: delete '{}' to remove the journal.",
                 journal.display()
             )),
             "{without_sidecar}"
         );
         assert!(
             with_sidecar.ends_with(&format!(
-                "To abandon the rekey manually: (1) rename '{}' over '{}' to restore the \
+                "abandon the change by hand: (1) rename '{}' over '{}' to restore the \
                  pre-rekey index, (2) delete '{}' to remove the journal.",
                 sidecar_path(&backups_dir).display(),
                 backups_dir.join("index.json").display(),

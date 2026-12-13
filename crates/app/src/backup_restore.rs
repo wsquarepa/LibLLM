@@ -217,7 +217,7 @@ mod tests {
     use adamantine_core::config::BackupConfig;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::sampling::{
-        DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams,
+        DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingParams, SamplingPreset,
     };
     use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
     use tempfile::TempDir;
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn a_renamed_default_sampling_preset_counts_as_changed() {
         let (dir, id, live) = upgraded_directory_with_a_backup_at(BEFORE_SAMPLING_PRESETS);
-        live.rename_sampling_preset(DEFAULT_SAMPLING_PRESET_ID, "My default")
+        live.rename_preset::<SamplingPreset>(DEFAULT_SAMPLING_PRESET_ID, "My default")
             .unwrap();
         drop(live);
 

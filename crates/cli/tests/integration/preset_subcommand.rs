@@ -171,7 +171,7 @@ fn id_named<T: PresetRow>(db: &Database, name: &str) -> Option<Uuid> {
     db.list_presets::<T>()
         .unwrap()
         .into_iter()
-        .find(|row| row.preset.name() == name)
+        .find(|row| row.preset.row_name() == name)
         .map(|row| row.id)
 }
 

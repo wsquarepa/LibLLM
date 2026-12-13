@@ -682,7 +682,7 @@ fn preset_names<T: adamantine_storage::db::PresetRow>(db: &Database) -> Vec<Stri
     db.list_presets::<T>()
         .unwrap()
         .into_iter()
-        .map(|row| row.preset.name().to_owned())
+        .map(|row| row.preset.row_name().to_owned())
         .collect()
 }
 

@@ -1,12 +1,12 @@
 //! Instruct preset rows.
 
-use adamantine_core::preset::{InstructPreset, StopSequence};
+use adamantine_core::preset::{InstructPreset, NamedPreset as _, StopSequence};
 use rusqlite::Row;
 use rusqlite::types::{Type, Value};
 use uuid::Uuid;
 
 use super::presets::PresetRow;
-use crate::error::{DbError, Result};
+use crate::error::{DbError, ObjectKind, Result};
 
 /// `stop_sequence` holds the JSON form of one string or a list of them.
 fn read_stop_sequence(row: &Row<'_>, index: usize) -> rusqlite::Result<StopSequence> {
@@ -21,6 +21,7 @@ fn read_stop_sequence(row: &Row<'_>, index: usize) -> rusqlite::Result<StopSeque
 }
 
 impl PresetRow for InstructPreset {
+    const OBJECT: ObjectKind = ObjectKind::Preset(Self::KIND);
     const TABLE: &'static str = "instruct_presets";
     const CONTENT_COLUMNS: &'static [&'static str] = &[
         "input_sequence",
@@ -38,6 +39,10 @@ impl PresetRow for InstructPreset {
         "system_same_as_user",
         "sequences_as_stop_strings",
     ];
+
+    fn row_name(&self) -> &str {
+        &self.name
+    }
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {

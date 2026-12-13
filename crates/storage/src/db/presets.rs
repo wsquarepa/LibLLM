@@ -1,9 +1,8 @@
-//! The instruct, context and reasoning preset rows, whatever their kind.
+//! The preset rows, whatever their kind.
 //!
-//! A name is stored trimmed and must not be empty. Names are unique within a kind regardless of
-//! case: the folded name (ADR-0018) is stored beside the name under a unique index, so every
-//! write that sets a name sets its folded form with it. Each kind's default can never be deleted,
-//! and its locked preset (Raw, Off) can never be changed or deleted (ADR-0029).
+//! An instruct, context or reasoning preset is named as every named row is, uniquely within its
+//! kind. Each of those kinds' default can never be deleted, and its locked preset (Raw, Off) can
+//! never be changed or deleted (ADR-0029).
 
 use adamantine_core::preset::{NamedPreset, Stored};
 use adamantine_core::text::folded_name;
@@ -15,16 +14,19 @@ use super::named_rows::{named_write_error, require_row, stored_name};
 use super::{Database, read_uuid};
 use crate::error::{DbError, ObjectKind, Result};
 
-/// A preset kind as its table stores it.
-pub trait PresetRow: NamedPreset {
+/// A kind of preset as its table stores it. The names of its items differ from those of
+/// [`NamedPreset`], which the kinds with a Settings default implement beside it.
+pub trait PresetRow: Sized {
+    const OBJECT: ObjectKind;
     /// The table holding the kind's rows.
     const TABLE: &'static str;
     /// The columns after `id` and `name` that hold a preset's content, in the order
     /// [`PresetRow::read`] reads them and [`PresetRow::content`] gives their values.
     const CONTENT_COLUMNS: &'static [&'static str];
 
-    /// The preset in `row`, whose column 1 is `name` and whose following columns are
-    /// [`PresetRow::CONTENT_COLUMNS`].
+    fn row_name(&self) -> &str;
+
+    /// The preset in `row`, whose columns are `id`, `name` and [`PresetRow::CONTENT_COLUMNS`].
     fn read(row: &Row<'_>) -> rusqlite::Result<Self>;
 
     /// The values of [`PresetRow::CONTENT_COLUMNS`] for the preset stored as `id`. Errors when
@@ -32,7 +34,7 @@ pub trait PresetRow: NamedPreset {
     fn content(&self, id: Uuid) -> Result<Vec<Value>>;
 }
 
-fn select<T: PresetRow>() -> String {
+pub(super) fn select<T: PresetRow>() -> String {
     format!(
         "SELECT id, name, {} FROM {}",
         T::CONTENT_COLUMNS.join(", "),
@@ -44,26 +46,6 @@ fn read_stored<T: PresetRow>(row: &Row<'_>) -> rusqlite::Result<Stored<T>> {
     Ok(Stored {
         id: read_uuid(row, 0)?,
         preset: T::read(row)?,
-    })
-}
-
-/// Errors with [`DbError::LockedPreset`] when `id` is the kind's locked preset.
-fn refuse_locked<T: PresetRow>(id: Uuid) -> Result<()> {
-    if T::LOCKED_ID != Some(id) {
-        return Ok(());
-    }
-    #[expect(
-        clippy::expect_used,
-        reason = "every kind's locked preset is one of its built-ins"
-    )]
-    let name = T::built_ins()
-        .into_iter()
-        .find(|row| row.id == id)
-        .map(|row| row.preset.name().to_owned())
-        .expect("a kind's locked preset is one of its built-ins");
-    Err(DbError::LockedPreset {
-        kind: T::KIND,
-        name,
     })
 }
 
@@ -103,15 +85,26 @@ impl Database {
             )
             .optional()?
             .ok_or(DbError::NotFound {
-                kind: ObjectKind::Preset(T::KIND),
+                kind: T::OBJECT,
                 id,
             })
+    }
+
+    /// Errors with [`DbError::LockedPreset`] when `id` is the locked preset of its kind.
+    fn refuse_locked<T: PresetRow>(&self, id: Uuid) -> Result<()> {
+        match T::OBJECT {
+            ObjectKind::Preset(kind) if kind.locked_id() == Some(id) => {
+                let name = self.get_preset::<T>(id)?.preset.row_name().to_owned();
+                Err(DbError::LockedPreset { kind, name })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Stores `preset` as `id`, its name trimmed. Errors with [`DbError::BlankName`] or
     /// [`DbError::NameInUse`] when another preset of the kind has the name in any case.
     pub fn insert_preset<T: PresetRow>(&self, id: Uuid, preset: &T) -> Result<()> {
-        let name = stored_name(ObjectKind::Preset(T::KIND), preset.name())?;
+        let name = stored_name(T::OBJECT, preset.row_name())?;
         let mut values = vec![
             Value::from(id.to_string()),
             Value::from(name.to_owned()),
@@ -129,12 +122,7 @@ impl Database {
                 ),
                 params_from_iter(values),
             )
-            .map_err(named_write_error(
-                ObjectKind::Preset(T::KIND),
-                id,
-                name,
-                "insert",
-            ))?;
+            .map_err(named_write_error(T::OBJECT, id, name, "insert"))?;
         Ok(())
     }
 
@@ -142,8 +130,8 @@ impl Database {
     /// with [`DbError::LockedPreset`], [`DbError::BlankName`],
     /// [`DbError::NameInUse`] or [`DbError::NotFound`].
     pub fn save_preset<T: PresetRow>(&self, id: Uuid, preset: &T) -> Result<()> {
-        refuse_locked::<T>(id)?;
-        let name = stored_name(ObjectKind::Preset(T::KIND), preset.name())?;
+        self.refuse_locked::<T>(id)?;
+        let name = stored_name(T::OBJECT, preset.row_name())?;
         let mut values = vec![Value::from(name.to_owned()), Value::from(folded_name(name))];
         values.extend(preset.content(id)?);
         let assignments: Vec<String> = T::CONTENT_COLUMNS
@@ -163,19 +151,14 @@ impl Database {
                 ),
                 params_from_iter(values),
             )
-            .map_err(named_write_error(
-                ObjectKind::Preset(T::KIND),
-                id,
-                name,
-                "save",
-            ))?;
-        require_row(changed, ObjectKind::Preset(T::KIND), id)
+            .map_err(named_write_error(T::OBJECT, id, name, "save"))?;
+        require_row(changed, T::OBJECT, id)
     }
 
     /// Changes only the name of preset `id`, trimmed. Errors as [`Database::save_preset`] does.
     pub fn rename_preset<T: PresetRow>(&self, id: Uuid, name: &str) -> Result<()> {
-        refuse_locked::<T>(id)?;
-        let name = stored_name(ObjectKind::Preset(T::KIND), name)?;
+        self.refuse_locked::<T>(id)?;
+        let name = stored_name(T::OBJECT, name)?;
         let changed = self
             .conn
             .execute(
@@ -185,20 +168,15 @@ impl Database {
                 ),
                 rusqlite::params![name, folded_name(name), id.to_string()],
             )
-            .map_err(named_write_error(
-                ObjectKind::Preset(T::KIND),
-                id,
-                name,
-                "rename",
-            ))?;
-        require_row(changed, ObjectKind::Preset(T::KIND), id)
+            .map_err(named_write_error(T::OBJECT, id, name, "rename"))?;
+        require_row(changed, T::OBJECT, id)
     }
 
     /// Deletes preset `id`, running `before_commit` once the row is gone and keeping the delete
     /// only if it succeeds, so a change outside the database that must go with it is made in
     /// the same operation. Errors with [`DbError::KeptPreset`] for the kind's default and its
     /// locked preset, [`DbError::NotFound`], or what `before_commit` returns.
-    pub fn delete_preset<T: PresetRow, E: From<DbError>>(
+    pub fn delete_preset<T: PresetRow + NamedPreset, E: From<DbError>>(
         &mut self,
         id: Uuid,
         before_commit: impl FnOnce() -> std::result::Result<(), E>,
@@ -221,7 +199,7 @@ impl Database {
                 [id.to_string()],
             )
             .map_err(DbError::from)?;
-        require_row(deleted, ObjectKind::Preset(T::KIND), id)?;
+        require_row(deleted, T::OBJECT, id)?;
         before_commit()?;
         transaction.commit().map_err(DbError::from)?;
         Ok(())

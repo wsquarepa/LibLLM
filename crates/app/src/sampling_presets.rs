@@ -55,7 +55,7 @@ pub fn create(db: &Database, name: &str, params: &SamplingParams) -> Result<Uuid
 /// `BlankName`, or `NameInUse` when another preset has the name in
 /// any case.
 pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<()> {
-    db.rename_sampling_preset(id, name)
+    db.rename_preset::<SamplingPreset>(id, name)
 }
 
 /// Replaces the name and parameters together, or neither. Returns `NotFound`,

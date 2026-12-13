@@ -7,7 +7,8 @@ use std::path::Path;
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
 use adamantine_core::preset::{
-    ContextPreset, InstructPreset, PresetKind, ReasoningPreset, Severity, Stored, blocks_save,
+    ContextPreset, InstructPreset, NamedPreset, PresetKind, ReasoningPreset, Severity, Stored,
+    blocks_save,
 };
 use adamantine_core::text::folded_name;
 use adamantine_storage::DbError;
@@ -21,8 +22,8 @@ use crate::export_file::ExportFile;
 use crate::sampling_presets::first_free_copy_name;
 
 /// A preset kind that is global (ADR-0029): Settings › Generation holds the one default every
-/// session uses, under [`adamantine_core::preset::NamedPreset::KIND`]'s setting.
-pub trait GlobalPreset: PresetRow + Clone + PartialEq + Serialize {}
+/// session uses, under [`NamedPreset::KIND`]'s setting.
+pub trait GlobalPreset: NamedPreset + PresetRow + Clone + PartialEq + Serialize {}
 
 impl GlobalPreset for InstructPreset {}
 

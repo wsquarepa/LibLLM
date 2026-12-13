@@ -12,7 +12,9 @@ use adamantine_app::settings::UPDATE_API_BASE_ENV;
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use rustix::process::{Pid, Signal, kill_process};
 
-const TIMEOUT: Duration = Duration::from_secs(15);
+/// Ends a hang. Starting the debug build takes about a second, and over 15 on a machine that is busy
+/// with other builds.
+const TIMEOUT: Duration = Duration::from_secs(90);
 /// Nothing listens on this port, so an update check made by a build with a release channel is
 /// refused on this machine instead of reaching GitHub.
 const CLOSED_API_BASE: &str = "http://127.0.0.1:1";

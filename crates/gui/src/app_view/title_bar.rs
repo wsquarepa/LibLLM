@@ -47,7 +47,7 @@ impl AppView {
     /// The one button that collapses and expands the sidebar. It keeps its place in either
     /// state, and only its icon and name change.
     fn sidebar_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let (icon, name) = if self.sidebar_collapsed() {
+        let (icon, name) = if self.sidebar_collapsed(cx) {
             (IconName::PanelLeftOpen, "Expand sidebar")
         } else {
             (IconName::PanelLeft, "Collapse sidebar")

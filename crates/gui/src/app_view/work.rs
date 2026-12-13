@@ -105,6 +105,8 @@ pub(super) enum Read {
     ImportNames,
     /// What replacing a stored item by an import would overwrite.
     ImportReplacement,
+    /// `config.toml`, read again for Settings to open.
+    Settings,
     Themes,
     Export(Exported),
 }
@@ -129,10 +131,13 @@ impl Read {
     }
 
     /// Whether what a read of this key shows still holds once another database took the place of
-    /// the one open now: themes and a chosen picture are files, and an export holds what was
-    /// stored when it was asked for.
+    /// the one open now: settings, themes and a chosen picture are files, and an export holds what
+    /// was stored when it was asked for.
     fn outlives_the_database(&self) -> bool {
-        matches!(self, Self::Themes | Self::Export(_) | Self::CardPicture(_))
+        matches!(
+            self,
+            Self::Settings | Self::Themes | Self::Export(_) | Self::CardPicture(_)
+        )
     }
 
     /// Whether what a read of this key finds is stored without asking the user again, so that

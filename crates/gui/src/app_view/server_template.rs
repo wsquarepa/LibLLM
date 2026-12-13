@@ -131,7 +131,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saved_config.server_template_match == ServerTemplateMatch::Never {
+        if self.saved(cx).server_template_match == ServerTemplateMatch::Never {
             self.end_template_match(cx);
         } else if previous == ServerTemplateMatch::Never {
             if matches!(self.backend.model, ModelStatus::Ready(_)) {
@@ -148,10 +148,10 @@ impl AppView {
     /// answer, leaves no banner.
     fn match_server_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_template_match(cx);
-        let Some(client) = self.client.clone() else {
+        let Some(client) = self.client(cx).cloned() else {
             return;
         };
-        let mode = self.saved_config.server_template_match;
+        let mode = self.saved(cx).server_template_match;
         let fetching =
             tokio_bridge::spawn(
                 cx,
@@ -183,14 +183,14 @@ impl AppView {
             return;
         };
         self.server_template.deciding = Some(outcomes);
-        let decided = self.saved_config.clone();
+        let decided = self.saved(cx).clone();
         let config = decided.clone();
         self.read(
             Read::TemplateDecision,
             move |db| server_template::decide(db, &config, &template),
             move |view, decision, _, cx| {
                 view.server_template.deciding = None;
-                if same_choices(&decided, &view.saved_config) {
+                if same_choices(&decided, view.saved(cx)) {
                     view.apply_template_decision(decision, outcomes, cx);
                 } else {
                     view.decide_server_template(outcomes, cx);

@@ -461,13 +461,13 @@ pub fn unlock(
     }
 }
 
-/// Records in `config.toml` (`[unlock] remember_device`) whether this directory has a remembered
-/// device, which is what makes the credential store get consulted at all. Re-reads the file and
-/// replaces only that section, so edits made elsewhere survive. Resolves the data directory on the
-/// calling thread, so call it from the thread that set it, after the session is open. Errors when
-/// the file cannot be loaded or written, without touching it.
-pub fn set_enabled(enabled: bool) -> Result<(), ConfigError> {
-    let mut config = adamantine_config::edit()?;
+/// Records in the `config.toml` at `config_path` (`[unlock] remember_device`) whether this
+/// directory has a remembered device, which is what makes the credential store get consulted at
+/// all. Re-reads the file and replaces only that section, so edits made elsewhere survive. Call it
+/// while the session is open. Errors when the file cannot be loaded or written, without touching
+/// it.
+pub fn set_enabled(config_path: &Path, enabled: bool) -> Result<(), ConfigError> {
+    let mut config = adamantine_config::edit_at(config_path)?;
     config.unlock.remember_device = enabled;
     config.save()
 }

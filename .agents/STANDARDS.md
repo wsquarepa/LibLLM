@@ -5,7 +5,7 @@ Judgment calls that `cargo xtask ci` cannot check. The crate graph, manifest con
 ## Where code goes
 
 - `adamantine-core`: the domain model and pure logic. It may load user data from explicit `&Path` arguments.
-- `adamantine-config`: the process boundary for configuration: data-directory resolution and `config.toml`. A change to the file goes through `adamantine_config::edit` (or `edit_at`), which holds the write lock from read to write, never `load` then `save`.
+- `adamantine-config`: the process boundary for configuration: data-directory resolution and `config.toml`. A change to the file goes through `adamantine_config::edit_at`, which holds the write lock from read to write, never `load` then `save`.
 - `adamantine-storage`: SQLCipher access, SQL migrations, repositories, search. A new migration adds its undo step to `db::migrations::rewind::rewind_schema` (`test-support`).
 - `adamantine-protocol`: the llama.cpp HTTP client, tokenizer, summarization.
 - `adamantine-backup`: snapshots, diff chains, retention, rekey, and its own index-format migrations.

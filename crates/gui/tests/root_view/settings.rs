@@ -51,8 +51,8 @@ fn confirm_dialog(visual: &mut VisualTestContext) {
 }
 
 fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
-    view.read_with(visual, |view, _| {
-        view.client().cloned().expect("a client is built")
+    view.read_with(visual, |view, cx| {
+        view.client(cx).cloned().expect("a client is built")
     })
 }
 
@@ -653,10 +653,10 @@ async fn the_send_with_enter_switch_starts_on_saves_and_changes_what_the_compose
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
     open_settings(&mut visual);
     let settings = settings_modal(&view, &visual);
-    assert!(settings.read_with(&visual, |s, _| s.sends_with_enter()));
+    assert!(settings.read_with(&visual, |s, cx| s.sends_with_enter(cx)));
 
     click(&mut visual, SEND_WITH_ENTER_SELECTOR);
-    assert!(!settings.read_with(&visual, |s, _| s.sends_with_enter()));
+    assert!(!settings.read_with(&visual, |s, cx| s.sends_with_enter(cx)));
     assert!(!saved_config().composer.send_with_enter);
     keys(&mut visual, "escape");
     type_message(&mut visual, "one");
@@ -1221,7 +1221,7 @@ async fn the_theme_chosen_in_settings_applies_live_and_is_saved(cx: &mut TestApp
     );
     assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
     assert_eq!(
-        view.read_with(&visual, |v, _| v.theme_choice().clone()),
+        view.read_with(&visual, |v, cx| v.theme_choice(cx).clone()),
         ThemeChoice::Dark
     );
 }
@@ -1308,7 +1308,7 @@ fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
             (
                 settings.theme_names().to_vec(),
                 settings.chosen_theme(cx),
-                settings.unavailable_theme().map(str::to_owned),
+                settings.unavailable_theme(cx).map(str::to_owned),
             )
         })
     };
@@ -2350,13 +2350,13 @@ async fn a_refused_default_preset_write_says_why_and_shows_the_saved_preset(
 }
 
 #[gpui::test]
-async fn two_choices_made_before_either_is_written_are_saved_in_order(cx: &mut TestAppContext) {
+async fn choices_made_before_the_first_is_written_are_all_saved_in_order(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::Generation);
-    let choose_without_waiting = |visual: &mut VisualTestContext, id: uuid::Uuid| {
+    let choose_without_waiting = |visual: &mut VisualTestContext, kind, id: uuid::Uuid| {
         for selector in [
-            preset_select_selector(PresetKind::Reasoning),
+            preset_select_selector(kind),
             leak(preset_option_selector(id)),
         ] {
             let bounds = rendered(visual, selector).expect("the select is drawn");
@@ -2365,12 +2365,27 @@ async fn two_choices_made_before_either_is_written_are_saved_in_order(cx: &mut T
         }
     };
 
-    choose_without_waiting(&mut visual, DEEPSEEK_REASONING_PRESET_ID);
-    choose_without_waiting(&mut visual, OFF_REASONING_PRESET_ID);
+    let instruct = builtin_instruct_presets()
+        .into_iter()
+        .find(|preset| preset.id != DEFAULT_INSTRUCT_PRESET_ID)
+        .expect("there is another built-in")
+        .id;
+    let held = HeldConfigWrite::new();
+
+    choose_without_waiting(
+        &mut visual,
+        PresetKind::Reasoning,
+        DEEPSEEK_REASONING_PRESET_ID,
+    );
+    choose_without_waiting(&mut visual, PresetKind::Instruct, instruct);
+    choose_without_waiting(&mut visual, PresetKind::Reasoning, OFF_REASONING_PRESET_ID);
+    assert!(held.release());
     settle_stored_work(&mut visual);
 
+    let saved = saved_config();
+    assert_eq!(saved.instruct_preset, Some(instruct.to_string()));
     assert_eq!(
-        saved_config().reasoning_preset,
+        saved.reasoning_preset,
         Some(OFF_REASONING_PRESET_ID.to_string())
     );
     assert_eq!(
@@ -2396,7 +2411,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     let settings = settings_modal(&view, &visual);
 
     assert_eq!(
-        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Instruct)),
+        settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Instruct, cx)),
         Some(
             "The chosen preset no longer exists; using \u{201c}Mistral V3-Tekken\u{201d}"
                 .to_owned()
@@ -2410,7 +2425,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
         .is_some()
     );
     assert_eq!(
-        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Context)),
+        settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Context, cx)),
         None
     );
 
@@ -2420,7 +2435,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
         preset_option_selector(DEFAULT_INSTRUCT_PRESET_ID),
     );
     assert_eq!(
-        settings.read_with(&visual, |s, _| s.preset_warning(PresetKind::Instruct)),
+        settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Instruct, cx)),
         None
     );
     assert_eq!(

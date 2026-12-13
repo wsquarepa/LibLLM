@@ -7,6 +7,7 @@ use std::fs;
 use std::rc::Rc;
 use std::time::Duration;
 
+use adamantine_app::settings::SettingChange;
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
@@ -137,13 +138,13 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_, view) = open_app(cx, Config::default());
 
     for (setting, mode, name) in [
         (ThemeChoice::Light, ToolkitThemeMode::Light, "Light"),
         (ThemeChoice::Dark, ToolkitThemeMode::Dark, "Dark"),
     ] {
-        set_theme(cx, window, &view, setting);
+        set_theme(cx, &view, setting);
 
         let look = active_look(cx);
         assert_eq!(look.name.as_ref(), name);
@@ -164,14 +165,14 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
 #[gpui::test]
 async fn switching_light_to_dark_and_back_gives_the_same_themes_each_time(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_, view) = open_app(cx, Config::default());
     let light = active_look(cx);
-    set_theme(cx, window, &view, ThemeChoice::Dark);
+    set_theme(cx, &view, ThemeChoice::Dark);
     let dark = active_look(cx);
 
-    set_theme(cx, window, &view, ThemeChoice::Light);
+    set_theme(cx, &view, ThemeChoice::Light);
     assert_eq!(active_look(cx), light);
-    set_theme(cx, window, &view, ThemeChoice::Dark);
+    set_theme(cx, &view, ThemeChoice::Dark);
     assert_eq!(active_look(cx), dark);
 }
 
@@ -209,11 +210,11 @@ async fn a_built_in_keeps_nothing_of_the_theme_shown_before_it(cx: &mut TestAppC
 #[gpui::test]
 async fn the_default_theme_installs_the_built_in_of_the_window_appearance(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_, view) = open_app(cx, Config::default());
     let light = active_look(cx);
-    set_theme(cx, window, &view, ThemeChoice::Dark);
+    set_theme(cx, &view, ThemeChoice::Dark);
 
-    set_theme(cx, window, &view, ThemeChoice::Default);
+    set_theme(cx, &view, ThemeChoice::Default);
 
     // The headless platform's windows report a light appearance.
     assert_eq!(active_look(cx), light);
@@ -840,13 +841,13 @@ async fn both_bundled_themes_draw_matched_snippet_text_in_the_foreground_at_aa_c
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_, view) = open_app(cx, Config::default());
 
     for (setting, mode) in [
         (ThemeChoice::Light, ToolkitThemeMode::Light),
         (ThemeChoice::Dark, ToolkitThemeMode::Dark),
     ] {
-        set_theme(cx, window, &view, setting.clone());
+        set_theme(cx, &view, setting.clone());
 
         let (shown_mode, foreground, colours) = cx.update(|cx| {
             let theme = Theme::global(cx);
@@ -1018,8 +1019,10 @@ async fn choosing_a_missing_theme_raises_the_fallback_toast_and_leaving_it_withd
     } = open_with_theme_files(cx, Config::default(), &[]);
     assert_eq!(toasts(&shown), Vec::<String>::new());
     let switch_to = |visual: &mut VisualTestContext, choice| {
-        visual.update(|window, cx| view.update(cx, |view, cx| view.set_theme(choice, window, cx)));
-        visual.run_until_parked();
+        view.update(visual, |view, cx| {
+            view.change_setting(SettingChange::Theme(choice), cx);
+        });
+        settle_stored_work(visual);
     };
 
     switch_to(&mut visual, custom("Night"));
@@ -1055,13 +1058,16 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
     assert_eq!(toast_count(&mut visual), 1);
     visual.update(|window, cx| window.clear_notifications(cx));
 
-    // Choosing the missing theme again falls back the same way.
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.set_theme(custom("Paper"), window, cx);
-        });
+    // A change of the folder shows the chosen theme again, which is still missing.
+    open_settings_at(&mut visual, Section::Appearance);
+    save_theme_file(
+        "night.json",
+        theme_file(json!({ "name": "Night", "mode": "dark" })),
+    );
+    wait_for_reload(&mut visual, |visual| {
+        settings_modal(&view, visual)
+            .read_with(visual, |settings, _| settings.theme_names() == ["Night"])
     });
-    visual.run_until_parked();
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     assert_eq!(shown_theme(&mut visual), "Light");

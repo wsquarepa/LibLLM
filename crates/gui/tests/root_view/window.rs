@@ -183,7 +183,7 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
     visual.dispatch_action(ToggleSidebar);
     settle_config_writes(&mut visual);
 
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
     let chat_after = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
     assert!(chat_after.size.width > chat_before.size.width);
@@ -192,7 +192,7 @@ async fn collapsing_the_sidebar_hides_it_and_is_saved(cx: &mut TestAppContext) {
     visual.dispatch_action(ToggleSidebar);
     settle_config_writes(&mut visual);
 
-    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
     assert!(!saved_config().window.sidebar_collapsed);
 }
@@ -203,7 +203,7 @@ async fn the_sidebar_toggle_is_bound_to_a_key(cx: &mut TestAppContext) {
     let (window, view) = open_app(cx, Config::default());
 
     cx.simulate_keystrokes(window.into(), TOGGLE_SIDEBAR_KEYS);
-    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(cx, |view, cx| view.sidebar_collapsed(cx)));
 }
 
 #[gpui::test]
@@ -214,7 +214,7 @@ async fn a_saved_collapsed_sidebar_is_restored_on_launch(cx: &mut TestAppContext
 
     let (_window, view, mut visual) = open_visual_app(cx, config);
 
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(rendered(&mut visual, SIDEBAR_SELECTOR), None);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
 }
@@ -265,13 +265,13 @@ fn active_theme(cx: &mut TestAppContext) -> ToolkitThemeMode {
 #[gpui::test]
 async fn switching_the_theme_switches_the_active_theme_and_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
+    let (_, view) = open_app(cx, Config::default());
 
-    set_theme(cx, window, &view, ThemeChoice::Dark);
+    set_theme(cx, &view, ThemeChoice::Dark);
     assert_eq!(active_theme(cx), ToolkitThemeMode::Dark);
     assert_eq!(saved_config().appearance.theme, ThemeChoice::Dark);
 
-    set_theme(cx, window, &view, ThemeChoice::Light);
+    set_theme(cx, &view, ThemeChoice::Light);
     assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
     assert_eq!(saved_config().appearance.theme, ThemeChoice::Light);
 }
@@ -290,10 +290,10 @@ async fn saved_theme_is_applied_on_launch(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_default_theme_adopts_the_window_appearance(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (window, view) = open_app(cx, Config::default());
-    set_theme(cx, window, &view, ThemeChoice::Dark);
+    let (_, view) = open_app(cx, Config::default());
+    set_theme(cx, &view, ThemeChoice::Dark);
 
-    set_theme(cx, window, &view, ThemeChoice::Default);
+    set_theme(cx, &view, ThemeChoice::Default);
 
     // The headless platform's windows report a light appearance.
     assert_eq!(active_theme(cx), ToolkitThemeMode::Light);
@@ -352,7 +352,7 @@ async fn a_config_file_broken_while_running_is_not_overwritten(cx: &mut TestAppC
     cx.dispatch_action(window.into(), ToggleSidebar);
     settle_config_writes(cx);
 
-    assert!(view.read_with(cx, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(cx, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(
         std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable"),
         broken
@@ -486,7 +486,7 @@ async fn pane_shortcuts_move_focus_and_expand_collapsed_panes(cx: &mut TestAppCo
             assert!(focused, "{key} must focus the requested pane");
         });
     }
-    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
 }
 

@@ -3,7 +3,6 @@
 
 use adamantine_app::chat::{ChatConnection, ServerReports};
 use adamantine_app::probes::{self, StartupEvent};
-use adamantine_app::settings::Connection;
 use adamantine_core::sampling::SamplingOverrides;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
@@ -44,7 +43,7 @@ impl AppView {
     pub(super) fn connect_chat(&mut self, cx: &mut Context<Self>) {
         let connection = match (
             self.session.open.as_ref(),
-            self.client.clone(),
+            self.client(cx).cloned(),
             self.session.library.as_ref(),
         ) {
             (Some(open), Some(client), Some(library)) => library.as_ref().map(|library| {
@@ -73,20 +72,15 @@ impl AppView {
         });
     }
 
-    /// Probes the backend of `connection` through `client`, unless the latest probe already
-    /// asked about this connection. What an earlier probe learned is forgotten, the Server
-    /// template match included.
-    pub(super) fn probe_new_connection(
-        &mut self,
-        connection: &Connection,
-        client: ApiClient,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.probed_connection.as_ref() == Some(connection) {
+    /// Probes the backend of the connection in effect, unless the latest probe already asked about
+    /// it. What an earlier probe learned is forgotten, the Server template match included.
+    pub(super) fn probe_new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings.read(cx);
+        if self.probed_connection.as_ref() == Some(settings.connection()) {
             return;
         }
-        self.probed_connection = Some(connection.clone());
+        let client = settings.client().clone();
+        self.probed_connection = Some(settings.connection().clone());
         self.forget_server_template(cx);
         self.start_backend_probe(client, window, cx);
     }
@@ -101,9 +95,7 @@ impl AppView {
         if probing {
             return;
         }
-        if self.probed_connection.is_some()
-            && let Some(client) = self.client.clone()
-        {
+        if let Some(client) = self.client(cx).cloned() {
             self.start_backend_probe(client, window, cx);
         }
     }

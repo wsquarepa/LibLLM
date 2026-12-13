@@ -747,11 +747,11 @@ async fn show_thinking_by_default_is_off_and_sets_whether_reasoning_starts_open(
     assert!(!reasoning_open(&view, &visual, 1));
     open_settings(&mut visual);
     let settings = settings_modal(&view, &visual);
-    assert!(!settings.read_with(&visual, |s, _| s.shows_thinking()));
+    assert!(!settings.read_with(&visual, |s, cx| s.shows_thinking(cx)));
 
     click(&mut visual, SHOW_THINKING_SELECTOR);
 
-    assert!(settings.read_with(&visual, |s, _| s.shows_thinking()));
+    assert!(settings.read_with(&visual, |s, cx| s.shows_thinking(cx)));
     assert!(saved_config().messages.show_thinking);
     keys(&mut visual, "escape");
     assert!(reasoning_open(&view, &visual, 1));

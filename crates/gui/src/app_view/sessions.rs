@@ -401,7 +401,7 @@ impl AppView {
     /// Opens the session remembered in the settings if it still exists, otherwise the most
     /// recent one, otherwise none.
     pub(super) fn reopen_remembered_session(&mut self, cx: &mut Context<Self>) {
-        let remembered = self.settings.last_session().map(str::to_owned);
+        let remembered = self.settings.read(cx).window().last_session;
         self.show_sessions(Opening::Remembered(remembered), cx);
     }
 
@@ -481,7 +481,8 @@ impl AppView {
             });
         self.open = match open {
             Some(Ok(open)) => {
-                self.settings.set_last_session(Some(&open.id));
+                let id = Some(open.id.clone());
+                self.edit_window(|window| window.last_session = id, cx);
                 Some(open)
             }
             Some(Err(error)) => {
@@ -489,11 +490,10 @@ impl AppView {
                 None
             }
             None => {
-                self.settings.set_last_session(None);
+                self.edit_window(|window| window.last_session = None, cx);
                 None
             }
         };
-        self.save_settings(cx);
         self.publish_sessions(sessions, pictures, window, cx);
         if let Some(focus) = focus_after_delete {
             window.focus(&focus, cx);

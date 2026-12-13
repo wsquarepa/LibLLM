@@ -64,7 +64,6 @@ use adamantine_core::commands::{Action, CommandInfo};
 use adamantine_core::config::{Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
-use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
 use gpui::{
@@ -109,7 +108,7 @@ use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
 use crate::restore_dialog::RestoreDialog;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
-use crate::settings::Settings;
+use crate::settings::SettingsStore;
 use crate::settings_modal::{OsSignIn, Section, SettingsModal};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::single_instance::FocusAvailability;
@@ -218,7 +217,7 @@ pub struct AppView {
     session: Session,
     retry: Option<Target>,
     backend: BackendState,
-    settings: Settings,
+    settings: Entity<SettingsStore>,
     theme_store: ThemeStore,
     /// The custom themes, as read at startup and again on each change to the themes folder.
     themes: CustomThemes,
@@ -235,12 +234,10 @@ pub struct AppView {
     update_check: UpdateCheck,
     update_status: UpdateStatus,
     process: ProcessInputs,
-    /// The connection in effect, once `config.toml` is read.
-    connection: Option<Connection>,
-    client: Option<ApiClient>,
     /// The counter the server's tokenizer probe chose, once it has answered.
     token_counter: Option<TokenCounter>,
-    /// The connection the latest probe asked about.
+    /// The connection the latest probe asked about. `None` until `config.toml` is read with the
+    /// directory open.
     probed_connection: Option<Connection>,
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
@@ -268,9 +265,6 @@ pub struct AppView {
     preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
     /// The open group's Edit group… dialog, while it is open.
     edit_group: Option<Modal<EditGroupDialog>>,
-    /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
-    /// only time the credential store is consulted.
-    remember_device: bool,
     /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
     /// the one before would still have shown.
     os_sign_in_work: Option<Task<()>>,
@@ -309,9 +303,6 @@ pub struct AppView {
     /// The session that "+ New World book…" opened the editor for, which attaches the book that
     /// editor saves. Forgotten when the Library closes.
     world_book_for_chat: Option<String>,
-    /// `config.toml` as Settings last read it: what Settings shows, how messages are shown and
-    /// whether hourly backups run. A turn reads the file itself, through its `ChatConnection`.
-    saved_config: Config,
     /// The folder of the last export saved in this run, where every export's dialog opens.
     last_export_folder: Option<PathBuf>,
     display: Arc<DisplaySettings>,
@@ -380,8 +371,8 @@ impl AppView {
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);
             }),
-            cx.on_app_quit(|view, _| {
-                view.app_quitting();
+            cx.on_app_quit(|view, cx| {
+                view.app_quitting(cx);
                 std::future::ready(())
             }),
             cx.observe_window_bounds(window, |view, window, cx| {
@@ -395,7 +386,6 @@ impl AppView {
                 }
             }),
         ];
-        let remember_device = config.unlock.remember_device;
         // Reading the theme files inline keeps the first frame from showing a built-in first;
         // they are few and small.
         let theme_store = ThemeStore::new(&adamantine_config::data_dir(), &RESERVED_THEME_NAMES);
@@ -413,10 +403,11 @@ impl AppView {
         let display = Arc::new(DisplaySettings::new(&[], None));
         let chat = cx.new(|cx| ChatView::new(display.clone(), window, cx));
         chat.update(cx, |chat, cx| {
-            chat.set_send_with_enter(config.composer.send_with_enter, cx);
-            chat.set_chat_width(config.appearance.chat_width, cx);
-            chat.set_show_thinking(config.messages.show_thinking, cx);
-            chat.set_files_settings(config.files.clone(), cx);
+            settings::show_chat_settings(chat, &config, cx);
+        });
+        let settings = cx.new(|_| {
+            let environment = process.environment.clone();
+            SettingsStore::new(config, environment, adamantine_config::config_path())
         });
         let mut subscriptions = subscriptions;
         subscriptions.push(cx.subscribe_in(
@@ -467,10 +458,9 @@ impl AppView {
             session: Session::default(),
             retry: None,
             backend: BackendState::default(),
-            saved_config: config.clone(),
             last_export_folder: None,
             display,
-            settings: Settings::new(config, adamantine_config::config_path()),
+            settings,
             theme_store,
             themes,
             theme_watch: None,
@@ -480,8 +470,6 @@ impl AppView {
             update_check,
             update_status: UpdateStatus::NotStarted,
             process,
-            connection: None,
-            client: None,
             token_counter: None,
             probed_connection: None,
             probe: None,
@@ -498,7 +486,6 @@ impl AppView {
             new_chat: None,
             preset_for_wizard: None,
             edit_group: None,
-            remember_device,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),
             unlock_attempt: 0,
@@ -652,10 +639,7 @@ impl AppView {
                 self.open_settings(Section::General, window, cx);
             }
             SidebarEvent::DismissUpdate(version) => {
-                self.settings.edit_window(|settings| {
-                    settings.dismissed_release = Some(version);
-                });
-                self.save_settings(cx);
+                self.edit_window(|window| window.dismissed_release = Some(version), cx);
             }
             SidebarEvent::Open(id) => self.show_sessions(Opening::Session(id), cx),
             SidebarEvent::Rename { id, name } => self.rename_session(&id, &name, cx),
@@ -691,7 +675,7 @@ impl Render for AppView {
                 .role(gpui::Role::Status)
                 .child("Opening the database…")
                 .into_any_element(),
-            Screen::Main => self.render_layout(window),
+            Screen::Main => self.render_layout(window, cx),
         };
         div()
             .id("app-view")

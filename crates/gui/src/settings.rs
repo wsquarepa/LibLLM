@@ -1,299 +1,277 @@
-//! The desktop app's copy of the settings it owns, and their write-back to `config.toml`.
+//! The settings every part of the window reads, and the way to `config.toml` for the changes.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use adamantine_app::data_dir::OpenedDataDir;
+use adamantine_app::settings::{Connection, ConnectionFlags, Environment, resolve_connection};
 use adamantine_config::ConfigError;
-use adamantine_core::config::{AppearanceConfig, ChatWidth, Config, ThemeChoice, WindowConfig};
+use adamantine_core::config::{Config, WindowConfig};
+use adamantine_protocol::client::ApiClient;
+use gpui::Context;
 
-/// Holds the `[window]` and `[appearance]` settings loaded at startup and writes them back
-/// when the app changes them.
+/// `config.toml` as last read, with what follows from it. Nobody keeps a copy of a setting: the
+/// app, Settings and the Library read this store when they need one and observe it to redraw.
 ///
-/// Edits only change memory and mark the store dirty; a [`SettingsSave`] taken with
-/// [`Settings::pending_save`] writes. That lets a caller coalesce a burst of edits (a window
-/// drag) into one write, and run it on a worker thread. Every other section of `config.toml`
-/// belongs to someone else (hand edits, `admc`), so a save re-reads the file and replaces only
-/// the two owned sections.
+/// Most settings belong to the file, which hand edits and `admc` change too. A change of one is
+/// written first, on a worker, and the store takes up the file that results with
+/// [`Self::adopt`]. The `[window]` section belongs to this window instead: an edit only changes
+/// memory, and a [`WindowSave`] writes the state as it is by then, so a burst of edits (a window
+/// drag) is one write.
 ///
-/// Saves may run in any order: each one, while it holds the config write lock, writes the
-/// newest state any save has offered, so a save that started late with an older copy never
-/// puts it back over a newer one.
-pub struct Settings {
-    window: WindowConfig,
-    appearance: AppearanceConfig,
-    /// Counts the edits, so a save can tell whether a newer state was written already.
-    generation: u64,
+/// Nothing is written without a [`ConfigFile`], which exists only while this process holds the
+/// writer lock of an opened data directory. An abandoned first run would otherwise leave a
+/// `config.toml` that the next launch takes for a foreign directory.
+pub struct SettingsStore {
+    /// Its `[window]` section is the one the file had. [`Self::window`] is the one in effect.
+    saved: Config,
+    environment: Environment,
+    /// The connection `saved` and `environment` resolve to.
+    connection: Connection,
+    client: ApiClient,
+    window: Arc<Mutex<WindowState>>,
     config_path: PathBuf,
-    shared: Arc<Mutex<Written>>,
+    /// Set once the directory is open, and gone when nothing holds its lock any more.
+    directory: Weak<OpenedDataDir>,
 }
 
-/// What the saves of one store share.
-struct Written {
-    /// The newest state a save has offered.
-    newest: Option<Snapshot>,
-    /// The generation of the newest state written.
-    generation: u64,
-    writes_allowed: bool,
-}
-
-#[derive(Clone)]
-struct Snapshot {
+struct WindowState {
     window: WindowConfig,
-    appearance: AppearanceConfig,
-    generation: u64,
+    /// Whether an edit is not written yet.
+    unsaved: bool,
 }
 
-/// A write of the owned sections, which can run on any thread.
+/// `config.toml` while it may be written: the writer lock is held for as long as this lives.
+pub struct ConfigFile {
+    path: PathBuf,
+    _directory: Arc<OpenedDataDir>,
+}
+
+impl ConfigFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A write of the window settings, which can run on any thread.
 #[must_use = "a save writes nothing until it is run"]
-pub struct SettingsSave {
-    config_path: PathBuf,
-    snapshot: Snapshot,
-    shared: Arc<Mutex<Written>>,
+pub struct WindowSave {
+    file: ConfigFile,
+    window: Arc<Mutex<WindowState>>,
 }
 
-impl SettingsSave {
-    /// Writes the newest state offered so far, this one included, unless it is written already
-    /// or writes are not allowed. Fails without writing when the file on disk cannot be loaded
-    /// (for example the user broke it while the app ran): saving then would replace their file
-    /// with defaults. A failed save leaves the state unwritten, so the next save retries it.
+impl WindowSave {
+    /// Writes the window settings as they are now, so saves may run in any order, and leaves
+    /// every other section of the file as it is. Fails without writing when the file cannot be
+    /// loaded (for example the user broke it while the app ran): saving then would replace their
+    /// file with defaults. A failed save leaves the edits unsaved, so the next save retries them.
     pub fn run(self) -> Result<(), ConfigError> {
-        let mut config = adamantine_config::edit_at(&self.config_path)?;
-        let newest = {
-            let mut written = lock(&self.shared);
-            offer(&mut written, self.snapshot);
-            if !written.writes_allowed {
-                return Ok(());
-            }
-            match &written.newest {
-                Some(newest) if newest.generation > written.generation => newest.clone(),
-                _ => return Ok(()),
-            }
-        };
-        config.window = newest.window;
-        config.appearance = newest.appearance;
-        config.save()?;
-        let mut written = lock(&self.shared);
-        written.generation = written.generation.max(newest.generation);
-        Ok(())
+        let mut config = adamantine_config::edit_at(self.file.path())?;
+        {
+            let mut state = lock(&self.window);
+            state.unsaved = false;
+            config.window = state.window.clone();
+        }
+        config
+            .save()
+            .inspect_err(|_| lock(&self.window).unsaved = true)
     }
 }
 
-/// Keeps `snapshot` as the newest state unless a newer one was offered.
-fn offer(written: &mut Written, snapshot: Snapshot) {
-    if written
-        .newest
-        .as_ref()
-        .is_none_or(|newest| newest.generation < snapshot.generation)
-    {
-        written.newest = Some(snapshot);
-    }
+fn lock(window: &Mutex<WindowState>) -> MutexGuard<'_, WindowState> {
+    // An edit that panicked may have made only some of its changes, each of which is valid.
+    window.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn lock(shared: &Mutex<Written>) -> MutexGuard<'_, Written> {
-    // Every update under the lock is a plain assignment, so a holder that panicked left
-    // nothing half-changed.
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
+/// The app takes no connection flags.
+fn connection_of(config: &Config, environment: &Environment) -> Connection {
+    resolve_connection(config, environment, &ConnectionFlags::default())
 }
 
-impl Settings {
-    /// Keeps the owned sections of `config`, which saves write back to `config_path`.
-    pub fn new(config: Config, config_path: PathBuf) -> Self {
+impl SettingsStore {
+    /// Starts from `config`, as read at `config_path` before the directory was opened.
+    pub fn new(config: Config, environment: Environment, config_path: PathBuf) -> Self {
+        let connection = connection_of(&config, &environment);
         Self {
-            window: config.window,
-            appearance: config.appearance,
-            generation: 0,
-            config_path,
-            shared: Arc::new(Mutex::new(Written {
-                newest: None,
-                generation: 0,
-                writes_allowed: false,
+            client: connection.build_client(),
+            connection,
+            window: Arc::new(Mutex::new(WindowState {
+                window: config.window.clone(),
+                unsaved: false,
             })),
+            saved: config,
+            environment,
+            config_path,
+            directory: Weak::new(),
         }
     }
 
-    /// Lets saves write. Nothing but the lock files may be written into a data directory
-    /// before it is set up or unlocked, or an abandoned first run would leave a `config.toml`
-    /// that the next launch takes for a foreign directory. So this starts off and is turned on
-    /// once the session is open. Edits made before then stay pending and are written by the
-    /// first save after.
-    pub fn allow_writes(&mut self) {
-        lock(&self.shared).writes_allowed = true;
+    /// `config.toml` as last read, apart from its `[window]` section: see [`Self::window`].
+    pub fn saved(&self) -> &Config {
+        &self.saved
     }
 
-    /// Stops config writes when this window gives up its writer lock, saves under way included.
-    pub fn disallow_writes(&mut self) {
-        lock(&self.shared).writes_allowed = false;
+    /// The variables that override the file.
+    pub fn environment(&self) -> &Environment {
+        &self.environment
     }
 
-    pub fn window(&self) -> &WindowConfig {
-        &self.window
+    /// The connection in effect.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
     }
 
-    pub fn appearance(&self) -> &AppearanceConfig {
-        &self.appearance
+    /// Sends requests through [`Self::connection`].
+    pub fn client(&self) -> &ApiClient {
+        &self.client
     }
 
-    /// Applies `change` to the window settings. Returns whether anything changed.
-    pub fn edit_window(&mut self, change: impl FnOnce(&mut WindowConfig)) -> bool {
-        let before = self.window.clone();
-        change(&mut self.window);
-        let changed = self.window != before;
-        self.edited(changed);
-        changed
-    }
-
-    /// The session to reopen on the next launch.
-    pub fn last_session(&self) -> Option<&str> {
-        self.window.last_session.as_deref()
-    }
-
-    /// Returns whether the remembered session changed.
-    pub fn set_last_session(&mut self, id: Option<&str>) -> bool {
-        self.edit_window(|window| window.last_session = id.map(str::to_owned))
-    }
-
-    /// Returns whether the choice changed.
-    pub fn set_theme(&mut self, choice: ThemeChoice) -> bool {
-        let changed = self.appearance.theme != choice;
-        self.appearance.theme = choice;
-        self.edited(changed);
-        changed
-    }
-
-    /// Returns whether the width changed.
-    pub fn set_chat_width(&mut self, width: ChatWidth) -> bool {
-        let changed = self.appearance.chat_width != width;
-        self.appearance.chat_width = width;
-        self.edited(changed);
-        changed
-    }
-
-    fn edited(&mut self, changed: bool) {
-        if changed {
-            self.generation += 1;
+    /// Takes up `file`, `config.toml` as just read, and returns the settings it replaces.
+    pub fn adopt(&mut self, file: Config, cx: &mut Context<Self>) -> Config {
+        let connection = connection_of(&file, &self.environment);
+        if connection != self.connection {
+            self.client = connection.build_client();
+            self.connection = connection;
         }
+        cx.notify();
+        std::mem::replace(&mut self.saved, file)
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            window: self.window.clone(),
-            appearance: self.appearance.clone(),
-            generation: self.generation,
-        }
+    /// Takes up whether this device is remembered, which `config.toml` says now.
+    pub fn device_remembered(&mut self, remembered: bool, cx: &mut Context<Self>) {
+        self.saved.unlock.remember_device = remembered;
+        cx.notify();
     }
 
-    /// The save that writes the edits not written yet, or `None` when there are none or writes
-    /// are not allowed.
-    pub fn pending_save(&self) -> Option<SettingsSave> {
-        let written = lock(&self.shared);
-        let pending = written.writes_allowed && written.generation < self.generation;
-        drop(written);
-        pending.then(|| SettingsSave {
-            config_path: self.config_path.clone(),
-            snapshot: self.snapshot(),
-            shared: Arc::clone(&self.shared),
+    /// `config.toml` can be written from now on, for as long as `directory` is held.
+    pub fn opened(&mut self, directory: &Arc<OpenedDataDir>) {
+        self.directory = Arc::downgrade(directory);
+    }
+
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    /// `config.toml` to write to, or `None` while the directory is not open.
+    pub fn file(&self) -> Option<ConfigFile> {
+        self.directory.upgrade().map(|directory| ConfigFile {
+            path: self.config_path.clone(),
+            _directory: directory,
         })
     }
 
-    /// Writes a replacement appearance on the calling thread while the data directory is open.
-    /// On a config error, memory still holds the previous appearance.
-    pub(crate) fn save_appearance(
-        &mut self,
-        appearance: AppearanceConfig,
-    ) -> Result<(), ConfigError> {
-        let previous = std::mem::replace(&mut self.appearance, appearance);
-        self.edited(true);
-        let save = SettingsSave {
-            config_path: self.config_path.clone(),
-            snapshot: self.snapshot(),
-            shared: Arc::clone(&self.shared),
-        };
-        let Err(error) = save.run() else {
-            return Ok(());
-        };
-        self.appearance = previous;
-        self.edited(true);
-        // A save still under way would otherwise write the refused appearance it was offered.
-        offer(&mut lock(&self.shared), self.snapshot());
-        Err(error)
+    /// The window settings with every edit, saved or not.
+    pub fn window(&self) -> WindowConfig {
+        lock(&self.window).window.clone()
+    }
+
+    /// Applies `change` to the window settings. Returns whether anything changed. Tells no
+    /// observer, since an edit may follow every pixel of a drag.
+    pub fn edit_window(&mut self, change: impl FnOnce(&mut WindowConfig)) -> bool {
+        let mut state = lock(&self.window);
+        let before = state.window.clone();
+        change(&mut state.window);
+        let changed = state.window != before;
+        state.unsaved |= changed;
+        changed
+    }
+
+    /// The save of the window edits not written yet, or `None` when there are none or the
+    /// directory is not open.
+    pub fn pending_save(&self) -> Option<WindowSave> {
+        let file = self.file()?;
+        lock(&self.window).unsaved.then(|| WindowSave {
+            file,
+            window: Arc::clone(&self.window),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use adamantine_app::data_dir::{DataDirError, open_data_dir};
 
     use super::*;
 
-    fn writable_store(path: &Path) -> Settings {
-        let mut settings = Settings::new(Config::default(), path.to_path_buf());
-        settings.allow_writes();
-        settings
+    fn store_of(dir: &Path) -> SettingsStore {
+        let config_path = dir.join("config.toml");
+        SettingsStore::new(Config::default(), Environment::default(), config_path)
     }
 
-    fn resize(settings: &mut Settings, width: f32) -> SettingsSave {
+    fn open_store(dir: &Path) -> (SettingsStore, Arc<OpenedDataDir>) {
+        let directory = Arc::new(open_data_dir(dir).expect("the directory opens"));
+        let mut settings = store_of(dir);
+        settings.opened(&directory);
+        (settings, directory)
+    }
+
+    fn resize(settings: &mut SettingsStore, width: f32) -> WindowSave {
         settings.edit_window(|window| window.width = width);
         settings.pending_save().expect("the edit is pending")
     }
 
-    fn saved_width(path: &Path) -> f32 {
-        adamantine_config::load_at(path)
+    fn saved_width(dir: &Path) -> f32 {
+        adamantine_config::load_at(&dir.join("config.toml"))
             .expect("the config loads")
             .window
             .width
     }
 
     #[test]
-    fn a_save_that_runs_after_a_newer_one_keeps_the_newer_state() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("config.toml");
-        let mut settings = writable_store(&path);
-        let older = resize(&mut settings, 900.0);
-        let newer = resize(&mut settings, 1000.0);
+    fn saves_run_in_any_order_write_the_newest_state() {
+        for newer_first in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let (mut settings, _directory) = open_store(dir.path());
+            let mut saves = [resize(&mut settings, 900.0), resize(&mut settings, 1000.0)];
+            if newer_first {
+                saves.reverse();
+            }
 
-        newer.run().expect("the newer save writes");
-        older.run().expect("the older save runs");
+            for save in saves {
+                save.run().expect("the save writes");
+                assert_eq!(saved_width(dir.path()), 1000.0);
+            }
 
-        assert_eq!(saved_width(&path), 1000.0);
-        assert!(
-            settings.pending_save().is_none(),
-            "nothing is left to write"
-        );
+            assert!(settings.pending_save().is_none(), "nothing is left");
+        }
     }
 
     #[test]
-    fn a_save_that_runs_first_with_an_older_state_is_overtaken_by_the_newer_one() {
+    fn an_edit_is_offered_for_saving_only_while_the_directory_is_held() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("config.toml");
-        let mut settings = writable_store(&path);
-        let older = resize(&mut settings, 900.0);
-        let newer = resize(&mut settings, 1000.0);
+        let mut settings = store_of(dir.path());
+        settings.edit_window(|window| window.width = 900.0);
+        assert!(settings.pending_save().is_none(), "not opened yet");
 
-        older.run().expect("the older save writes");
-        newer.run().expect("the newer save writes");
+        let directory = Arc::new(open_data_dir(dir.path()).expect("the directory opens"));
+        settings.opened(&directory);
+        assert!(settings.pending_save().is_some());
 
-        assert_eq!(saved_width(&path), 1000.0);
+        drop(directory);
+        assert!(settings.pending_save().is_none(), "given up");
     }
 
     #[test]
-    fn a_save_under_way_writes_nothing_once_writes_stop() {
+    fn a_save_holds_the_writer_lock_until_it_has_run() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("config.toml");
-        let mut settings = writable_store(&path);
+        let (mut settings, directory) = open_store(dir.path());
         let save = resize(&mut settings, 900.0);
 
-        settings.disallow_writes();
-        save.run().expect("the save runs");
+        drop(directory);
 
-        assert!(!path.exists(), "nothing was written");
+        let taken = open_data_dir(dir.path()).map(drop);
+        assert!(matches!(taken, Err(DataDirError::Lock(_))));
+        save.run().expect("the save writes");
+        assert_eq!(saved_width(dir.path()), 900.0);
+        open_data_dir(dir.path()).expect("the lock is free");
     }
 
     #[test]
     fn a_failed_save_leaves_the_edit_pending() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "tls_skip_verify = nope\n").expect("config.toml is writable");
-        let mut settings = writable_store(&path);
+        let (mut settings, _directory) = open_store(dir.path());
+        std::fs::write(dir.path().join("config.toml"), "tls_skip_verify = nope\n")
+            .expect("config.toml is writable");
 
         resize(&mut settings, 900.0)
             .run()

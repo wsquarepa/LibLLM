@@ -1,0 +1,144 @@
+//! The settings the whole window shares: a change shows everywhere, `config.toml` is read and
+//! written off the foreground, and only while the directory is open.
+
+#[cfg(unix)]
+use std::time::Duration;
+
+use adamantine_core::config::ThemeChoice;
+use adamantine_gui::app_view::ForgetThisDevice;
+#[cfg(unix)]
+use adamantine_gui::app_view::{AppView, Screen};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
+use adamantine_gui::library::{
+    Kind, THEME_EDIT_SELECTOR, THEME_EDITOR_NAME_SELECTOR, rail_selector,
+};
+#[cfg(unix)]
+use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::settings_modal::{Section, restore_selector};
+#[cfg(unix)]
+use gpui::{Entity, px, size};
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::json;
+
+use crate::support::*;
+
+/// A change of `config.toml` from outside the Settings dialog.
+#[derive(Clone, Copy, Debug)]
+enum OutsideChange {
+    DeleteChosenTheme,
+    RenameChosenTheme,
+    ForgetDevice,
+}
+
+impl OutsideChange {
+    const ALL: [Self; 3] = [
+        Self::DeleteChosenTheme,
+        Self::RenameChosenTheme,
+        Self::ForgetDevice,
+    ];
+
+    /// Goes to where the change is asked for, up to the last key.
+    fn prepare(self, visual: &mut VisualTestContext) {
+        if matches!(self, Self::ForgetDevice) {
+            return;
+        }
+        allow_library_reads(visual);
+        press_library_button(visual);
+        click(visual, leak(rail_selector(Kind::Theme)));
+        click(visual, "library-theme-row-Paper");
+        match self {
+            Self::DeleteChosenTheme => keys(visual, "delete"),
+            Self::RenameChosenTheme => {
+                click(visual, THEME_EDIT_SELECTOR);
+                click(visual, THEME_EDITOR_NAME_SELECTOR);
+                keys(visual, "ctrl-a");
+                type_text(visual, "Parchment");
+            }
+            Self::ForgetDevice => unreachable!("it has nowhere to go"),
+        }
+    }
+
+    fn ask(self, visual: &mut VisualTestContext) {
+        match self {
+            Self::DeleteChosenTheme => click_unsettled(visual, CONFIRM_ACCEPT_SELECTOR),
+            Self::RenameChosenTheme => press_unsettled(visual, SAVE_DRAFT_KEYS),
+            Self::ForgetDevice => visual.dispatch_action(ForgetThisDevice),
+        }
+    }
+
+    fn is_saved(self) -> bool {
+        let saved = saved_config();
+        match self {
+            Self::DeleteChosenTheme => saved.appearance.theme == ThemeChoice::Default,
+            Self::RenameChosenTheme => saved.appearance.theme == custom("Parchment"),
+            Self::ForgetDevice => !saved.unlock.remember_device,
+        }
+    }
+}
+
+#[gpui::test]
+async fn no_change_of_the_config_holds_up_the_window(cx: &mut TestAppContext) {
+    let mut held_up = Vec::new();
+    for change in OutsideChange::ALL {
+        let _data_dir = isolated_data_dir();
+        let mut config = remembering_config();
+        config.appearance.theme = custom("Paper");
+        let startup = plaintext_startup();
+        adamantine_config::save(&config).expect("the config is saved");
+        write_theme(json!({ "name": "Paper", "mode": "light" }));
+        let (_view, mut visual) = open_visual_app_with_config(cx, config, startup);
+        change.prepare(&mut visual);
+        let held = HeldConfigWrite::new();
+
+        change.ask(&mut visual);
+
+        if !held.release() {
+            held_up.push(format!("{change:?}"));
+        }
+        settle_stored_work(&mut visual);
+        assert!(change.is_saved(), "{change:?}");
+    }
+    assert_eq!(held_up, [""; 0], "the window waited for these");
+}
+
+#[cfg(unix)]
+fn shows_the_error_screen(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    view.read_with(visual, |view, _| matches!(view.screen(), Screen::Error(_)))
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn nothing_is_written_once_a_restore_has_lost_the_database(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(2);
+    let diff = indexed_points_newest_first().remove(0);
+    let mut held = HeldFile::new(point_file(1));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 2);
+    click(&mut visual, leak(restore_selector(&diff)));
+    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        input_blocked(&view, visual) && held.has_reader()
+    });
+    // The restore cannot keep its safety copy, so it stops, and the database it leaves in
+    // place no longer opens.
+    let dir = adamantine_config::data_dir();
+    std::fs::write(dir.join("pre_restore"), b"not a folder").expect("the folder is blocked");
+    for sidecar in ["data.db-wal", "data.db-shm"] {
+        std::fs::remove_file(dir.join(sidecar)).ok();
+    }
+    std::fs::write(dir.join("data.db"), b"not a database").expect("the database is damaged");
+    held.release();
+    wait_until(&mut visual, |visual| shows_the_error_screen(&view, visual));
+    assert!(!adamantine_config::config_path().exists());
+
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    settle_stored_work(&mut visual);
+
+    assert!(!adamantine_config::config_path().exists());
+}

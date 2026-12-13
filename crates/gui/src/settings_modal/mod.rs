@@ -5,10 +5,10 @@
 //! rows, with a way back, so that no second modal stacks over Settings.
 //!
 //! The view owns its controls and what it displays and reports what the user asked for as a
-//! [`SettingsEvent`]. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the
-//! change, rebuilds the client from the new connection and calls `SettingsModal::show`
-//! with the result, so what the controls hold is always what was saved. Values forced by the
-//! environment or a flag are locked with their source.
+//! [`SettingsEvent`]. The saved settings are read from the [`SettingsStore`] wherever they are
+//! shown. [`AppView`](crate::app_view::AppView) opens it in a dialog, writes the change, has the
+//! store take up the file that results and calls `SettingsModal::show`, so what the controls hold
+//! is always what was saved. Values forced by the environment are locked with their source.
 
 mod backups;
 mod catalog;
@@ -24,13 +24,15 @@ mod row_operation;
 mod rows;
 mod verify;
 
+use std::sync::Arc;
+
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{Connection, Environment, NumberSetting, PromptKind, SettingChange};
+use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
@@ -70,6 +72,7 @@ use crate::feedback_line;
 use crate::form::CommitInput;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
+use crate::settings::SettingsStore;
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
@@ -376,10 +379,6 @@ pub struct About {
 #[derive(Clone, PartialEq)]
 pub enum SettingsEvent {
     Change(SettingChange),
-    /// A theme picked in the theme select.
-    Theme(ThemeChoice),
-    /// A width picked in the chat width select.
-    ChatWidth(ChatWidth),
     /// Edit… beside the theme select.
     EditTheme,
     /// Edit… beside the select of the default persona, with the persona it names.
@@ -408,22 +407,12 @@ pub enum SettingsEvent {
     CheckWithPasskey(String),
 }
 
-/// What the theme select offers.
-pub(crate) struct ThemeOptions {
-    /// The names of the custom themes, in the select's order after Default, Light and Dark.
-    pub(crate) names: Vec<String>,
-    /// The choice the config holds.
-    pub(crate) chosen: ThemeChoice,
-}
-
-/// The theme select, with the choice it shows.
+/// The theme select.
 struct ThemeSelect {
     select: ChoiceSelect<ThemeChoice>,
-    /// The custom theme names the select lists, in order.
+    /// The names of the custom themes, which the select lists in order after Default, Light and
+    /// Dark.
     names: Vec<String>,
-    /// The chosen custom theme's name while it is no theme the select lists: shown in the select
-    /// with an error marker, never replaced by the built-in the window shows instead.
-    unavailable: Option<String>,
 }
 
 /// The select of the default persona.
@@ -433,44 +422,27 @@ struct PersonaSelect {
     stored: Option<Vec<(PersonaId, String)>>,
 }
 
-/// The select of one kind of default preset, with the names it lists.
-struct PresetSelect {
-    select: ChoiceSelect<Uuid>,
-    /// The preset the saved config uses, or `None` until the presets are read.
-    saved: Option<Uuid>,
-    names: Vec<String>,
-    /// The name of the kind's default in use because the config names no stored preset.
-    unresolved: Option<String>,
-    /// Whether the preset in use is the kind's locked one, which has no editor.
-    locked: bool,
-}
-
 const PRESET_KINDS: [PresetKind; 3] = [
     PresetKind::Instruct,
     PresetKind::Context,
     PresetKind::Reasoning,
 ];
 
+/// The selects of the default presets.
 struct PresetSelects {
-    instruct: PresetSelect,
-    context: PresetSelect,
-    reasoning: PresetSelect,
+    instruct: ChoiceSelect<Uuid>,
+    context: ChoiceSelect<Uuid>,
+    reasoning: ChoiceSelect<Uuid>,
+    /// The stored presets they list, or `None` until they are read.
+    stored: Option<Arc<PresetLibrary>>,
 }
 
 impl PresetSelects {
-    fn get(&self, kind: PresetKind) -> &PresetSelect {
+    fn get(&self, kind: PresetKind) -> &ChoiceSelect<Uuid> {
         match kind {
             PresetKind::Instruct => &self.instruct,
             PresetKind::Context => &self.context,
             PresetKind::Reasoning => &self.reasoning,
-        }
-    }
-
-    fn get_mut(&mut self, kind: PresetKind) -> &mut PresetSelect {
-        match kind {
-            PresetKind::Instruct => &mut self.instruct,
-            PresetKind::Context => &mut self.context,
-            PresetKind::Reasoning => &mut self.reasoning,
         }
     }
 }
@@ -597,6 +569,7 @@ impl PromptFields {
 }
 
 pub struct SettingsModal {
+    settings: Entity<SettingsStore>,
     section: Section,
     search: Entity<InputState>,
     inputs: Inputs,
@@ -608,13 +581,10 @@ pub struct SettingsModal {
     template_match_select: ChoiceSelect<ServerTemplateMatch>,
     /// How many templates are dismissed, once read.
     dismissed_templates: Option<u64>,
-    environment: Environment,
-    connection: Connection,
     about: About,
     error: Option<SharedString>,
     test: ConnectionTest,
     pending_auth_switch: Option<String>,
-    device_remembered: bool,
     os_sign_in: OsSignIn,
     /// Why there is no passkey to change, if there is none.
     passkey_locked: Option<&'static str>,
@@ -627,9 +597,6 @@ pub struct SettingsModal {
     database_export: DatabaseExportRow,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
-    /// The settings as saved: the switches show them, and the number, summary URL and prompt text
-    /// is compared with them.
-    saved: Config,
     /// The input of each number, in the order of [`NumberSetting::ALL`].
     numbers: [CommitInput; NumberSetting::ALL.len()],
     summary_url: CommitInput,
@@ -649,13 +616,13 @@ impl Focusable for SettingsModal {
 }
 
 impl SettingsModal {
-    /// `environment` is what `connection` was resolved with, which decides what can be edited.
-    /// `operations` is the app's data operation state, which decides whether Back up now can
-    /// run and what it shows meanwhile.
+    /// `passkey_locked` is why there is no passkey to change, if there is none. `operations` is the
+    /// app's data operation state, which decides whether Back up now can run and what it shows
+    /// meanwhile.
     pub(crate) fn new(
         about: About,
-        environment: Environment,
-        connection: Connection,
+        settings: Entity<SettingsStore>,
+        passkey_locked: Option<&'static str>,
         operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -701,6 +668,7 @@ impl SettingsModal {
             });
 
         let mut subscriptions = vec![
+            cx.observe(&settings, |_, _, cx| cx.notify()),
             search_subscription,
             auth_subscription,
             template_match_subscription,
@@ -713,18 +681,13 @@ impl SettingsModal {
                     )));
                 });
             subscriptions.push(subscription);
-            PresetSelect {
-                select,
-                saved: None,
-                names: Vec::new(),
-                unresolved: None,
-                locked: false,
-            }
+            select
         };
         let presets = PresetSelects {
             instruct: preset_select(PresetKind::Instruct),
             context: preset_select(PresetKind::Context),
             reasoning: preset_select(PresetKind::Reasoning),
+            stored: None,
         };
         let (persona_select, persona_subscription) =
             choice_select(Vec::new(), window, cx, |_, persona, _, cx| {
@@ -735,7 +698,7 @@ impl SettingsModal {
         subscriptions.push(persona_subscription);
         let (theme_select, theme_subscription) =
             choice_select(Vec::new(), window, cx, |_, choice, _, cx| {
-                cx.emit(SettingsEvent::Theme(choice));
+                cx.emit(SettingsEvent::Change(SettingChange::Theme(choice)));
             });
         subscriptions.push(theme_subscription);
         let widths = ChatWidth::ALL.map(|width| {
@@ -747,11 +710,12 @@ impl SettingsModal {
         });
         let (chat_width_select, chat_width_subscription) =
             choice_select(widths.to_vec(), window, cx, |_, width, _, cx| {
-                cx.emit(SettingsEvent::ChatWidth(width));
+                cx.emit(SettingsEvent::Change(SettingChange::ChatWidth(width)));
             });
         subscriptions.push(chat_width_subscription);
 
         Self {
+            settings,
             section: Section::General,
             search,
             inputs,
@@ -759,7 +723,6 @@ impl SettingsModal {
             theme: ThemeSelect {
                 select: theme_select,
                 names: Vec::new(),
-                unavailable: None,
             },
             auth_select,
             presets,
@@ -769,15 +732,12 @@ impl SettingsModal {
             },
             template_match_select,
             dismissed_templates: None,
-            environment,
-            connection,
             about,
             error: None,
             test: ConnectionTest::Idle,
             pending_auth_switch: None,
-            device_remembered: false,
             os_sign_in: OsSignIn::default(),
-            passkey_locked: None,
+            passkey_locked,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
@@ -786,7 +746,6 @@ impl SettingsModal {
             database_export: DatabaseExportRow::default(),
             operation: None,
             numbers,
-            saved: Config::default(),
             summary_url,
             prompts,
             focus: cx.focus_handle(),
@@ -870,14 +829,19 @@ impl SettingsModal {
         self.search.read(cx).value().to_string()
     }
 
+    /// The settings as saved: the switches show them, and typed text is compared with them.
+    fn saved<'a>(&self, cx: &'a App) -> &'a Config {
+        self.settings.read(cx).saved()
+    }
+
     /// Whether the "Send with Enter" switch is on.
-    pub fn sends_with_enter(&self) -> bool {
-        self.saved.composer.send_with_enter
+    pub fn sends_with_enter(&self, cx: &App) -> bool {
+        self.saved(cx).composer.send_with_enter
     }
 
     /// Whether the "Show thinking by default" switch is on.
-    pub fn shows_thinking(&self) -> bool {
-        self.saved.messages.show_thinking
+    pub fn shows_thinking(&self, cx: &App) -> bool {
+        self.saved(cx).messages.show_thinking
     }
 
     pub fn about(&self) -> &About {
@@ -886,8 +850,8 @@ impl SettingsModal {
 
     /// Whether the open directory has a remembered device, which is when "Forget this device" is
     /// offered.
-    pub fn device_remembered(&self) -> bool {
-        self.device_remembered
+    pub fn device_remembered(&self, cx: &App) -> bool {
+        self.saved(cx).unlock.remember_device
     }
 
     /// What the "Require OS sign-in to unlock" row shows.
@@ -916,32 +880,40 @@ impl SettingsModal {
     pub fn field(&self, field: Field, cx: &App) -> FieldView {
         FieldView {
             value: self.inputs.get(field).text(cx),
-            locked_by: self.locked_reason(Row::AuthField(field)),
+            locked_by: self.locked_reason(Row::AuthField(field), cx),
         }
     }
 
     /// The names the default-preset select of `kind` lists, in order.
-    pub fn preset_names(&self, kind: PresetKind) -> &[String] {
-        &self.presets.get(kind).names
+    pub fn preset_names(&self, kind: PresetKind) -> Vec<String> {
+        let stored = self.presets.stored.iter();
+        stored
+            .flat_map(|stored| stored.options(kind))
+            .map(|option| option.name)
+            .collect()
     }
 
-    /// What the warning under the default-preset select of `kind` says, while it shows one.
-    pub fn preset_warning(&self, kind: PresetKind) -> Option<String> {
+    /// The preset of `kind` in use, once the presets are read.
+    fn preset_in_use(&self, kind: PresetKind, cx: &App) -> Option<Uuid> {
+        let stored = self.presets.stored.as_ref()?;
+        Some(stored.chosen_id(kind, self.saved(cx)))
+    }
+
+    /// What the warning under the default-preset select of `kind` says, while it shows one: the
+    /// config names no stored preset, and the kind's default is in use in its place.
+    pub fn preset_warning(&self, kind: PresetKind, cx: &App) -> Option<String> {
         self.presets
-            .get(kind)
-            .unresolved
-            .as_deref()
-            .map(unresolved_warning)
+            .stored
+            .as_ref()?
+            .unresolved_choices(self.saved(cx))
+            .into_iter()
+            .find(|choice| choice.setting == kind.setting())
+            .map(|choice| unresolved_warning(&choice.used))
     }
 
     /// The preset the default-preset select of `kind` shows as chosen.
     pub fn chosen_preset(&self, kind: PresetKind, cx: &App) -> Option<Uuid> {
-        self.presets
-            .get(kind)
-            .select
-            .read(cx)
-            .selected_value()
-            .copied()
+        self.presets.get(kind).read(cx).selected_value().copied()
     }
 
     /// The custom theme names the theme select lists after Default, Light and Dark, in order.
@@ -951,8 +923,18 @@ impl SettingsModal {
 
     /// The configured custom theme name the theme select shows with its error marker, because it
     /// is no theme the select lists.
-    pub fn unavailable_theme(&self) -> Option<&str> {
-        self.theme.unavailable.as_deref()
+    pub fn unavailable_theme<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        let chosen = self.saved(cx).appearance.theme.custom_name()?;
+        self.listed_theme(chosen).is_none().then_some(chosen)
+    }
+
+    /// The custom theme the select lists as `name`, in the theme's own spelling: names match
+    /// whatever their case.
+    fn listed_theme(&self, name: &str) -> Option<&String> {
+        self.theme
+            .names
+            .iter()
+            .find(|listed| same_theme_name(listed, name))
     }
 
     /// The theme the select shows as chosen.
@@ -985,7 +967,7 @@ impl SettingsModal {
     }
 
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
-    pub fn locked_reason(&self, row: Row) -> Option<String> {
+    pub fn locked_reason(&self, row: Row, cx: &App) -> Option<String> {
         match row {
             Row::Passkey => {
                 return self
@@ -1010,56 +992,47 @@ impl SettingsModal {
             Row::AuthField(field) => field,
             _ => return None,
         };
-        let variable = field.set_by(&self.environment)?;
+        let variable = field.set_by(self.settings.read(cx).environment())?;
         Some(format!("Set by {variable}"))
     }
 
-    /// Replaces what every control but the preset selects displays with the saved settings,
-    /// discarding unsaved text. `config` supplies the composer, message and `[backup]` settings.
-    pub(crate) fn show(
-        &mut self,
-        connection: Connection,
-        config: &Config,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Puts the saved settings back into every control, discarding unsaved text and choices and
+    /// why the last change was refused.
+    pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let settings = self.settings.read(cx);
+        let saved = settings.saved().clone();
+        let connection = settings.connection().clone();
         for field in Field::ALL {
             let value = field.value(&connection);
             self.inputs.get(field).set_text(value, window, cx);
         }
         for number in NumberSetting::ALL {
-            let value = number.value(config).to_string();
+            let value = number.value(&saved).to_string();
             self.number_input(number).set_text(&value, window, cx);
         }
-        let summary_url = config.summarization.api_url.as_deref().unwrap_or_default();
+        let summary_url = saved.summarization.api_url.as_deref().unwrap_or_default();
         self.summary_url.set_text(summary_url, window, cx);
         for kind in PromptKind::ALL {
             self.prompt_field(kind)
-                .set_text(kind.value(config), window, cx);
+                .set_text(kind.value(&saved), window, cx);
         }
-        self.saved = config.clone();
-        self.connection = connection;
         self.show_saved_choices(window, cx);
         cx.notify();
     }
 
-    /// Shows the saved default persona, presets, authentication and server template match in
-    /// their selects again, for a choice whose write was refused.
+    /// Puts the saved settings back into the selects, leaving typed text, for a choice that could
+    /// not be saved.
     pub(crate) fn show_saved_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_chosen_persona(window, cx);
-        for kind in PRESET_KINDS {
-            let preset = self.presets.get(kind);
-            if let Some(saved) = preset.saved {
-                show_choice(&preset.select, &saved, window, cx);
-            }
-        }
-        show_choice(&self.auth_select, &self.auth_kind(), window, cx);
-        show_choice(
-            &self.template_match_select,
-            &self.saved.server_template_match,
-            window,
-            cx,
-        );
+        self.show_chosen_theme(window, cx);
+        self.show_presets_in_use(window, cx);
+        let saved = self.saved(cx);
+        let match_mode = saved.server_template_match;
+        let width = saved.appearance.chat_width;
+        show_choice(&self.auth_select, &self.auth_kind(cx), window, cx);
+        show_choice(&self.template_match_select, &match_mode, window, cx);
+        show_choice(&self.chat_width_select, &width, window, cx);
     }
 
     /// Offers "None" and the stored `personas` as the default persona, showing the one the saved
@@ -1094,9 +1067,9 @@ impl SettingsModal {
     /// Shows the persona the saved config names as chosen, or none chosen when it names one that
     /// is not stored.
     fn show_chosen_persona(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let configured = self.saved.default_persona.clone();
+        let configured = self.saved(cx).default_persona.clone();
         let stored = self.default_persona.stored.is_some();
-        let listed = self.stored_default_persona().is_some();
+        let listed = self.stored_default_persona(cx).is_some();
         self.default_persona.select.update(cx, |select, cx| {
             if listed || configured.is_none() {
                 select.set_selected_value(&configured, window, cx);
@@ -1107,21 +1080,21 @@ impl SettingsModal {
     }
 
     /// The configured default persona, when it is one of the stored personas.
-    fn stored_default_persona(&self) -> Option<&PersonaId> {
-        let configured = self.saved.default_persona.as_ref()?;
+    fn stored_default_persona<'a>(&self, cx: &'a App) -> Option<&'a PersonaId> {
+        let configured = self.saved(cx).default_persona.as_ref()?;
         self.default_persona
             .stored
             .as_ref()?
             .iter()
-            .map(|(id, _)| id)
-            .find(|id| *id == configured)
+            .any(|(id, _)| id == configured)
+            .then_some(configured)
     }
 
     /// Whether the config names a default persona that is not stored.
-    fn default_persona_missing(&self) -> bool {
-        self.saved.default_persona.is_some()
+    fn default_persona_missing(&self, cx: &App) -> bool {
+        self.saved(cx).default_persona.is_some()
             && self.default_persona.stored.is_some()
-            && self.stored_default_persona().is_none()
+            && self.stored_default_persona(cx).is_none()
     }
 
     /// The names the default persona select lists after "None", in order.
@@ -1150,49 +1123,36 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Offers the presets of `library` as defaults, showing the ones `config` uses.
+    /// Offers the `stored` presets as defaults, showing the ones in use.
     pub(crate) fn show_presets(
         &mut self,
-        library: &PresetLibrary,
-        config: &Config,
+        stored: Arc<PresetLibrary>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for kind in PRESET_KINDS {
-            let options = library.options(kind);
-            let chosen = library.chosen_id(kind, config);
-            let unresolved = library
-                .unresolved_choices(config)
-                .into_iter()
-                .find(|choice| choice.setting == kind.setting())
-                .map(|choice| choice.used);
-            let preset = self.presets.get_mut(kind);
-            preset.saved = Some(chosen);
-            preset.unresolved = unresolved;
-            preset.locked = kind.locked_id() == Some(chosen);
-            preset.names = options.iter().map(|option| option.name.clone()).collect();
-            let choices: Vec<_> = options
+            let choices: Vec<_> = stored
+                .options(kind)
                 .into_iter()
                 .map(|option| {
                     Choice::new(option.id, option.name, preset_option_selector(option.id))
                 })
                 .collect();
-            preset
-                .select
+            self.presets
+                .get(kind)
                 .update(cx, |select, cx| select.set_items(choices, window, cx));
-            show_choice(&preset.select, &chosen, window, cx);
         }
+        self.presets.stored = Some(stored);
+        self.show_presets_in_use(window, cx);
         cx.notify();
     }
 
-    /// Shows `width` as chosen in the chat width select.
-    pub(crate) fn show_chat_width(
-        &mut self,
-        width: ChatWidth,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        show_choice(&self.chat_width_select, &width, window, cx);
+    fn show_presets_in_use(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for kind in PRESET_KINDS {
+            if let Some(id) = self.preset_in_use(kind, cx) {
+                show_choice(self.presets.get(kind), &id, window, cx);
+            }
+        }
     }
 
     /// The width the chat width select shows as chosen.
@@ -1200,24 +1160,13 @@ impl SettingsModal {
         self.chat_width_select.read(cx).selected_value().copied()
     }
 
-    /// Offers Default, Light, Dark and the custom themes of `options`, showing the chosen one.
-    /// Names match case-insensitively, so the option shown carries the theme's own spelling. A
-    /// chosen custom theme that is none of them is shown with an error marker and no option
-    /// chosen.
+    /// Offers Default, Light, Dark and the custom themes called `names`, showing the chosen one.
     pub(crate) fn show_themes(
         &mut self,
-        options: ThemeOptions,
+        names: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ThemeOptions { names, chosen } = options;
-        let (shown, unavailable) = match chosen.custom_name() {
-            None => (Some(chosen), None),
-            Some(configured) => match names.iter().find(|name| same_theme_name(name, configured)) {
-                Some(name) => (Some(custom_choice(name)), None),
-                None => (None, Some(configured.to_owned())),
-            },
-        };
         let choices: Vec<_> = [ThemeChoice::Default, ThemeChoice::Light, ThemeChoice::Dark]
             .into_iter()
             .chain(names.iter().map(|name| custom_choice(name)))
@@ -1228,27 +1177,25 @@ impl SettingsModal {
             })
             .collect();
         self.theme.names = names;
-        self.theme.unavailable = unavailable;
-        self.theme.select.update(cx, |select, cx| {
-            select.set_items(choices, window, cx);
-            match &shown {
-                Some(shown) => select.set_selected_value(shown, window, cx),
-                None => select.set_selected_index(None, window, cx),
-            }
-        });
+        self.theme
+            .select
+            .update(cx, |select, cx| select.set_items(choices, window, cx));
+        self.show_chosen_theme(window, cx);
         cx.notify();
     }
 
-    /// Shows what "Data & security" has to offer for the open directory.
-    pub(crate) fn show_security(
-        &mut self,
-        device_remembered: bool,
-        passkey_locked: Option<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
-        self.device_remembered = device_remembered;
-        self.passkey_locked = passkey_locked;
-        cx.notify();
+    /// Shows the theme the saved config chooses. A custom theme that the select does not list
+    /// leaves no option chosen, and is shown with an error marker instead.
+    fn show_chosen_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.saved(cx).appearance.theme.clone();
+        let shown = match chosen.custom_name() {
+            None => Some(chosen),
+            Some(name) => self.listed_theme(name).map(|listed| custom_choice(listed)),
+        };
+        self.theme.select.update(cx, |select, cx| match &shown {
+            Some(shown) => select.set_selected_value(shown, window, cx),
+            None => select.set_selected_index(None, window, cx),
+        });
     }
 
     /// Shows what the "Require OS sign-in to unlock" row has to say.
@@ -1284,18 +1231,18 @@ impl SettingsModal {
 
     /// The changes typed into the inputs on offer but not yet committed.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
-        let kind = self.auth_kind();
+        let kind = self.auth_kind(cx);
         let numbers = NumberSetting::ALL
             .into_iter()
-            .filter_map(|number| self.number_edit(number, self.number_input(number).text(cx)));
-        let url = self.summary_url_edit(self.summary_url.text(cx));
+            .filter_map(|number| self.number_edit(number, self.number_input(number).text(cx), cx));
+        let url = self.summary_url_edit(self.summary_url.text(cx), cx);
         let prompts = PromptKind::ALL
             .into_iter()
-            .filter_map(|kind| self.prompt_edit(kind, self.prompt_field(kind).text(cx)));
+            .filter_map(|kind| self.prompt_edit(kind, self.prompt_field(kind).text(cx), cx));
         Field::ALL
             .into_iter()
             .filter(|field| *field == Field::ApiUrl || field.belongs_to(kind))
-            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx)))
+            .filter_map(|field| self.field_edit(field, self.inputs.get(field).text(cx), cx))
             .chain(numbers)
             .chain(url)
             .chain(prompts)
@@ -1303,14 +1250,14 @@ impl SettingsModal {
     }
 
     /// The change that saves `text` as `number`, or `None` if it reads as the saved value.
-    fn number_edit(&self, number: NumberSetting, text: String) -> Option<SettingChange> {
-        let saved = number.value(&self.saved).to_string();
+    fn number_edit(&self, number: NumberSetting, text: String, cx: &App) -> Option<SettingChange> {
+        let saved = number.value(self.saved(cx)).to_string();
         (text.trim() != saved).then_some(SettingChange::Number(number, text))
     }
 
-    fn summary_url_edit(&self, text: String) -> Option<SettingChange> {
+    fn summary_url_edit(&self, text: String, cx: &App) -> Option<SettingChange> {
         let saved = self
-            .saved
+            .saved(cx)
             .summarization
             .api_url
             .as_deref()
@@ -1318,24 +1265,24 @@ impl SettingsModal {
         (text.trim() != saved).then_some(SettingChange::SummaryApiUrl(text))
     }
 
-    fn prompt_edit(&self, kind: PromptKind, text: String) -> Option<SettingChange> {
-        (text != kind.value(&self.saved)).then_some(SettingChange::Prompt(kind, text))
+    fn prompt_edit(&self, kind: PromptKind, text: String, cx: &App) -> Option<SettingChange> {
+        (text != kind.value(self.saved(cx))).then_some(SettingChange::Prompt(kind, text))
     }
 
     fn commit_number(&mut self, number: NumberSetting, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.number_edit(number, text) {
+        if let Some(change) = self.number_edit(number, text, cx) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
 
     fn commit_summary_url(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.summary_url_edit(text) {
+        if let Some(change) = self.summary_url_edit(text, cx) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
 
     fn commit_prompt(&mut self, kind: PromptKind, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.prompt_edit(kind, text) {
+        if let Some(change) = self.prompt_edit(kind, text, cx) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
@@ -1356,13 +1303,14 @@ impl SettingsModal {
 
     /// The change that saves `text` as `field`, or `None` if it is what is saved already or the
     /// environment sets the field.
-    fn field_edit(&self, field: Field, text: String) -> Option<SettingChange> {
-        (field.set_by(&self.environment).is_none() && field.value(&self.connection) != text)
-            .then(|| field.change(text))
+    fn field_edit(&self, field: Field, text: String, cx: &App) -> Option<SettingChange> {
+        let settings = self.settings.read(cx);
+        let editable = field.set_by(settings.environment()).is_none();
+        (editable && field.value(settings.connection()) != text).then(|| field.change(text))
     }
 
     fn commit(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
-        if let Some(change) = self.field_edit(field, text) {
+        if let Some(change) = self.field_edit(field, text, cx) {
             cx.emit(SettingsEvent::Change(change));
         }
     }
@@ -1370,11 +1318,11 @@ impl SettingsModal {
     /// Switching the mode deletes the saved credentials of the old one, so when there are any it
     /// first asks. Cancelling leaves the file and the mode untouched.
     fn choose_auth_mode(&mut self, kind: AuthKind, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.auth_kind();
+        let current = self.auth_kind(cx);
         if kind == current {
             return;
         }
-        if !self.saved.auth.holds_secret() {
+        if !self.saved(cx).auth.holds_secret() {
             cx.emit(SettingsEvent::Change(SettingChange::AuthKind(kind)));
             return;
         }
@@ -1419,18 +1367,18 @@ impl SettingsModal {
     /// The select goes back to the saved mode; a confirmed switch moves it again once saved.
     fn end_auth_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_auth_switch = None;
-        show_choice(&self.auth_select, &self.auth_kind(), window, cx);
+        show_choice(&self.auth_select, &self.auth_kind(cx), window, cx);
         cx.notify();
     }
 
-    fn auth_kind(&self) -> AuthKind {
-        self.connection.auth.kind()
+    fn auth_kind(&self, cx: &App) -> AuthKind {
+        self.settings.read(cx).connection().auth.kind()
     }
 
-    fn conditions(&self) -> Conditions {
+    fn conditions(&self, cx: &App) -> Conditions {
         Conditions {
-            auth: self.auth_kind(),
-            device_remembered: self.device_remembered,
+            auth: self.auth_kind(cx),
+            device_remembered: self.device_remembered(cx),
         }
     }
 
@@ -1438,9 +1386,12 @@ impl SettingsModal {
     fn visible_rows(&self, cx: &App) -> Vec<(Section, Vec<Row>)> {
         let query = self.query(cx);
         if query.is_empty() {
-            vec![(self.section, section_rows(self.section, self.conditions()))]
+            vec![(
+                self.section,
+                section_rows(self.section, self.conditions(cx)),
+            )]
         } else {
-            matching_rows(&query, self.conditions())
+            matching_rows(&query, self.conditions(cx))
         }
     }
 

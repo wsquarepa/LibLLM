@@ -264,7 +264,7 @@ const AN_HOUR_AND_A_TICK: Duration = Duration::from_secs(61 * 60);
 
 fn advance_clock(visual: &mut VisualTestContext, duration: Duration) {
     visual.executor().advance_clock(duration);
-    visual.run_until_parked();
+    settle_stored_work(visual);
 }
 
 fn change_the_database(view: &Entity<AppView>, visual: &VisualTestContext) {
@@ -357,6 +357,8 @@ async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestApp
 
     assert_toast_text(&feedback, "The hourly backup failed");
     assert_eq!(toast_count(&mut visual), 1);
+    // A toast takes its clicks once it has finished appearing.
+    advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
@@ -406,9 +408,9 @@ fn backup_actions_locked(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
 ) -> Vec<Option<String>> {
-    settings_modal(view, visual).read_with(visual, |settings, _| {
+    settings_modal(view, visual).read_with(visual, |settings, cx| {
         BACKUP_ACTION_ROWS
-            .map(|row| settings.locked_reason(row))
+            .map(|row| settings.locked_reason(row, cx))
             .to_vec()
     })
 }
@@ -493,8 +495,9 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
 
     assert!(view.read_with(&visual, |view, _| view.passkey_dialog().is_none()));
     open_settings_at(&mut visual, Section::DataSecurity);
-    let passkey_locked = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    let passkey_locked = settings_modal(&view, &visual).read_with(&visual, |settings, cx| {
+        settings.locked_reason(Row::Passkey, cx)
+    });
     assert_eq!(passkey_locked.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
     let steps = settings_modal(&view, &visual)
         .read_with(&visual, |settings, _| settings.backup_points_status())
@@ -515,8 +518,9 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
-    let passkey_locked = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.locked_reason(Row::Passkey));
+    let passkey_locked = settings_modal(&view, &visual).read_with(&visual, |settings, cx| {
+        settings.locked_reason(Row::Passkey, cx)
+    });
     assert_eq!(passkey_locked, None);
 }
 

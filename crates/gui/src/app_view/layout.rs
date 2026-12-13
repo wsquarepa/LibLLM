@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Window,
+    div, prelude::*, px,
 };
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::{WindowExt as _, window_paddings};
@@ -27,8 +27,8 @@ fn sidebar_width_range(content_width: Pixels) -> Range<Pixels> {
 const SIDEBAR_PANEL: usize = 0;
 
 impl AppView {
-    pub fn sidebar_collapsed(&self) -> bool {
-        self.settings.window().sidebar_collapsed
+    pub fn sidebar_collapsed(&self, cx: &App) -> bool {
+        self.settings.read(cx).window().sidebar_collapsed
     }
 
     pub(super) fn focus_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
@@ -37,7 +37,7 @@ impl AppView {
         }
         let focus = match pane {
             Pane::Sidebar => {
-                if self.sidebar_collapsed() {
+                if self.sidebar_collapsed(cx) {
                     self.toggle_sidebar(window, cx);
                 }
                 self.sidebar.read(cx).search_focus(cx)
@@ -90,7 +90,7 @@ impl AppView {
         if !matches!(self.screen, Screen::Main) || window.has_active_dialog(cx) {
             return;
         }
-        if self.sidebar_collapsed() {
+        if self.sidebar_collapsed(cx) {
             self.toggle_sidebar(window, cx);
         }
         self.sidebar
@@ -108,13 +108,14 @@ impl AppView {
             .read(cx)
             .focus_handle(cx)
             .contains_focused(window, cx);
-        if !self.sidebar_collapsed() && focus_is_in_sidebar {
+        if !self.sidebar_collapsed(cx) && focus_is_in_sidebar {
             let composer = self.chat.read(cx).composer_focus(cx);
             window.focus(&composer, cx);
         }
-        self.settings
-            .edit_window(|window| window.sidebar_collapsed = !window.sidebar_collapsed);
-        self.save_settings(cx);
+        self.edit_window(
+            |window| window.sidebar_collapsed = !window.sidebar_collapsed,
+            cx,
+        );
         cx.notify();
     }
 
@@ -131,16 +132,18 @@ impl AppView {
             .get(SIDEBAR_PANEL)
             .filter(|size| **size > px(0.))
             .map(|size| size.as_f32().round());
-        self.settings.edit_window(|window| {
-            if let Some(width) = measured.filter(|_| !window.sidebar_collapsed) {
-                window.sidebar_width = width;
-            }
-        });
-        self.save_settings(cx);
+        self.edit_window(
+            |window| {
+                if let Some(width) = measured.filter(|_| !window.sidebar_collapsed) {
+                    window.sidebar_width = width;
+                }
+            },
+            cx,
+        );
     }
 
-    pub(super) fn render_layout(&self, window: &Window) -> AnyElement {
-        let layout = self.settings.window();
+    pub(super) fn render_layout(&self, window: &Window, cx: &App) -> AnyElement {
+        let layout = self.settings.read(cx).window();
         let padding = window_paddings(window);
         let width_range =
             sidebar_width_range(window.viewport_size().width - padding.left - padding.right);

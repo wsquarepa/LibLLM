@@ -1,22 +1,26 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use adamantine_app::probes::{self, ConnectionReport};
-use adamantine_app::settings::{self, ConnectionFlags, SettingChange};
-use adamantine_core::config::{ChatWidth, Config, ThemeChoice};
+use adamantine_app::settings::{self, SettingChange};
+use adamantine_config::ConfigError;
+use adamantine_core::config::{Config, ThemeChoice, WindowConfig};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
-use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
+use anyhow::Context as _;
+use gpui::{App, AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::library::{CardStart, LibraryStart};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
-use super::work::{EveryTime, Read};
+use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Modal, Screen, feedback};
+use crate::chat_view::ChatView;
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
-use crate::settings_modal::{
-    About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal, ThemeOptions,
-};
+use crate::settings_modal::{About, DIALOG_MINIMUM_SIZE, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
 /// What came of a write of settings changes.
@@ -27,36 +31,45 @@ pub(super) enum SettingsWrite {
     Refused,
 }
 
+/// Takes from `config` how the composer sends, whether files can be attached, how wide the
+/// messages are and whether reasoning starts expanded. The next prompt is shaped by the file as
+/// each turn reads it.
+pub(super) fn show_chat_settings(chat: &mut ChatView, config: &Config, cx: &mut Context<ChatView>) {
+    chat.set_send_with_enter(config.composer.send_with_enter, cx);
+    chat.set_chat_width(config.appearance.chat_width, cx);
+    chat.set_show_thinking(config.messages.show_thinking, cx);
+    chat.set_files_settings(config.files.clone(), cx);
+}
+
 impl AppView {
     /// Settings, while it is open.
     pub fn settings_modal(&self) -> Option<&Entity<SettingsModal>> {
         self.settings_modal.as_ref().map(|modal| &modal.view)
     }
 
-    /// A request client built from the connection in effect; replaced whenever a setting
-    /// changes, so the next request uses the new values.
-    pub fn client(&self) -> Option<&ApiClient> {
-        self.client.as_ref()
+    /// `config.toml` as last read.
+    pub(super) fn saved<'a>(&self, cx: &'a App) -> &'a Config {
+        self.settings.read(cx).saved()
     }
 
-    pub fn theme_choice(&self) -> &ThemeChoice {
-        &self.settings.appearance().theme
+    pub(super) fn config_path(&self, cx: &App) -> PathBuf {
+        self.settings.read(cx).config_path().to_owned()
     }
 
-    /// Chooses the theme shown, saves the choice and shows it.
-    pub fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.set_theme(choice);
-        self.save_settings(cx);
-        self.apply_theme(window, cx);
+    /// Sends requests through the connection in effect, once `config.toml` is read with the
+    /// directory open.
+    pub fn client<'a>(&self, cx: &'a App) -> Option<&'a ApiClient> {
+        self.probed_connection.as_ref()?;
+        Some(self.settings.read(cx).client())
     }
 
-    /// Chooses how much of the chat pane the message column and the composer take, saves the
-    /// choice and shows it.
-    pub fn set_chat_width(&mut self, width: ChatWidth, cx: &mut Context<Self>) {
-        self.settings.set_chat_width(width);
-        self.save_settings(cx);
-        self.chat
-            .update(cx, |chat, cx| chat.set_chat_width(width, cx));
+    pub fn theme_choice<'a>(&self, cx: &'a App) -> &'a ThemeChoice {
+        &self.saved(cx).appearance.theme
+    }
+
+    /// Saves `change` and shows it.
+    pub fn change_setting(&mut self, change: SettingChange, cx: &mut Context<Self>) {
+        self.apply_settings(vec![change], |_, _, _, _| {}, cx);
     }
 
     /// The operating system's light/dark preference changed. Only the Default theme follows it.
@@ -65,7 +78,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.theme_choice() == &ThemeChoice::Default {
+        if self.theme_choice(cx) == &ThemeChoice::Default {
             self.apply_theme(window, cx);
         }
     }
@@ -83,7 +96,8 @@ impl AppView {
                 }
             }
         }
-        let fallback = theme::apply(self.settings.appearance(), &self.themes, window, cx);
+        let appearance = self.saved(cx).appearance.clone();
+        let fallback = theme::apply(&appearance, &self.themes, window, cx);
         if fallback == self.theme_fallback {
             return;
         }
@@ -105,93 +119,63 @@ impl AppView {
         }
     }
 
-    /// Re-reads `config.toml`, rebuilds the request client from the connection in effect and shows
-    /// them in Settings. A file that no longer parses keeps the previous settings and says
-    /// why.
-    pub(super) fn refresh_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match adamantine_config::load() {
-            Ok(file) => {
-                // The app takes no connection flags.
-                let connection = settings::resolve_connection(
-                    &file,
-                    &self.process.environment,
-                    &ConnectionFlags::default(),
-                );
-                let client = connection.build_client();
-                self.client = Some(client.clone());
-                self.probe_new_connection(&connection, client, window, cx);
-                self.connection = Some(connection);
-                let previous_match = self.saved_config.server_template_match;
-                let instruct_changed = self.saved_config.instruct_preset != file.instruct_preset;
-                self.adopt_chat_settings(file, cx);
-                if previous_match != self.saved_config.server_template_match {
-                    self.template_match_mode_changed(previous_match, window, cx);
-                } else if instruct_changed {
-                    self.instruct_default_changed(cx);
-                }
-                self.connect_chat(cx);
-                self.publish_settings(window, cx);
-            }
+    /// Takes up `config.toml` as just `read` and shows every setting that changed wherever it
+    /// shows, and all of them in Settings. A file that does not parse keeps the previous
+    /// settings and says why.
+    pub(super) fn settings_read(
+        &mut self,
+        read: Result<Config, ConfigError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = match read {
+            Ok(file) => file,
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.settings_load");
-                if self.client.is_none() {
+                if self.probed_connection.is_none() {
                     self.chat
                         .update(cx, |chat, cx| chat.disconnect(error_chain(&error), cx));
                 }
                 self.show_settings_error(error_chain(&error), cx);
+                return;
+            }
+        };
+        let saved = file.clone();
+        let previous = self
+            .settings
+            .update(cx, |settings, cx| settings.adopt(file, cx));
+        self.probe_new_connection(window, cx);
+        self.chat
+            .update(cx, |chat, cx| show_chat_settings(chat, &saved, cx));
+        if previous.appearance.theme != saved.appearance.theme {
+            self.apply_theme(window, cx);
+            if let Some(library) = self.library.clone() {
+                self.show_library_themes(&library, cx);
             }
         }
-    }
-
-    /// Keeps `file` for Settings, and takes from it how the composer sends, whether files can be
-    /// attached, whether reasoning starts expanded, and the reasoning preset that, with the
-    /// stored regex rules, decides how messages are shown. The next prompt is shaped by the file
-    /// as each turn reads it.
-    fn adopt_chat_settings(&mut self, file: Config, cx: &mut Context<Self>) {
-        let send_with_enter = file.composer.send_with_enter;
-        let show_thinking = file.messages.show_thinking;
-        let files = file.files.clone();
-        self.chat.update(cx, |chat, cx| {
-            chat.set_send_with_enter(send_with_enter, cx);
-            chat.set_show_thinking(show_thinking, cx);
-            chat.set_files_settings(files, cx);
-        });
-        let display_changed = self.saved_config.reasoning_preset != file.reasoning_preset;
-        self.saved_config = file;
-        if display_changed {
+        if previous.reasoning_preset != saved.reasoning_preset {
             self.load_display(cx);
+        }
+        if previous.server_template_match != saved.server_template_match {
+            self.template_match_mode_changed(previous.server_template_match, window, cx);
+        } else if previous.instruct_preset != saved.instruct_preset {
+            self.instruct_default_changed(cx);
+        }
+        self.connect_chat(cx);
+        if let Some(modal) = self.settings_modal() {
+            modal.update(cx, |modal, cx| modal.show(window, cx));
         }
     }
 
-    fn publish_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let Some(modal) = self.settings_modal().cloned() else {
-            return;
-        };
-        let config = &self.saved_config;
-        modal.update(cx, |modal, cx| modal.show(connection, config, window, cx));
-        self.publish_themes(&modal, window, cx);
-        let width = self.settings.appearance().chat_width;
-        modal.update(cx, |modal, cx| modal.show_chat_width(width, window, cx));
-        self.publish_presets(&modal, window, cx);
-        self.publish_security(cx);
-    }
-
-    /// Offers the custom themes in the Appearance theme select of `modal`, showing the chosen
-    /// theme.
+    /// Offers the custom themes in the Appearance theme select of `modal`.
     pub(super) fn publish_themes(
         &self,
         modal: &Entity<SettingsModal>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let themes = ThemeOptions {
-            names: self.themes.names(),
-            chosen: self.theme_choice().clone(),
-        };
-        modal.update(cx, |modal, cx| modal.show_themes(themes, window, cx));
+        let names = self.themes.names();
+        modal.update(cx, |modal, cx| modal.show_themes(names, window, cx));
     }
 
     /// Reads the stored personas off the foreground and offers them in the default persona
@@ -248,24 +232,12 @@ impl AppView {
             return;
         };
         modal.update(cx, |modal, cx| match library {
-            Ok(library) => modal.show_presets(&library.presets, &self.saved_config, window, cx),
+            Ok(library) => modal.show_presets(Arc::clone(&library.presets), window, cx),
             Err(error) => {
                 tracing::error!(error = %error_chain(&**error), "app_view.settings_presets");
                 modal.fail(error_chain(&**error), cx);
             }
         });
-    }
-
-    /// Shows the open Settings whether there is a passkey to change and a device to forget.
-    pub(super) fn publish_security(&mut self, cx: &mut Context<Self>) {
-        let remembered = self.remember_device;
-        let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| {
-                modal.show_security(remembered, passkey_locked, cx);
-            });
-        }
-        cx.notify();
     }
 
     pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
@@ -277,11 +249,22 @@ impl AppView {
         }
     }
 
-    /// Saves the window and appearance edits not written yet off the foreground. A failure is
-    /// logged, not raised: losing a window position must not take the app down. The edits stay
-    /// pending, so the next save retries them.
-    pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(save) = self.settings.pending_save() else {
+    /// Applies `change` to the window settings and saves them.
+    pub(super) fn edit_window(
+        &mut self,
+        change: impl FnOnce(&mut WindowConfig),
+        cx: &mut Context<Self>,
+    ) {
+        self.settings
+            .update(cx, |settings, _| settings.edit_window(change));
+        self.save_window(cx);
+    }
+
+    /// Saves the window edits not written yet off the foreground. A failure is logged, not
+    /// raised: losing a window position must not take the app down. The edits stay unsaved, so
+    /// the next save retries them.
+    pub(super) fn save_window(&mut self, cx: &mut Context<Self>) {
+        let Some(save) = self.settings.read(cx).pending_save() else {
             return;
         };
         self.write_files(
@@ -296,15 +279,42 @@ impl AppView {
         );
     }
 
-    /// Saves the window and appearance edits not written yet on this thread, for a quit, which
-    /// can end the process before a worker's save lands. A failure is logged, as in
-    /// [`Self::save_settings`].
-    pub(super) fn save_settings_now(&mut self) {
-        if let Some(save) = self.settings.pending_save()
+    /// Saves the window edits not written yet on this thread, for a quit, which can end the
+    /// process before a worker's save lands. A failure is logged, as in [`Self::save_window`].
+    pub(super) fn save_window_now(&self, cx: &App) {
+        if let Some(save) = self.settings.read(cx).pending_save()
             && let Err(error) = save.run()
         {
             tracing::error!(error = %error_chain(&error), "settings.save");
         }
+    }
+
+    /// Changes the `config.toml` at the path `change` is given, off the foreground in the order
+    /// of the other writes. Then takes up the file as that left it and gives `done` the outcome.
+    /// Nothing is written unless the directory is open.
+    fn write_config<T: Send + 'static, E: Into<anyhow::Error>>(
+        &mut self,
+        change: impl FnOnce(&Path) -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let file = self.settings.read(cx).file();
+        self.write_files(
+            EveryTime,
+            move || {
+                let file = file.context(DATABASE_CLOSED)?;
+                let outcome = change(file.path()).map_err(Into::into);
+                anyhow::Ok((outcome, adamantine_config::load_at(file.path())))
+            },
+            move |view, written, window, cx| {
+                let outcome = written.and_then(|(outcome, file)| {
+                    view.settings_read(file, window, cx);
+                    outcome
+                });
+                done(view, outcome, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Writes `changes` in order, in one write, each standing alone: one refused does not keep the
@@ -317,44 +327,31 @@ impl AppView {
         then: impl FnOnce(&mut Self, SettingsWrite, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let config_path = adamantine_config::config_path();
-        let environment = self.process.environment.clone();
-        self.write_files(
-            EveryTime,
-            move || settings::write_settings(&config_path, &environment, &changes),
+        let environment = self.settings.read(cx).environment().clone();
+        self.write_config(
+            move |config_path| settings::write_settings(config_path, &environment, &changes),
             |view, outcome, window, cx| {
-                let written = view.take_up_settings_write(outcome, window, cx);
+                let written = match outcome {
+                    Ok(()) => SettingsWrite::Saved,
+                    Err(error) => {
+                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
+                        // A file that cannot be read was not taken up, so nothing showed it.
+                        if let Some(modal) = view.settings_modal() {
+                            modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
+                        }
+                        view.show_settings_error(format!("{error:#}"), cx);
+                        SettingsWrite::Refused
+                    }
+                };
                 then(view, written, window, cx);
             },
             cx,
         );
     }
 
-    /// Takes up the settings a write of changes left in `config.toml`, showing a refusal in
-    /// Settings with the saved choices back in its selects.
-    fn take_up_settings_write(
-        &mut self,
-        outcome: anyhow::Result<()>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> SettingsWrite {
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.clear_error(cx));
-        }
-        self.refresh_settings(window, cx);
-        let Err(error) = outcome else {
-            return SettingsWrite::Saved;
-        };
-        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-        if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
-        }
-        self.show_settings_error(format!("{error:#}"), cx);
-        SettingsWrite::Refused
-    }
-
     /// Opens Settings at `section` over the main screen, replacing any other dialog. While it
-    /// is open already, only the section changes.
+    /// is open already, only the section changes. A `config.toml` that could not be read as the
+    /// directory opened is read again first, and Settings opens once it can be.
     pub(super) fn open_settings(
         &mut self,
         section: Section,
@@ -368,12 +365,24 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
             return;
         }
-        if self.connection.is_none() {
-            self.refresh_settings(window, cx);
-        }
-        let Some(connection) = self.connection.clone() else {
+        if self.probed_connection.is_none() {
+            let config_path = self.config_path(cx);
+            self.read_files(
+                Read::Settings,
+                move || anyhow::Ok(adamantine_config::load_at(&config_path)),
+                move |view, read, window, cx| match read {
+                    Ok(read) => {
+                        view.settings_read(read, window, cx);
+                        if view.probed_connection.is_some() {
+                            view.open_settings(section, window, cx);
+                        }
+                    }
+                    Err(error) => view.show_settings_error(error_chain(error.as_ref()), cx),
+                },
+                cx,
+            );
             return;
-        };
+        }
         // A Library draft that changed comes first, as when the window closes: the
         // unsaved-changes guard asks about it and then asks for Settings again.
         if let Some(library) = self.library.clone()
@@ -397,10 +406,11 @@ impl AppView {
             version: self.update_check.version.clone(),
             channel: self.update_check.channel.clone(),
         };
-        let environment = self.process.environment.clone();
+        let settings = self.settings.clone();
+        let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
         let operations = self.data_operations.clone();
-        let modal =
-            cx.new(|cx| SettingsModal::new(about, environment, connection, operations, window, cx));
+        let modal = cx
+            .new(|cx| SettingsModal::new(about, settings, passkey_locked, operations, window, cx));
         let events = cx.subscribe_in(
             &modal,
             window,
@@ -427,7 +437,9 @@ impl AppView {
             dialog,
             _events: events,
         });
-        self.publish_settings(window, cx);
+        self.publish_themes(&modal, window, cx);
+        self.publish_presets(&modal, window, cx);
+        modal.update(cx, |modal, cx| modal.show(window, cx));
         self.publish_personas(&modal, cx);
         self.publish_backup_index(cx);
         self.read_dismissed_templates(cx);
@@ -466,17 +478,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SettingsEvent::Change(change) => {
-                self.apply_settings(vec![change], |_, _, _, _| {}, cx);
-            }
-            SettingsEvent::Theme(choice) => {
-                self.set_theme(choice, window, cx);
-                self.publish_settings(window, cx);
-            }
-            SettingsEvent::ChatWidth(width) => {
-                self.set_chat_width(width, cx);
-                self.publish_settings(window, cx);
-            }
+            SettingsEvent::Change(change) => self.change_setting(change, cx),
             SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),
             SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
@@ -539,7 +541,7 @@ impl AppView {
         let Some(modal) = self.settings_modal().cloned() else {
             return;
         };
-        let Some(client) = self.client.clone() else {
+        let Some(client) = self.client(cx).cloned() else {
             return;
         };
         modal.update(cx, |modal, cx| modal.begin_connection_test(cx));

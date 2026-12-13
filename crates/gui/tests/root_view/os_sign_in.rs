@@ -71,8 +71,9 @@ fn row(view: &Entity<AppView>, visual: &VisualTestContext) -> OsSignIn {
 }
 
 fn locked_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual)
-        .read_with(visual, |settings, _| settings.locked_reason(Row::OsSignIn))
+    settings_modal(view, visual).read_with(visual, |settings, cx| {
+        settings.locked_reason(Row::OsSignIn, cx)
+    })
 }
 
 /// Opens Settings at Data & security and waits for the row to have read the entry.

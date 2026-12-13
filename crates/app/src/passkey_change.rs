@@ -37,8 +37,7 @@
 //! The caller must hold the writer lock, must have no other connection to the database open
 //! (a connection opened with the old key stops working at step 4, and one that is writing makes
 //! step 4 fail), and must clear
-//! `[unlock] remember_device` itself with [`crate::remembered_device::set_enabled`] on the
-//! thread that owns the data directory setting, since this runs on a worker thread.
+//! `[unlock] remember_device` itself with [`crate::remembered_device::set_enabled`].
 
 use std::path::Path;
 

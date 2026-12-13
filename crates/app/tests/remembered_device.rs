@@ -198,12 +198,12 @@ fn enabling_records_the_opt_in_and_keeps_the_rest_of_the_file() {
     .unwrap();
     assert!(!adamantine_config::load().unwrap().unlock.remember_device);
 
-    set_enabled(true).unwrap();
+    set_enabled(&adamantine_config::config_path(), true).unwrap();
     let config = adamantine_config::load().unwrap();
     assert!(config.unlock.remember_device);
     assert_eq!(config.api_url(), "http://hand-edited.test/v1");
 
-    set_enabled(false).unwrap();
+    set_enabled(&adamantine_config::config_path(), false).unwrap();
     assert!(!adamantine_config::load().unwrap().unlock.remember_device);
 }
 
@@ -213,7 +213,7 @@ fn enabling_does_not_overwrite_a_config_file_that_cannot_be_read() {
     let path = dir.path().join("config.toml");
     fs::write(&path, "api_url = [broken").unwrap();
 
-    assert!(set_enabled(true).is_err());
+    assert!(set_enabled(&path, true).is_err());
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "api_url = [broken");
 }

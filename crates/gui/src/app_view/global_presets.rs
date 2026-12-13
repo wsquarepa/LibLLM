@@ -152,7 +152,7 @@ impl AppView {
         library: &Entity<Library>,
         cx: &mut Context<Self>,
     ) {
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         let library = library.downgrade();
         self.read(
             Read::LibraryGlobalPresets(T::KIND),
@@ -261,7 +261,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         let asked = GlobalPresetChange::Save(editor, draft.clone());
         let GlobalDraft { id, preset } = draft;
         self.write(
@@ -303,7 +303,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         let typed = name.clone();
         self.write(
             GlobalPresetChange::<T>::Rename {
@@ -347,7 +347,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Duplicate(id),
             move |db| {
@@ -420,25 +420,29 @@ impl AppView {
     }
 
     fn delete_global_preset<T: LibraryPreset>(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let config_path = adamantine_config::config_path();
-        let config = self.saved_config.clone();
+        let config_path = self.config_path(cx);
+        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Delete(id),
             // The listing marks the kind's default as the one in use in place of the deleted
             // preset whether or not the config named it, as the rewrite does.
             move |db| -> Result<_, PresetDeleteError> {
                 let settings_default = preset_store::delete::<T>(db, &config_path, id)?;
-                Ok(changed::<_, T>(db, &config, settings_default))
+                let settings = match settings_default {
+                    SettingsDefault::Replaced => Some(adamantine_config::load_at(&config_path)),
+                    SettingsDefault::Unchanged => None,
+                };
+                Ok(changed::<_, T>(db, &config, settings))
             },
             move |view, deleted, window, cx| match deleted {
                 Ok(Changed {
-                    outcome: settings_default,
+                    outcome: settings,
                     listed,
                     presets,
                 }) => {
                     tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_delete");
-                    if settings_default == SettingsDefault::Replaced {
-                        view.refresh_settings(window, cx);
+                    if let Some(settings) = settings {
+                        view.settings_read(settings, window, cx);
                     }
                     view.global_presets_changed(listed, presets, cx);
                 }
@@ -502,7 +506,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Restore(id),
             move |db| match preset_store::restore::<T>(db, id) {
@@ -541,7 +545,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::RestoreDeleted,
             move |db| {
@@ -617,7 +621,7 @@ impl AppView {
                 return;
             }
         };
-        let id = chat_library.presets.chosen_id(T::KIND, &self.saved_config);
+        let id = chat_library.presets.chosen_id(T::KIND, self.saved(cx));
         let pending = PendingEditor::new::<T>(id, Arrival::Settings(Section::Generation));
         self.open_library_for_settings(LibraryStart::GlobalPreset(pending), window, cx);
     }

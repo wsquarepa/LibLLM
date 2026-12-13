@@ -31,7 +31,8 @@ impl AppView {
             };
             this.update(cx, |view, cx| {
                 if let UpdateStatus::Newer(release) = &status
-                    && view.settings.window().dismissed_release.as_ref() != Some(&release.version)
+                    && view.settings.read(cx).window().dismissed_release.as_ref()
+                        != Some(&release.version)
                 {
                     view.sidebar.update(cx, |sidebar, cx| {
                         sidebar.offer_update(

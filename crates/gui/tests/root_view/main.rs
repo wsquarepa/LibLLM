@@ -42,6 +42,7 @@ mod rendering;
 mod reply_failures;
 mod restore;
 mod settings;
+mod settings_store;
 mod sidebar;
 mod slash_commands;
 mod startup;

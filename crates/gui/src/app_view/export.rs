@@ -58,7 +58,7 @@ impl AppView {
             }
             _ => None,
         };
-        let config = self.saved_config.clone();
+        let config = self.saved(cx).clone();
         self.read(
             Read::Export(Exported::Conversation(id.clone())),
             move |db| export_conversation(db, &config, &id, end, format, loaded_model.as_deref()),

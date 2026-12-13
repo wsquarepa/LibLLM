@@ -27,7 +27,7 @@ use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentia
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
-use adamantine_app::settings::{Environment, NumberSetting};
+use adamantine_app::settings::{Environment, NumberSetting, SettingChange};
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
 use adamantine_core::character::CharacterId;
@@ -281,6 +281,14 @@ pub(crate) fn open_app_authenticating(
         policy_installer,
         clock,
     };
+    // The app reads the file again once the directory is open, so it must hold what the app
+    // starts with.
+    let config_path = adamantine_config::config_path();
+    let fields = |config| serde_json::to_value(config).expect("a config serializes");
+    let is_default = fields(&config) == fields(&Config::default());
+    if !is_default && !config_path.exists() {
+        adamantine_config::save(&config).expect("the config is saved");
+    }
     let opening = cx.update(|cx| open_main_window(cx, config, startup, update_check, inputs));
     let window = cx
         .foreground_executor()
@@ -423,17 +431,10 @@ pub(crate) fn advance_feedback_clock(visual: &VisualTestContext, duration: Durat
     visual.run_until_parked();
 }
 
-pub(crate) fn set_theme(
-    cx: &mut TestAppContext,
-    window: WindowHandle<Root>,
-    view: &Entity<AppView>,
-    choice: ThemeChoice,
-) {
-    window
-        .update(cx, |_, window, cx| {
-            view.update(cx, |view, cx| view.set_theme(choice, window, cx));
-        })
-        .expect("window is open");
+pub(crate) fn set_theme(cx: &mut TestAppContext, view: &Entity<AppView>, choice: ThemeChoice) {
+    view.update(cx, |view, cx| {
+        view.change_setting(SettingChange::Theme(choice), cx);
+    });
     settle_config_writes(cx);
 }
 
@@ -1987,6 +1988,37 @@ pub(crate) fn hold_write_lock_of(
     });
     held_rx.recv().expect("the lock holder starts");
     (release_tx, holder)
+}
+
+pub(crate) const CONFIG_HOLD_LIMIT: Duration = Duration::from_secs(10);
+
+/// A change of `config.toml` under way on another thread, which every other write of the file
+/// waits for. A foreground that waits for it too is let go after [`CONFIG_HOLD_LIMIT`], so that a
+/// test fails instead of hanging.
+pub(crate) struct HeldConfigWrite {
+    release: std::sync::mpsc::Sender<()>,
+    holder: std::thread::JoinHandle<bool>,
+}
+
+impl HeldConfigWrite {
+    pub(crate) fn new() -> Self {
+        let path = adamantine_config::config_path();
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _edit = adamantine_config::edit_at(&path).expect("the config loads");
+            held.send(()).expect("the test waits for the edit");
+            released.recv_timeout(CONFIG_HOLD_LIMIT).is_ok()
+        });
+        holding.recv().expect("the edit is held");
+        Self { release, holder }
+    }
+
+    /// Lets the other writes go on. Returns whether they were held until now.
+    pub(crate) fn release(self) -> bool {
+        self.release.send(()).ok();
+        self.holder.join().expect("the edit ends")
+    }
 }
 
 /// The word the mock tokenizer counts, so that a count says which words a prompt held, however

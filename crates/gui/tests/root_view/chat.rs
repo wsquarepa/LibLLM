@@ -421,6 +421,7 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
     )
     .expect("the malformed config is repaired on disk");
     open_settings(&mut visual);
+    settle_stored_work(&mut visual);
     click(&mut visual, CLOSE_SELECTOR);
 
     assert_eq!(rendered(&mut visual, UNAVAILABLE_SELECTOR), None);

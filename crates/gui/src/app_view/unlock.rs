@@ -5,7 +5,9 @@ use std::vec::IntoIter;
 
 use adamantine_app::data_dir::{self, DataDirState, MainDatabase, OpenedDataDir, UnlockError};
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
-use adamantine_app::remembered_device::{self, RememberedDeviceError};
+use adamantine_app::remembered_device::RememberedDeviceError;
+use adamantine_config::ConfigError;
+use adamantine_core::config::Config;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
@@ -21,11 +23,27 @@ use crate::screens::{
 use crate::single_instance::FocusRequests;
 use crate::tokio_bridge;
 
-/// The directory's keys and database once a source unlocked it, and what to tell the user about
-/// remembering them.
-struct Unlocked {
+/// The open directory, with everything the layout needs that is read off the foreground.
+struct ReadDirectory {
     opened: MainDatabase,
     library: StoredLibrary,
+    /// `config.toml`, read once the database is open: opening it may have rewritten the preset
+    /// names the file held into identities.
+    settings: Result<Config, ConfigError>,
+}
+
+fn read_directory(opened: MainDatabase, config_path: &Path) -> ReadDirectory {
+    ReadDirectory {
+        library: read_library(&opened.database),
+        opened,
+        settings: adamantine_config::load_at(config_path),
+    }
+}
+
+/// The directory and its keys once a source unlocked it, and what to tell the user about
+/// remembering them.
+struct Unlocked {
+    directory: ReadDirectory,
     keys: KeySet,
     remembering: Remembering,
 }
@@ -126,13 +144,14 @@ impl AppView {
                 self.screen = Screen::FirstRun(screen);
             }
             DataDirState::Encrypted => {
+                let remembered = self.saved(cx).unlock.remember_device;
                 let store = &self.process.credential_store;
-                self.remembered_device_problem = (self.remember_device && store.is_none())
+                self.remembered_device_problem = (remembered && store.is_none())
                     .then(|| RememberedProblem::Entry(NO_STORE.to_owned()));
                 let authenticator = &self.process.authenticator;
                 let sources = passkey_sources::key_sources(
                     store.clone().map(|store| (store, authenticator.clone())),
-                    self.remember_device,
+                    remembered,
                     self.process.askpass.as_deref(),
                 );
                 let screen = cx.new(|cx| UnlockScreen::new(store.is_some(), window, cx));
@@ -170,17 +189,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.screen = Screen::Opening;
+        let config_path = self.config_path(cx);
         let work = run_blocking(cx, move || {
-            data_dir::open_plaintext(directory.path()).map(|opened| {
-                let library = read_library(&opened.database);
-                (opened, library)
-            })
+            data_dir::open_plaintext(directory.path())
+                .map(|opened| read_directory(opened, &config_path))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             this.update_in(cx, |view, window, cx| {
                 match result {
-                    Ok((opened, library)) => view.show_layout(opened, library, None, window, cx),
+                    Ok(directory) => view.show_layout(directory, None, window, cx),
                     Err(error) => {
                         view.show_failure(Failure::fatal(format!("{error:#}")), window, cx);
                     }
@@ -216,35 +234,38 @@ impl AppView {
 
     fn show_layout(
         &mut self,
-        opened: MainDatabase,
-        library: StoredLibrary,
+        read: ReadDirectory,
         keys: Option<KeySet>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let MainDatabase {
-            database,
-            rejected_presets,
-            unimported_regex_rules,
-            macro_migration,
-        } = opened;
+        let ReadDirectory {
+            opened:
+                MainDatabase {
+                    database,
+                    rejected_presets,
+                    unimported_regex_rules,
+                    macro_migration,
+                },
+            library,
+            settings,
+        } = read;
         self.rejected_presets.extend(rejected_presets);
         self.unimported_regex_rules.extend(unimported_regex_rules);
         self.macro_migrations.extend(macro_migration);
         let Some(directory) = self.session.opening.take() else {
             return;
         };
+        self.settings
+            .update(cx, |settings, _| settings.opened(&directory));
         self.session.open = Some(OpenDirectory {
             directory,
             database,
             keys,
         });
         self.session.library = Some(library);
-        self.settings.allow_writes();
-        self.save_settings(cx);
-        // Opening the database may have rewritten the preset names `config.toml` held into
-        // identities, so the file is read again before anything resolves them.
-        self.refresh_settings(window, cx);
+        self.save_window(cx);
+        self.settings_read(settings, window, cx);
         self.load_display(cx);
         self._screen_subscription = None;
         self.screen = Screen::Main;
@@ -326,12 +347,12 @@ impl AppView {
             .filter(|_| screen.read(cx).remember())
             .cloned();
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
+        let config_path = self.config_path(cx);
         let work = tokio_bridge::spawn_blocking(cx, move || {
             data_dir::unlock(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    library: read_library(&opened.database),
-                    opened,
+                    directory: read_directory(opened, &config_path),
                     keys,
                     remembering,
                 }
@@ -368,27 +389,26 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         screen.update(cx, |screen, cx| screen.begin_automatic_unlock(cx));
+        let config_path = self.config_path(cx);
         let work = tokio_bridge::spawn_blocking(cx, move || {
             first
                 .unlock_with_fallbacks(&path, remaining.as_slice())
                 .map(|unlocked| {
-                    let library = read_library(&unlocked.database.database);
-                    (unlocked, library)
+                    let unlocked_directory = Unlocked {
+                        directory: read_directory(unlocked.database, &config_path),
+                        keys: unlocked.keys,
+                        remembering: Remembering::NotAsked,
+                    };
+                    (unlocked_directory, unlocked.skipped)
                 })
         });
         self.finish_unlock(
             screen,
             async move {
                 match work.await {
-                    Ok(Ok((unlocked, library))) => (
-                        Ok(Unlocked {
-                            opened: unlocked.database,
-                            library,
-                            keys: unlocked.keys,
-                            remembering: Remembering::NotAsked,
-                        }),
-                        remembered_device_problem(&unlocked.skipped),
-                    ),
+                    Ok(Ok((unlocked, skipped))) => {
+                        (Ok(unlocked), remembered_device_problem(&skipped))
+                    }
                     Ok(Err(failure)) => {
                         let problem = remembered_device_problem(failure.errors());
                         (Err(failure.into()), problem)
@@ -421,13 +441,12 @@ impl AppView {
                     view.dropped_unlock_results += 1;
                     // An attempt the user gave up on may still have been the one to run the
                     // import or the config rewrite, and no later open reports what they left.
-                    if let Ok(unlocked) = outcome {
-                        view.rejected_presets
-                            .extend(unlocked.opened.rejected_presets);
+                    if let Ok(Unlocked { directory, .. }) = outcome {
+                        let opened = directory.opened;
+                        view.rejected_presets.extend(opened.rejected_presets);
                         view.unimported_regex_rules
-                            .extend(unlocked.opened.unimported_regex_rules);
-                        view.macro_migrations
-                            .extend(unlocked.opened.macro_migration);
+                            .extend(opened.unimported_regex_rules);
+                        view.macro_migrations.extend(opened.macro_migration);
                         if matches!(view.screen, Screen::Main) {
                             view.report_skipped_imports(window, cx);
                         }
@@ -455,12 +474,11 @@ impl AppView {
 
     fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
         let Unlocked {
-            opened,
-            library,
+            directory,
             keys,
             remembering,
         } = unlocked;
-        self.show_layout(opened, library, Some(keys), window, cx);
+        self.show_layout(directory, Some(keys), window, cx);
         let remembered_problem = self.remembered_device_problem.take();
         match remembering {
             Remembering::NotAsked => {
@@ -479,16 +497,20 @@ impl AppView {
                     feedback::remembered_device_problem(problem.into_message(), window, cx);
                 }
             }
-            Remembering::Stored => match remembered_device::set_enabled(true) {
-                Ok(()) => {
-                    self.remember_device = true;
-                    if let Some(RememberedProblem::OsCheckUnavailable(message)) = remembered_problem
-                    {
-                        feedback::remembered_device_problem(message, window, cx);
+            Remembering::Stored => self.record_remembered(
+                true,
+                |view, recorded, window, cx| match recorded {
+                    Ok(()) => {
+                        if let Some(RememberedProblem::OsCheckUnavailable(message)) =
+                            remembered_problem
+                        {
+                            feedback::remembered_device_problem(message, window, cx);
+                        }
                     }
-                }
-                Err(error) => self.take_back_remembered_keys(error, window, cx),
-            },
+                    Err(error) => view.take_back_remembered_keys(error, window, cx),
+                },
+                cx,
+            ),
         }
         cx.notify();
     }
@@ -526,12 +548,12 @@ impl AppView {
         else {
             return;
         };
+        let config_path = self.config_path(cx);
         let work = run_blocking(cx, move || {
             data_dir::set_up_passkey(&path, passkey).map(|(opened, keys)| {
                 let remembering = remember_if_asked(store.as_deref(), &path, &keys);
                 Unlocked {
-                    library: read_library(&opened.database),
-                    opened,
+                    directory: read_directory(opened, &config_path),
                     keys,
                     remembering,
                 }
@@ -568,8 +590,8 @@ impl AppView {
         screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
         match data_dir::set_up_plaintext(&path) {
             Ok(opened) => {
-                let library = read_library(&opened.database);
-                self.show_layout(opened, library, None, window, cx);
+                let directory = read_directory(opened, &self.config_path(cx));
+                self.show_layout(directory, None, window, cx);
             }
             Err(error) => screen.update(cx, |screen, cx| {
                 screen.fail(error_chain(&error), window, cx);

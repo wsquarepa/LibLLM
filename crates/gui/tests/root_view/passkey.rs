@@ -239,8 +239,8 @@ async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut 
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::DataSecurity);
 
-    let reason =
-        settings_modal(&view, &visual).read_with(&visual, |s, _| s.locked_reason(Row::Passkey));
+    let reason = settings_modal(&view, &visual)
+        .read_with(&visual, |s, cx| s.locked_reason(Row::Passkey, cx));
     assert_eq!(
         reason.as_deref(),
         Some("This data directory is not encrypted, so there is no passkey to change.")

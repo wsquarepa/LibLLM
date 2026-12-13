@@ -7,7 +7,9 @@
 use std::path::Path;
 
 use adamantine_config::ConfigError;
-use adamantine_core::config::{Auth, AuthKind, Config, GroupChatConfig, ServerTemplateMatch};
+use adamantine_core::config::{
+    Auth, AuthKind, ChatWidth, Config, GroupChatConfig, ServerTemplateMatch, ThemeChoice,
+};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
@@ -409,6 +411,9 @@ pub enum SettingChange {
     SendWithEnter(bool),
     /// Whether a message's reasoning starts expanded.
     ShowThinking(bool),
+    Theme(ThemeChoice),
+    /// How much of the chat pane the message column and the composer take.
+    ChatWidth(ChatWidth),
     /// The preset of a kind that sessions use, stored by identity.
     DefaultPreset(PresetKind, Uuid),
     /// The persona new sessions start with, or none.
@@ -445,6 +450,8 @@ impl SettingChange {
             Self::QueryValue(_) => "auth.query_value",
             Self::SendWithEnter(_) => "composer.send_with_enter",
             Self::ShowThinking(_) => "messages.show_thinking",
+            Self::Theme(_) => "appearance.theme",
+            Self::ChatWidth(_) => "appearance.chat_width",
             Self::DefaultPreset(kind, _) => kind.setting(),
             Self::DefaultPersona(_) => "default_persona",
             Self::ServerTemplateMatch(_) => "server_template_match",
@@ -581,6 +588,8 @@ fn apply_change(
         SettingChange::AuthKind(kind) => cfg.auth = std::mem::take(&mut cfg.auth).in_mode(kind),
         SettingChange::SendWithEnter(send) => cfg.composer.send_with_enter = send,
         SettingChange::ShowThinking(show) => cfg.messages.show_thinking = show,
+        SettingChange::Theme(choice) => cfg.appearance.theme = choice,
+        SettingChange::ChatWidth(width) => cfg.appearance.chat_width = width,
         SettingChange::DefaultPreset(kind, id) => {
             let choice = Some(id.to_string());
             match kind {
@@ -997,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn the_switches_and_the_default_presets_are_saved_beside_any_override() {
+    fn the_switches_and_the_choices_are_saved_beside_any_override() {
         let _dir = isolated_data_dir();
         adamantine_config::save(&bearer_config()).unwrap();
         let env = environment(&[("ADAMANTINE_API_URL", "http://env.test/v1")]);
@@ -1011,6 +1020,8 @@ mod tests {
             &[
                 SettingChange::SendWithEnter(false),
                 SettingChange::ShowThinking(true),
+                SettingChange::Theme(ThemeChoice::Dark),
+                SettingChange::ChatWidth(ChatWidth::Wide),
                 SettingChange::BackupsEnabled(false),
                 SettingChange::FilesEnabled(false),
                 SettingChange::CondensingEnabled(false),
@@ -1026,6 +1037,8 @@ mod tests {
         assert_eq!(saved.server_template_match, ServerTemplateMatch::Never);
         assert!(!saved.composer.send_with_enter);
         assert!(saved.messages.show_thinking);
+        assert_eq!(saved.appearance.theme, ThemeChoice::Dark);
+        assert_eq!(saved.appearance.chat_width, ChatWidth::Wide);
         assert!(!saved.backup.enabled);
         assert!(!saved.files.enabled);
         assert!(!saved.summarization.enabled);

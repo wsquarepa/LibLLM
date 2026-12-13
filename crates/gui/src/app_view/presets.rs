@@ -79,7 +79,7 @@ impl AppView {
         };
         match library {
             Ok(library) => {
-                for choice in library.presets.unresolved_choices(&self.saved_config) {
+                for choice in library.presets.unresolved_choices(self.saved(cx)) {
                     tracing::warn!(
                         setting = choice.setting,
                         value = %choice.value,
@@ -88,7 +88,7 @@ impl AppView {
                     );
                 }
                 self.display = Arc::new(DisplaySettings::from_config(
-                    &self.saved_config,
+                    self.saved(cx),
                     &library.presets,
                     &library.regex_rules,
                 ));

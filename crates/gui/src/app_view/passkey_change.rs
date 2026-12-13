@@ -1,6 +1,5 @@
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
-use adamantine_app::remembered_device;
+use adamantine_app::passkey_change::{self, PasskeyChange, PasskeyChangeError};
 use adamantine_core::text::error_chain;
 use gpui::{AppContext as _, Context, Entity, Window};
 
@@ -145,7 +144,7 @@ impl AppView {
             .process
             .credential_store
             .as_ref()
-            .filter(|_| self.remember_device)
+            .filter(|_| self.saved(cx).unlock.remember_device)
             .cloned();
         let directory_lock = open.directory.clone();
         let work = tokio_bridge::spawn_blocking(cx, move || {
@@ -188,7 +187,6 @@ impl AppView {
             Ok(returned) => returned,
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.passkey_change");
-                self.settings.disallow_writes();
                 self.hourly_backup = None;
                 self.focus_availability = None;
                 self.focus_requests = None;
@@ -212,24 +210,28 @@ impl AppView {
                 open.keys = Some(keys);
                 self.session.open = Some(open);
                 self.reload_after_loan(window, cx);
-                let problems = self.finish_passkey_cleanup(&cleanup_failures);
-                self.publish_security(cx);
-                // The chains of the old passkey are archived now.
-                self.load_backup_points(cx);
-                self.close_passkey_dialog(window, cx);
-                if problems.is_empty() {
-                    feedback::success(
-                        "The passkey is changed. Use the new one to unlock next time.",
-                        window,
+                let problems = cleanup_failures
+                    .iter()
+                    .map(|failure| error_chain(failure))
+                    .collect();
+                if self.saved(cx).unlock.remember_device {
+                    self.record_remembered(
+                        false,
+                        |view, recorded, window, cx| {
+                            let mut problems: Vec<String> = problems;
+                            if let Err(error) = recorded {
+                                problems.push(format!(
+                                    "The remembered device could not be switched off in \
+                                     config.toml: {}",
+                                    error_chain(error.as_ref())
+                                ));
+                            }
+                            view.passkey_changed(&problems, window, cx);
+                        },
                         cx,
                     );
                 } else {
-                    feedback::failure(
-                        "The passkey changed, but cleanup failed",
-                        format!("The passkey is changed. {}", problems.join(". ")),
-                        window,
-                        cx,
-                    );
+                    self.passkey_changed(&problems, window, cx);
                 }
             }
             Err(error) => {
@@ -252,21 +254,29 @@ impl AppView {
         }
     }
 
-    /// Turns the remembered device off and returns any cleanup problems.
-    fn finish_passkey_cleanup(&mut self, cleanup_failures: &[CleanupFailure]) -> Vec<String> {
-        let mut problems: Vec<String> = cleanup_failures
-            .iter()
-            .map(|failure| error_chain(failure))
-            .collect();
-        if self.remember_device {
-            match remembered_device::set_enabled(false) {
-                Ok(()) => self.remember_device = false,
-                Err(error) => problems.push(format!(
-                    "The remembered device could not be switched off in config.toml: {}",
-                    error_chain(&error)
-                )),
-            }
+    /// Leaves the form and says that the passkey is changed, and which `problems` its cleanup had.
+    fn passkey_changed(
+        &mut self,
+        problems: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The chains of the old passkey are archived now.
+        self.load_backup_points(cx);
+        self.close_passkey_dialog(window, cx);
+        if problems.is_empty() {
+            feedback::success(
+                "The passkey is changed. Use the new one to unlock next time.",
+                window,
+                cx,
+            );
+        } else {
+            feedback::failure(
+                "The passkey changed, but cleanup failed",
+                format!("The passkey is changed. {}", problems.join(". ")),
+                window,
+                cx,
+            );
         }
-        problems
     }
 }

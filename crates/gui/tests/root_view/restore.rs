@@ -287,7 +287,7 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
         view.read_with(&visual, |view, _| view.data_operations().running()),
         Some(DataOperation::Restore)
     );
-    let collapsed = view.read_with(&visual, |view, _| view.sidebar_collapsed());
+    let collapsed = view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx));
     for selector in [SEARCH_SELECTOR, leak(row_selector(&ids[0]))] {
         let control = bounds_of(&mut visual, selector);
         visual.simulate_click(control.center(), Modifiers::none());
@@ -303,7 +303,7 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     );
     assert_eq!(composer_text(&view, &visual), "typed before");
     assert_eq!(
-        view.read_with(&visual, |view, _| view.sidebar_collapsed()),
+        view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)),
         collapsed
     );
     assert!(

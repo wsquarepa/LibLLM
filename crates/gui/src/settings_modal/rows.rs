@@ -27,7 +27,7 @@ use super::{
     THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     dismissed_templates_title, number_selector, preset_edit_selector, preset_select_selector,
     preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    settings_row_selector, settings_status_selector, unresolved_warning,
+    settings_row_selector, settings_status_selector,
 };
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::type_scale::{
@@ -195,8 +195,8 @@ fn value(text: &str) -> gpui::Div {
 impl SettingsModal {
     pub(super) fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let title = row.title();
-        let description = row.description(SendKey::of(self.sends_with_enter()));
-        let locked = self.locked_reason(row);
+        let description = row.description(SendKey::of(self.sends_with_enter(cx)));
+        let locked = self.locked_reason(row, cx);
         let disabled = locked.is_some();
         let locked_note = locked.map(|reason| note(reason, cx));
         let (extra, control) = match row {
@@ -205,7 +205,7 @@ impl SettingsModal {
                 switch(
                     SEND_WITH_ENTER_SELECTOR,
                     Switch::new("settings-send-with-enter")
-                        .checked(self.sends_with_enter())
+                        .checked(self.sends_with_enter(cx))
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
                             cx.emit(SettingsEvent::Change(SettingChange::SendWithEnter(
@@ -220,7 +220,7 @@ impl SettingsModal {
                 switch(
                     SHOW_THINKING_SELECTOR,
                     Switch::new("settings-show-thinking")
-                        .checked(self.shows_thinking())
+                        .checked(self.shows_thinking(cx))
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
                             cx.emit(SettingsEvent::Change(SettingChange::ShowThinking(*checked)));
@@ -230,9 +230,9 @@ impl SettingsModal {
             ),
             Row::DefaultPersona => {
                 let marker = self
-                    .default_persona_missing()
+                    .default_persona_missing(cx)
                     .then(|| error_marker(DEFAULT_PERSONA_MARKER_SELECTOR, PERSONA_NOT_FOUND, cx));
-                let target = self.stored_default_persona().cloned();
+                let target = self.stored_default_persona(cx).cloned();
                 (
                     marker,
                     h_flex()
@@ -260,10 +260,10 @@ impl SettingsModal {
             }
             Row::Theme => {
                 let select = Select::new(&self.theme.select).accessibility_label(title);
-                let (marker, select) = match &self.theme.unavailable {
+                let (marker, select) = match self.unavailable_theme(cx) {
                     Some(name) => (
                         Some(error_marker(THEME_MARKER_SELECTOR, THEME_NOT_LOADED, cx)),
-                        select.placeholder(name.clone()),
+                        select.placeholder(name.to_owned()),
                     ),
                     None => (None, select),
                 };
@@ -319,7 +319,7 @@ impl SettingsModal {
                 switch(
                     TLS_SELECTOR,
                     Switch::new("settings-tls")
-                        .checked(self.connection.tls_skip_verify)
+                        .checked(self.settings.read(cx).connection().tls_skip_verify)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
@@ -345,14 +345,17 @@ impl SettingsModal {
                 .into_any_element(),
             ),
             Row::DefaultPreset(kind) => {
-                let preset = self.presets.get(kind);
-                let warning = preset.unresolved.as_deref().map(|used| {
+                // The kind's locked preset has no editor.
+                let locked = self
+                    .preset_in_use(kind, cx)
+                    .is_some_and(|id| kind.locked_id() == Some(id));
+                let warning = self.preset_warning(kind, cx).map(|warning| {
                     let selector = preset_unresolved_selector(kind);
                     div()
                         .debug_selector(move || selector.to_owned())
                         .text_size(SECONDARY_SIZE)
                         .text_color(cx.theme().danger)
-                        .child(unresolved_warning(used))
+                        .child(warning)
                         .into_any_element()
                 });
                 let selector = preset_edit_selector(kind);
@@ -361,8 +364,8 @@ impl SettingsModal {
                     Button::new(selector)
                         .label("Edit…")
                         .accessibility_label(format!("Edit the {title}"))
-                        .disabled(preset.locked)
-                        .tooltip(if preset.locked {
+                        .disabled(locked)
+                        .tooltip(if locked {
                             "A locked preset cannot be edited"
                         } else {
                             "Edit in the Library"
@@ -379,7 +382,7 @@ impl SettingsModal {
                         .child(select_box(
                             preset_select_selector(kind),
                             SELECT_WIDTH,
-                            Select::new(&preset.select).accessibility_label(title),
+                            Select::new(self.presets.get(kind)).accessibility_label(title),
                         ))
                         .child(edit)
                         .into_any_element(),
@@ -415,7 +418,7 @@ impl SettingsModal {
                 switch(
                     FILES_ENABLED_SELECTOR,
                     Switch::new("settings-files-enabled")
-                        .checked(self.saved.files.enabled)
+                        .checked(self.saved(cx).files.enabled)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
@@ -429,7 +432,7 @@ impl SettingsModal {
                 switch(
                     CONDENSING_ENABLED_SELECTOR,
                     Switch::new("settings-condensing-enabled")
-                        .checked(self.saved.summarization.enabled)
+                        .checked(self.saved(cx).summarization.enabled)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {
@@ -551,7 +554,7 @@ impl SettingsModal {
                 switch(
                     BACKUPS_ENABLED_SELECTOR,
                     Switch::new("settings-backups-enabled")
-                        .checked(self.saved.backup.enabled)
+                        .checked(self.saved(cx).backup.enabled)
                         .disabled(disabled)
                         .accessibility_label(title)
                         .on_click(cx.listener(|_, checked: &bool, _, cx| {

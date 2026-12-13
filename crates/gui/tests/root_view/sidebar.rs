@@ -383,7 +383,7 @@ async fn the_toggle_collapses_and_expands_the_sidebar_without_moving(cx: &mut Te
 
     click(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
 
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert!(saved_config().window.sidebar_collapsed);
     assert_eq!(bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR), expanded);
     assert_eq!(bounds_of(&mut visual, WORDMARK_SELECTOR), wordmark);
@@ -391,7 +391,7 @@ async fn the_toggle_collapses_and_expands_the_sidebar_without_moving(cx: &mut Te
 
     click(&mut visual, TOGGLE_SIDEBAR_SELECTOR);
 
-    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(bounds_of(&mut visual, TOGGLE_SIDEBAR_SELECTOR), expanded);
     assert!(rendered(&mut visual, SIDEBAR_SELECTOR).is_some());
 }
@@ -463,7 +463,7 @@ async fn collapsing_the_sidebar_moves_a_focus_inside_it_to_the_composer(cx: &mut
 
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
 
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert!(composer_focused(&view, &mut visual));
 }
 
@@ -538,7 +538,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     assert_typing_reaches_the_composer(&view, &mut visual);
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
 
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
 }
 
 fn shown_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -748,7 +748,7 @@ async fn ctrl_f_brings_a_collapsed_sidebar_back_to_search_it(cx: &mut TestAppCon
     visual.simulate_input("alp");
     visual.run_until_parked();
 
-    assert!(!view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(!view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(shown_names(&view, &visual), ["Alpha"]);
 }
 
@@ -766,7 +766,7 @@ async fn ctrl_f_does_nothing_while_a_dialog_is_open(cx: &mut TestAppContext) {
     visual.run_until_parked();
 
     assert!(dialog_open(&mut visual));
-    assert!(view.read_with(&visual, |view, _| view.sidebar_collapsed()));
+    assert!(view.read_with(&visual, |view, cx| view.sidebar_collapsed(cx)));
     assert_eq!(shown_names(&view, &visual), ["Beta", "Alpha"]);
 }
 

@@ -74,7 +74,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.save_geometry_now(window);
+        self.save_geometry_now(window, cx);
         if request == CloseRequest::Interactive
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
@@ -150,8 +150,8 @@ impl AppView {
     /// logging out) arrives here without a close request and skips the closing backup: GPUI waits
     /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
     /// backup here needs a GPUI that can.
-    pub(super) fn app_quitting(&mut self) {
-        self.save_settings_now();
+    pub(super) fn app_quitting(&self, cx: &App) {
+        self.save_window_now(cx);
         let backup_unfinished = match self.close_progress {
             CloseProgress::NotStarted => self.unlocked(),
             CloseProgress::BackingUp => true,

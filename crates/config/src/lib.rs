@@ -327,11 +327,6 @@ impl DerefMut for ConfigEdit {
     }
 }
 
-/// Reads `config.toml` in the data directory for a change; see [`edit_at`].
-pub fn edit() -> Result<ConfigEdit, ConfigError> {
-    edit_at(&config_path())
-}
-
 /// Takes the config write lock, then loads the config at `path` with [`load_at`]'s defaults
 /// and errors, for a change that [`ConfigEdit::save`] writes. A load error releases the lock.
 pub fn edit_at(path: &Path) -> Result<ConfigEdit, ConfigError> {
@@ -345,7 +340,7 @@ pub fn edit_at(path: &Path) -> Result<ConfigEdit, ConfigError> {
 }
 
 /// Serializes and atomically writes the config to `config.toml` in the data directory. A
-/// change to the file's current settings goes through [`edit`] instead, which covers the read.
+/// change to the file's current settings goes through [`edit_at`] instead, which covers the read.
 pub fn save(cfg: &Config) -> Result<(), ConfigError> {
     save_at(&config_path(), cfg)
 }

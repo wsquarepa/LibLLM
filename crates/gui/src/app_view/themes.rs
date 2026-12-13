@@ -11,14 +11,14 @@ use adamantine_app::theme_store::{
 };
 use adamantine_config::ConfigError;
 use adamantine_core::character::slugify;
-use adamantine_core::config::{AppearanceConfig, RESERVED_THEME_NAMES, ThemeChoice};
+use adamantine_core::config::{Config, RESERVED_THEME_NAMES, ThemeChoice};
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
-use super::work::{Exported, Read};
+use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
@@ -48,31 +48,31 @@ struct SavingTheme {
 /// The themes folder as read, or why it could not be.
 type Listed = Result<ThemeListing, ThemeStoreError>;
 
-#[derive(Debug, thiserror::Error)]
-enum ThemeDeletionError {
-    #[error("could not reset the configured themes")]
-    Config(#[from] ConfigError),
-    #[error(transparent)]
-    Delete(anyhow::Error),
-    #[error("The theme settings could not be restored after deletion failed: {}", error_chain(.rollback))]
-    Rollback {
-        #[source]
-        deletion: anyhow::Error,
-        rollback: ConfigError,
-    },
+/// What a change to the themes folder leaves for [`AppView::show_written_themes`].
+struct WrittenThemes {
+    listing: Listed,
+    /// `config.toml` again, when the change replaced the chosen theme in it.
+    settings: Option<Result<Config, ConfigError>>,
 }
 
-/// Why a theme draft was not saved.
+/// The chosen theme moves along with a change to the theme it names.
+struct ChoiceMove {
+    /// The custom theme as it is called before the change.
+    name: String,
+    to: ThemeChoice,
+}
+
+/// Why a change to the themes folder was not made.
 #[derive(Debug, thiserror::Error)]
-enum ThemeSaveError {
-    #[error("could not point the theme settings at the new name")]
+enum ThemeChangeError {
+    #[error("could not change the theme setting")]
     Config(#[from] ConfigError),
     #[error(transparent)]
     Write(anyhow::Error),
-    #[error("The theme settings could not be restored after the save failed: {}", error_chain(.rollback))]
+    #[error("The theme setting could not be restored after the change failed: {}", error_chain(.rollback))]
     Rollback {
         #[source]
-        save: anyhow::Error,
+        write: anyhow::Error,
         rollback: ConfigError,
     },
 }
@@ -134,60 +134,82 @@ impl AppView {
     }
 
     /// Changes the themes folder with `write` as `asked`, then gives `done` its outcome and the
-    /// folder as the write left it, for [`Self::show_written_themes`].
+    /// folder as the write left it. When `config.toml` chooses the theme `moves` names, the choice
+    /// is replaced first, so that a write that fails can put it back. Which theme is chosen is
+    /// read from the file, as a choice made just before may not have been written when this was
+    /// asked for.
     fn write_themes<T: Send + 'static, E: Into<anyhow::Error>>(
         &mut self,
         asked: ThemeWrite,
+        moves: Option<ChoiceMove>,
         write: impl FnOnce(&ThemeStore) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Self, anyhow::Result<T>, Option<Listed>, &mut Window, &mut Context<Self>)
-        + 'static,
+        done: impl FnOnce(
+            &mut Self,
+            Result<T, ThemeChangeError>,
+            Option<WrittenThemes>,
+            &mut Window,
+            &mut Context<Self>,
+        ) + 'static,
         cx: &mut Context<Self>,
     ) {
         let store = self.theme_store.clone();
+        let file = self.settings.read(cx).file();
         self.write_files(
             asked,
             move || {
-                let written = write(&store).map_err(Into::into);
-                Ok::<_, Infallible>((written, store.list()))
+                let file = file.context(DATABASE_CLOSED)?;
+                let (outcome, replaced) =
+                    write_with_choice(file.path(), moves, || write(&store).map_err(Into::into));
+                let written = WrittenThemes {
+                    listing: store.list(),
+                    settings: replaced.then(|| adamantine_config::load_at(file.path())),
+                };
+                anyhow::Ok((outcome, written))
             },
             move |view, outcome, window, cx| match outcome {
-                Ok((written, listing)) => done(view, written, Some(listing), window, cx),
-                Err(error) => done(view, Err(error), None, window, cx),
+                Ok((outcome, written)) => done(view, outcome, Some(written), window, cx),
+                Err(error) => done(view, Err(ThemeChangeError::Write(error)), None, window, cx),
             },
             cx,
         );
     }
 
-    /// Shows `listing`, the themes folder as a write left it, at once, so that what follows the
-    /// write finds the new list, and reads the folder again in place of a read under way, which
-    /// may be older than the write.
+    /// Shows the themes folder and the chosen theme as a write left them at once, so that what
+    /// follows the write finds them, and reads the folder again in place of a read under way,
+    /// which may be older than the write.
     fn show_written_themes(
         &mut self,
-        listing: Option<Listed>,
+        written: Option<WrittenThemes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(listing) = listing {
-            self.show_listed_themes(listing, window, cx);
+        if let Some(WrittenThemes { listing, settings }) = written {
+            // The choice names a theme of the new listing, so that is there first.
+            self.take_listed_themes(listing, window, cx);
+            if let Some(settings) = settings {
+                self.settings_read(settings, window, cx);
+            }
+            self.show_themes(window, cx);
         }
         self.reload_themes(cx);
     }
 
-    /// Shows `listing`, the themes folder as just read, wherever themes appear:
-    ///
-    /// - It applies the configured theme again. When the shown theme's file has turned invalid,
-    ///   its last valid version stays on screen; when the file is gone, the window falls back
-    ///   as at startup, with the toast [`Self::apply_theme`] raises.
-    /// - It updates the Appearance selects and the Library's list of themes, if they are open.
-    /// - It raises the "could not be loaded" toast again whenever the number of invalid files
-    ///   changes, so the toast shows the new count, and withdraws it once none is left. An
-    ///   unchanged count leaves the toast as it is, so a dismissed one stays dismissed.
+    /// Shows `listing`, the themes folder as just read.
     fn show_listed_themes(&mut self, listing: Listed, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_listed_themes(listing, window, cx);
+        self.show_themes(window, cx);
+    }
+
+    /// Takes up `listing`, the themes folder as just read, and raises the "could not be loaded"
+    /// toast again whenever the number of invalid files changes, so the toast shows the new count,
+    /// and withdraws it once none is left. An unchanged count leaves the toast as it is, so a
+    /// dismissed one stays dismissed.
+    fn take_listed_themes(&mut self, listing: Listed, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::take(&mut self.themes);
         let previous_invalid = previous.invalid().len();
         self.themes = theme::load_custom(listing, cx);
         self.themes
-            .keep_last_valid(previous, self.settings.appearance());
+            .keep_last_valid(previous, &self.saved(cx).appearance);
         let invalid = self.themes.invalid();
         if invalid.len() != previous_invalid {
             if invalid.is_empty() {
@@ -196,6 +218,15 @@ impl AppView {
                 feedback::themes_not_loaded(invalid, window, cx);
             }
         }
+    }
+
+    /// Shows the themes as last read wherever themes appear:
+    ///
+    /// - It applies the configured theme again. When the shown theme's file has turned invalid,
+    ///   its last valid version stays on screen; when the file is gone, the window falls back
+    ///   as at startup, with the toast [`Self::apply_theme`] raises.
+    /// - It updates the Appearance select and the Library's list of themes, if they are open.
+    fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_theme(window, cx);
         if let Some(modal) = self.settings_modal().cloned() {
             self.publish_themes(&modal, window, cx);
@@ -207,12 +238,13 @@ impl AppView {
 
     pub(super) fn show_library_themes(&self, library: &Entity<Library>, cx: &mut Context<Self>) {
         let themes = self.themes.previews(cx).collect();
+        let appearance = self.saved(cx).appearance.clone();
         library.update(cx, |library, cx| {
             library.show_themes(
                 themes,
                 self.themes.invalid(),
                 self.themes.contents(),
-                self.settings.appearance(),
+                &appearance,
                 cx,
             );
         });
@@ -250,7 +282,7 @@ impl AppView {
             }
             ThemeDraftRequest::EndPreview => self.end_theme_preview(window, cx),
             ThemeDraftRequest::Save(editor, draft) => {
-                self.save_theme(library, *editor, draft, window, cx);
+                self.save_theme(library, *editor, draft, cx);
             }
         }
     }
@@ -267,7 +299,7 @@ impl AppView {
     /// built-in it shows when it shows none, in place of Settings, which finishing the editor
     /// opens again. The editor opens in the theme's own mode.
     pub(super) fn edit_theme_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choice = self.theme_choice();
+        let choice = self.theme_choice(cx).clone();
         let custom = choice.custom_name().and_then(|chosen| {
             self.themes
                 .names()
@@ -276,7 +308,7 @@ impl AppView {
         });
         let start = match custom {
             Some(name) => ThemeEditorStart::Edit(name),
-            None => ThemeEditorStart::Duplicate(theme::built_in_name_for(choice, window, cx)),
+            None => ThemeEditorStart::Duplicate(theme::built_in_name_for(&choice, window, cx)),
         };
         self.open_library_for_settings(
             LibraryStart::Theme(start, Arrival::Settings(Section::Appearance)),
@@ -286,15 +318,13 @@ impl AppView {
     }
 
     /// Stores `draft`, a new theme or an edit of a stored one, off the foreground, and shows the
-    /// themes folder as it leaves it. A rename points every Appearance slot that named the theme
-    /// at its new name first, so a failed write can put them back. The editor stays open, its
-    /// notice held back, until the folder read after the save is shown, and then closes.
+    /// themes folder as it leaves it. A rename takes the theme choice along. The editor stays open,
+    /// its notice held back, until the folder read after the save is shown, and then closes.
     fn save_theme(
         &mut self,
         library: &Entity<Library>,
         editor: EditorId,
         draft: &ThemeDraft,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let saving = SavingTheme {
@@ -302,75 +332,30 @@ impl AppView {
             editor,
             name: draft.edit.name.clone(),
         };
-        let moved = match self.move_renamed_theme_choice(draft) {
-            Ok(moved) => moved,
-            Err(error) => {
-                self.theme_save_failed(&saving, error.into(), window, cx);
-                return;
-            }
-        };
         let draft = draft.clone();
         self.write_themes(
             ThemeWrite::Save(editor, Box::new(draft.clone())),
+            renamed_choice(&draft),
             move |store| write_theme(store, draft),
-            move |view, written, listing, window, cx| match written {
-                Ok(leftover) => view.theme_written(&saving, leftover, listing, window, cx),
-                Err(error) => {
-                    let error = match moved.map(|before| view.settings.save_appearance(before)) {
-                        Some(Err(rollback)) => ThemeSaveError::Rollback {
-                            save: error,
-                            rollback,
-                        },
-                        None | Some(Ok(())) => ThemeSaveError::Write(error),
-                    };
-                    view.theme_not_written(&saving, error, listing, window, cx);
-                }
+            move |view, outcome, written, window, cx| match outcome {
+                Ok(leftover) => view.theme_written(&saving, leftover, written, window, cx),
+                Err(error) => view.theme_not_written(&saving, &error, written, window, cx),
             },
             cx,
         );
     }
 
-    /// Points the Appearance theme at the draft's new name, when it chooses the draft's stored
-    /// theme and the draft renames it. Returns the appearance as it was, to put back should the
-    /// save fail, when the choice moved. A new name no choice can hold is left for the store to
-    /// refuse.
-    fn move_renamed_theme_choice(
-        &mut self,
-        draft: &ThemeDraft,
-    ) -> Result<Option<AppearanceConfig>, ConfigError> {
-        let Some(stored) = &draft.stored else {
-            return Ok(None);
-        };
-        let name = &draft.edit.name;
-        let renames_chosen = *name != stored.name
-            && self
-                .theme_choice()
-                .custom_name()
-                .is_some_and(|chosen| same_theme_name(chosen, &stored.name));
-        let Ok(renamed @ ThemeChoice::Custom(_)) = ThemeChoice::try_from(name.clone()) else {
-            return Ok(None);
-        };
-        if !renames_chosen {
-            return Ok(None);
-        }
-        let before = self.settings.appearance().clone();
-        let mut after = before.clone();
-        after.theme = renamed;
-        self.settings.save_appearance(after)?;
-        Ok(Some(before))
-    }
-
-    /// Shows `listing`, the themes folder with the draft `saving` stored in it, and closes its
-    /// editor. `leftover` is the old file of a renamed theme that could not be removed.
+    /// Shows the themes as `written`, with the draft `saving` stored, and closes its editor.
+    /// `leftover` is the old file of a renamed theme that could not be removed.
     fn theme_written(
         &mut self,
         saving: &SavingTheme,
         leftover: Option<LeftoverThemeFile>,
-        listing: Option<Listed>,
+        written: Option<WrittenThemes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_written_themes(listing, window, cx);
+        self.show_written_themes(written, window, cx);
         // The preview ends with the editor; the window shows the configured theme, which now
         // reads the saved file.
         let SavingTheme {
@@ -398,43 +383,33 @@ impl AppView {
 
     /// Says in the editor why the draft `saving` was not stored, with the choice its save moved
     /// put back. A save refused because the file changed under the draft shows the editor's
-    /// notice about what the file holds now, as `listing` has it.
+    /// notice about what the file holds now, as `written` has it.
     fn theme_not_written(
         &mut self,
         saving: &SavingTheme,
-        error: ThemeSaveError,
-        listing: Option<Listed>,
+        error: &ThemeChangeError,
+        written: Option<WrittenThemes>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match &error {
-            ThemeSaveError::Write(cause)
+        match error {
+            ThemeChangeError::Write(cause)
                 if matches!(cause.downcast_ref(), Some(ThemeWriteError::Changed { .. })) =>
             {
-                tracing::info!(name = %saving.name, error = %error_chain(&error), "theme.save");
-                self.show_written_themes(listing, window, cx);
-                let reason = error_chain(&error);
+                tracing::info!(name = %saving.name, error = %error_chain(error), "theme.save");
+                self.show_written_themes(written, window, cx);
+                let reason = error_chain(error);
                 saving.library.update(cx, |library, cx| {
                     library.theme_file_changed(saving.editor, reason, window, cx);
                 });
                 return;
             }
-            ThemeSaveError::Rollback { .. } => self.show_written_themes(listing, window, cx),
-            ThemeSaveError::Write(_) | ThemeSaveError::Config(_) => {}
+            ThemeChangeError::Rollback { .. } => self.show_written_themes(written, window, cx),
+            ThemeChangeError::Write(_) | ThemeChangeError::Config(_) => {}
         }
-        self.theme_save_failed(saving, error, window, cx);
-    }
-
-    fn theme_save_failed(
-        &self,
-        saving: &SavingTheme,
-        error: ThemeSaveError,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        tracing::warn!(name = %saving.name, error = %error_chain(&error), "theme.save");
+        tracing::warn!(name = %saving.name, error = %error_chain(error), "theme.save");
         saving.library.update(cx, |library, cx| {
-            library.draft_save_failed(saving.editor, error_chain(&error), window, cx);
+            library.draft_save_failed(saving.editor, error_chain(error), window, cx);
         });
     }
 
@@ -445,15 +420,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let built_ins = RESERVED_THEME_NAMES;
-        let resets = name.is_some_and(|name| {
-            !built_ins
+        // A file that takes the name of a built-in is invalid, and no choice names it.
+        let choosable = name.filter(|name| {
+            !RESERVED_THEME_NAMES
                 .iter()
                 .any(|built_in| same_theme_name(built_in, name))
-                && self
-                    .theme_choice()
-                    .custom_name()
-                    .is_some_and(|chosen| same_theme_name(chosen, name))
+        });
+        let resets = choosable.is_some_and(|name| {
+            self.theme_choice(cx)
+                .custom_name()
+                .is_some_and(|chosen| same_theme_name(chosen, name))
         });
         let file = path
             .file_name()
@@ -465,6 +441,7 @@ impl AppView {
         }
         body.push_str(" This cannot be undone.");
         let path = path.to_owned();
+        let choosable = choosable.map(str::to_owned);
         let view = cx.weak_entity();
         confirm::destructive_reported(
             "Delete theme",
@@ -472,81 +449,52 @@ impl AppView {
             "Delete theme",
             window,
             cx,
-            move |reported, window, cx| {
+            move |reported, _, cx| {
                 view.update(cx, |view, cx| {
-                    view.finish_theme_deletion(&path, resets, reported, window, cx)
+                    view.finish_theme_deletion(path.clone(), choosable.clone(), reported, cx);
                 })
                 .ok();
             },
         );
     }
 
-    /// Resets the theme choice to Default when `resets`, then deletes the theme's file at `path`
-    /// off the foreground, putting the choice back should that fail.
+    /// Deletes the theme's file at `path` off the foreground, resetting a choice of the theme,
+    /// called `name`, to Default.
     fn finish_theme_deletion(
         &mut self,
-        path: &Path,
-        resets: bool,
+        path: PathBuf,
+        name: Option<String>,
         reported: Reported,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.settings.appearance().clone();
-        if resets {
-            let mut after = before.clone();
-            after.theme = ThemeChoice::Default;
-            if let Err(error) = self.settings.save_appearance(after) {
-                self.theme_not_deleted(
-                    path,
-                    &ThemeDeletionError::Config(error),
-                    &reported,
-                    window,
-                    cx,
-                );
-                return;
-            }
-        }
-        let path = path.to_owned();
         let target = path.clone();
         self.write_themes(
             ThemeWrite::Delete(path.clone()),
+            name.map(|name| ChoiceMove {
+                name,
+                to: ThemeChoice::Default,
+            }),
             move |store| store.delete(&target),
-            move |view, deleted, listing, window, cx| {
-                let error = match deleted {
-                    Ok(()) => {
-                        view.show_written_themes(listing, window, cx);
-                        reported.finish(window, cx);
-                        if let Some(library) = view.library.clone() {
-                            library.update(cx, |library, cx| {
-                                library.return_to_themes_after_delete(window, cx);
-                            });
-                        }
-                        return;
+            move |view, deleted, written, window, cx| match deleted {
+                Ok(()) => {
+                    view.show_written_themes(written, window, cx);
+                    reported.finish(window, cx);
+                    if let Some(library) = view.library.clone() {
+                        library.update(cx, |library, cx| {
+                            library.return_to_themes_after_delete(window, cx);
+                        });
                     }
-                    Err(deletion) => match resets.then(|| view.settings.save_appearance(before)) {
-                        Some(Err(rollback)) => ThemeDeletionError::Rollback { deletion, rollback },
-                        None | Some(Ok(())) => ThemeDeletionError::Delete(deletion),
-                    },
-                };
-                if matches!(error, ThemeDeletionError::Rollback { .. }) {
-                    view.show_written_themes(listing, window, cx);
                 }
-                view.theme_not_deleted(&path, &error, &reported, window, cx);
+                Err(error) => {
+                    if matches!(error, ThemeChangeError::Rollback { .. }) {
+                        view.show_written_themes(written, window, cx);
+                    }
+                    tracing::warn!(path = %path.display(), error = %error_chain(&error), "theme.delete");
+                    reported.fail(error_chain(&error), window, cx);
+                }
             },
             cx,
         );
-    }
-
-    fn theme_not_deleted(
-        &self,
-        path: &Path,
-        error: &ThemeDeletionError,
-        reported: &Reported,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        tracing::warn!(path = %path.display(), error = %error_chain(error), "theme.delete");
-        reported.fail(error_chain(error), window, cx);
     }
 
     /// Reads the theme's bytes off the foreground, then saves them through
@@ -582,6 +530,59 @@ impl AppView {
             cx,
         );
     }
+}
+
+/// The move of the theme choice that a save of `draft` needs, if it renames a stored theme. A new
+/// name no choice can hold is left for the store to refuse.
+fn renamed_choice(draft: &ThemeDraft) -> Option<ChoiceMove> {
+    let stored = draft.stored.as_ref()?;
+    let name = &draft.edit.name;
+    let to = ThemeChoice::try_from(name.clone()).ok()?;
+    (*name != stored.name && to.custom_name().is_some()).then(|| ChoiceMove {
+        name: stored.name.clone(),
+        to,
+    })
+}
+
+/// Moves the theme choice of the config at `config_path` as `moves` says, then runs `write`, and
+/// puts the choice back should that fail. Returns whether the choice was moved as well.
+fn write_with_choice<T>(
+    config_path: &Path,
+    moves: Option<ChoiceMove>,
+    write: impl FnOnce() -> anyhow::Result<T>,
+) -> (Result<T, ThemeChangeError>, bool) {
+    let replaced = match moves.map(|moves| move_choice(config_path, moves)) {
+        Some(Err(error)) => return (Err(error.into()), false),
+        Some(Ok(replaced)) => replaced,
+        None => None,
+    };
+    let moved = replaced.is_some();
+    let outcome =
+        write().map_err(
+            |write| match replaced.map(|before| choose_theme(config_path, before)) {
+                Some(Err(rollback)) => ThemeChangeError::Rollback { write, rollback },
+                None | Some(Ok(())) => ThemeChangeError::Write(write),
+            },
+        );
+    (outcome, moved)
+}
+
+/// Returns the choice that `moves` replaced, or `None` when the config chooses another theme.
+fn move_choice(config_path: &Path, moves: ChoiceMove) -> Result<Option<ThemeChoice>, ConfigError> {
+    let mut config = adamantine_config::edit_at(config_path)?;
+    let chosen = config.appearance.theme.custom_name();
+    if !chosen.is_some_and(|chosen| same_theme_name(chosen, &moves.name)) {
+        return Ok(None);
+    }
+    let before = std::mem::replace(&mut config.appearance.theme, moves.to);
+    config.save()?;
+    Ok(Some(before))
+}
+
+fn choose_theme(config_path: &Path, choice: ThemeChoice) -> Result<(), ConfigError> {
+    let mut config = adamantine_config::edit_at(config_path)?;
+    config.appearance.theme = choice;
+    config.save()
 }
 
 /// Writes `draft` to the themes folder of `store`: as a new theme, or into the file of the stored

@@ -363,9 +363,7 @@ impl AppView {
 
     /// Deletes `card` and answers the confirmation: it closes, or says in place why the card
     /// could not be deleted. The Library then lists the cards the deletion left, and the
-    /// sidebar its sessions, whose open chat shows what became of its character or persona. A
-    /// default persona the deletion cleared from `config.toml` is cleared from the config
-    /// Settings shows too.
+    /// sidebar its sessions, whose open chat shows what became of its character or persona.
     fn delete_card(
         &mut self,
         library: &Entity<Library>,
@@ -379,13 +377,17 @@ impl AppView {
         self.write(
             CardWrite::Delete(card),
             move |db| -> anyhow::Result<_> {
-                // Whether the deletion cleared the default persona in `config.toml`.
-                let outcome: anyhow::Result<bool> = match &deleted {
+                // `config.toml` again, when the deletion cleared the default persona in it.
+                let outcome: anyhow::Result<Option<_>> = match &deleted {
                     PortraitId::Character(id) => characters::delete_character(db, id)
-                        .map(|_| false)
+                        .map(|_| None)
                         .map_err(anyhow::Error::new),
                     PortraitId::Persona(id) => characters::delete_persona(db, &config_path, id)
-                        .map(|deletion| deletion.default_cleared)
+                        .map(|deletion| {
+                            deletion
+                                .default_cleared
+                                .then(|| adamantine_config::load_at(&config_path))
+                        })
                         .map_err(anyhow::Error::new),
                 };
                 Ok((outcome, characters::list_library(db).map_err(anyhow::Error::new)))
@@ -397,9 +399,9 @@ impl AppView {
                         library.update(cx, |library, cx| library.card_deleted(entries, cx));
                         view.relist_sessions(cx);
                         match outcome {
-                            Ok(default_cleared) => {
-                                if default_cleared {
-                                    view.saved_config.default_persona = None;
+                            Ok(settings) => {
+                                if let Some(settings) = settings {
+                                    view.settings_read(settings, window, cx);
                                 }
                                 None
                             }

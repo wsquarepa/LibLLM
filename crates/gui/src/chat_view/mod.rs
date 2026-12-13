@@ -1938,10 +1938,13 @@ impl ChatView {
     /// Returns what is over once that is stored, or on screen when it could not be, or `None`
     /// when no request runs.
     pub(crate) fn finish_for_close(&mut self, cx: &mut Context<Self>) -> Option<InFlight> {
-        self.stop_generation(cx);
-        // A request still waiting for condensing goes out once that is cancelled, and is then
-        // stopped itself.
-        self.generation.as_ref()?.stop.stop();
+        let generation = self.generation.as_mut()?;
+        // The close waits for the request, so the request must wait for nothing that starts from
+        // here on: condensing would wait for the close in turn.
+        generation.condense_after_wait = None;
+        generation.stop.stop();
+        self.cancel_condensing();
+        cx.notify();
         Some(self.take_in_flight())
     }
 

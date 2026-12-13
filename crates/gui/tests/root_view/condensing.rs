@@ -241,8 +241,12 @@ async fn escape_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestApp
     cancelling_a_waiting_send_sends_without_a_summary(cx, |visual| keys(visual, "escape"));
 }
 
-#[gpui::test]
-async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
+/// Sends while condensing after a reply waits on its summary, closes the window once
+/// `before_close` has run, and checks that the message is stored and answered by nobody.
+fn closing_stores_the_waiting_message(
+    cx: &mut TestAppContext,
+    before_close: impl FnOnce(&HeldSummaries, &str),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     let held = HeldSummaries::start(&runtime);
@@ -261,6 +265,7 @@ async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestA
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
 
+    before_close(&held, &id);
     assert!(!visual.simulate_close(), "the window waits for the backup");
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
@@ -271,6 +276,26 @@ async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestA
         1,
         "no reply is asked for"
     );
+}
+
+#[gpui::test]
+async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestAppContext) {
+    closing_stores_the_waiting_message(cx, |_, _| {});
+}
+
+#[gpui::test]
+async fn closing_the_window_just_after_condensing_ends_stores_the_waiting_message(
+    cx: &mut TestAppContext,
+) {
+    closing_stores_the_waiting_message(cx, |held, id| {
+        held.release();
+        // Without running a task, so that the close comes while the view has not heard yet that
+        // condensing ended.
+        while stored_summaries(id).is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    });
 }
 
 #[gpui::test]

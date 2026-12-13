@@ -84,7 +84,7 @@ fn status_line(row: Row, status: RowStatus, cx: &App) -> Stateful<Div> {
 /// the same height with it and without.
 fn line(
     title: impl Into<SharedString>,
-    description: &'static str,
+    description: SharedString,
     status: Option<AnyElement>,
     note: Option<AnyElement>,
     control: impl IntoElement,
@@ -92,6 +92,7 @@ fn line(
 ) -> gpui::Div {
     let title = title.into();
     let selected = title.clone();
+    let described = description.clone();
     h_flex()
         .w_full()
         .flex_wrap()
@@ -118,9 +119,7 @@ fn line(
                         .relative()
                         .child(
                             div()
-                                .debug_selector(move || {
-                                    format!("settings-description-{description}")
-                                })
+                                .debug_selector(move || format!("settings-description-{described}"))
                                 .when(status.is_some(), |text| text.invisible())
                                 .text_size(SUPPORTING_SIZE)
                                 .line_height(SUPPORTING_LINE_HEIGHT)

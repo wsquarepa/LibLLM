@@ -289,13 +289,7 @@ impl NumberSetting {
                 field: "group_chat.max_consecutive_turns",
                 min: 1,
                 max: Some(GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT as usize),
-                get: |config| {
-                    config
-                        .group_chat
-                        .max_consecutive_turns
-                        .clamp(1, GroupChatConfig::MAX_CONSECUTIVE_TURNS_LIMIT)
-                        as usize
-                },
+                get: |config| config.group_chat.effective_max_consecutive_turns() as usize,
                 set: |config, value| store(&mut config.group_chat.max_consecutive_turns, value),
             },
         }
@@ -304,6 +298,15 @@ impl NumberSetting {
     /// The setting's name in `config.toml` and in error messages.
     pub fn field(self) -> &'static str {
         self.row().field
+    }
+
+    /// The values the setting accepts, as in "1 to 100" or "at least 1".
+    pub fn range(self) -> String {
+        let NumberRow { min, max, .. } = self.row();
+        match max {
+            Some(max) => format!("{min} to {max}"),
+            None => format!("at least {min}"),
+        }
     }
 
     /// The value in effect: the consecutive replies cap as the turn chain clamps it, every other

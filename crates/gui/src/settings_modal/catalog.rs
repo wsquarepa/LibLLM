@@ -3,6 +3,7 @@
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
+use gpui::SharedString;
 
 use super::field::Field;
 
@@ -213,8 +214,8 @@ impl Row {
 
     /// The line under the title that says what the setting does. "Send with Enter" says what
     /// the keys do with `send_key`, the key its switch sets.
-    pub(super) fn description(self, send_key: SendKey) -> &'static str {
-        match self {
+    pub(super) fn description(self, send_key: SendKey) -> SharedString {
+        let text = match self {
             Row::SendWithEnter => match send_key {
                 SendKey::Enter => "Shift+Enter inserts a new line",
                 SendKey::ShiftEnter => "Shift+Enter sends, and Enter inserts a new line",
@@ -245,14 +246,22 @@ impl Row {
                 "In tokens; a smaller size the server reports wins"
             }
             Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
-            Row::Number(NumberSetting::TriggerPercent) => {
-                "Condense at this share of the context size, 1 to 100"
+            Row::Number(number @ NumberSetting::TriggerPercent) => {
+                return format!(
+                    "Condense at this share of the context size, {}",
+                    number.range()
+                )
+                .into();
             }
-            Row::Number(NumberSetting::KeptMessages) => {
-                "Newest messages left word for word, at least 1"
+            Row::Number(number @ NumberSetting::KeptMessages) => {
+                return format!("Newest messages left word for word, {}", number.range()).into();
             }
-            Row::Number(NumberSetting::MaxConsecutiveReplies) => {
-                "Replies in a row before a group waits for you, 1 to 50"
+            Row::Number(number @ NumberSetting::MaxConsecutiveReplies) => {
+                return format!(
+                    "Replies in a row before a group waits for you, {}",
+                    number.range()
+                )
+                .into();
             }
             Row::SummaryApiUrl => "Empty uses the main API URL",
             Row::Prompt(PromptKind::Conversation) => "How the conversation is summarized",
@@ -292,7 +301,8 @@ impl Row {
             }
             Row::Version => "The release of this app you are running",
             Row::UpdateChannel => "Which releases update checks look at",
-        }
+        };
+        text.into()
     }
 
     /// What a search matches besides the title.
@@ -465,12 +475,27 @@ pub(super) fn selection_for(selected: Section, matches: &[(Section, Vec<Row>)]) 
 mod tests {
     use adamantine_core::config::AuthKind;
 
-    use super::{Conditions, Field, Row, Section, matching_rows, section_rows, selection_for};
+    use super::{
+        Conditions, Field, NumberSetting, Row, Section, SendKey, matching_rows, section_rows,
+        selection_for,
+    };
 
     const NOTHING: Conditions = Conditions {
         auth: AuthKind::None,
         device_remembered: false,
     };
+
+    #[test]
+    fn a_description_names_the_values_its_number_accepts() {
+        for (number, range) in [
+            (NumberSetting::TriggerPercent, ", 1 to 100"),
+            (NumberSetting::KeptMessages, ", at least 1"),
+            (NumberSetting::MaxConsecutiveReplies, ", 1 to 50"),
+        ] {
+            let description = Row::Number(number).description(SendKey::Enter);
+            assert!(description.ends_with(range), "{description}");
+        }
+    }
 
     #[test]
     fn only_the_fields_of_the_chosen_authentication_have_rows() {

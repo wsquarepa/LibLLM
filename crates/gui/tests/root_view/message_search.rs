@@ -958,6 +958,15 @@ async fn a_jump_drops_the_reason_a_reply_failed_only_when_it_moves_the_branch(
     assert_eq!(chat_error(&view, &visual), reason);
     assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
 
+    keys(&mut visual, "down e");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_editing()));
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert!(
+        chat_value(&view, &visual, |chat, _| chat.is_editing()),
+        "the open edit stays with its Branch"
+    );
+
     jump_to_first_hit(&mut visual, "coast");
 
     assert_eq!(

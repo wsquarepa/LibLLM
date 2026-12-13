@@ -5,8 +5,8 @@
 //! `data.db`, so a lone marker cannot bless a random directory. Plaintext mode (`true`) takes
 //! `data.db` alone. Populated legacy file-storage directories always qualify, so the migration
 //! path stays reachable, and so do encrypted ones that lost their database and still have backups
-//! ([`DatabaseLost`]), in either mode, so that opening them can name the way back. `.lock`, `.lock.pid` and `.gui.sock` never make a
-//! directory non-empty.
+//! ([`DatabaseLost`]), in either mode, so that opening them can name the way back. `.lock`,
+//! `.lock.pid` and `.gui.sock` never make a directory non-empty.
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -291,9 +291,18 @@ fn new_headers_without_a_journal_lock_nobody_out() {
         let old = keys(dir.path(), FIXTURE_OLD);
         let new = keys(dir.path(), FIXTURE_NEW);
 
-        rebuild_and_save(dir.path(), &old).unwrap();
+        let (rebuilt, states) = states_during(dir.path(), || rebuild_and_save(dir.path(), &old));
 
+        rebuilt.unwrap();
         let archived = lost_index.then_some(&new);
+        for killed in states {
+            let state = format!("{state}, killed after {}", killed.change);
+            assert_points_restore(killed.dir.path(), &old, archived, &state);
+            assert_not_locked_out(killed.dir.path(), &old, &state);
+        }
+        // The rebuild has put every key that the old passkey opens in the headers too.
+        std::fs::remove_file(backups.join("index.json")).unwrap();
+        rebuild_and_save(dir.path(), &old).unwrap();
         assert_points_restore(dir.path(), &old, archived, &state);
         assert_not_locked_out(dir.path(), &old, &state);
     }

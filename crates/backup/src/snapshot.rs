@@ -15,9 +15,9 @@ use crate::error::{BackupError, Result};
 use crate::format::{decode_base_blob, encode_base_blob, seal_base};
 use crate::hash::hash_bytes;
 use crate::index::{
-    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, Point, backup_file_ids,
-    backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, load_index,
-    open_index, parse_backup_filename,
+    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, Point, WrappedDek,
+    backup_file_ids, backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename,
+    load_index, open_index, parse_backup_filename,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -272,6 +272,8 @@ pub fn rebuild_index(
 ///   fresh chain DEK, decompresses to record the real plaintext hash and size,
 ///   re-encrypts the base as type-3 and re-encrypts every following type-1
 ///   (KEK-direct) diff under that same DEK (hashing each diff via chain replay).
+/// - **Header present, whose DEK only the old index opens under the KEK:** the header gets the
+///   old index's copy, so that the file opens without an index.
 /// - **Header present, but neither its DEK nor the one the old index has for the base unwraps
 ///   under the KEK:** the chain was made under an earlier passkey. The base and the diffs after
 ///   it are kept as an archived chain whose key is unknown (`FingerprintField::Unknown`), with
@@ -471,11 +473,7 @@ impl Rebuild<'_> {
                     unwrap_dek(&wrapped, kek)
                         .map_err(because("the key the old index has for it does not open"))?;
                 }
-                let with_header = encode_base_blob(&wrapped, stored)
-                    .map_err(because("failed to encode base header"))?;
-                let entry = self.base(file, &with_header)?;
-                self.rewrite(file, &with_header)?;
-                return Ok(entry);
+                return self.base_with_header(file, &wrapped, stored);
             };
             let plaintext = unpack(&compressed)?;
             let sealed = seal_base(&compressed, kek).map_err(because("re-encryption failed"))?;
@@ -487,10 +485,10 @@ impl Rebuild<'_> {
             });
         };
 
-        let opened = std::iter::once(header.clone())
-            .chain(in_old_index)
-            .find_map(|wrapped| Some((unwrap_dek(&wrapped, kek).ok()?, wrapped)));
-        let Some((dek, wrapped)) = opened else {
+        let Ok(dek) = unwrap_dek(&header, kek) else {
+            if let Some(wrapped) = in_old_index.filter(|wrapped| unwrap_dek(wrapped, kek).is_ok()) {
+                return self.base_with_header(file, &wrapped, payload);
+            }
             tracing::info!(
                 result = "archived_unknown",
                 filename = %file.name,
@@ -504,10 +502,26 @@ impl Rebuild<'_> {
         };
         let compressed = decrypt_payload(payload, &dek).map_err(because("decryption failed"))?;
         Ok(BackupEntry {
-            wrapped_dek: Some(wrapped),
+            wrapped_dek: Some(header),
             kek_fingerprint: current,
             ..self.entry(file, stored, Some(&unpack(&compressed)?))
         })
+    }
+
+    /// The entry of the base `file` once its header holds `wrapped`, the key that only the old
+    /// index had, ahead of `payload`. The file is replaced only when it can be used with that
+    /// header.
+    fn base_with_header(
+        &self,
+        file: &BackupFile,
+        wrapped: &WrappedDek,
+        payload: &[u8],
+    ) -> std::result::Result<BackupEntry, Skipped> {
+        let with_header =
+            encode_base_blob(wrapped, payload).map_err(because("failed to encode base header"))?;
+        let entry = self.base(file, &with_header)?;
+        self.rewrite(file, &with_header)?;
+        Ok(entry)
     }
 
     fn diff(

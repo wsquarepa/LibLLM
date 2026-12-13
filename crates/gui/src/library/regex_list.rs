@@ -324,7 +324,15 @@ impl Library {
         };
         self.regex.rows.reorder(from, to);
         self.regex.rows.select_id(id);
-        self.request_regex_change(RegexRequest::Move { id, to }, cx);
+        let followers = self
+            .regex
+            .rows
+            .all()
+            .iter()
+            .skip(to + 1)
+            .map(Row::id)
+            .collect();
+        self.request_regex_change(RegexRequest::Move { id, followers }, cx);
     }
 
     /// Enter on the list shows the details where they are not already on screen.

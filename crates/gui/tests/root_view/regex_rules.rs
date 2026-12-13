@@ -508,6 +508,49 @@ async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_move_made_before_a_delete_is_stored_lands_where_the_list_showed_it(
+    cx: &mut TestAppContext,
+) {
+    let rules = ["a", "b", "c", "d"].map(|name| rule(name, name, "x", &[Scope::Display], true));
+    for (from, keys, expected) in [
+        (3, "alt-up", ["b", "d", "c"]),
+        (2, "alt-up alt-up", ["c", "b", "d"]),
+        (1, "alt-down alt-down", ["c", "d", "b"]),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (_view, mut visual, ids) = open_regex_rules(cx, &rules);
+        click(&mut visual, rule_row(ids[0]));
+        press(&mut visual, "delete");
+        let (release, holder) = hold_write_lock();
+        click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+        click_unsettled(&mut visual, rule_row(ids[from]));
+        press_unsettled(&mut visual, keys);
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+        settle_stored_work(&mut visual);
+
+        assert_eq!(stored_names(), expected, "{keys}");
+    }
+}
+
+#[gpui::test]
+async fn a_repeated_duplicate_key_stores_one_copy(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[0]));
+    let (release, holder) = hold_write_lock();
+
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(stored_ids().len(), ids.len() + 1);
+}
+
+#[gpui::test]
 async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored(
     cx: &mut TestAppContext,
 ) {

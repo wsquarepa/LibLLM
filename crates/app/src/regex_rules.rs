@@ -37,10 +37,10 @@ pub fn duplicate(db: &mut Database, id: Uuid) -> Result<Uuid> {
     Ok(copy)
 }
 
-/// Moves the rule to `index` of the list, counting from 0. Returns `RegexRuleNotFound`, or
-/// `RegexRuleIndexOutOfRange` for an index past the last rule.
-pub fn move_to(db: &mut Database, id: Uuid, index: usize) -> Result<()> {
-    db.move_regex_rule(id, index)
+/// Moves the rule to just before the first of `followers` that is stored, or last when none is.
+/// Returns `RegexRuleNotFound`.
+pub fn move_before(db: &mut Database, id: Uuid, followers: &[Uuid]) -> Result<()> {
+    db.move_regex_rule(id, followers)
 }
 
 /// Turns the rule on or off, its toggle. Returns `RegexRuleNotFound`.
@@ -194,37 +194,21 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_rule_puts_it_at_the_index_asked_for() {
+    fn moving_a_rule_puts_it_before_the_first_follower_still_stored() {
         let (_dir, db) = database();
-        let [a, _, c] = store_three(&db);
+        let [a, b, c] = store_three(&db);
         let mut db = db;
 
-        move_to(&mut db, c, 0).unwrap();
+        move_before(&mut db, c, &[a, b]).unwrap();
         assert_eq!(names(&db), ["c", "a", "b"]);
-        move_to(&mut db, c, 2).unwrap();
+        move_before(&mut db, c, &[]).unwrap();
         assert_eq!(names(&db), ["a", "b", "c"]);
-        move_to(&mut db, a, 1).unwrap();
+        move_before(&mut db, a, &[Uuid::new_v4(), c]).unwrap();
         assert_eq!(names(&db), ["b", "a", "c"]);
-        move_to(&mut db, a, 1).unwrap();
+        move_before(&mut db, a, &[c]).unwrap();
         assert_eq!(names(&db), ["b", "a", "c"]);
-    }
-
-    #[test]
-    fn a_move_past_the_last_place_is_refused_and_changes_nothing() {
-        let (_dir, db) = database();
-        let [a, _, _] = store_three(&db);
-        let mut db = db;
-
-        let error = move_to(&mut db, a, 3).unwrap_err();
-
-        assert!(
-            matches!(
-                error,
-                DbError::RegexRuleIndexOutOfRange { index: 3, len: 3 }
-            ),
-            "{error:?}"
-        );
-        assert_eq!(names(&db), ["a", "b", "c"]);
+        move_before(&mut db, b, &[Uuid::new_v4()]).unwrap();
+        assert_eq!(names(&db), ["a", "c", "b"]);
     }
 
     #[test]
@@ -270,7 +254,7 @@ mod tests {
         not_found(update(&db, missing, &rule("x")));
         not_found(set_enabled(&db, missing, false));
         not_found(delete(&db, missing));
-        not_found(move_to(&mut db, missing, 0));
+        not_found(move_before(&mut db, missing, &[]));
         not_found(duplicate(&mut db, missing).map(drop));
         assert_eq!(names(&db), ["a", "b", "c"]);
     }

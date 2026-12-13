@@ -203,23 +203,19 @@ impl Database {
         Ok(())
     }
 
-    /// Moves the rule `id` so it is at `index` of the list, counting from 0, in one transaction.
-    /// Errors with [`DbError::RegexRuleNotFound`], or [`DbError::RegexRuleIndexOutOfRange`] for
-    /// an index past the last rule.
-    pub fn move_regex_rule(&mut self, id: Uuid, index: usize) -> Result<()> {
+    /// Moves the rule `id` to just before the first of `followers` that is stored, or last when
+    /// none is, in one transaction. Errors with [`DbError::RegexRuleNotFound`] for `id` alone.
+    pub fn move_regex_rule(&mut self, id: Uuid, followers: &[Uuid]) -> Result<()> {
         let transaction = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut ids = ordered_ids(&transaction)?;
-        let from = index_of(&ids, id)?;
-        if index >= ids.len() {
-            return Err(DbError::RegexRuleIndexOutOfRange {
-                index,
-                len: ids.len(),
-            });
-        }
-        ids.remove(from);
-        ids.insert(index, id);
+        ids.remove(index_of(&ids, id)?);
+        let place = followers
+            .iter()
+            .find_map(|follower| ids.iter().position(|stored| stored == follower))
+            .unwrap_or(ids.len());
+        ids.insert(place, id);
         rewrite_positions(&transaction, &ids)?;
         transaction.commit()?;
         Ok(())

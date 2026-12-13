@@ -116,10 +116,6 @@ pub enum DbError {
     #[error("regex rule not found: {id}")]
     RegexRuleNotFound { id: Uuid },
 
-    /// A rule was to be moved to a place past the end of the list.
-    #[error("cannot move a regex rule to index {index} of a list of {len}")]
-    RegexRuleIndexOutOfRange { index: usize, len: usize },
-
     /// No Macro has this name, ignoring case.
     #[error("no macro named {name:?}")]
     MacroNotFound { name: String },

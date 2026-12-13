@@ -536,11 +536,12 @@ pub(crate) enum RegexRequest {
     /// stored, by [`Library::regex_change_failed`], which says why in the editor.
     Save(RegexDraft),
     Duplicate(Uuid),
-    /// Move the rule to `to` in the order the rules run, counting from 0, as the list already
-    /// shows it.
+    /// Move the rule to just before `followers`, the rules the list already shows after it, in
+    /// their order. Names the rules because a place in the list no longer holds once a change
+    /// asked for earlier is stored.
     Move {
         id: Uuid,
-        to: usize,
+        followers: Vec<Uuid>,
     },
     /// Delete the rule once the user confirms it. `number` is its place in the order the rules
     /// run, counting from 1, and `name` its name, as the list shows them.

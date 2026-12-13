@@ -70,8 +70,8 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
         }
         RegexRequest::Save(RegexDraft { id: None, rule }) => Some(regex_rules::create(db, rule)?),
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
-        RegexRequest::Move { id, to } => {
-            regex_rules::move_to(db, *id, *to)?;
+        RegexRequest::Move { id, followers } => {
+            regex_rules::move_before(db, *id, followers)?;
             None
         }
         RegexRequest::Delete { id, .. } => {
@@ -257,7 +257,10 @@ mod tests {
                 "Could not duplicate the rule: the disk is full",
             ),
             (
-                RegexRequest::Move { id, to: 0 },
+                RegexRequest::Move {
+                    id,
+                    followers: Vec::new(),
+                },
                 "Could not move the rule: the disk is full",
             ),
             (

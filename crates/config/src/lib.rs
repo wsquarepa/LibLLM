@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use adamantine_core::config::Config;
+use adamantine_core::redact::serde_message;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
@@ -36,19 +37,15 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
-    /// The config file contains invalid TOML or config values. The message drops a value it
-    /// would quote, which can be a credential.
-    #[error(
-        "failed to parse {path} at line {line}, column {column}: {message}",
-        message = adamantine_core::redact::serde_message(.parse_error.message())
-    )]
+    /// The config file contains invalid TOML or config values.
+    #[error("failed to parse {path} at line {line}, column {column}: {message}")]
     Parse {
         path: PathBuf,
         line: usize,
         column: usize,
-        /// Not a [`std::error::Error::source`]: the message already gives its reason, and its
-        /// `Display` repeats that beside an excerpt of the file, which can hold credentials.
-        parse_error: Box<toml::de::Error>,
+        /// The parser's reason without the value it quotes. The parser's own error is not kept:
+        /// it holds the text of the file, which can hold credentials.
+        message: String,
     },
     /// The config file still has a setting that was removed in 4.0.
     #[error("{}", removed_keys_message(path, keys))]
@@ -57,36 +54,27 @@ pub enum ConfigError {
         keys: Vec<&'static str>,
     },
     /// The config could not be parsed as an editable TOML document.
-    #[error(
-        "failed to parse editable config at {path}, line {line}, column {column}: {message}",
-        message = .parse_error.message()
-    )]
+    #[error("failed to parse editable config at {path}, line {line}, column {column}: {message}")]
     RewriteParse {
         path: PathBuf,
         line: usize,
         column: usize,
-        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
-        parse_error: Box<toml_edit::TomlError>,
+        /// As in [`ConfigError::Parse`].
+        message: String,
     },
     /// The 3.x `[[regex]]` table is not a list of valid rules.
-    #[error(
-        "the [[regex]] table of {path} is not a list of valid 3.x regex rules: {message}",
-        message = adamantine_core::redact::serde_message(.parse_error.message())
-    )]
+    #[error("the [[regex]] table of {path} is not a list of valid 3.x regex rules: {message}")]
     LegacyRegex {
         path: PathBuf,
-        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
-        parse_error: Box<toml::de::Error>,
+        /// As in [`ConfigError::Parse`].
+        message: String,
     },
     /// The 3.x `[macros]` table is not a table of names to template strings.
-    #[error(
-        "the [macros] table of {path} is not a table of 3.x macros: {message}",
-        message = adamantine_core::redact::serde_message(.parse_error.message())
-    )]
+    #[error("the [macros] table of {path} is not a table of 3.x macros: {message}")]
     LegacyMacros {
         path: PathBuf,
-        /// Not a [`std::error::Error::source`], for the reason [`ConfigError::Parse`] gives.
-        parse_error: Box<toml::de::Error>,
+        /// As in [`ConfigError::Parse`].
+        message: String,
     },
     /// The config could not be serialized to TOML.
     #[error("failed to serialize config")]
@@ -250,19 +238,11 @@ pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
                     tracing::info!(phase = "parse", result = "ok", path = %path.display(), elapsed_ms = parse_elapsed_ms, "config.load");
                     Ok(cfg)
                 }
-                Err(e) => {
+                Err(source) => {
                     let parse_elapsed_ms = parse_start.elapsed().as_secs_f64() * 1000.0;
-                    let offset = e.span().map_or(0, |span| span.start);
-                    let (line, column) = line_column(&contents, offset);
-                    // The error's `Display` quotes the line it stopped at, which can hold
-                    // credentials, so only its reason is logged.
-                    tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, line, column, error = e.message(), "config.load");
-                    Err(ConfigError::Parse {
-                        path: path.to_path_buf(),
-                        line,
-                        column,
-                        parse_error: Box::new(e),
-                    })
+                    let error = parse_error(path, &contents, &source);
+                    tracing::warn!(phase = "parse", result = "error", path = %path.display(), elapsed_ms = parse_elapsed_ms, error = %error, "config.load");
+                    Err(error)
                 }
             }
         }
@@ -279,6 +259,17 @@ pub fn load_at(path: &Path) -> Result<Config, ConfigError> {
                 source: err,
             })
         }
+    }
+}
+
+/// The [`ConfigError::Parse`] for `contents`, the text at `path`.
+fn parse_error(path: &Path, contents: &str, source: &toml::de::Error) -> ConfigError {
+    let (line, column) = line_column(contents, source.span().map_or(0, |span| span.start));
+    ConfigError::Parse {
+        path: path.to_path_buf(),
+        line,
+        column,
+        message: serde_message(source.message()),
     }
 }
 
@@ -372,17 +363,8 @@ fn save_unlocked(path: &Path, cfg: &Config) -> Result<(), ConfigError> {
     let toml_str = match std::fs::read_to_string(path) {
         Ok(contents) => {
             let mut document = parse_document(path, &contents)?;
-            let previous: Config =
-                toml::from_str(&contents).map_err(|source: toml::de::Error| {
-                    let (line, column) =
-                        line_column(&contents, source.span().map_or(0, |span| span.start));
-                    ConfigError::Parse {
-                        path: path.to_path_buf(),
-                        line,
-                        column,
-                        parse_error: Box::new(source),
-                    }
-                })?;
+            let previous: Config = toml::from_str(&contents)
+                .map_err(|source| parse_error(path, &contents, &source))?;
             let old = toml::Table::try_from(previous).map_err(ConfigError::Serialize)?;
             let new = toml::Table::try_from(cfg).map_err(ConfigError::Serialize)?;
             let formatted = parse_document(path, &serialized)?;
@@ -437,7 +419,7 @@ fn parse_document(path: &Path, contents: &str) -> Result<DocumentMut, ConfigErro
             path: path.to_path_buf(),
             line,
             column,
-            parse_error: Box::new(error),
+            message: error.message().to_owned(),
         }
     })
 }
@@ -540,7 +522,7 @@ pub fn legacy_regex_rules(
             .map(|config| config.regex)
             .map_err(|source| ConfigError::LegacyRegex {
                 path: path.to_path_buf(),
-                parse_error: Box::new(source),
+                message: serde_message(source.message()),
             }),
     )
 }
@@ -560,7 +542,7 @@ pub fn legacy_macro_table(
             .map(|config| config.macros)
             .map_err(|source| ConfigError::LegacyMacros {
                 path: path.to_path_buf(),
-                parse_error: Box::new(source),
+                message: serde_message(source.message()),
             }),
     )
 }
@@ -830,7 +812,7 @@ mod tests {
                 path: error_path,
                 line,
                 column,
-                parse_error,
+                message,
             } = &error
             else {
                 panic!("expected a parse error, got {error:?}");
@@ -841,13 +823,12 @@ mod tests {
                 (expected_line, expected_column),
                 "{contents:?}: {error:?}"
             );
-            assert!(!parse_error.message().is_empty());
+            assert!(!message.is_empty());
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "failed to parse {} at line {expected_line}, column {expected_column}: {}",
+                    "failed to parse {} at line {expected_line}, column {expected_column}: {message}",
                     path.display(),
-                    adamantine_core::redact::serde_message(parse_error.message())
                 )
             );
             assert_eq!(error_chain(&error), error.to_string());
@@ -869,6 +850,7 @@ mod tests {
             "{chain}"
         );
         assert!(!chain.contains("hunter2"), "{chain}");
+        assert!(!format!("{error:?}").contains("hunter2"), "{error:?}");
     }
 
     #[test]

@@ -17,7 +17,6 @@ use adamantine_core::session;
 use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
 use adamantine_protocol::error::user_text;
-use adamantine_protocol::redact::redact_error_text;
 use adamantine_storage::db::Database;
 
 use crate::cli;
@@ -42,7 +41,8 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 #[cfg(test)]
 use clap::Parser;
-use clap::{CommandFactory, FromArgMatches};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use zeroize::Zeroizing;
@@ -54,6 +54,7 @@ pub async fn run() -> anyhow::Result<()> {
     adamantine_protocol::crypto_provider::install_default_crypto_provider();
     let mut matches = Args::command().get_matches();
     let passkey_source = matches.value_source("passkey");
+    let given_arguments = given_arguments(&Args::command(), &matches).join(" ");
     let mut args = Args::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     let askpass_program = askpass::program_from_env();
     let askpass_program = askpass_program.as_deref();
@@ -164,7 +165,6 @@ pub async fn run() -> anyhow::Result<()> {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
 
-    let cli_args_joined = redact_cli_args(std::env::args().skip(1));
     let build = diagnostics::BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         channel: adamantine_app::build_info::CHANNEL,
@@ -176,7 +176,7 @@ pub async fn run() -> anyhow::Result<()> {
         debug_override: args.debug.as_deref(),
         timings_path: args.timings.as_deref(),
         run_mode: infer_run_mode(&args),
-        cli_args: cli_args_joined,
+        cli_args: given_arguments,
         build,
         filter_flag: args.log_filter.as_deref(),
         filter_env: filter_env.as_deref(),
@@ -400,27 +400,26 @@ fn read_message(message: &str) -> Result<(String, Option<Vec<u8>>)> {
     Ok((message.to_owned(), None))
 }
 
-fn redact_cli_args(args: impl IntoIterator<Item = String>) -> String {
-    let mut redact_next = false;
-    args.into_iter()
-        .map(|arg| {
-            let arg = Zeroizing::new(arg);
-            if redact_next {
-                redact_next = false;
-                return "[REDACTED]".to_owned();
-            }
-            if matches!(arg.as_str(), "--passkey" | "--archived-passkey") {
-                redact_next = true;
-            } else if let Some((name, _)) = arg.split_once('=')
-                && matches!(name, "--passkey" | "--archived-passkey")
-            {
-                return format!("{name}=[REDACTED]");
-            }
-            // The URL of --api-url can hold a password.
-            redact_error_text(&arg)
+/// The names of the flags and subcommands `matches` was given on the command line, for the log.
+/// Their values are left out, since a message, a prompt, a URL and a passkey are all private.
+fn given_arguments(command: &clap::Command, matches: &ArgMatches) -> Vec<String> {
+    let mut given: Vec<String> = command
+        .get_arguments()
+        .filter(|argument| {
+            matches.value_source(argument.get_id().as_str()) == Some(ValueSource::CommandLine)
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .map(|argument| match argument.get_long() {
+            Some(long) => format!("--{long}"),
+            None => format!("<{}>", argument.get_id()),
+        })
+        .collect();
+    if let Some((name, matches)) = matches.subcommand() {
+        given.push(name.to_owned());
+        if let Some(subcommand) = command.find_subcommand(name) {
+            given.extend(given_arguments(subcommand, matches));
+        }
+    }
+    given
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -43,7 +43,7 @@ pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> V
     let mut covered_periods: HashSet<PeriodKey> = HashSet::new();
     let mut kept: HashSet<&str> = HashSet::new();
     for entry in newest_first {
-        let Ok(chain) = index.chain_to(&entry.id) else {
+        let Ok(point) = index.point(&entry.id) else {
             kept.insert(&entry.id);
             continue;
         };
@@ -60,7 +60,7 @@ pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> V
             covered_periods.insert(PeriodKey::Monthly(created_at.year(), created_at.month()))
         };
         if chosen {
-            kept.extend(chain.iter().map(|link| link.id.as_str()));
+            kept.extend(point.entries().map(|needed| needed.id.as_str()));
         }
     }
 
@@ -324,7 +324,7 @@ mod tests {
             after
                 .entries
                 .extend(before.entries.iter().filter(survives).cloned());
-            let restorable = |entry: &&BackupEntry| before.chain_to(&entry.id).is_ok();
+            let restorable = |entry: &&BackupEntry| before.point(&entry.id).is_ok();
 
             let recent = before
                 .entries
@@ -341,7 +341,7 @@ mod tests {
             }
             for kept in after.entries.iter().filter(restorable) {
                 assert!(
-                    after.chain_to(&kept.id).is_ok(),
+                    after.point(&kept.id).is_ok(),
                     "seed {seed}: {} lost part of its chain",
                     kept.id
                 );

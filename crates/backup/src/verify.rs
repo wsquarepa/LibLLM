@@ -4,13 +4,14 @@
 //! is made of, [`check_point_file`] and [`check_point_replay`], are public so the desktop app can
 //! run them one point at a time, between which it can stop.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 
 use crate::error::{BackupError, Result};
-use crate::index::{BackupEntry, BackupIndex, FingerprintField};
+use crate::index::{BackupEntry, BackupIndex, FingerprintField, Point, chain_key};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
@@ -92,28 +93,22 @@ pub fn check_point_file(
     Ok(())
 }
 
-/// Replays `chain`, base first as [`BackupIndex::chain_to`] returns it, under `kek` (`None` for
-/// an unencrypted chain) and compares the result with the content hash recorded for its last
-/// point, as [`crate::index::expected_plaintext_hash`] asks. Errors with
+/// Replays `point` under `kek` (`None` for an unencrypted chain) and compares the result with the
+/// content hash recorded for it, as [`crate::index::expected_plaintext_hash`] asks. Errors with
 /// [`VerifyError::Replay`] or [`VerifyError::PlaintextHashMismatch`].
-///
-/// # Panics
-///
-/// Panics when `chain` is empty.
 pub fn check_point_replay(
     backups_dir: &Path,
-    chain: &[&BackupEntry],
+    point: Point<'_>,
     kek: Option<&[u8; 32]>,
 ) -> std::result::Result<(), VerifyError> {
-    let entry = chain[chain.len() - 1];
-    let plaintext = crate::restore::replay_chain(backups_dir, chain, kek).map_err(|source| {
-        VerifyError::Replay {
+    let entry = point.entry();
+    let plaintext =
+        crate::restore::replay(backups_dir, point, kek).map_err(|source| VerifyError::Replay {
             id: entry.id.clone(),
             source: Box::new(source),
-        }
-    })?;
+        })?;
     let actual = crate::hash::hash_bytes(&plaintext);
-    match crate::index::expected_plaintext_hash(chain[0], entry) {
+    match crate::index::expected_plaintext_hash(point.base, entry) {
         Some(expected) if actual != expected => Err(VerifyError::PlaintextHashMismatch {
             id: entry.id.clone(),
             expected: expected.to_owned(),
@@ -139,7 +134,7 @@ pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -
         Some(FingerprintField::Unknown) => {
             check_point_file(backups_dir, root).is_err()
                 || !matches!(
-                    crate::restore::replay_chain(backups_dir, &[root], Some(kek)),
+                    crate::restore::replay(backups_dir, Point::of_base(root), Some(kek)),
                     Err(BackupError::Decrypt(_))
                 )
         }
@@ -179,85 +174,69 @@ pub fn verify_chain_with_index(
     full_replay: bool,
 ) -> Result<VerifyResult> {
     index.validate_filenames()?;
-    let backup_key = crate::crypto::resolve_backup_key(keys);
 
-    let mut result = VerifyResult {
-        checked_count: 0,
-        errors: Vec::new(),
-    };
-
-    let mut missing_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-
+    let mut errors = Vec::new();
+    let mut damaged: HashSet<&str> = HashSet::new();
     for entry in &index.entries {
         if let Err(problem) = check_point_file(backups_dir, entry) {
-            result.errors.push(error_chain(&problem));
-            missing_ids.insert(entry.id.clone());
+            errors.push(error_chain(&problem));
+            damaged.insert(&entry.id);
         }
-        result.checked_count += 1;
     }
+    let checked_count = index.entries.len();
 
-    if !full_replay {
-        return Ok(result);
-    }
-
-    if backup_key.is_none() && index.entries.iter().any(|e| e.encrypted) {
-        result.errors.push(
+    if full_replay && keys.is_none() && index.entries.iter().any(|entry| entry.encrypted) {
+        errors.push(
             "cannot replay encrypted backup chain without a passkey: \
              re-run the verify command with --passkey (or set ADAMANTINE_PASSKEY)"
-                .to_string(),
+                .to_owned(),
         );
-        return Ok(result);
-    }
-
-    let current_fp = backup_key.map(crate::crypto::compute_kek_fingerprint);
-    let archived_key = crate::crypto::resolve_backup_key(archived_keys);
-
-    for entry in &index.entries {
-        let chain = match index.chain_to(&entry.id) {
-            Ok(chain) => chain,
-            Err(problem) => {
-                result.errors.push(error_chain(&problem));
-                continue;
-            }
-        };
-
-        let chain_has_missing = chain.iter().any(|e| missing_ids.contains(&e.id));
-        if chain_has_missing {
-            continue;
-        }
-
-        let chain_root = chain[0];
-        let effective_kek: Option<&[u8; 32]> = match &chain_root.kek_fingerprint {
-            None => backup_key,
-            Some(FingerprintField::Known(fp)) if Some(fp) == current_fp.as_ref() => backup_key,
-            Some(_) if backup_key.is_none() => backup_key,
-            Some(other) => {
-                if archived_keys.is_none() {
-                    let msg = match other {
-                        FingerprintField::Known(fp) => format!(
-                            "chain {} is archived under passkey fingerprint {fp}; \
-                             provide --archived-passkey to verify",
-                            chain_root.id
-                        ),
-                        FingerprintField::Unknown => format!(
-                            "chain {} has no recorded passkey fingerprint; \
-                             provide --archived-passkey to verify",
-                            chain_root.id
-                        ),
-                    };
-                    result.errors.push(msg);
+    } else if full_replay {
+        for entry in &index.entries {
+            let point = match index.point(&entry.id) {
+                Ok(point) => point,
+                Err(problem) => {
+                    errors.push(error_chain(&problem));
                     continue;
                 }
-                archived_key
+            };
+            // That file's own error says why.
+            if point
+                .entries()
+                .any(|needed| damaged.contains(needed.id.as_str()))
+            {
+                continue;
             }
-        };
-
-        if let Err(problem) = check_point_replay(backups_dir, &chain, effective_kek) {
-            result.errors.push(error_chain(&problem));
+            match chain_key(point.base, keys, archived_keys) {
+                Ok(key) => {
+                    if let Err(problem) = check_point_replay(backups_dir, point, key) {
+                        errors.push(error_chain(&problem));
+                    }
+                }
+                Err(made_with) => errors.push(needs_archived_passkey(point.base, made_with)),
+            }
         }
     }
 
-    Ok(result)
+    Ok(VerifyResult {
+        checked_count,
+        errors,
+    })
+}
+
+fn needs_archived_passkey(base: &BackupEntry, made_with: &FingerprintField) -> String {
+    match made_with {
+        FingerprintField::Known(fingerprint) => format!(
+            "chain {} is archived under passkey fingerprint {fingerprint}; \
+             provide --archived-passkey to verify",
+            base.id
+        ),
+        FingerprintField::Unknown => format!(
+            "chain {} has no recorded passkey fingerprint; \
+             provide --archived-passkey to verify",
+            base.id
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -368,7 +347,7 @@ mod tests {
 mod hash_tests {
     use super::check_point_replay;
     use crate::BackupConfig;
-    use crate::index::{load_index, save_index};
+    use crate::index::{Point, load_index, save_index};
     use crate::snapshot::create_snapshot;
 
     #[test]
@@ -385,7 +364,7 @@ mod hash_tests {
         index.entries[0].plaintext_hash.clear();
         save_index(&index_path, &index).unwrap();
 
-        let checked = check_point_replay(&backups_dir, &[&index.entries[0]], None);
+        let checked = check_point_replay(&backups_dir, Point::of_base(&index.entries[0]), None);
         let restored = crate::restore::replay_point(tmp.path(), &index.entries[0].id, None, None);
 
         assert!(

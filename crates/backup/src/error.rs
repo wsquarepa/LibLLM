@@ -49,28 +49,23 @@ pub enum BackupError {
     #[error("backup index contains unsafe filename: {filename}")]
     UnsafeFilename { filename: String },
 
-    /// A backup id referenced in the chain was not found in the index.
-    #[error("backup id not found in index: {id}")]
-    ChainEntryNotFound { id: String },
+    /// No backup point of the index has this id.
+    #[error("unknown backup id: {id}")]
+    UnknownPoint { id: String },
 
     /// A diff entry is missing its `base_id` field.
     #[error("diff entry {id} has no base_id")]
-    DiffMissingBaseId { id: String },
+    DiffWithoutBase { id: String },
 
-    /// A `base_id` reference in the chain could not be resolved.
-    #[error("base_id {base_id} referenced by {referencing_id} not found in index")]
-    ChainBaseNotFound {
-        base_id: String,
-        referencing_id: String,
-    },
+    /// The base a diff names is not in the index.
+    #[error("base_id {base_id} referenced by {id} not found in index")]
+    BaseNotFound { id: String, base_id: String },
 
-    /// A cycle was detected while walking the backup chain.
-    #[error("cycle detected in backup chain at id: {id}")]
-    ChainCycle { id: String },
-
-    /// The backup chain depth exceeds the hard cap.
-    #[error("backup chain exceeds maximum depth of {max} at id: {id}")]
-    ChainTooDeep { max: usize, id: String },
+    /// The base a diff names is a diff.
+    #[error(
+        "the backup index is corrupt: the diff {id} is based on {base_id}, which is a diff itself"
+    )]
+    DiffOnDiff { id: String, base_id: String },
 
     /// Index path has no parent directory component.
     #[error("index path {path} has no parent")]
@@ -182,18 +177,6 @@ pub enum BackupError {
         #[source]
         source: std::io::Error,
     },
-
-    /// The target backup id was not found in the index during restore.
-    #[error("unknown backup id: {id}")]
-    RestoreUnknownId { id: String },
-
-    /// A diff backup has no base_id field during restore.
-    #[error("diff {id} has no base_id")]
-    RestoreDiffNoBaseId { id: String },
-
-    /// The chain root referenced during restore is missing from the index.
-    #[error("chain root {id} missing")]
-    RestoreChainRootMissing { id: String },
 
     /// The backup chain is archived under a different passkey.
     #[error(

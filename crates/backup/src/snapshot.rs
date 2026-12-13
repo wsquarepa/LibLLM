@@ -13,7 +13,7 @@ use crate::BackupConfig;
 use crate::crypto::compute_kek_fingerprint;
 use crate::error::{BackupError, Result};
 use crate::index::{
-    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_file_ids,
+    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, Point, backup_file_ids,
     backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, load_index,
     open_index, parse_backup_filename,
 };
@@ -758,23 +758,9 @@ pub fn rebuild_index_stepwise<B>(
                         file_bytes
                     };
 
-                    let chain = match index.chain_to(&base_id) {
-                        Ok(c) => c.into_iter().cloned().collect::<Vec<_>>(),
-                        Err(e) => {
-                            let msg = format!(
-                                "skipping {filename}: failed to build chain: {}",
-                                error_chain(&e)
-                            );
-                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_build_failed");
-                            warnings.push(msg);
-                            continue;
-                        }
-                    };
-
-                    let chain_refs: Vec<&BackupEntry> = chain.iter().collect();
-                    let base_plaintext = match crate::restore::replay_chain(
+                    let base_plaintext = match crate::restore::replay(
                         backups_dir,
-                        &chain_refs,
+                        Point::of_base(&base_entry),
                         backup_key,
                     ) {
                         Ok(p) => p,
@@ -1389,7 +1375,7 @@ mod tests {
         );
         let replay_check = crate::verify::check_point_replay(
             &backups_dir,
-            &[base, diff],
+            rebuilt.point(&diff.id).unwrap(),
             Some(before.backup_key()),
         );
         assert!(replay_check.is_ok(), "{replay_check:?}");

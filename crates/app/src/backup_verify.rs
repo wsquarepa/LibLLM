@@ -43,7 +43,7 @@ pub enum VerifyProblem {
     /// A point's file, or the replay of its chain, is wrong.
     #[error(transparent)]
     Point(#[from] VerifyError),
-    /// The chain up to a point could not be traced through the index.
+    /// The index does not have the base a point needs.
     #[error(transparent)]
     Chain(#[from] BackupError),
 }
@@ -190,7 +190,7 @@ pub fn archived_chain_keys(
 /// Checks the files of the chain of the backup point `point_id` and replays it under
 /// `archived`, the keys from [`archived_chain_keys`]. `keys` are the directory's current keys,
 /// which open the index. Errors with the [`BackupError`] of opening the index, or
-/// [`BackupError::RestoreUnknownId`] when the point is gone.
+/// [`BackupError::UnknownPoint`] when the point is gone.
 pub fn check_archived_chain(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -201,7 +201,7 @@ pub fn check_archived_chain(
     let index = open_backup_index(data_dir, keys)?;
     let point = index
         .find_entry(point_id)
-        .ok_or_else(|| BackupError::RestoreUnknownId {
+        .ok_or_else(|| BackupError::UnknownPoint {
             id: point_id.to_owned(),
         })?;
     let root = chain_root(&index, point);
@@ -229,8 +229,8 @@ fn open_backup_index(data_dir: &Path, keys: Option<&KeySet>) -> Result<BackupInd
 }
 
 /// Checks `points` of `index` in order: each file, then, when `replay` gives a key for the
-/// point (`Some(None)` for an unencrypted chain), its chain up to it. A chain with a point
-/// already found damaged is not replayed, because that point's error says why. Stops before the
+/// point (`Some(None)` for an unencrypted chain), the point. One that needs a file already found
+/// damaged is not replayed, because that file's error says why. Stops before the
 /// next point once `progress` is cancelled, the first included, so a point that has begun is
 /// always finished.
 fn check_points<'k>(
@@ -260,11 +260,14 @@ fn check_points<'k>(
             report.errors.push(problem.into());
         }
         if let Some(kek) = replay(entry) {
-            match index.chain_to(&entry.id) {
+            match index.point(&entry.id) {
                 Err(error) => report.errors.push(error.into()),
-                Ok(chain) if chain.iter().any(|link| damaged.contains(link.id.as_str())) => {}
-                Ok(chain) => {
-                    if let Err(problem) = check_point_replay(backups_dir, &chain, kek) {
+                Ok(point)
+                    if point
+                        .entries()
+                        .any(|needed| damaged.contains(needed.id.as_str())) => {}
+                Ok(point) => {
+                    if let Err(problem) = check_point_replay(backups_dir, point, kek) {
                         report.errors.push(problem.into());
                     }
                 }

@@ -8,6 +8,7 @@ use adamantine_core::crypto::KeySet;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::crypto::compute_kek_fingerprint;
 use crate::error::{BackupError, Result};
 
 mod base64_bytes {
@@ -197,57 +198,88 @@ impl BackupIndex {
         Ok(())
     }
 
-    /// Returns the ordered chain of entries (base first, then diffs) leading to the target.
+    /// The backup point `id` with the base it needs.
     ///
-    /// Walks backward from the target entry until a base entry is found. Returns an error if
-    /// the target id does not exist, if the chain references a base_id that cannot be resolved,
-    /// if a cycle is detected in the base_id links, or if the chain exceeds the depth cap.
-    pub fn chain_to(&self, target_id: &str) -> Result<Vec<&BackupEntry>> {
-        const MAX_CHAIN_DEPTH: usize = 10_000;
-
-        let target = self
-            .find_entry(target_id)
-            .ok_or_else(|| BackupError::ChainEntryNotFound {
-                id: target_id.to_owned(),
-            })?;
-
-        let mut chain: Vec<&BackupEntry> = Vec::new();
-        let mut visited: HashSet<&str> = HashSet::new();
-        let mut current = target;
-
-        loop {
-            if !visited.insert(current.id.as_str()) {
-                return Err(BackupError::ChainCycle {
-                    id: current.id.clone(),
-                });
-            }
-            if chain.len() >= MAX_CHAIN_DEPTH {
-                return Err(BackupError::ChainTooDeep {
-                    max: MAX_CHAIN_DEPTH,
-                    id: current.id.clone(),
-                });
-            }
-            chain.push(current);
-            match current.entry_type {
-                BackupType::Base => break,
-                BackupType::Diff => {
-                    let base_id = current.base_id.as_deref().ok_or_else(|| {
-                        BackupError::DiffMissingBaseId {
-                            id: current.id.clone(),
-                        }
-                    })?;
-                    current =
-                        self.find_entry(base_id)
-                            .ok_or_else(|| BackupError::ChainBaseNotFound {
-                                base_id: base_id.to_owned(),
-                                referencing_id: current.id.clone(),
-                            })?;
-                }
-            }
+    /// Errors with [`BackupError::UnknownPoint`] when there is none, and when its diff names no
+    /// base, one that is not in the index, or another diff. No build has written a diff on a
+    /// diff, so an index that has one is corrupt.
+    pub fn point(&self, id: &str) -> Result<Point<'_>> {
+        let entry = self
+            .find_entry(id)
+            .ok_or_else(|| BackupError::UnknownPoint { id: id.to_owned() })?;
+        if entry.entry_type == BackupType::Base {
+            return Ok(Point::of_base(entry));
         }
+        let base_id = entry
+            .base_id
+            .as_deref()
+            .ok_or_else(|| BackupError::DiffWithoutBase { id: id.to_owned() })?;
+        let base = self
+            .find_entry(base_id)
+            .ok_or_else(|| BackupError::BaseNotFound {
+                id: id.to_owned(),
+                base_id: base_id.to_owned(),
+            })?;
+        match base.entry_type {
+            BackupType::Base => Ok(Point {
+                base,
+                diff: Some(entry),
+            }),
+            BackupType::Diff => Err(BackupError::DiffOnDiff {
+                id: id.to_owned(),
+                base_id: base_id.to_owned(),
+            }),
+        }
+    }
+}
 
-        chain.reverse();
-        Ok(chain)
+/// A backup point as a restore reads it: a base, or a base and the one diff taken against it.
+#[derive(Debug, Clone, Copy)]
+pub struct Point<'a> {
+    pub base: &'a BackupEntry,
+    pub diff: Option<&'a BackupEntry>,
+}
+
+impl<'a> Point<'a> {
+    pub(crate) fn of_base(base: &'a BackupEntry) -> Self {
+        Self { base, diff: None }
+    }
+
+    /// The entry of the point itself.
+    pub fn entry(self) -> &'a BackupEntry {
+        self.diff.unwrap_or(self.base)
+    }
+
+    /// The entries of the files the point is restored from.
+    pub fn entries(self) -> impl Iterator<Item = &'a BackupEntry> {
+        std::iter::once(self.base).chain(self.diff)
+    }
+}
+
+/// The backup key the chain on `base` opens with: that of `current`, the data directory's keys, or
+/// that of `archived` for a chain made under another passkey. `Err` holds what the index says of
+/// that passkey's key when `archived` is needed and not given. Without `current` there is no key,
+/// whatever the chain.
+pub fn chain_key<'k, 'b>(
+    base: &'b BackupEntry,
+    current: Option<&'k KeySet>,
+    archived: Option<&'k KeySet>,
+) -> std::result::Result<Option<&'k [u8; 32]>, &'b FingerprintField> {
+    let Some(current) = current.map(KeySet::backup_key) else {
+        return Ok(None);
+    };
+    let made_with = match &base.kek_fingerprint {
+        None => return Ok(Some(current)),
+        Some(FingerprintField::Known(fingerprint))
+            if *fingerprint == compute_kek_fingerprint(current) =>
+        {
+            return Ok(Some(current));
+        }
+        Some(other) => other,
+    };
+    match archived {
+        Some(archived) => Ok(Some(archived.backup_key())),
+        None => Err(made_with),
     }
 }
 
@@ -767,55 +799,40 @@ mod tests {
     }
 
     #[test]
-    fn chain_to_returns_base_and_diffs() {
+    fn a_point_is_a_base_or_one_diff_on_a_base() {
         let mut index = BackupIndex::new();
-        let base_id = "20260414T153000Z";
-        let diff1_id = "20260414T153001Z";
-        let diff2_id = "20260414T153002Z";
+        index.entries.push(make_base_entry("base"));
+        index.entries.push(make_diff_entry("diff", "base"));
+        index.entries.push(make_diff_entry("diff-on-diff", "diff"));
+        index.entries.push(make_diff_entry("orphan", "gone"));
+        let mut unnamed = make_diff_entry("unnamed", "");
+        unnamed.base_id = None;
+        index.entries.push(unnamed);
+        let ids = |id: &str| -> Result<Vec<&str>> {
+            let point = index.point(id)?;
+            assert_eq!(point.entry().id, id);
+            Ok(point.entries().map(|entry| entry.id.as_str()).collect())
+        };
 
-        index.entries.push(make_base_entry(base_id));
-        index.entries.push(make_diff_entry(diff1_id, base_id));
-        index.entries.push(make_diff_entry(diff2_id, diff1_id));
-
-        let chain = index.chain_to(diff2_id).unwrap();
-        assert_eq!(chain.len(), 3);
-        assert_eq!(chain[0].id, base_id);
-        assert_eq!(chain[1].id, diff1_id);
-        assert_eq!(chain[2].id, diff2_id);
-    }
-
-    #[test]
-    fn chain_to_base_only() {
-        let mut index = BackupIndex::new();
-        index.entries.push(make_base_entry("20260414T153000Z"));
-
-        let chain = index.chain_to("20260414T153000Z").unwrap();
-        assert_eq!(chain.len(), 1);
-        assert_eq!(chain[0].entry_type, BackupType::Base);
-    }
-
-    #[test]
-    fn chain_to_missing_id_returns_err() {
-        let index = BackupIndex::new();
-        assert!(index.chain_to("doesnotexist").is_err());
-    }
-
-    #[test]
-    fn chain_to_cycle_returns_err() {
-        let mut index = BackupIndex::new();
-
-        let mut a = make_diff_entry("id-a", "id-b");
-        a.base_id = Some("id-b".to_string());
-        let mut b = make_diff_entry("id-b", "id-a");
-        b.base_id = Some("id-a".to_string());
-
-        index.entries.push(a);
-        index.entries.push(b);
-
-        let result = index.chain_to("id-a");
-        assert!(result.is_err(), "expected Err for cyclic chain");
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("cycle"), "expected cycle error, got: {msg}");
+        assert_eq!(ids("base").unwrap(), ["base"]);
+        assert_eq!(ids("diff").unwrap(), ["base", "diff"]);
+        assert_eq!(
+            ids("diff-on-diff").unwrap_err().to_string(),
+            "the backup index is corrupt: the diff diff-on-diff is based on diff, which is a diff \
+             itself"
+        );
+        assert!(matches!(
+            ids("orphan"),
+            Err(BackupError::BaseNotFound { .. })
+        ));
+        assert!(matches!(
+            ids("unnamed"),
+            Err(BackupError::DiffWithoutBase { .. })
+        ));
+        assert!(matches!(
+            ids("absent"),
+            Err(BackupError::UnknownPoint { .. })
+        ));
     }
 
     #[test]

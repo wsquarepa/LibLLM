@@ -9,97 +9,81 @@ use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
 
+use crate::crypto::{decrypt_payload, unwrap_dek};
+use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
 use crate::export::{copy_main_to, create_beside_database};
-use crate::index::{BackupEntry, FingerprintField, open_index};
+use crate::format::decode_base_blob;
+use crate::hash::hash_bytes;
+use crate::index::{
+    BackupEntry, FingerprintField, Point, chain_key, expected_plaintext_hash, open_index,
+};
 use crate::kill_point;
 
-/// Replays a backup chain (base + diffs) and returns the resulting plaintext bytes.
-///
-/// `chain` must be ordered base-first (as returned by `BackupIndex::chain_to`).
-/// Each file is read from `backups_dir`, optionally decrypted under the chain DEK,
-/// decompressed, and diffs are applied sequentially over the base.
-pub(crate) fn replay_chain(
+/// The plaintext database `point` holds: its base, decrypted under the chain's key and
+/// decompressed, with its diff applied. `backup_key` opens the chain, see [`crate::index::chain_key`].
+pub(crate) fn replay(
     backups_dir: &Path,
-    chain: &[&BackupEntry],
+    point: Point<'_>,
     backup_key: Option<&[u8; 32]>,
 ) -> Result<Vec<u8>> {
     if backup_key.is_none()
-        && let Some(encrypted) = chain.iter().find(|e| e.encrypted)
+        && let Some(encrypted) = point.entries().find(|entry| entry.encrypted)
     {
         return Err(BackupError::EncryptedWithoutPasskey {
             id: encrypted.id.clone(),
         });
     }
 
-    let base_entry = chain[0];
-    let base_bytes = std::fs::read(backups_dir.join(&base_entry.filename)).map_err(|source| {
-        BackupError::ReplayReadBase {
-            filename: base_entry.filename.clone(),
+    let base_path = backups_dir.join(&point.base.filename);
+    let base_file = std::fs::read(base_path).map_err(|source| BackupError::ReplayReadBase {
+        filename: point.base.filename.clone(),
+        source,
+    })?;
+    let (payload, chain_dek) = match backup_key {
+        Some(kek) if point.base.encrypted => {
+            let (payload, dek) = open_base(point.base, &base_file, kek)?;
+            (payload, Some(dek))
+        }
+        _ => (base_file.as_slice(), None),
+    };
+    let unpack = |payload: &[u8]| match &chain_dek {
+        Some(dek) => decompress(&decrypt_payload(payload, dek)?),
+        None => decompress(payload),
+    };
+    let base_plaintext = unpack(payload)?;
+
+    let Some(diff) = point.diff else {
+        return Ok(base_plaintext);
+    };
+    let diff_file = std::fs::read(backups_dir.join(&diff.filename)).map_err(|source| {
+        BackupError::ReplayReadDiff {
+            filename: diff.filename.clone(),
             source,
         }
     })?;
+    apply_patch(&base_plaintext, &unpack(&diff_file)?)
+}
 
-    // Resolve the chain DEK and the base payload slice. Precedence: self-describing
-    // header (type 3) -> index wrapped_dek (type 2) -> legacy KEK-direct (type 1).
-    //
-    // When a type-3 header is present but does not unwrap under the supplied KEK
-    // (an older build was killed after re-wrapping headers and before its journal, or
-    // `rekey::settle_rekey` left a damaged header behind), still treat the on-disk body as
-    // header|payload: fall through to the index wrap for the DEK and decrypt the
-    // *payload slice only*.
-    // Feeding the whole file (including the LBKD header) into decrypt_payload fails.
-    let decoded_header = if base_entry.encrypted {
-        crate::format::decode_base_blob(&base_bytes)
-    } else {
-        None
+/// The payload of the encrypted base file `file`, and the key of its chain: the one in its header,
+/// else the one in the index, else `kek` itself, which 2.0 encrypted files with. A header that
+/// `kek` does not open was left by an older build that was killed after it re-wrapped headers and
+/// before its journal, or is damaged; the payload follows it all the same.
+fn open_base<'f>(
+    base: &BackupEntry,
+    file: &'f [u8],
+    kek: &[u8; 32],
+) -> Result<(&'f [u8], [u8; 32])> {
+    let (in_header, payload) = match decode_base_blob(file) {
+        Some((wrapped, payload)) => (unwrap_dek(&wrapped, kek).ok(), payload),
+        None => (None, file),
     };
-
-    let (chain_dek, base_payload): (Option<[u8; 32]>, &[u8]) = match (backup_key, decoded_header) {
-        (Some(kek), Some((wrapped, payload))) => match crate::crypto::unwrap_dek(&wrapped, kek) {
-            Ok(dek) => (Some(dek), payload),
-            Err(_) => {
-                let dek = match base_entry.wrapped_dek.as_ref() {
-                    Some(index_wrapped) => crate::crypto::unwrap_dek(index_wrapped, kek)?,
-                    None => *kek,
-                };
-                (Some(dek), payload)
-            }
-        },
-        (Some(kek), None) if base_entry.encrypted => {
-            let dek = match base_entry.wrapped_dek.as_ref() {
-                Some(wrapped) => crate::crypto::unwrap_dek(wrapped, kek)?,
-                None => *kek,
-            };
-            (Some(dek), base_bytes.as_slice())
-        }
-        _ => (None, base_bytes.as_slice()),
+    let dek = match (in_header, &base.wrapped_dek) {
+        (Some(dek), _) => dek,
+        (None, Some(wrapped)) => unwrap_dek(wrapped, kek)?,
+        (None, None) => *kek,
     };
-
-    let base_decrypted = match chain_dek.as_ref() {
-        Some(key) => crate::crypto::decrypt_payload(base_payload, key)?,
-        None => base_payload.to_vec(),
-    };
-    let mut plaintext = crate::diff::decompress(&base_decrypted)?;
-
-    for diff_entry in &chain[1..] {
-        let diff_bytes =
-            std::fs::read(backups_dir.join(&diff_entry.filename)).map_err(|source| {
-                BackupError::ReplayReadDiff {
-                    filename: diff_entry.filename.clone(),
-                    source,
-                }
-            })?;
-
-        let diff_decrypted = match chain_dek.as_ref() {
-            Some(key) => crate::crypto::decrypt_payload(&diff_bytes, key)?,
-            None => diff_bytes,
-        };
-        let patch = crate::diff::decompress(&diff_decrypted)?;
-        plaintext = crate::diff::apply_patch(&plaintext, &patch)?;
-    }
-
-    Ok(plaintext)
+    Ok((payload, dek))
 }
 
 /// A backup point replayed into memory and verified, with the live database still untouched.
@@ -108,17 +92,12 @@ pub struct ReplayedPoint {
     plaintext: Vec<u8>,
 }
 
-/// Loads the backup chain ending at `target_id`, replays diffs over the base and verifies the
-/// result against the stored plaintext hash (see [`crate::index::expected_plaintext_hash`]).
-/// Writes nothing, so the caller can inspect the database before [`ReplayedPoint::restore`]
-/// puts it in place.
+/// Replays the backup point `target_id` and verifies the result against the stored plaintext hash
+/// (see [`crate::index::expected_plaintext_hash`]). Writes nothing, so the caller can inspect the
+/// database before [`ReplayedPoint::restore`] puts it in place.
 ///
 /// `keys` supplies the current backup key. Archived chains require `archived_keys`, derived using
 /// their originating salt. Returns an error for unavailable keys or invalid chain content.
-#[expect(
-    clippy::expect_used,
-    reason = "chain_to returns at least the target entry"
-)]
 pub fn replay_point(
     data_dir: &Path,
     target_id: &str,
@@ -126,59 +105,20 @@ pub fn replay_point(
     archived_keys: Option<&KeySet>,
 ) -> Result<ReplayedPoint> {
     let backups_dir = data_dir.join("backups");
-    let index_path = backups_dir.join("index.json");
-    let backup_key = crate::crypto::resolve_backup_key(keys);
-    let index = open_index(&index_path, keys)?;
+    let index = open_index(&backups_dir.join("index.json"), keys)?;
+    let point = index.point(target_id)?;
+    let key = chain_key(point.base, keys, archived_keys)
+        .map_err(|made_with| archived_chain_error(target_id, made_with))?;
 
-    let current_fp = backup_key.map(crate::crypto::compute_kek_fingerprint);
-    let target_entry =
-        index
-            .find_entry(target_id)
-            .ok_or_else(|| BackupError::RestoreUnknownId {
-                id: target_id.to_owned(),
-            })?;
-    let root =
-        if target_entry.entry_type == crate::index::BackupType::Base {
-            target_entry
-        } else {
-            let base_id = target_entry.base_id.as_deref().ok_or_else(|| {
-                BackupError::RestoreDiffNoBaseId {
-                    id: target_entry.id.clone(),
-                }
-            })?;
-            index
-                .find_entry(base_id)
-                .ok_or_else(|| BackupError::RestoreChainRootMissing {
-                    id: base_id.to_owned(),
-                })?
-        };
+    let plaintext = replay(&backups_dir, point, key)?;
 
-    let effective_kek: Option<&[u8; 32]> = match &root.kek_fingerprint {
-        None => backup_key,
-        Some(FingerprintField::Known(fp)) if Some(fp) == current_fp.as_ref() => backup_key,
-        Some(_) if backup_key.is_none() => {
-            // No passkey was given at all; let replay_chain produce the standard
-            // "encrypted but no passkey" error rather than the archived-chain error.
-            backup_key
-        }
-        Some(other) => {
-            let archived = archived_keys.ok_or_else(|| archived_chain_error(target_id, other))?;
-            crate::crypto::resolve_backup_key(Some(archived))
-        }
-    };
-
-    let chain = index.chain_to(target_id)?;
-
-    let plaintext = replay_chain(&backups_dir, &chain, effective_kek)?;
-
-    let target_entry = chain.last().expect("chain is non-empty");
-    let actual_hash = crate::hash::hash_bytes(&plaintext);
-    if let Some(expected) = crate::index::expected_plaintext_hash(root, target_entry)
-        && actual_hash != expected
+    let actual = hash_bytes(&plaintext);
+    if let Some(expected) = expected_plaintext_hash(point.base, point.entry())
+        && actual != expected
     {
         return Err(BackupError::RestoreHashMismatch {
             expected: expected.to_owned(),
-            actual: actual_hash,
+            actual,
         });
     }
 
@@ -1129,8 +1069,7 @@ mod tests {
             }],
         };
 
-        let chain = index.chain_to(&id).unwrap();
-        let restored = replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
+        let restored = replay(&backups_dir, index.point(&id).unwrap(), Some(&kek)).unwrap();
         assert_eq!(
             restored, plaintext,
             "type-2 base must restore via the index wrapped DEK"
@@ -1166,8 +1105,7 @@ mod tests {
             .unwrap();
 
         let kek = *key_set(data_dir, "pw").backup_key();
-        let chain = index.chain_to(&base.id).unwrap();
-        let plaintext = replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
+        let plaintext = replay(&backups_dir, Point::of_base(base), Some(&kek)).unwrap();
         assert!(
             !plaintext.is_empty(),
             "restored plaintext from a type-3 base must be non-empty"

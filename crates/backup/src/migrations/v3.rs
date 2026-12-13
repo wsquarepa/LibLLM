@@ -352,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn migrated_type2_base_restores_via_replay_chain() {
+    fn migrated_type2_base_restores_via_replay() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
         let kek = *key_set(data_dir, "pw").backup_key();
@@ -389,8 +389,8 @@ mod tests {
 
         migrate(&mut index, &backups_dir, Some(&kek)).unwrap();
 
-        let chain = index.chain_to(&id).unwrap();
-        let restored = crate::restore::replay_chain(&backups_dir, &chain, Some(&kek)).unwrap();
+        let point = index.point(&id).unwrap();
+        let restored = crate::restore::replay(&backups_dir, point, Some(&kek)).unwrap();
         assert_eq!(
             restored, plaintext,
             "v3-migrated type-2 base must restore to the original bytes"

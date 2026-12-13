@@ -534,9 +534,9 @@ mod tests {
         assert_eq!(in_index.as_ref(), Some(&in_header));
         assert_eq!(unwrap_dek(&in_header, &new_kek).unwrap(), dek);
         for id in [&base_id, &diff_id] {
-            let chain = index.chain_to(id).unwrap();
+            let point = index.point(id).unwrap();
             assert!(
-                crate::restore::replay_chain(&backups_dir, &chain, Some(&old_kek)).is_err(),
+                crate::restore::replay(&backups_dir, point, Some(&old_kek)).is_err(),
                 "{id} must not open with the old key"
             );
         }

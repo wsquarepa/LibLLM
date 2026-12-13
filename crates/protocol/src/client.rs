@@ -506,21 +506,41 @@ async fn read_error_body(mut response: reqwest::Response) -> String {
     format!("{} {note}", String::from_utf8_lossy(&excerpt))
 }
 
+/// The most telling thing a completion body has held so far, the least telling first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Seen {
+    Nothing,
+    /// A line that no event stream has, such as one of a web page.
+    OtherText,
+    Event,
+    Finish,
+}
+
+/// Whether `line` is a comment or a field of an event stream that carries no data.
+fn is_stream_control(line: &str) -> bool {
+    [":", "event:", "id:", "retry:"]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
 // llama.cpp sends one JSON value per data line. The line reader reassembles UTF-8 across
 // HTTP chunks. A server using multi-line SSE data would need event framing here.
 // `[DONE]` or a finish reason ends the reply: without either, the end of the body is a lost
-// connection, because HTTP/1.0 responses end by closing it.
+// connection, because HTTP/1.0 responses end by closing it, unless the body was never a stream.
 fn completion_tokens(
     reader: impl AsyncBufRead + Unpin,
     start: Instant,
 ) -> impl Stream<Item = Result<String>> {
     stream::try_unfold(
-        (reader.lines(), false, 0usize, 0usize),
-        move |(mut lines, mut finished, response_bytes, token_chunks)| async move {
+        (reader.lines(), Seen::Nothing, 0usize, 0usize),
+        move |(mut lines, mut seen, response_bytes, token_chunks)| async move {
             loop {
                 let line = match lines.try_next().await {
                     Ok(Some(line)) => line,
-                    Ok(None) | Err(_) if finished => break,
+                    Ok(None) | Err(_) if seen == Seen::Finish => break,
+                    Ok(None) if seen == Seen::OtherText => {
+                        return Err(ApiError::InvalidCompletion);
+                    }
                     Ok(None) => return Err(ApiError::ReplyCutOff),
                     Err(error) => return Err(error.into()),
                 };
@@ -528,17 +548,26 @@ fn completion_tokens(
                 let data = match line.strip_prefix("data:") {
                     Some(data) => data.trim(),
                     None if line.starts_with('{') => line,
-                    None => continue,
+                    None => {
+                        if !line.is_empty() && !is_stream_control(line) {
+                            seen = seen.max(Seen::OtherText);
+                        }
+                        continue;
+                    }
                 };
                 if data == "[DONE]" {
                     break;
                 }
                 let part = CompletionEvent::parse(data.as_bytes())?;
-                finished |= part.finished;
+                seen = seen.max(if part.finished {
+                    Seen::Finish
+                } else {
+                    Seen::Event
+                });
                 if !part.text.is_empty() {
                     let next = (
                         lines,
-                        finished,
+                        seen,
                         response_bytes + part.text.len(),
                         token_chunks + 1,
                     );
@@ -629,6 +658,28 @@ mod tests {
                 .await;
 
             assert_eq!(read.is_ok(), complete, "{case}: {read:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_without_events_is_cut_off_unless_it_holds_something_else() {
+        for (body, cut_off) in [
+            ("", true),
+            (": ping\n\nevent: open\nid: 1\nretry: 10\n\n", true),
+            ("<html>\n<body>Sign in</body>\n</html>", false),
+            (": ping\n\nnot found", false),
+        ] {
+            let error = completion_tokens(body.as_bytes(), Instant::now())
+                .try_collect::<String>()
+                .await
+                .unwrap_err();
+
+            assert_eq!(matches!(error, ApiError::ReplyCutOff), cut_off, "{body}");
+            assert_eq!(
+                matches!(error, ApiError::InvalidCompletion),
+                !cut_off,
+                "{body}"
+            );
         }
     }
 

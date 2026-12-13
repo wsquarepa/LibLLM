@@ -339,6 +339,11 @@ mod tests {
                  http://ADDRESS/v1/completions is still running, then try again.",
             ),
             (
+                format!("{OK}<html>\n<body>Sign in</body>\n</html>"),
+                "The server's answer could not be read as a reply. Check that \
+                 http://ADDRESS/v1/completions is the address of a completions API.",
+            ),
+            (
                 format!("{OK}data: not json\n\n"),
                 "The server's answer could not be read as a reply. Check that \
                  http://ADDRESS/v1/completions is the address of a completions API.",

@@ -33,7 +33,7 @@ pub enum ApiError {
     #[error("the server reported a completion error")]
     Completion { message: String },
 
-    #[error("invalid JSON in a completion event")]
+    #[error("the server's answer is not a stream of completion events")]
     InvalidCompletion,
 
     /// The response body ended without a finish reason or an end marker.

@@ -2,7 +2,6 @@ use crate::common;
 
 use std::process::Command;
 
-use adamantine_app::characters::character_picture;
 use adamantine_storage::db::Database;
 use common::client_bin;
 
@@ -79,7 +78,8 @@ fn import_character_from_json() {
         .expect("load testchar");
     assert_eq!(card.name, "TestChar");
     assert_eq!(
-        character_picture(&db, &common::character_named(&db, "testchar")).unwrap(),
+        db.load_character_picture(&common::character_named(&db, "testchar"))
+            .unwrap(),
         None
     );
     assert_eq!(card.about(), None);
@@ -106,7 +106,7 @@ fn import_character_from_png_keeps_the_original_picture_and_about_text() {
 
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();
     assert_eq!(
-        character_picture(&db, &common::character_named(&db, "ada"))
+        db.load_character_picture(&common::character_named(&db, "ada"))
             .unwrap()
             .as_deref(),
         Some(original.as_slice())
@@ -505,7 +505,7 @@ fn import_reads_a_png_with_both_chunks_from_ccv3() {
     assert_eq!(card.description, "Definition from ccv3");
     assert_eq!(card.about(), Some("About Ada V3"));
     assert_eq!(
-        character_picture(&db, &id).unwrap().as_deref(),
+        db.load_character_picture(&id).unwrap().as_deref(),
         Some(original.as_slice())
     );
 }

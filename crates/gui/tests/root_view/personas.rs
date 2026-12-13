@@ -450,7 +450,8 @@ async fn a_duplicate_opens_as_an_unsaved_copy_with_the_picture(cx: &mut TestAppC
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let charles = persona_id(CHARLES_NAME);
-    adamantine_app::characters::set_persona_picture(&stored_database(), &charles, ADA_PICTURE)
+    stored_database()
+        .set_persona_picture(&charles, ADA_PICTURE)
         .expect("the picture is stored");
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));

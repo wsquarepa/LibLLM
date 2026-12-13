@@ -7,7 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::named_rows::{NamedTable, require_row, stored_name};
-use super::{Database, picture_key, pictures};
+use super::{Database, StoredPicture, picture_key, pictures};
 use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
@@ -336,9 +336,9 @@ impl Database {
         })
     }
 
-    /// Stores validated PNG bytes for a live card. Returns an error for an unknown or deleted
-    /// card, or a write failure.
-    pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<()> {
+    /// Stores validated PNG bytes for a live card and returns the picture as stored. Returns an
+    /// error for an unknown or deleted card, or a write failure.
+    pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<StoredPicture> {
         pictures::set(&self.conn, &CHARACTERS, id.uuid(), png)
     }
 

@@ -694,11 +694,11 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_character_picture(&db, &character_id("Ada Lovelace"), picture)
+    db.set_character_picture(&character_id("Ada Lovelace"), picture)
         .expect("the character picture is stored");
-    let character =
-        adamantine_app::characters::character_picture(&db, &character_id("Ada Lovelace"))
-            .expect("the picture is read");
+    let character = db
+        .load_character_picture(&character_id("Ada Lovelace"))
+        .expect("the picture is read");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
@@ -715,7 +715,7 @@ async fn headers_use_the_pictures_of_the_character_and_the_persona(cx: &mut Test
 
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+        db.set_persona_picture(&persona_id("Charles"), picture)
             .expect("the persona picture is stored");
     });
     click_row(&mut visual, &id);
@@ -736,7 +736,7 @@ async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothin
     let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
         .expect("the database opens");
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_character_picture(&db, &character_id("Ada Lovelace"), picture)
+    db.set_character_picture(&character_id("Ada Lovelace"), picture)
         .expect("the character picture is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, startup);

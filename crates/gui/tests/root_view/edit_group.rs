@@ -510,9 +510,10 @@ async fn a_removed_members_replies_keep_their_name_and_portrait(cx: &mut TestApp
     let db = stored_database();
     let cyd = import_card(&db, &BOB_CARD.replace(BOB_NAME, CYD));
     let [ada, bob] = [ADA, BOB].map(|name| character_named(&db, name));
-    adamantine_app::characters::set_character_picture(&db, &ada, ADA_PICTURE)
+    db.set_character_picture(&ada, ADA_PICTURE)
         .expect("the picture is stored");
-    let picture = adamantine_app::characters::character_picture(&db, &ada)
+    let picture = db
+        .load_character_picture(&ada)
         .expect("the picture is read")
         .expect("Ada has a picture");
     drop(db);

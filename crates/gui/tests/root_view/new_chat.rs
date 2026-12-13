@@ -571,12 +571,12 @@ async fn focusing_a_wizard_grid_with_the_mouse_leaves_its_cursor_alone(cx: &mut 
 async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = wizard_startup();
-    adamantine_app::characters::set_character_picture(
-        &stored_database(),
-        &character_id(ADA_NAME),
-        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
-    )
-    .expect("the picture is stored");
+    stored_database()
+        .set_character_picture(
+            &character_id(ADA_NAME),
+            include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+        )
+        .expect("the picture is stored");
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     open_wizard(&view, &mut visual);
@@ -1071,12 +1071,9 @@ async fn the_wizard_shows_the_stored_pictures_of_its_personas(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    adamantine_app::characters::set_persona_picture(
-        &stored_database(),
-        &persona_id(CHARLES_NAME),
-        picture,
-    )
-    .expect("the persona picture is stored");
+    stored_database()
+        .set_persona_picture(&persona_id(CHARLES_NAME), picture)
+        .expect("the persona picture is stored");
 
     open_wizard(&view, &mut visual);
 

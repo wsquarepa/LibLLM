@@ -141,7 +141,7 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     let replacement = view.read_with(&visual, |view, _| {
         let db = view.database().unwrap();
         let chosen = adamantine_app::characters::encode_picture(png).unwrap();
-        adamantine_app::characters::set_character_picture(db, &slug, &chosen).unwrap();
+        db.set_character_picture(&slug, &chosen).unwrap();
         db.load_character_picture(&slug).unwrap().unwrap()
     });
     assert_ne!(replacement, png);

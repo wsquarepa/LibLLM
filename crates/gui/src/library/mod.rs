@@ -90,6 +90,7 @@ pub use self::context_editor::{
     CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor,
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
+pub(crate) use self::draft_identity::RoleSave;
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, EditorId, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR, editor_diagnostic_selector};

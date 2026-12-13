@@ -4,7 +4,7 @@
 use rusqlite::{TransactionBehavior, params};
 
 use super::named_rows::{NamedTable, require_row, stored_name};
-use super::{Database, picture_key, pictures};
+use super::{Database, StoredPicture, picture_key, pictures};
 use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::now_iso8601;
@@ -98,8 +98,9 @@ impl Database {
         pictures::load_key(&self.conn, &PERSONAS, id.uuid())
     }
 
-    /// Stores validated PNG bytes. Returns an error for an unknown id or write failure.
-    pub fn set_persona_picture(&self, id: &PersonaId, png: &[u8]) -> Result<()> {
+    /// Stores validated PNG bytes and returns the picture as stored. Returns an error for an
+    /// unknown id or write failure.
+    pub fn set_persona_picture(&self, id: &PersonaId, png: &[u8]) -> Result<StoredPicture> {
         pictures::set(&self.conn, &PERSONAS, id.uuid(), png)
     }
 

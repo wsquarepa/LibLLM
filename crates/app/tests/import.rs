@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::backup_points::list_backup_points;
-use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
     Batch, BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem,
     ImportKind, ImportObject, ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit,
@@ -642,7 +641,7 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
     assert_eq!(card.name, "ada");
     assert_eq!(card.description, "Replaced definition");
     assert_eq!(
-        character_picture(&db, &character_of(&stored)).unwrap(),
+        db.load_character_picture(&character_of(&stored)).unwrap(),
         None
     );
     assert_eq!(

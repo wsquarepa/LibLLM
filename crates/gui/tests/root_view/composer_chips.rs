@@ -184,13 +184,9 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_character_picture(
-            db,
-            &character_id("Ada Lovelace"),
-            picture,
-        )
-        .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+        db.set_character_picture(&character_id("Ada Lovelace"), picture)
+            .expect("the character picture is stored");
+        db.set_persona_picture(&persona_id("Charles"), picture)
             .expect("the persona picture is stored");
     });
 
@@ -219,7 +215,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_persona_picture(db, &persona_id("Charles"), picture)
+        db.set_persona_picture(&persona_id("Charles"), picture)
             .expect("the persona picture is stored");
     });
     let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {

@@ -869,7 +869,7 @@ async fn a_duplicate_opens_as_an_unsaved_copy_of_every_field_and_the_picture(
             .expect("read")
             .expect("stored")
             .0;
-        adamantine_app::characters::set_character_picture(&db, &ada, ADA_PICTURE)
+        db.set_character_picture(&ada, ADA_PICTURE)
             .expect("the picture is stored");
         ada
     };

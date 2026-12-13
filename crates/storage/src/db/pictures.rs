@@ -8,6 +8,25 @@ use super::named_rows::{NamedTable, require_row};
 use super::picture_key;
 use crate::error::{DbError, Result, query_error};
 
+/// A picture as the database holds it: its PNG bytes and the content key stored beside them,
+/// which changes whenever the bytes do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPicture {
+    pub key: String,
+    pub png: Vec<u8>,
+}
+
+impl StoredPicture {
+    /// The picture that storing `png` leaves, so a caller that has just stored it need not read
+    /// it back.
+    pub fn new(png: Vec<u8>) -> Self {
+        Self {
+            key: picture_key(&png),
+            png,
+        }
+    }
+}
+
 /// The PNG bytes of the row `id`, if it has any. Errors with [`DbError::NotFound`] when there is
 /// no such row.
 pub(super) fn load<T>(
@@ -64,8 +83,8 @@ pub(super) fn load_key<T>(
     )))
 }
 
-/// Stores `png` as the picture of the live row `id`. Errors with [`DbError::NotFound`] when there
-/// is none.
+/// Stores `png` as the picture of the live row `id` and returns it as stored. Errors with
+/// [`DbError::NotFound`] when there is none.
 pub(super) fn set<T>(
     conn: &Connection,
     NamedTable {
@@ -73,17 +92,19 @@ pub(super) fn set<T>(
     }: &NamedTable<T>,
     id: Uuid,
     png: &[u8],
-) -> Result<()> {
+) -> Result<StoredPicture> {
+    let stored = StoredPicture::new(png.to_vec());
     let changed = conn
         .execute(
             &format!(
                 "UPDATE {table} SET picture_png = ?1, updated_at = ?2, picture_key = ?3
                  WHERE id = ?4 AND {live}"
             ),
-            params![png, now_iso8601(), picture_key(png), id.to_string()],
+            params![stored.png, now_iso8601(), stored.key, id.to_string()],
         )
         .map_err(query_error(format_args!(
             "failed to set the picture of {kind} {id}"
         )))?;
-    require_row(changed, *kind, id)
+    require_row(changed, *kind, id)?;
+    Ok(stored)
 }

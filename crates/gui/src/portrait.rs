@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use adamantine_app::message_header::PortraitOf;
-use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
+use adamantine_storage::DbError;
 use gpui::{
     Div, FontWeight, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled,
     StyledImage, div, img, rgb,
@@ -79,7 +79,7 @@ impl PortraitCache {
     pub(crate) fn get_or_load(
         &mut self,
         key: &str,
-        load_png: impl FnOnce() -> Result<Option<Vec<u8>>, SessionStoreError>,
+        load_png: impl FnOnce() -> Result<Option<Vec<u8>>, DbError>,
     ) -> Option<Arc<Image>> {
         if let Some(image) = self.get(key) {
             return Some(image);

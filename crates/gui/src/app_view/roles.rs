@@ -10,6 +10,7 @@ use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
+use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
 
@@ -25,7 +26,7 @@ use crate::portrait::PortraitId;
 pub(super) struct StoredPicture<K> {
     shown_for: K,
     key: String,
-    png: Result<Option<Vec<u8>>, SessionStoreError>,
+    png: Result<Option<Vec<u8>>, DbError>,
 }
 
 impl<K> StoredPicture<K> {
@@ -42,8 +43,8 @@ impl<K> StoredPicture<K> {
             Ok(None)
         } else {
             match portrait {
-                PortraitId::Character(id) => characters::character_picture_for_key(db, id, &key),
-                PortraitId::Persona(id) => characters::persona_picture_for_key(db, id, &key),
+                PortraitId::Character(id) => db.load_character_picture_for_key(id, &key),
+                PortraitId::Persona(id) => db.load_persona_picture_for_key(id, &key),
             }
         };
         Self {
@@ -67,8 +68,8 @@ where
     ids.filter_map(|id| {
         let portrait: PortraitId = id.clone().into();
         let key = match &portrait {
-            PortraitId::Character(id) => characters::character_picture_key(db, id),
-            PortraitId::Persona(id) => characters::persona_picture_key(db, id),
+            PortraitId::Character(id) => db.load_character_picture_key(id),
+            PortraitId::Persona(id) => db.load_persona_picture_key(id),
         };
         let key = match key {
             Ok(key) => key?,

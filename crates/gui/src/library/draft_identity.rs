@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use adamantine_app::characters::RoleId;
 use gpui::{App, Context, Div, Entity, Image, Pixels, Role, SharedString, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
@@ -14,6 +15,16 @@ use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::{MonogramText, rounded_portrait, shown_picture};
 
 const PICTURE_WIDTH: Pixels = px(80.);
+
+/// What a save of a character or persona stores: its content, and a picture chosen in the editor as
+/// PNG bytes, which replaces the stored one. Without one the stored picture stays. `id` is the
+/// stored one to overwrite, or `None` to store a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RoleSave<Id: RoleId> {
+    pub(crate) id: Option<Id>,
+    pub(crate) document: Id::Document,
+    pub(crate) picture_png: Option<Vec<u8>>,
+}
 
 /// The picture a draft opens with.
 pub(crate) enum StartingPicture {

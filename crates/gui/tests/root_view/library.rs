@@ -879,11 +879,10 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
     click(&mut visual, character_card(ADA_NAME));
     let stored = |view: &Entity<AppView>, visual: &VisualTestContext| {
         view.read_with(visual, |view, _| {
-            adamantine_app::characters::character_picture(
-                view.database().expect("the database is open"),
-                &character_id(ADA_NAME),
-            )
-            .expect("the picture is read")
+            view.database()
+                .expect("the database is open")
+                .load_character_picture(&character_id(ADA_NAME))
+                .expect("the picture is read")
         })
     };
 
@@ -1004,11 +1003,10 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     });
     settle_stored_work(&mut visual);
     let stored = view.read_with(&visual, |view, _| {
-        adamantine_app::characters::persona_picture(
-            view.database().expect("the database is open"),
-            &persona_id(CHARLES_NAME),
-        )
-        .expect("the picture is read")
+        view.database()
+            .expect("the database is open")
+            .load_persona_picture(&persona_id(CHARLES_NAME))
+            .expect("the picture is read")
     });
     assert_eq!(
         library_picture(&view, &visual, Kind::Persona, CHARLES_NAME),
@@ -1041,9 +1039,9 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     visual.run_until_parked();
     view.read_with(&visual, |view, _| {
         let db = view.database().expect("the database is open");
-        adamantine_app::characters::set_character_picture(db, &character_id(ADA_NAME), picture)
+        db.set_character_picture(&character_id(ADA_NAME), picture)
             .expect("the character picture is stored");
-        adamantine_app::characters::set_persona_picture(db, &persona_id(CHARLES_NAME), picture)
+        db.set_persona_picture(&persona_id(CHARLES_NAME), picture)
             .expect("the persona picture is stored");
     });
     new_blank_chat(&mut visual);

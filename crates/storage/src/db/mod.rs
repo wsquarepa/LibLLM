@@ -38,6 +38,7 @@ pub use migrations::{
     CONTENT_TABLES, CURRENT_VERSION, ContentTable, LegacyMacro, MACRO_IMPORT_VERSION,
     MigrationInputs, PRESET_IMPORT_VERSION, legacy_macros,
 };
+pub use pictures::StoredPicture;
 pub use presets::PresetRow;
 pub use sessions::{CharacterBinding, LastMessage, SessionChanges, SessionListEntry};
 pub use worldbooks::{WorldBookCounts, WorldBookListing};

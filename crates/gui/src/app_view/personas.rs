@@ -1,12 +1,12 @@
 //! The database work behind the Library's personas: reading a persona into the editor, and
 //! storing the draft. The picture chosen for a draft is the characters' own request.
 
-use adamantine_app::characters::{self, PersonaDraft};
+use adamantine_app::characters::{self, RoleDraft};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity};
 
-use super::characters::{AfterSave, CardWrite, SavedPicture, role_save_refused};
+use super::characters::CardWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{Arrival, EditorId, Library, PersonaRequest, PersonaSave};
@@ -40,10 +40,10 @@ impl AppView {
         let read = id.clone();
         self.read(
             Read::NextCard,
-            move |db| characters::persona_to_edit(db, &read),
+            move |db| characters::to_edit(db, &read),
             move |view, loaded, window, cx| match loaded {
-                Ok(PersonaDraft {
-                    persona,
+                Ok(RoleDraft {
+                    document: persona,
                     picture_png,
                 }) => {
                     library.update(cx, |library, cx| {
@@ -77,10 +77,10 @@ impl AppView {
         let source = id.clone();
         self.read(
             Read::NextCard,
-            move |db| characters::duplicate_persona(db, &source),
+            move |db| characters::duplicate(db, &source),
             move |_, copy, window, cx| match copy {
-                Ok(PersonaDraft {
-                    persona,
+                Ok(RoleDraft {
+                    document: persona,
                     picture_png,
                 }) => library.update(cx, |library, cx| {
                     library.open_persona_duplicate(persona, picture_png, window, cx);
@@ -110,35 +110,7 @@ impl AppView {
         draft: PersonaSave,
         cx: &mut Context<Self>,
     ) {
-        let library = library.clone();
         let asked = CardWrite::SavePersona(editor, draft.clone());
-        let PersonaSave {
-            id,
-            persona,
-            picture_png,
-        } = draft;
-        let saving = id.clone();
-        if let (Some(id), Some(_)) = (&id, &picture_png) {
-            self.drop_picture_change(&library, id.clone().into(), cx);
-        }
-        self.write(
-            asked,
-            move |db| -> anyhow::Result<_> {
-                let stored = characters::save_persona(db, id, &persona, picture_png.as_deref())?;
-                let picture = picture_png.map(|png| SavedPicture {
-                    png,
-                    key: characters::persona_picture_key(db, &stored),
-                });
-                let entries = characters::list_library(db).map_err(anyhow::Error::new);
-                Ok((stored, AfterSave { picture, entries }))
-            },
-            move |view, saved, window, cx| match saved {
-                Ok((id, after)) => view.role_saved(&library, editor, id.into(), after, window, cx),
-                Err(error) => {
-                    role_save_refused(&library, editor, saving.as_ref(), &error, window, cx)
-                }
-            },
-            cx,
-        );
+        self.save_role(library, editor, asked, draft, cx);
     }
 }

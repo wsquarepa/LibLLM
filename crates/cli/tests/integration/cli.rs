@@ -90,12 +90,8 @@ fn editing_a_character_name_keeps_its_id_and_its_picture() {
     let ada_id = db
         .insert_character(&common::simple_character("Ada", "A mathematician."))
         .unwrap();
-    adamantine_app::characters::set_character_picture(
-        &db,
-        &ada_id,
-        include_bytes!("../fixtures/ada-card.png"),
-    )
-    .unwrap();
+    db.set_character_picture(&ada_id, include_bytes!("../fixtures/ada-card.png"))
+        .unwrap();
     let original = db.load_character_picture(&ada_id).unwrap().unwrap();
     drop(db);
 

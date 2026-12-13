@@ -1,10 +1,10 @@
-use adamantine_app::characters;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, ConnectionFlags, SettingChange};
 use adamantine_core::config::{ChatWidth, Config, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
+use adamantine_storage::db::Database;
 use gpui::{AppContext as _, Context, Entity, Window, prelude::*};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
@@ -207,7 +207,7 @@ impl AppView {
         let modal = modal.downgrade();
         self.read(
             Read::SettingsPersonas,
-            characters::persona_names,
+            Database::list_personas,
             move |_, listed, window, cx| {
                 modal
                     .update(cx, |modal, cx| match listed {

@@ -13,7 +13,7 @@ use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::v_flex;
 
 use super::draft_identity::{
-    DraftErrors, DraftPicture, IdentitySelectors, StartingPicture, identity_header,
+    DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
 };
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
@@ -54,15 +54,7 @@ pub(crate) struct PersonaDraft {
     pub(crate) picture: Option<StartingPicture>,
 }
 
-/// What a save stores: the persona, and a picture chosen in the editor as PNG bytes, which
-/// replaces the stored one. Without one the stored picture stays. `id` is the stored persona to
-/// overwrite, or `None` to store a new one.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PersonaSave {
-    pub(crate) id: Option<PersonaId>,
-    pub(crate) persona: PersonaFile,
-    pub(crate) picture_png: Option<Vec<u8>>,
-}
+pub(crate) type PersonaSave = RoleSave<PersonaId>;
 
 pub struct PersonaEditor {
     id: Option<PersonaId>,
@@ -189,7 +181,7 @@ impl PersonaEditor {
     pub(super) fn draft(&self, cx: &App) -> PersonaSave {
         PersonaSave {
             id: self.id.clone(),
-            persona: PersonaFile {
+            document: PersonaFile {
                 name: self.name(cx),
                 persona: self.description(cx),
             },

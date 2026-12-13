@@ -21,7 +21,7 @@ use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::draft_identity::{
-    DraftErrors, DraftPicture, IdentitySelectors, StartingPicture, alert, identity_header,
+    DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, alert, identity_header,
 };
 use super::editing::{EditorEvent, FooterSelectors, FormState, editor_error, editor_footer};
 use crate::dialog_controls::icon_button;
@@ -215,15 +215,7 @@ pub(crate) struct CharacterDraft {
     pub(crate) picture: Option<StartingPicture>,
 }
 
-/// What a save stores: the card, and a picture chosen in the editor as PNG bytes, which
-/// replaces the stored one. Without one the stored picture stays. `id` is the stored card to
-/// overwrite, or `None` to store a new one.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CharacterSave {
-    pub(crate) id: Option<CharacterId>,
-    pub(crate) card: CharacterCard,
-    pub(crate) picture_png: Option<Vec<u8>>,
-}
+pub(crate) type CharacterSave = RoleSave<CharacterId>;
 
 /// An alternate greeting's row: the focus the ordered list moves with it, and its text.
 struct GreetingRow {
@@ -511,7 +503,7 @@ impl CharacterEditor {
         };
         Ok(CharacterSave {
             id: self.id.clone(),
-            card,
+            document: card,
             picture_png: self.picture.png_to_store(),
         })
     }

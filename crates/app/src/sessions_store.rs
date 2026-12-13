@@ -17,7 +17,7 @@ use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::characters::{character_picture_key, require_character, start_with_greetings};
+use crate::characters::{require_character, start_with_greetings};
 use crate::display::DisplaySettings;
 use crate::group_cast::{CastError, validate_cast};
 use crate::prompt::{RoleNames, persona_name};
@@ -305,7 +305,7 @@ fn listed_card(db: &Database, id: &CharacterId) -> Option<ListedCard> {
             picture_key: None,
         });
     }
-    let picture_key = character_picture_key(db, id).unwrap_or_else(|error| {
+    let picture_key = db.load_character_picture_key(id).unwrap_or_else(|error| {
         tracing::warn!(%id, error = %error_chain(&error), "sessions_store.character_picture_unreadable");
         None
     });

@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError};
-use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
-use adamantine_storage::db::Database;
+use adamantine_storage::DbError;
+use adamantine_storage::db::{Database, StoredPicture};
 use anyhow::Context as _;
 use gpui::{App, Context, Entity, FocusHandle, Image, PathPromptOptions, Window, prelude::*};
 use gpui_component::WindowExt as _;
@@ -141,35 +141,12 @@ fn show_loaded_picture<H: CardGridHost>(
     }
 }
 
-/// A picture as stored after a change, with its new content key.
-struct StoredPicture {
-    key: Option<String>,
-    png: Option<Vec<u8>>,
-}
-
-fn read_picture(
-    db: &Database,
-    request: &PictureRequest,
-) -> Result<Option<Vec<u8>>, SessionStoreError> {
+fn read_picture(db: &Database, request: &PictureRequest) -> Result<Option<Vec<u8>>, DbError> {
     let PictureRequest { target, key } = request;
     match target {
-        PortraitId::Character(id) => characters::character_picture_for_key(db, id, key),
-        PortraitId::Persona(id) => characters::persona_picture_for_key(db, id, key),
+        PortraitId::Character(id) => db.load_character_picture_for_key(id, key),
+        PortraitId::Persona(id) => db.load_persona_picture_for_key(id, key),
     }
-}
-
-fn read_stored(db: &Database, target: &PortraitId) -> Result<StoredPicture, SessionStoreError> {
-    let (key, png) = match target {
-        PortraitId::Character(id) => (
-            characters::character_picture_key(db, id)?,
-            characters::character_picture(db, id)?,
-        ),
-        PortraitId::Persona(id) => (
-            characters::persona_picture_key(db, id)?,
-            characters::persona_picture(db, id)?,
-        ),
-    };
-    Ok(StoredPicture { key, png })
 }
 
 /// The name of `file` as an error about it says it.
@@ -206,18 +183,17 @@ fn read_picture_file(file: &Path) -> anyhow::Result<Vec<u8>> {
     })
 }
 
-/// Stores `png` as the picture of `target` and reads it back with its content key.
+/// Stores `png` as the picture of `target` and returns it as stored.
 fn replace_picture(
     db: &Database,
     target: &PortraitId,
     png: &[u8],
 ) -> anyhow::Result<StoredPicture> {
     match target {
-        PortraitId::Character(id) => characters::set_character_picture(db, id, png),
-        PortraitId::Persona(id) => characters::set_persona_picture(db, id, png),
+        PortraitId::Character(id) => db.set_character_picture(id, png),
+        PortraitId::Persona(id) => db.set_persona_picture(id, png),
     }
-    .context("Could not store the picture")?;
-    read_stored(db, target).context("The picture was stored but could not be shown")
+    .context("Could not store the picture")
 }
 
 /// Asks for one picture file with the platform's dialog, which cannot filter by type, so the
@@ -671,7 +647,7 @@ impl AppView {
         self.read(
             key,
             move |db| {
-                Ok::<_, SessionStoreError>(
+                Ok::<_, DbError>(
                     unread
                         .into_iter()
                         .map(|request| {
@@ -776,7 +752,7 @@ impl AppView {
         let library = self.library.clone();
         match outcome {
             Ok(Some(StoredPicture { key, png })) => {
-                let picture = key.and_then(|key| self.portraits.get_or_load(&key, || Ok(png)));
+                let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
                 if let Some(library) = library {
                     library.update(cx, |library, cx| {
                         library.show_changed_picture(target, picture, cx);

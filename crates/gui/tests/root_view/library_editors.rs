@@ -113,7 +113,9 @@ async fn no_editor_takes_input_or_a_second_save_while_its_save_runs(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn a_failed_save_gives_every_form_back_with_its_text_and_caret(cx: &mut TestAppContext) {
+async fn a_failed_save_gives_every_form_back_with_its_text_caret_and_footer_in_place(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -121,22 +123,25 @@ async fn a_failed_save_gives_every_form_back_with_its_text_and_caret(cx: &mut Te
     let outcomes = STORED_KINDS.map(|(kind, _)| {
         name_a_new_one(&mut visual, kind);
         press_unsettled(&mut visual, "left");
+        let footer = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
         let held = hold_write_lock_then(refuse_every_new_object());
         press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
         work_on(&mut visual);
         store_what_waits(held, &mut visual);
+        let said = rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some();
+        let kept = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR) == footer;
         type_into_focus(&mut visual, "!");
         let text = copied(&mut visual);
         allow_new_objects();
         press(&mut visual, "escape");
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert_eq!(editor_breadcrumb(&view, &visual), None);
-        (kind, text)
+        (kind, text, said, kept)
     });
 
     assert_eq!(
         outcomes,
-        STORED_KINDS.map(|(kind, _)| (kind, Some("Kep!t".to_owned())))
+        STORED_KINDS.map(|(kind, _)| (kind, Some("Kep!t".to_owned()), true, true))
     );
 }
 

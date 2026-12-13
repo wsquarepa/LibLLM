@@ -334,7 +334,7 @@ pub(super) fn editor_footer<E: LibraryEditor>(
     h_flex()
         .gap_2()
         .justify_end()
-        .children(leading.map(|leading| div().mr_auto().child(leading)))
+        .children(leading.map(|leading| div().mr_auto().min_w_0().child(leading)))
         .child(marked(
             EDITOR_CANCEL_SELECTOR,
             Button::new(EDITOR_CANCEL_SELECTOR)

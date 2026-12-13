@@ -9,8 +9,11 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{
+    DraftHead, EDITOR_ERROR_SELECTOR, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+};
 use super::{Kind, LibraryEvent, SystemPromptRequest, usage_label};
+use crate::feedback_line::{Tone, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
@@ -158,6 +161,12 @@ impl LibraryEditor for SystemPromptEditor {
 impl Render for SystemPromptEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.body.read(cx).is_expanded();
+        // Beside Cancel and Save, which would move down for a line of its own: no part of this
+        // form scrolls to make room for one.
+        let error = self.head.error().map(|error| {
+            let error = error.to_owned();
+            feedback_line(EDITOR_ERROR_SELECTOR, "Save", error, Tone::Failed, cx).into_any_element()
+        });
         v_flex()
             .debug_selector(|| EDITOR.to_owned())
             .size_full()
@@ -185,7 +194,12 @@ impl Render for SystemPromptEditor {
                 )
             })
             .child(self.body.clone())
-            .children(self.head.error_line(cx))
-            .when(!expanded, |form| form.child(editor_footer(None, cx)))
+            .map(|form| {
+                if expanded {
+                    form.children(error)
+                } else {
+                    form.child(editor_footer(error, cx))
+                }
+            })
     }
 }

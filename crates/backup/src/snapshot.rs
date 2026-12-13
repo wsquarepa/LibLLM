@@ -1,17 +1,18 @@
 //! Snapshot creation pipeline with automatic base/diff decision logic.
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::KeySet;
-use adamantine_core::text::error_chain;
+use adamantine_core::crypto::{KeySet, write_atomic};
+use adamantine_core::text::{error_chain, strip_terminal_controls};
 use chrono::{DateTime, Utc};
 
 use crate::BackupConfig;
-use crate::crypto::compute_kek_fingerprint;
+use crate::crypto::{compute_kek_fingerprint, decrypt_payload, encrypt_payload, unwrap_dek};
 use crate::error::{BackupError, Result};
+use crate::format::{decode_base_blob, seal_base};
+use crate::hash::hash_bytes;
 use crate::index::{
     BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, Point, backup_file_ids,
     backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, load_index,
@@ -62,7 +63,7 @@ fn snapshot(
     std::fs::create_dir_all(&backups_dir).map_err(BackupError::CreateBackupsDir)?;
 
     let index_path = backups_dir.join("index.json");
-    let backup_key = crate::crypto::resolve_backup_key(keys);
+    let backup_key = keys.map(KeySet::backup_key);
     let mut index = open_index(&index_path, keys)?;
     let db_key = keys.map(KeySet::db_key);
 
@@ -80,7 +81,7 @@ fn snapshot(
     };
 
     let plaintext = crate::export::export_plaintext_db(data_dir, db_key)?;
-    let plaintext_hash = crate::hash::hash_bytes(&plaintext);
+    let plaintext_hash = hash_bytes(&plaintext);
     let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
     if only_when_changed
         && chain.is_some()
@@ -95,35 +96,25 @@ fn snapshot(
     let entry_type = kind.backup_type();
     let (stored, wrapped_dek, kek_fingerprint) = match (backup_key, entry_type) {
         (Some(kek), BackupType::Base) => {
-            let dek = crate::crypto::generate_dek();
-            let wrapped = crate::crypto::wrap_dek(&dek, kek)?;
-            let payload = crate::crypto::encrypt_payload(&compressed, &dek)?;
-            let stored = crate::format::encode_base_blob(&wrapped, &payload)?;
-            let fp = crate::crypto::compute_kek_fingerprint(kek);
-            (stored, Some(wrapped), Some(FingerprintField::Known(fp)))
+            let sealed = seal_base(&compressed, kek)?;
+            (sealed.file, Some(sealed.wrapped_dek), current)
         }
         (Some(_), BackupType::Diff) => {
             let dek = chain_dek.expect("encrypted diff requires a base key");
-            (
-                crate::crypto::encrypt_payload(&compressed, &dek)?,
-                None,
-                None,
-            )
+            (encrypt_payload(&compressed, &dek)?, None, None)
         }
         (None, _) => (compressed, None, None),
     };
 
     let (id, filename, file_path) = unique_backup_id(&backups_dir, &kind)?;
 
-    adamantine_core::crypto::write_atomic(&file_path, &stored).map_err(|source| {
-        BackupError::WriteBackupFile {
-            path: file_path.clone(),
-            source,
-        }
+    write_atomic(&file_path, &stored).map_err(|source| BackupError::WriteBackupFile {
+        path: file_path.clone(),
+        source,
     })?;
     crate::kill_point::reached("backup point file");
 
-    let file_hash = crate::hash::hash_bytes(&stored);
+    let file_hash = hash_bytes(&stored);
 
     let base_id = match kind {
         BackupFileKind::Diff { base_id } => Some(base_id),
@@ -210,12 +201,11 @@ fn build_payload(
 
     let decrypted = match chain_dek {
         Some(dek) => {
-            let payload = match crate::format::decode_base_blob(&base_file_bytes) {
+            let payload = match decode_base_blob(&base_file_bytes) {
                 Some((_, payload)) => payload,
                 None => &base_file_bytes,
             };
-            crate::crypto::decrypt_payload(payload, &dek)
-                .map_err(|error| newest_unreadable(latest_base, error))?
+            decrypt_payload(payload, &dek).map_err(|error| newest_unreadable(latest_base, error))?
         }
         None => base_file_bytes,
     };
@@ -289,10 +279,6 @@ pub fn rebuild_index(
 ///
 /// A pending passkey change is settled first (see [`crate::rekey::settle_rekey`]), and its errors
 /// stop the rebuild, except those of reading the index, which is about to be replaced.
-#[expect(
-    clippy::expect_used,
-    reason = "backup_key is Some on that path: the None case continued above"
-)]
 pub fn rebuild_index_stepwise<B>(
     backups_dir: &Path,
     keys: Option<&KeySet>,
@@ -304,7 +290,6 @@ pub fn rebuild_index_stepwise<B>(
             path: backups_dir.to_owned(),
         })?;
 
-    let backup_key = crate::crypto::resolve_backup_key(keys);
     // While a passkey change is pending, the index may hold the only copy of a chain key that the
     // current passkey opens, so the change is settled before that index is replaced. An index
     // that cannot be read has no such copy, and is what a rebuild is for.
@@ -318,11 +303,69 @@ pub fn rebuild_index_stepwise<B>(
         }
         Err(error) => return Err(error),
     };
-    let dir_is_encrypted = data_dir.join(".salt").exists();
+    let mut rebuild = Rebuild {
+        backups_dir,
+        directory_is_encrypted: data_dir.join(".salt").exists(),
+        backup_key: keys.map(KeySet::backup_key),
+        old_index,
+        index: BackupIndex::new(),
+    };
+    let mut warnings = Vec::new();
+    let files = backup_files(backups_dir, &mut warnings)?;
 
-    let mut file_entries: Vec<(DateTime<Utc>, String, String, BackupFileKind)> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+    for (done, BackupFile { name, .. }) in files.iter().enumerate() {
+        if let ControlFlow::Break(stopped) = step(done, files.len()) {
+            return Ok(ControlFlow::Break(stopped));
+        }
+        match rebuild.entry_of(&files, done) {
+            Ok(entry) => rebuild.index.entries.push(entry),
+            Err(skipped) => warnings.push(skipped.warning(name)),
+        }
+    }
+    if let ControlFlow::Break(stopped) = step(files.len(), files.len()) {
+        return Ok(ControlFlow::Break(stopped));
+    }
+    Ok(ControlFlow::Continue((rebuild.index, warnings)))
+}
 
+/// Why a rebuild leaves a file out of the index.
+struct Skipped(String);
+
+impl Skipped {
+    /// Logs the skipped file `name` and returns the line that tells the user. Names and system
+    /// errors are not trusted, so it holds no terminal control sequence.
+    fn warning(self, name: &str) -> String {
+        let Self(reason) = self;
+        tracing::warn!(result = "error", filename = %name, reason = %reason, "backup.rebuild_index.file_skipped");
+        strip_terminal_controls(&format!("skipping {name}: {reason}"))
+    }
+}
+
+/// Maps the error of a step to the reason to skip the file: what failed, then the error.
+fn because<E: std::error::Error + 'static>(failed: &'static str) -> impl FnOnce(E) -> Skipped {
+    move |error| Skipped(format!("{failed}: {}", error_chain(&error)))
+}
+
+/// A backup file as its name describes it.
+struct BackupFile {
+    /// From the id, not the file's mtime: a passkey change rewrites every current base, which
+    /// would then sort after its own diffs.
+    taken_at: DateTime<Utc>,
+    id: String,
+    name: String,
+    kind: BackupFileKind,
+}
+
+impl BackupFile {
+    fn is_base(&self) -> bool {
+        self.kind.backup_type() == BackupType::Base
+    }
+}
+
+/// The backup files in `backups_dir`, oldest first. One whose name does not say when it was taken
+/// is left out with a line in `warnings`.
+fn backup_files(backups_dir: &Path, warnings: &mut Vec<String>) -> Result<Vec<BackupFile>> {
+    let mut files = Vec::new();
     for dir_entry in
         std::fs::read_dir(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
             path: backups_dir.to_owned(),
@@ -333,547 +376,216 @@ pub fn rebuild_index_stepwise<B>(
             path: backups_dir.to_owned(),
             source,
         })?;
-
-        let filename = dir_entry.file_name().to_string_lossy().into_owned();
-
-        if !is_safe_backup_filename(&filename) {
+        let name = dir_entry.file_name().to_string_lossy().into_owned();
+        if !is_safe_backup_filename(&name) {
             continue;
         }
-
-        let Some((id, kind)) = parse_backup_filename(&filename) else {
+        let Some((id, kind)) = parse_backup_filename(&name) else {
             continue;
         };
-
-        // Not the file's mtime: a passkey change rewrites every current base, which would then
-        // sort after its own diffs.
-        let Some(taken_at) = backup_id_time(&id) else {
-            tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.no_time");
-            warnings.push(format!(
-                "skipping {filename}: its name does not say when it was taken"
-            ));
-            continue;
-        };
-
-        file_entries.push((taken_at, filename, id, kind));
+        match backup_id_time(&id) {
+            Some(taken_at) => files.push(BackupFile {
+                taken_at,
+                id,
+                name,
+                kind,
+            }),
+            None => warnings
+                .push(Skipped("its name does not say when it was taken".to_owned()).warning(&name)),
+        }
     }
-
     // A base before a diff of the same id: second-resolution ids could give a base and its
     // first diff the same one.
-    file_entries.sort_by(|(a_time, _, a_id, a_kind), (b_time, _, b_id, b_kind)| {
-        (a_time, a_id, a_kind.backup_type() == BackupType::Diff).cmp(&(
-            b_time,
-            b_id,
-            b_kind.backup_type() == BackupType::Diff,
-        ))
-    });
-    let base_files: HashSet<String> = file_entries
-        .iter()
-        .filter(|(_, _, _, kind)| *kind == BackupFileKind::Base)
-        .map(|(_, _, id, _)| id.clone())
-        .collect();
+    files.sort_by(|a, b| (a.taken_at, &a.id, !a.is_base()).cmp(&(b.taken_at, &b.id, !b.is_base())));
+    Ok(files)
+}
 
-    let mut index = BackupIndex::new();
-    let total = file_entries.len();
-    // The newest base file met so far, whether or not it could be used. A diff after a base
-    // that was skipped belongs to that base, so it cannot be placed in an older chain.
-    let mut newest_base: Option<String> = None;
+struct Rebuild<'a> {
+    backups_dir: &'a Path,
+    directory_is_encrypted: bool,
+    backup_key: Option<&'a [u8; 32]>,
+    old_index: BackupIndex,
+    /// The entries of the files that were usable so far.
+    index: BackupIndex,
+}
 
-    for (done, (created_at, filename, id, kind)) in file_entries.into_iter().enumerate() {
-        if let ControlFlow::Break(stopped) = step(done, total) {
-            return Ok(ControlFlow::Break(stopped));
+impl Rebuild<'_> {
+    /// The index entry of the file at `position` in `files`, the [`backup_files`].
+    fn entry_of(
+        &self,
+        files: &[BackupFile],
+        position: usize,
+    ) -> std::result::Result<BackupEntry, Skipped> {
+        let file = &files[position];
+        let stored = std::fs::read(self.backups_dir.join(&file.name))
+            .map_err(because("failed to read file"))?;
+        let named_base = match &file.kind {
+            BackupFileKind::Base => return self.base(file, &stored),
+            BackupFileKind::Diff { base_id } => Some(base_id.as_str()),
+            BackupFileKind::UnnamedBaseDiff => None,
+        };
+        let base = self.base_of_diff(named_base, files, position)?;
+        self.diff(file, stored, base)
+    }
+
+    /// The key that encrypted files need, or `None` in a plaintext directory.
+    fn kek(&self) -> std::result::Result<Option<&[u8; 32]>, Skipped> {
+        match (self.directory_is_encrypted, self.backup_key) {
+            (false, _) => Ok(None),
+            (true, Some(kek)) => Ok(Some(kek)),
+            (true, None) => Err(Skipped(
+                "encrypted backup requires a passkey to rebuild DEK".to_owned(),
+            )),
         }
-        if kind == BackupFileKind::Base {
-            newest_base = Some(id.clone());
-        }
-        let file_path = backups_dir.join(&filename);
-        let file_bytes = match std::fs::read(&file_path) {
-            Ok(b) => b,
-            Err(e) => {
-                let msg = format!(
-                    "skipping {filename}: failed to read file: {}",
-                    error_chain(&e)
-                );
-                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.read_failed");
-                warnings.push(msg);
-                continue;
-            }
+    }
+
+    fn base(&self, file: &BackupFile, stored: &[u8]) -> std::result::Result<BackupEntry, Skipped> {
+        let unpack = |compressed: &[u8]| {
+            crate::diff::decompress(compressed).map_err(because("decompression failed"))
+        };
+        let Some(kek) = self.kek()? else {
+            return Ok(self.entry(file, stored, Some(&unpack(stored)?)));
+        };
+        let current = Some(FingerprintField::Known(compute_kek_fingerprint(kek)));
+
+        let Some((header, payload)) = decode_base_blob(stored) else {
+            // 2.0 encrypted files with the backup key itself. A later file without a header had
+            // its key only in the index.
+            let compressed = decrypt_payload(stored, kek).map_err(|_| {
+                Skipped("DEK unavailable (no header; index lost); cannot rebuild".to_owned())
+            })?;
+            let plaintext = unpack(&compressed)?;
+            let sealed = seal_base(&compressed, kek).map_err(because("re-encryption failed"))?;
+            self.rewrite(file, &sealed.file)?;
+            return Ok(BackupEntry {
+                wrapped_dek: Some(sealed.wrapped_dek),
+                kek_fingerprint: current,
+                ..self.entry(file, &sealed.file, Some(&plaintext))
+            });
         };
 
-        let mut file_hash = crate::hash::hash_bytes(&file_bytes);
-        let mut stored_size = file_bytes.len() as u64;
+        let in_old_index = self
+            .old_index
+            .find_entry(&file.id)
+            .and_then(|entry| entry.wrapped_dek.clone());
+        let opened = std::iter::once(header.clone())
+            .chain(in_old_index)
+            .find_map(|wrapped| Some((unwrap_dek(&wrapped, kek).ok()?, wrapped)));
+        let Some((dek, wrapped)) = opened else {
+            tracing::info!(
+                result = "archived_unknown",
+                filename = %file.name,
+                "backup.rebuild_index.foreign_key"
+            );
+            return Ok(BackupEntry {
+                wrapped_dek: Some(header),
+                kek_fingerprint: Some(FingerprintField::Unknown),
+                ..self.entry(file, stored, None)
+            });
+        };
+        let compressed = decrypt_payload(payload, &dek).map_err(because("decryption failed"))?;
+        Ok(BackupEntry {
+            wrapped_dek: Some(wrapped),
+            kek_fingerprint: current,
+            ..self.entry(file, stored, Some(&unpack(&compressed)?))
+        })
+    }
 
-        match kind {
-            BackupFileKind::Base => {
-                let (plaintext_hash, plaintext_size, kek_fingerprint, wrapped_dek) =
-                    if dir_is_encrypted {
-                        if backup_key.is_none() {
-                            let msg = format!(
-                                "skipping {filename}: encrypted backup requires a passkey to rebuild DEK"
-                            );
-                            tracing::warn!(
-                                result = "error",
-                                filename = %filename,
-                                "backup.rebuild_index.encrypted_no_kek"
-                            );
-                            warnings.push(msg);
-                            continue;
-                        }
-                        let kek =
-                            backup_key.expect("backup_key is Some: None case continued above");
-
-                        if let Some((header, payload)) =
-                            crate::format::decode_base_blob(&file_bytes)
-                        {
-                            let in_old_index = old_index
-                                .find_entry(&id)
-                                .and_then(|entry| entry.wrapped_dek.as_ref());
-                            let Some((wrapped, dek)) = std::iter::once(&header)
-                                .chain(in_old_index)
-                                .find_map(|wrapped| {
-                                    let dek = crate::crypto::unwrap_dek(wrapped, kek).ok()?;
-                                    Some((wrapped, dek))
-                                })
-                            else {
-                                tracing::info!(
-                                    result = "archived_unknown",
-                                    filename = %filename,
-                                    "backup.rebuild_index.foreign_key"
-                                );
-                                index.entries.push(BackupEntry {
-                                    id,
-                                    entry_type: BackupType::Base,
-                                    filename,
-                                    base_id: None,
-                                    plaintext_hash: String::new(),
-                                    file_hash,
-                                    plaintext_size: 0,
-                                    stored_size,
-                                    encrypted: true,
-                                    created_at,
-                                    wrapped_dek: Some(header),
-                                    kek_fingerprint: Some(FingerprintField::Unknown),
-                                });
-                                continue;
-                            };
-                            let compressed = match crate::crypto::decrypt_payload(payload, &dek) {
-                                Ok(c) => c,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: decryption failed: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decrypt_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-                            let plaintext = match crate::diff::decompress(&compressed) {
-                                Ok(p) => p,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: decompression failed: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-                            let fp = crate::crypto::compute_kek_fingerprint(kek);
-                            (
-                                crate::hash::hash_bytes(&plaintext),
-                                plaintext.len() as u64,
-                                Some(FingerprintField::Known(fp)),
-                                Some(wrapped.clone()),
-                            )
-                        } else {
-                            // No header: try the legacy KEK-direct (type-1) layout. A failure
-                            // means the file is type-2 whose DEK lived only in the lost index.
-                            let plaintext_compressed = match crate::crypto::decrypt_payload(
-                                &file_bytes,
-                                kek,
-                            ) {
-                                Ok(p) => p,
-                                Err(_) => {
-                                    let msg = format!(
-                                        "skipping {filename}: DEK unavailable (no header; index lost); cannot rebuild"
-                                    );
-                                    tracing::warn!(
-                                        result = "error",
-                                        filename = %filename,
-                                        "backup.rebuild_index.dek_unavailable"
-                                    );
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-
-                            // Hash the real plaintext before re-encrypting so restore/verify
-                            // can match against the stored hash after the type-1 → type-3 upgrade.
-                            let plaintext = match crate::diff::decompress(&plaintext_compressed) {
-                                Ok(p) => p,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: decompression failed: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-                            let plaintext_hash = crate::hash::hash_bytes(&plaintext);
-                            let plaintext_size = plaintext.len() as u64;
-
-                            let dek = crate::crypto::generate_dek();
-                            let payload = match crate::crypto::encrypt_payload(
-                                &plaintext_compressed,
-                                &dek,
-                            ) {
-                                Ok(b) => b,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: re-encryption failed: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.reencrypt_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-
-                            // Wrap before overwriting: a wrap failure after the file is rewritten
-                            // would strand the fresh DEK in this frame and lose the backup.
-                            let wrapped = match crate::crypto::wrap_dek(&dek, kek) {
-                                Ok(w) => w,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: DEK wrap failed: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.wrap_dek_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-
-                            let new_blob = match crate::format::encode_base_blob(&wrapped, &payload)
-                            {
-                                Ok(blob) => blob,
-                                Err(e) => {
-                                    let msg = format!(
-                                        "skipping {filename}: failed to encode base header: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.encode_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                            };
-                            if let Err(e) =
-                                adamantine_core::crypto::write_atomic(&file_path, &new_blob)
-                            {
-                                let msg = format!(
-                                    "skipping {filename}: failed to persist re-encrypted file: {}",
-                                    error_chain(&e)
-                                );
-                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.write_failed");
-                                warnings.push(msg);
-                                continue;
-                            }
-
-                            file_hash = crate::hash::hash_bytes(&new_blob);
-                            stored_size = new_blob.len() as u64;
-
-                            let fp = crate::crypto::compute_kek_fingerprint(kek);
-                            (
-                                plaintext_hash,
-                                plaintext_size,
-                                Some(FingerprintField::Known(fp)),
-                                Some(wrapped),
-                            )
-                        }
-                    } else {
-                        let plaintext = match crate::diff::decompress(&file_bytes) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                let msg = format!(
-                                    "skipping {filename}: decompression failed: {}",
-                                    error_chain(&e)
-                                );
-                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decompress_failed");
-                                warnings.push(msg);
-                                continue;
-                            }
-                        };
-                        (
-                            crate::hash::hash_bytes(&plaintext),
-                            plaintext.len() as u64,
-                            None,
-                            None,
-                        )
-                    };
-
-                index.entries.push(BackupEntry {
-                    id,
-                    entry_type: BackupType::Base,
-                    filename,
-                    base_id: None,
-                    plaintext_hash,
-                    file_hash,
-                    plaintext_size,
-                    stored_size,
-                    encrypted: dir_is_encrypted,
-                    created_at,
-                    wrapped_dek,
-                    kek_fingerprint,
-                });
-            }
-
-            BackupFileKind::Diff { .. } | BackupFileKind::UnnamedBaseDiff => {
-                let named_base = match &kind {
-                    BackupFileKind::Diff { base_id } => Some(base_id.as_str()),
-                    BackupFileKind::Base | BackupFileKind::UnnamedBaseDiff => None,
-                };
-                let base_entry = match rebuilt_diff_base(
-                    &index,
-                    &filename,
-                    named_base,
-                    newest_base.as_deref(),
-                    &base_files,
-                ) {
-                    Ok(base) => base.clone(),
-                    Err(msg) => {
-                        warnings.push(msg);
-                        continue;
+    fn diff(
+        &self,
+        file: &BackupFile,
+        mut stored: Vec<u8>,
+        base: &BackupEntry,
+    ) -> std::result::Result<BackupEntry, Skipped> {
+        if base.kek_fingerprint == Some(FingerprintField::Unknown) {
+            // It cannot be read before the chain's passkey is given.
+            return Ok(BackupEntry {
+                base_id: Some(base.id.clone()),
+                ..self.entry(file, &stored, None)
+            });
+        }
+        let kek = self.kek()?;
+        let compressed = match kek {
+            None => stored.clone(),
+            Some(kek) => {
+                let dek = unwrap_chain_dek(base, kek)
+                    .map_err(because("chain DEK unavailable for rekey"))?;
+                match decrypt_payload(&stored, &dek) {
+                    Ok(compressed) => compressed,
+                    Err(_) => {
+                        // 2.0 encrypted it with the backup key itself. A restore opens the whole
+                        // chain with one key.
+                        let compressed =
+                            decrypt_payload(&stored, kek).map_err(because("decryption failed"))?;
+                        stored = encrypt_payload(&compressed, &dek)
+                            .map_err(because("re-encryption failed"))?;
+                        self.rewrite(file, &stored)?;
+                        compressed
                     }
-                };
-
-                let base_id = base_entry.id.clone();
-
-                if base_entry.kek_fingerprint == Some(FingerprintField::Unknown) {
-                    // The chain's key is unknown, so the diff cannot be read; it stays sealed
-                    // with its base until that chain's passkey is given.
-                    index.entries.push(BackupEntry {
-                        id,
-                        entry_type: BackupType::Diff,
-                        filename,
-                        base_id: Some(base_id),
-                        plaintext_hash: String::new(),
-                        file_hash,
-                        plaintext_size: 0,
-                        stored_size,
-                        encrypted: true,
-                        created_at,
-                        wrapped_dek: None,
-                        kek_fingerprint: None,
-                    });
-                    continue;
                 }
-
-                let (plaintext_hash, plaintext_size) = {
-                    // Encrypted diffs must share the chain DEK on the base. Type-3
-                    // chains already do; type-1 (KEK-direct) diffs must be rekeyed
-                    // under that DEK so restore can decrypt the whole chain uniformly.
-                    // After alignment, both branches decompress the patch and apply it
-                    // over the base so the index records the real plaintext hash/size.
-                    let compressed_patch: Vec<u8> = if dir_is_encrypted {
-                        let Some(kek) = backup_key else {
-                            let msg = format!(
-                                "skipping {filename}: encrypted backup requires a passkey to rebuild DEK"
-                            );
-                            tracing::warn!(
-                                result = "error",
-                                filename = %filename,
-                                "backup.rebuild_index.encrypted_no_kek"
-                            );
-                            warnings.push(msg);
-                            continue;
-                        };
-
-                        let chain_dek = match unwrap_chain_dek(&base_entry, kek) {
-                            Ok(d) => d,
-                            Err(e) => {
-                                let msg = format!(
-                                    "skipping {filename}: chain DEK unavailable for rekey: {}",
-                                    error_chain(&e)
-                                );
-                                tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_dek_unavailable");
-                                warnings.push(msg);
-                                continue;
-                            }
-                        };
-
-                        match crate::crypto::decrypt_payload(&file_bytes, &chain_dek) {
-                            Ok(c) => c,
-                            Err(_) => {
-                                // Not under the chain DEK; try legacy KEK-direct (type-1).
-                                let compressed = match crate::crypto::decrypt_payload(
-                                    &file_bytes,
-                                    kek,
-                                ) {
-                                    Ok(c) => c,
-                                    Err(e) => {
-                                        let msg = format!(
-                                            "skipping {filename}: decryption failed: {}",
-                                            error_chain(&e)
-                                        );
-                                        tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.decrypt_failed");
-                                        warnings.push(msg);
-                                        continue;
-                                    }
-                                };
-                                let new_blob = match crate::crypto::encrypt_payload(
-                                    &compressed,
-                                    &chain_dek,
-                                ) {
-                                    Ok(b) => b,
-                                    Err(e) => {
-                                        let msg = format!(
-                                            "skipping {filename}: re-encryption failed: {}",
-                                            error_chain(&e)
-                                        );
-                                        tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.reencrypt_failed");
-                                        warnings.push(msg);
-                                        continue;
-                                    }
-                                };
-                                if let Err(e) =
-                                    adamantine_core::crypto::write_atomic(&file_path, &new_blob)
-                                {
-                                    let msg = format!(
-                                        "skipping {filename}: failed to persist re-encrypted file: {}",
-                                        error_chain(&e)
-                                    );
-                                    tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.write_failed");
-                                    warnings.push(msg);
-                                    continue;
-                                }
-                                file_hash = crate::hash::hash_bytes(&new_blob);
-                                stored_size = new_blob.len() as u64;
-                                compressed
-                            }
-                        }
-                    } else {
-                        file_bytes
-                    };
-
-                    let base_plaintext = match crate::restore::replay(
-                        backups_dir,
-                        Point::of_base(&base_entry),
-                        backup_key,
-                    ) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = format!(
-                                "skipping {filename}: chain replay failed: {}",
-                                error_chain(&e)
-                            );
-                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.chain_replay_failed");
-                            warnings.push(msg);
-                            continue;
-                        }
-                    };
-
-                    let patch = match crate::diff::decompress(&compressed_patch) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = format!(
-                                "skipping {filename}: diff decompression failed: {}",
-                                error_chain(&e)
-                            );
-                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.diff_decompress_failed");
-                            warnings.push(msg);
-                            continue;
-                        }
-                    };
-
-                    let plaintext = match crate::diff::apply_patch(&base_plaintext, &patch) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let msg = format!(
-                                "skipping {filename}: patch apply failed: {}",
-                                error_chain(&e)
-                            );
-                            tracing::warn!(result = "error", filename = %filename, error = %error_chain(&e), "backup.rebuild_index.patch_apply_failed");
-                            warnings.push(msg);
-                            continue;
-                        }
-                    };
-
-                    (crate::hash::hash_bytes(&plaintext), plaintext.len() as u64)
-                };
-
-                index.entries.push(BackupEntry {
-                    id,
-                    entry_type: BackupType::Diff,
-                    filename,
-                    base_id: Some(base_id),
-                    plaintext_hash,
-                    file_hash,
-                    plaintext_size,
-                    stored_size,
-                    encrypted: dir_is_encrypted,
-                    created_at,
-                    wrapped_dek: None,
-                    kek_fingerprint: None,
-                });
             }
-        }
+        };
+        let base_plaintext = crate::restore::replay(self.backups_dir, Point::of_base(base), kek)
+            .map_err(because("chain replay failed"))?;
+        let patch =
+            crate::diff::decompress(&compressed).map_err(because("diff decompression failed"))?;
+        let plaintext = crate::diff::apply_patch(&base_plaintext, &patch)
+            .map_err(because("patch apply failed"))?;
+        Ok(BackupEntry {
+            base_id: Some(base.id.clone()),
+            ..self.entry(file, &stored, Some(&plaintext))
+        })
     }
 
-    if let ControlFlow::Break(stopped) = step(total, total) {
-        return Ok(ControlFlow::Break(stopped));
+    /// The base that the diff at `position` in `files` joins: the one its name names, or for a name
+    /// that names none the newest base file before it. When that one was skipped there is no
+    /// other, because the diff cannot be placed in an older chain.
+    fn base_of_diff(
+        &self,
+        named_base: Option<&str>,
+        files: &[BackupFile],
+        position: usize,
+    ) -> std::result::Result<&BackupEntry, Skipped> {
+        let newest_base = files[..position].iter().rev().find(|file| file.is_base());
+        let Some(id) = named_base.or(newest_base.map(|file| file.id.as_str())) else {
+            return Err(Skipped("no base entry in rebuilt index yet".to_owned()));
+        };
+        self.index
+            .entries
+            .iter()
+            .find(|entry| entry.id == id && entry.entry_type == BackupType::Base)
+            .ok_or_else(|| {
+                Skipped(
+                    if files.iter().any(|file| file.is_base() && file.id == id) {
+                        format!("its base {id} could not be used")
+                    } else {
+                        format!("its base {id} is missing")
+                    },
+                )
+            })
     }
-    let warnings = warnings
-        .into_iter()
-        .map(|w| sanitize_rebuild_warning(&w))
-        .collect();
-    Ok(ControlFlow::Continue((index, warnings)))
-}
 
-/// Strips terminal control sequences from rebuild-index warning text so untrusted
-/// filenames or OS error strings cannot inject ANSI/OSC escapes into caller output.
-fn sanitize_rebuild_warning(text: &str) -> String {
-    adamantine_core::text::strip_terminal_controls(text)
-}
+    fn rewrite(&self, file: &BackupFile, contents: &[u8]) -> std::result::Result<(), Skipped> {
+        write_atomic(&self.backups_dir.join(&file.name), contents)
+            .map_err(because("failed to persist re-encrypted file"))
+    }
 
-/// The base in the rebuilt `index` that the diff file `filename` joins: the base its name names
-/// (`named_base`), or, for a name that names none, the newest base file met so far
-/// (`newest_base`) once that base is in `index`. `base_files` holds the id of every base file
-/// the rebuild reads. `Err` holds the warning that skips the diff, already logged.
-fn rebuilt_diff_base<'a>(
-    index: &'a BackupIndex,
-    filename: &str,
-    named_base: Option<&str>,
-    newest_base: Option<&str>,
-    base_files: &HashSet<String>,
-) -> std::result::Result<&'a BackupEntry, String> {
-    let wanted = named_base.or(newest_base);
-    let found = wanted.and_then(|id| {
-        index
-            .find_entry(id)
-            .filter(|entry| entry.entry_type == BackupType::Base)
-    });
-    match (found, wanted) {
-        (Some(base), _) => Ok(base),
-        (None, Some(base_id)) if named_base.is_none() || base_files.contains(base_id) => {
-            tracing::warn!(result = "error", filename = %filename, base_id = %base_id, "backup.rebuild_index.base_unusable");
-            Err(format!(
-                "skipping {filename}: its base {base_id} could not be used"
-            ))
-        }
-        (None, Some(base_id)) => {
-            tracing::warn!(result = "error", filename = %filename, base_id = %base_id, "backup.rebuild_index.base_absent");
-            Err(format!(
-                "skipping {filename}: its base {base_id} is missing"
-            ))
-        }
-        (None, None) => {
-            tracing::warn!(result = "error", filename = %filename, "backup.rebuild_index.missing_base");
-            Err(format!(
-                "skipping {filename}: no base entry in rebuilt index yet"
-            ))
+    /// The entry of `file`, which holds `stored`, without what only a base or a diff has.
+    /// `plaintext` is the database it restores to, or `None` for one that cannot be read.
+    fn entry(&self, file: &BackupFile, stored: &[u8], plaintext: Option<&[u8]>) -> BackupEntry {
+        BackupEntry {
+            id: file.id.clone(),
+            entry_type: file.kind.backup_type(),
+            filename: file.name.clone(),
+            base_id: None,
+            plaintext_hash: plaintext.map(hash_bytes).unwrap_or_default(),
+            file_hash: hash_bytes(stored),
+            plaintext_size: plaintext.map_or(0, |plaintext| plaintext.len() as u64),
+            stored_size: stored.len() as u64,
+            encrypted: self.directory_is_encrypted,
+            created_at: file.taken_at,
+            wrapped_dek: None,
+            kek_fingerprint: None,
         }
     }
 }
@@ -893,7 +605,7 @@ fn unwrap_chain_dek(base: &BackupEntry, kek: &[u8; 32]) -> Result<[u8; 32]> {
             .ok_or_else(|| BackupError::BaseEntryMissingWrappedDek {
                 id: base.id.clone(),
             })?;
-    crate::crypto::unwrap_dek(wrapped, kek)
+    unwrap_dek(wrapped, kek)
 }
 
 #[cfg(test)]
@@ -1998,16 +1710,5 @@ mod tests {
         .unwrap();
         assert!(matches!(stopped, std::ops::ControlFlow::Break("stopped")));
         assert_eq!(steps, [(0, 2), (1, 2)]);
-    }
-
-    #[test]
-    fn sanitize_rebuild_warning_strips_esc_sequences() {
-        let raw = "skipping before\x1b[31mRED\x1b[0m-base.bak: failed to read file";
-        let clean = sanitize_rebuild_warning(raw);
-        assert!(
-            !clean.contains('\x1b'),
-            "ESC must be stripped from rebuild warnings: {clean:?}"
-        );
-        assert_eq!(clean, "skipping beforeRED-base.bak: failed to read file");
     }
 }

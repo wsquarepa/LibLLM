@@ -1642,7 +1642,7 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
         type_into(&mut visual, number_selector(number), text);
 
         let error = refusal(&view, &visual, Row::Number(number)).expect("the refusal is shown");
-        assert!(error.contains(field), "{text:?}: {error}");
+        assert!(error.contains(&format!("{field}: {text:?} ")), "{error}");
         assert_eq!(config_file(), before, "{text:?} was saved");
     }
 }
@@ -1682,9 +1682,11 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
             Row::Number(NumberSetting::MaxConsecutiveReplies),
         )
         .expect("the refusal is shown");
-        assert!(
-            error.contains("group_chat.max_consecutive_turns") && error.contains("1 to 50"),
-            "{refused:?}: {error}"
+        assert_eq!(
+            error,
+            format!(
+                "group_chat.max_consecutive_turns: {refused:?} is not a whole number from 1 to 50"
+            )
         );
         assert_eq!(saved_config().group_chat.max_consecutive_turns, 12);
     }
@@ -1830,6 +1832,10 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
         .expect("the refusal is shown");
     assert!(error.contains("summarization.prompt"), "{error}");
+    let status = leak(settings_status_selector(Row::Prompt(
+        PromptKind::Conversation,
+    )));
+    assert!(rendered(&mut visual, status).is_some());
     assert_eq!(saved_config().summarization.prompt, "Be terse.");
 
     click(
@@ -1844,6 +1850,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
         refusal(&view, &visual, Row::Prompt(PromptKind::Conversation)),
         None
     );
+    assert!(rendered(&mut visual, status).is_none());
 }
 
 /// Sets the limit in the open Settings, which is closed afterwards as a user leaves it.

@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use adamantine_backup::index::backup_file_ids;
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set};
 use adamantine_core::identity::migrated_id;
@@ -154,14 +155,9 @@ impl DatabaseLost {
 }
 
 /// The `admc` commands that bring the chats of the encrypted directory `path` back from its
-/// backups, or `None` when it is not encrypted or has no backups.
+/// backups, or `None` when it is not encrypted or has no backup files.
 pub fn way_back(path: &Path) -> io::Result<Option<String>> {
-    let has_backups = match std::fs::read_dir(path.join("backups")) {
-        Ok(mut entries) => entries.next().transpose()?.is_some(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error),
-    };
-    if !has_backups || !path.join(SALT_FILE).try_exists()? {
+    if backup_file_ids(&path.join("backups"))?.is_empty() || !path.join(SALT_FILE).try_exists()? {
         return Ok(None);
     }
     let command = cli_command(path);

@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use adamantine_backup::index::{BackupIndex, save_index};
 use adamantine_backup::rekey::settle_rekey;
 
 use crate::common::{self, client_bin};
@@ -140,6 +141,34 @@ fn the_messages_lead_back_from_a_database_cut_short() {
 #[test]
 fn the_messages_lead_back_from_a_damaged_first_page() {
     assert_the_messages_lead_back_to_the_chat(Damage::FirstPage);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_default_directory_with_no_backup_files_takes_an_import() {
+    let base = common::temp_dir();
+    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
+    std::fs::create_dir_all(data_dir.join("backups")).unwrap();
+    std::fs::write(data_dir.join(".salt"), [0; 16]).unwrap();
+    std::fs::write(data_dir.join("backups/notes.txt"), "").unwrap();
+    save_index(&data_dir.join("backups/index.json"), &BackupIndex::new()).unwrap();
+    let persona = base.path().join("persona.txt");
+    std::fs::write(&persona, "a keeper").unwrap();
+
+    let output = Command::new(client_bin())
+        .args(["import", "--type", "persona"])
+        .arg(&persona)
+        .env("HOME", base.path())
+        .env("XDG_DATA_HOME", base.path())
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env(
+            "ADAMANTINE_ASKPASS",
+            common::askpass_script(base.path(), "printf '%s' a-passkey"),
+        )
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[cfg(target_os = "linux")]

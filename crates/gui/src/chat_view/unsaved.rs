@@ -1,6 +1,7 @@
 //! What the chat holds that is not stored: the text of the open edit, and a reply that could not
-//! be stored. Nothing the user does drops either unasked. The chat refuses what would take an
-//! edit's place, and the owner asks before it shows another session or closes the window.
+//! be stored. The chat refuses what would take an edit's place, and the owner asks before it shows
+//! another session or closes the window over either. A reply still goes, unasked, with the next
+//! request or a branch switch.
 
 use adamantine_app::chat::UnsavedReply;
 use adamantine_app::chat::turn::Ask;

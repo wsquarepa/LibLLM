@@ -13,7 +13,7 @@ use adamantine_core::text::{error_chain, format_size};
 use gpui::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, Div, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Escape;
@@ -49,8 +49,6 @@ const ROW_GAP: Pixels = px(8.);
 /// A path to a file pasted into the draft as text, which the composer offers to attach in its
 /// place for as long as the draft stays as the paste left it.
 pub(super) struct PasteOffer {
-    /// Tells the offer's lookup from that of a later paste, which supersedes it.
-    lookup: u64,
     /// The bytes of the draft that the paste inserted, which Attach takes out again.
     range: Range<usize>,
     /// The draft as the paste left it. Any other draft ends the offer.
@@ -58,6 +56,8 @@ pub(super) struct PasteOffer {
     path: PathBuf,
     /// The file's name and size, once the lookup has found it, which shows the row.
     found: Option<(String, u64)>,
+    /// Looks the path up. It ends with the offer.
+    _lookup: Task<()>,
 }
 
 /// Holds one of the [`MAX_RUNNING_LOOKUPS`] places counted by `running` until its thread is done.
@@ -291,20 +291,12 @@ impl ChatView {
             );
             return;
         };
-        self.paste_lookups += 1;
-        let lookup = self.paste_lookups;
-        self.paste_offer = Some(PasteOffer {
-            lookup,
-            range,
-            draft,
-            path: path.clone(),
-            found: None,
-        });
+        let looked_up = path.clone();
         let size = tokio_bridge::spawn(
             cx,
-            look_up_within(slot, LOOKUP_LIMIT, move || file_size(&path)),
+            look_up_within(slot, LOOKUP_LIMIT, move || file_size(&looked_up)),
         );
-        cx.spawn_in(window, async move |this, cx| {
+        let lookup = cx.spawn_in(window, async move |this, cx| {
             let size = match size.await.map_err(LookupError::Task).and_then(|size| size) {
                 Ok(size) => size,
                 Err(LookupError::TimedOut) => {
@@ -317,29 +309,25 @@ impl ChatView {
                 }
             };
             this.update_in(cx, |view, window, cx| {
-                view.pasted_looked_up(lookup, size, window, cx);
+                view.pasted_looked_up(size, window, cx);
             })
             .ok();
-        })
-        .detach();
+        });
+        self.paste_offer = Some(PasteOffer {
+            range,
+            draft,
+            path,
+            found: None,
+            _lookup: lookup,
+        });
     }
 
-    /// Shows the row for lookup `lookup` when it found a file, its offer still stands, and the
-    /// keyboard is still in the composer, which the row then takes. Otherwise the offer ends.
-    fn pasted_looked_up(
-        &mut self,
-        lookup: u64,
-        size: Option<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Shows the paste row when the lookup found a file, of the given size, the offer still stands,
+    /// and the keyboard is still in the composer, which the row then takes. Otherwise the offer ends.
+    fn pasted_looked_up(&mut self, size: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let in_composer = self.composer_focus(cx).is_focused(window);
         let draft = self.composer.read(cx).value();
-        let Some(offer) = self
-            .paste_offer
-            .as_mut()
-            .filter(|offer| offer.lookup == lookup)
-        else {
+        let Some(offer) = self.paste_offer.as_mut() else {
             return;
         };
         match size {

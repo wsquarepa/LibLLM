@@ -523,14 +523,6 @@ impl Default for AutoFollow {
 }
 
 impl AutoFollow {
-    fn following(&self) -> bool {
-        self.following
-    }
-
-    fn resume(&mut self) {
-        self.following = true;
-    }
-
     /// Records where a scroll left the list. GPUI's offset runs from zero down to minus the
     /// largest offset.
     fn scrolled_to(&mut self, offset_y: f32, max_offset_y: f32) {
@@ -944,8 +936,6 @@ pub struct ChatView {
     file_drag_over_composer: bool,
     /// A pasted path to a file, offered for attaching in its text's place.
     paste_offer: Option<external_files::PasteOffer>,
-    /// The lookups of pasted paths started so far, which names the latest.
-    paste_lookups: u64,
     /// How many lookups of pasted paths hold a thread now, shared with each lookup's thread,
     /// which gives its place back when the filesystem answers.
     running_lookups: Arc<AtomicUsize>,
@@ -1036,7 +1026,6 @@ impl ChatView {
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
-            paste_lookups: 0,
             running_lookups: Arc::default(),
             paste_focus: cx.focus_handle().tab_stop(true),
             paste_row_focus: cx.focus_handle(),
@@ -1325,7 +1314,7 @@ impl ChatView {
 
     /// Whether the list follows new text.
     pub fn is_following(&self) -> bool {
-        self.open.follow.following()
+        self.open.follow.following
     }
 
     /// Whether the list is scrolled to its end.
@@ -1769,7 +1758,7 @@ impl ChatView {
         self.open.asking_who_speaks = false;
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.follow.resume();
+        self.open.follow = AutoFollow::default();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -2583,7 +2572,7 @@ impl Render for ChatView {
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
-        if self.open.follow.following() {
+        if self.open.follow.following {
             self.scroll.scroll_to_bottom();
         }
         self.sync_rows(cx);
@@ -2785,19 +2774,19 @@ mod tests {
     #[test]
     fn scrolling_up_stops_following_and_returning_to_the_bottom_resumes_it() {
         let mut follow = AutoFollow::default();
-        assert!(follow.following());
+        assert!(follow.following);
 
         follow.scrolled_to(-150.0, 400.0);
-        assert!(!follow.following());
+        assert!(!follow.following);
 
         follow.scrolled_to(-399.0, 400.0);
         assert!(
-            follow.following(),
+            follow.following,
             "within the tolerance of the end counts as the bottom"
         );
 
         follow.scrolled_to(-400.0, 400.0);
-        assert!(follow.following());
+        assert!(follow.following);
     }
 
     #[test]
@@ -2806,6 +2795,6 @@ mod tests {
 
         follow.scrolled_to(0.0, 0.0);
 
-        assert!(follow.following());
+        assert!(follow.following);
     }
 }

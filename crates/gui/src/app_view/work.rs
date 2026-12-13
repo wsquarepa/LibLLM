@@ -105,6 +105,8 @@ pub(super) enum Read {
     ImportNames,
     /// What replacing a stored item by an import would overwrite.
     ImportReplacement,
+    /// The `[backup]` settings a data operation takes its backup with. One runs at a time.
+    BackupSettings,
     /// `config.toml`, read again for Settings to open.
     Settings,
     Themes,
@@ -136,7 +138,11 @@ impl Read {
     fn outlives_the_database(&self) -> bool {
         matches!(
             self,
-            Self::Settings | Self::Themes | Self::Export(_) | Self::CardPicture(_)
+            Self::BackupSettings
+                | Self::Settings
+                | Self::Themes
+                | Self::Export(_)
+                | Self::CardPicture(_)
         )
     }
 

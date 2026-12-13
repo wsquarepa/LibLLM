@@ -1,5 +1,6 @@
-use adamantine_app::data_operation::DataOperation;
+use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::passkey_change::{self, PasskeyChange, PasskeyChangeError};
+use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use gpui::{AppContext as _, Context, Entity, Window};
 
@@ -91,16 +92,18 @@ impl AppView {
         self.after_writes(
             move |view, window, cx| {
                 if view.passkey_dialog.as_ref() == Some(&form) {
-                    view.change_passkey_with_saved_settings(&form, window, cx);
+                    view.begin_passkey_change(form, window, cx);
                 }
             },
             cx,
         );
     }
 
-    fn change_passkey_with_saved_settings(
+    /// Reads the settings of the backup taken first before the entries are taken, so that a
+    /// config that cannot be read keeps what was typed.
+    fn begin_passkey_change(
         &mut self,
-        form: &Entity<PasskeyDialog>,
+        form: Entity<PasskeyDialog>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -112,16 +115,27 @@ impl AppView {
                 return;
             }
         };
-        // The backup taken first uses the retention settings `config.toml` holds now that every
-        // write is over. They are read before the entries are taken, so a config that cannot be
-        // read keeps what was typed.
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
-                return;
-            }
-        };
+        self.read_backup_settings(
+            move |view, backup, window, cx| match backup {
+                Ok(_) if view.passkey_dialog.as_ref() != Some(&form) => {}
+                Ok(backup) => view.change_passkey(&form, operation, backup, window, cx),
+                Err(error) => {
+                    let reason = error_chain(error.as_ref());
+                    form.update(cx, |form, cx| form.fail(reason, window, cx));
+                }
+            },
+            cx,
+        );
+    }
+
+    fn change_passkey(
+        &mut self,
+        form: &Entity<PasskeyDialog>,
+        operation: DataOperationGuard,
+        backup: BackupConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keys = self.keys().cloned();
         let Some((keys, mut open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
         else {

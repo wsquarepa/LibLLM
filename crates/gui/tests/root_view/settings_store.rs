@@ -2,21 +2,31 @@
 //! written off the foreground, and only while the directory is open.
 
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use adamantine_core::config::Config;
 use adamantine_core::config::ThemeChoice;
 use adamantine_gui::app_view::ForgetThisDevice;
 #[cfg(unix)]
 use adamantine_gui::app_view::{AppView, Screen};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
+#[cfg(unix)]
+use adamantine_gui::launch::Startup;
 use adamantine_gui::library::{
     Kind, THEME_EDIT_SELECTOR, THEME_EDITOR_NAME_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
+use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
+#[cfg(unix)]
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 #[cfg(unix)]
-use adamantine_gui::settings_modal::{Section, restore_selector};
+use adamantine_gui::settings_modal::{
+    BACK_UP_NOW_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Section, restore_selector,
+};
 #[cfg(unix)]
 use gpui::{Entity, px, size};
 use gpui::{TestAppContext, VisualTestContext};
@@ -101,6 +111,117 @@ async fn no_change_of_the_config_holds_up_the_window(cx: &mut TestAppContext) {
         assert!(change.is_saved(), "{change:?}");
     }
     assert_eq!(held_up, [""; 0], "the window waited for these");
+}
+
+/// Work that takes a backup first, with the retention settings `config.toml` holds.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum BackedUp {
+    BackUpNow,
+    ReplaceDatabase,
+    ChangePasskey,
+    ImportOverStored,
+}
+
+#[cfg(unix)]
+impl BackedUp {
+    const ALL: [Self; 4] = [
+        Self::BackUpNow,
+        Self::ReplaceDatabase,
+        Self::ChangePasskey,
+        Self::ImportOverStored,
+    ];
+
+    fn startup(self) -> Startup {
+        match self {
+            Self::ChangePasskey => encrypted_dir_startup(),
+            Self::ImportOverStored => library_startup().0,
+            Self::BackUpNow | Self::ReplaceDatabase => plaintext_startup(),
+        }
+    }
+
+    /// Goes to where the work is asked for, up to the last click. Returns what must be kept until
+    /// the work is over.
+    fn prepare(
+        self,
+        view: &Entity<AppView>,
+        visual: &mut VisualTestContext,
+    ) -> Option<tempfile::TempDir> {
+        match self {
+            Self::BackUpNow => {
+                open_settings_at(visual, Section::DataSecurity);
+                None
+            }
+            Self::ReplaceDatabase => {
+                let (folder, copy) = plaintext_copy_with_session("copied", "From the file");
+                open_settings_at(visual, Section::DataSecurity);
+                ask_to_replace_with(visual, &copy);
+                Some(folder)
+            }
+            Self::ChangePasskey => {
+                unlock_with_typed_passkey(view, visual, PASSKEY);
+                open_settings_at(visual, Section::DataSecurity);
+                click(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+                for text in [PASSKEY, NEW_PASSKEY, NEW_PASSKEY] {
+                    type_into_focus(visual, text);
+                    keys(visual, "tab");
+                }
+                None
+            }
+            Self::ImportOverStored => {
+                allow_library_reads(visual);
+                let ada = r#"{"name": "Ada Lovelace", "description": "Counts."}"#;
+                let (folder, paths) = files_to_import(&[("ada.json", ada)]);
+                let position = somewhere_in_the_window(visual);
+                drop_files(visual, position, &paths);
+                import_rows(view, visual);
+                choose_replace(visual, 0, 0);
+                click(visual, CONFIRM_ACCEPT_SELECTOR);
+                Some(folder)
+            }
+        }
+    }
+
+    fn ask(self, visual: &mut VisualTestContext) {
+        click_unsettled(
+            visual,
+            match self {
+                Self::BackUpNow => BACK_UP_NOW_SELECTOR,
+                Self::ReplaceDatabase => CONFIRM_ACCEPT_SELECTOR,
+                Self::ChangePasskey => CHANGE_PASSKEY_SELECTOR,
+                Self::ImportOverStored => IMPORT_COMMIT_SELECTOR,
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn no_read_of_the_backup_settings_holds_up_the_window(cx: &mut TestAppContext) {
+    for work in BackedUp::ALL {
+        let _data_dir = isolated_data_dir();
+        let startup = work.startup();
+        adamantine_config::save(&Config::default()).expect("the config is saved");
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let _files = work.prepare(&view, &mut visual);
+        wait_until(&mut visual, |visual| {
+            view.read_with(visual, |view, _| view.data_operations().running().is_none())
+        });
+        let mut held = HeldFile::with_limit(adamantine_config::config_path(), CONFIG_HOLD_LIMIT);
+
+        let asked = Instant::now();
+
+        work.ask(&mut visual);
+        wait_until(&mut visual, |_| held.has_reader());
+        assert!(asked.elapsed() < CONFIG_HOLD_LIMIT, "{work:?}");
+        // A held file can be read once, and the work goes on to read the config again.
+        std::fs::remove_file(adamantine_config::config_path()).expect("the file is taken away");
+        adamantine_config::save(&Config::default()).expect("the config is saved");
+        held.release();
+
+        wait_until(&mut visual, |_| backup_index_path().exists());
+        wait_for_restore(&view, &mut visual);
+    }
 }
 
 #[cfg(unix)]

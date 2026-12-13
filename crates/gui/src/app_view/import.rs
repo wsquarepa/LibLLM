@@ -327,48 +327,42 @@ impl AppView {
         }
         let replaces = items.iter().filter(|item| item.row.replaces).count();
         tracing::info!(items = items.len(), replaces, "app_view.import_commit");
-        // `config.toml` is read only when a backup will be taken, so an unreadable one never
-        // blocks an import that replaces nothing.
-        let backup = if replaces > 0 {
-            match adamantine_config::load() {
-                Ok(config) => config.backup,
-                Err(error) => {
-                    drop(operation);
-                    let reason = anyhow::Error::new(error)
-                        .context("The backup settings could not be read, so nothing was imported");
-                    self.finish_import_commit(import, CommitEnd::Aborted(reason), window, cx);
-                    return;
-                }
-            }
-        } else {
-            BackupConfig::default()
-        };
         let keys = self.keys().cloned();
         let themes = self.theme_store.clone();
         let (ids, rows): (Vec<ItemId>, Vec<_>) = items
             .into_iter()
             .map(|CommitItem { id, row }| (id, row))
             .unzip();
+        let config_path = self.config_path(cx);
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let committed = match Database::open(&path, key.as_ref()) {
-                Ok(mut db) => import::commit(
-                    directory.path(),
-                    keys.as_ref(),
-                    &backup,
-                    &mut db,
-                    &themes,
-                    rows,
-                    |position, stored| {
-                        // The view may be gone; the remaining rows are stored all the same.
-                        sender.send((ids[position], stored)).ok();
-                    },
-                )
-                .map_err(anyhow::Error::from),
-                Err(error) => {
-                    Err(anyhow::Error::new(error).context("The database could not be opened"))
-                }
+        let commit = move || -> anyhow::Result<()> {
+            // `config.toml` is read only when a backup will be taken, so an unreadable one never
+            // blocks an import that replaces nothing.
+            let backup = if replaces > 0 {
+                adamantine_config::load_at(&config_path)
+                    .context("The backup settings could not be read, so nothing was imported")?
+                    .backup
+            } else {
+                BackupConfig::default()
             };
+            let mut db =
+                Database::open(&path, key.as_ref()).context("The database could not be opened")?;
+            import::commit(
+                directory.path(),
+                keys.as_ref(),
+                &backup,
+                &mut db,
+                &themes,
+                rows,
+                |position, stored| {
+                    // The view may be gone; the remaining rows are stored all the same.
+                    sender.send((ids[position], stored)).ok();
+                },
+            )?;
+            Ok(())
+        };
+        let work = tokio_bridge::spawn_blocking(cx, move || {
+            let committed = commit();
             // The operation ends with the work, whether or not anything waits for its outcome.
             drop(operation);
             committed

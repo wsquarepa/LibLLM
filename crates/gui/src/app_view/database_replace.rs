@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_config::ConfigError;
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 
@@ -29,6 +30,15 @@ const STREAMING_NOTE: &str = "Wait for the reply to finish before replacing the 
 const REPLACED: &str =
     "The database is replaced. A backup point of the data it replaced was taken first.";
 const PROBLEM_TITLE: &str = "The database was not replaced";
+
+/// Why a copy did not replace the database.
+#[derive(Debug, thiserror::Error)]
+enum ReplaceError {
+    #[error("The backup settings could not be read, so the database was not replaced")]
+    BackupSettings(#[from] ConfigError),
+    #[error("The database was not replaced")]
+    Replace(#[from] DatabaseReplaceError),
+}
 
 /// What the confirmation says about replacing the database with the copy at `copy`.
 fn consequence(copy: &Path) -> String {
@@ -150,17 +160,12 @@ impl AppView {
     /// asked for so far is over. A refusal is reported inline and nothing is replaced.
     fn replace_database(&mut self, copy: PathBuf, cx: &mut Context<Self>) {
         self.after_writes(
-            move |view, window, cx| view.replace_with_saved_settings(copy, window, cx),
+            move |view, window, cx| view.replace_once_stored(copy, window, cx),
             cx,
         );
     }
 
-    fn replace_with_saved_settings(
-        &mut self,
-        copy: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace_once_stored(&mut self, copy: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
             self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
             return;
@@ -172,23 +177,16 @@ impl AppView {
                 return;
             }
         };
-        let backup = match adamantine_config::load() {
-            Ok(config) => config.backup,
-            Err(error) => {
-                drop(operation);
-                let message = format!(
-                    "The backup settings could not be read, so the database was not replaced: {}",
-                    error_chain(&error)
-                );
-                self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
-                return;
-            }
-        };
         tracing::info!(copy = %copy.display(), "app_view.replace_database");
+        let config_path = self.config_path(cx);
         self.lend_database(
             operation,
             REPLACE_PROGRESS,
-            move |path, keys| database_replace::replace_database(path, keys, &copy, &backup),
+            move |path, keys| {
+                let backup = adamantine_config::load_at(&config_path)?.backup;
+                database_replace::replace_database(path, keys, &copy, &backup)?;
+                Ok(())
+            },
             Self::finish_replace,
             window,
             cx,
@@ -197,7 +195,7 @@ impl AppView {
 
     fn finish_replace(
         &mut self,
-        outcome: Result<Result<(), DatabaseReplaceError>, NothingToLend>,
+        outcome: Result<Result<(), ReplaceError>, NothingToLend>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -213,10 +211,12 @@ impl AppView {
             }
             Ok(Err(error)) => {
                 tracing::error!(error = %error_chain(&error), "app_view.replace_database");
-                if let DatabaseReplaceError::IndexUnavailable(unavailable) = &error {
+                if let ReplaceError::Replace(DatabaseReplaceError::IndexUnavailable(unavailable)) =
+                    &error
+                {
                     self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
                 }
-                let message = format!("The database was not replaced: {}", error_chain(&error));
+                let message = error_chain(&error);
                 self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
             }
         }

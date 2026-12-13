@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 pub use adamantine_storage::db::LibraryEntry;
 
-use crate::import::{ImportError, ImportItem, ImportKind, ImportSurface, read_file};
+use crate::import::{ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, read_file};
 pub use crate::pictures::PictureError;
 use crate::pictures::encode_png;
 use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
@@ -39,11 +39,12 @@ pub enum CharacterImportError {
 pub(crate) fn read_character_card(
     path: &Path,
 ) -> Result<(CharacterCard, Option<Vec<u8>>), ImportError> {
-    let item = read_file(path, Some(ImportKind::CharacterCard), ImportSurface::Admc)?
+    let kind = ImportKind::Object(ObjectKind::Character);
+    let item = read_file(path, Some(kind), ImportSurface::Admc)?
         .into_items()
         .into_iter()
         .next();
-    let Some(ImportItem::CharacterCard { card, picture, .. }) = item else {
+    let Some(ImportItem::Object(ImportObject::CharacterCard { card, picture, .. })) = item else {
         unreachable!("a file read as a character card yields one");
     };
     Ok((*card, picture))

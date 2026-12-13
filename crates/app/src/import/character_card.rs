@@ -1,18 +1,11 @@
 //! The Character card adapter: SillyTavern V1, V2 and V3 cards from JSON or a PNG's `ccv3` or `chara` chunk.
 
-use std::collections::HashSet;
 use std::io::Cursor;
 
-use adamantine_core::character::{CharacterCard, CharacterId, extract_png_card, parse_card};
-use adamantine_core::text::folded_name;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_core::character::{CharacterCard, extract_png_card, parse_card};
 use image::{ImageFormat, ImageReader};
-use uuid::Uuid;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
-
-const KIND: ImportKind = ImportKind::CharacterCard;
+use super::{FileContent, ImportError, ImportObject};
 
 pub(super) const EXTENSIONS: &[&str] = &["json", "png"];
 
@@ -51,14 +44,14 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
 }
 
 /// Parses the card, keeping a PNG card's file bytes as its picture once they decode as PNG.
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     let card_error = |source| ImportError::Card {
         path: file.path.to_owned(),
         source,
     };
     if file.extension != "png" {
         let parsed = parse_card(file.text()?).map_err(card_error)?;
-        return Ok(ImportItem::CharacterCard {
+        return Ok(ImportObject::CharacterCard {
             card: Box::new(parsed.card),
             picture: None,
             dropped: parsed.dropped,
@@ -72,7 +65,7 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
             path: file.path.to_owned(),
             source,
         })?;
-    Ok(ImportItem::CharacterCard {
+    Ok(ImportObject::CharacterCard {
         card: Box::new(parsed.card),
         picture: Some(file.bytes.to_vec()),
         dropped: parsed.dropped,
@@ -95,70 +88,4 @@ pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String
         parts.push(format!("drops: {}", dropped.join(", ")));
     }
     parts.join(" · ")
-}
-
-/// Names equal ignoring case and surrounding whitespace collide, as storage compares them.
-/// The card this adapter stored `stored` under.
-#[expect(
-    clippy::expect_used,
-    reason = "this adapter makes every card's key from its UUID"
-)]
-fn character_id(stored: &StoredItem) -> CharacterId {
-    CharacterId::from_uuid(Uuid::parse_str(stored.key()).expect("a card is keyed by its UUID"))
-}
-
-fn stored_item(id: &CharacterId, name: String) -> StoredItem {
-    StoredItem {
-        kind: KIND,
-        key: id.to_string(),
-        name,
-    }
-}
-
-/// The live card whose name equals `name` case-insensitively.
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(db
-        .find_character(name)?
-        .map(|(id, name)| stored_item(&id, name)))
-}
-
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    Ok(db
-        .list_characters()?
-        .into_iter()
-        .map(|(_, name)| folded_name(&name))
-        .collect())
-}
-
-pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
-    Ok(db
-        .list_characters()?
-        .into_iter()
-        .map(|(_, name)| name)
-        .collect())
-}
-
-/// The sessions the character leads or is in the cast of.
-pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    db.count_sessions_with_character(&character_id(stored))
-}
-
-/// Stores the card under a new UUIDv4.
-pub(super) fn insert(
-    db: &Database,
-    card: &CharacterCard,
-    picture: Option<&[u8]>,
-) -> Result<StoredItem, DbError> {
-    let id = db.insert_character_with_picture(card, picture)?;
-    Ok(stored_item(&id, card.name.trim().to_owned()))
-}
-
-/// Overwrites every field in place, keeping the UUID, so a JSON card replacing a card with a picture clears the picture.
-pub(super) fn replace(
-    db: &mut Database,
-    stored: &StoredItem,
-    card: &CharacterCard,
-    picture: Option<&[u8]>,
-) -> Result<(), DbError> {
-    db.replace_character(&character_id(stored), card, picture)
 }

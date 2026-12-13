@@ -9,25 +9,37 @@ use adamantine_app::backup_points::list_backup_points;
 use adamantine_app::characters::character_picture;
 use adamantine_app::import::{
     Batch, BatchEntry, CollisionChoice, CommitError, CommitRow, ImportError, ImportItem,
-    ImportKind, ImportSurface, ItemResult, Resolution, StoredItem, StoredNames, Taken, commit,
-    find_by_name, import_without_overwrite, insert, list_names, read_file, replace, session_count,
+    ImportKind, ImportObject, ImportSurface, ItemResult, Resolution, StoredNames, Taken, commit,
+    import_without_overwrite, insert, read_file, replace,
 };
 use adamantine_app::preset_store;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{NewChat, create_chat, create_session_with, open_session};
+use adamantine_app::stored::{StoredId, find, list, session_count};
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_core::character::CharacterId;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaId;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_core::system_prompt::{ROLEPLAY_SYSTEM_PROMPT_ID, SystemPrompt};
 use adamantine_core::text::error_chain;
+use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use tempfile::TempDir;
 use uuid::Uuid;
+
+const CHARACTER_CARD: ImportKind = ImportKind::Object(ObjectKind::Character);
+const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);
+const PERSONA: ImportKind = ImportKind::Object(ObjectKind::Persona);
+const SYSTEM_PROMPT: ImportKind = ImportKind::Object(ObjectKind::SystemPrompt);
+const INSTRUCT: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct));
+const CONTEXT: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Context));
+const REASONING: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Reasoning));
+const SAMPLING: ImportKind = ImportKind::Object(ObjectKind::SamplingPreset);
+const MACRO: ImportKind = ImportKind::Object(ObjectKind::Macro);
 
 fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
     let path = dir.path().join(file_name);
@@ -65,7 +77,7 @@ fn a_named_world_book_is_a_world_book_and_not_a_character_card() {
         br#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"}}}"#,
     );
 
-    assert_eq!(detected_kind(&book).unwrap(), ImportKind::WorldBook);
+    assert_eq!(detected_kind(&book).unwrap(), WORLD_BOOK);
 }
 
 #[test]
@@ -77,7 +89,7 @@ fn detection_tries_the_world_book_signature_before_the_card_signature() {
         br#"{"name": "Both", "description": "d", "entries": {}}"#,
     );
 
-    assert_eq!(detected_kind(&both).unwrap(), ImportKind::WorldBook);
+    assert_eq!(detected_kind(&both).unwrap(), WORLD_BOOK);
 }
 
 #[test]
@@ -91,11 +103,7 @@ fn a_card_is_detected_by_spec_by_a_data_object_or_by_a_v1_field() {
 
     for (file_name, json) in cards {
         let path = write(&dir, file_name, json.as_bytes());
-        assert_eq!(
-            detected_kind(&path).unwrap(),
-            ImportKind::CharacterCard,
-            "{file_name}"
-        );
+        assert_eq!(detected_kind(&path).unwrap(), CHARACTER_CARD, "{file_name}");
     }
 }
 
@@ -120,8 +128,9 @@ fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
 
     let parsed = read_file(&path, None, ImportSurface::DesktopApp).unwrap();
 
-    assert_eq!(parsed.kind(), Some(ImportKind::CharacterCard));
-    let [ImportItem::CharacterCard { card, picture, .. }] = parsed.items() else {
+    assert_eq!(parsed.kind(), Some(CHARACTER_CARD));
+    let [ImportItem::Object(ImportObject::CharacterCard { card, picture, .. })] = parsed.items()
+    else {
         panic!("expected one card, got {:?}", parsed.items());
     };
     assert_eq!(card.name, "Ada");
@@ -183,7 +192,7 @@ fn a_txt_file_needs_its_kind_chosen() {
     let ImportError::KindNotDetected { candidates, .. } = error else {
         panic!("expected KindNotDetected, got {error:?}");
     };
-    assert_eq!(candidates, [ImportKind::Persona, ImportKind::SystemPrompt]);
+    assert_eq!(candidates, [PERSONA, SYSTEM_PROMPT]);
 }
 
 #[test]
@@ -223,12 +232,12 @@ fn a_forced_kind_skips_the_signature_check() {
 
     let parsed = read_file(
         &named_object,
-        Some(ImportKind::CharacterCard),
+        Some(CHARACTER_CARD),
         ImportSurface::DesktopApp,
     )
     .unwrap();
 
-    assert_eq!(parsed.kind(), Some(ImportKind::CharacterCard));
+    assert_eq!(parsed.kind(), Some(CHARACTER_CARD));
     assert_eq!(parsed.items()[0].name(), "Odd");
 }
 
@@ -237,12 +246,7 @@ fn a_forced_kind_reports_the_parsers_reason_when_the_file_does_not_parse() {
     let dir = tempfile::tempdir().unwrap();
     let card = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
 
-    let error = read_file(
-        &card,
-        Some(ImportKind::WorldBook),
-        ImportSurface::DesktopApp,
-    )
-    .unwrap_err();
+    let error = read_file(&card, Some(WORLD_BOOK), ImportSurface::DesktopApp).unwrap_err();
 
     assert!(matches!(error, ImportError::WorldBook { .. }), "{error:?}");
     assert!(error_chain(&error).contains("entries"), "{error:?}");
@@ -253,18 +257,8 @@ fn a_forced_kind_reports_malformed_json_as_its_parsers_error() {
     let dir = tempfile::tempdir().unwrap();
     let broken = write(&dir, "broken.json", b"{not json");
 
-    let book = read_file(
-        &broken,
-        Some(ImportKind::WorldBook),
-        ImportSurface::DesktopApp,
-    )
-    .unwrap_err();
-    let card = read_file(
-        &broken,
-        Some(ImportKind::CharacterCard),
-        ImportSurface::DesktopApp,
-    )
-    .unwrap_err();
+    let book = read_file(&broken, Some(WORLD_BOOK), ImportSurface::DesktopApp).unwrap_err();
+    let card = read_file(&broken, Some(CHARACTER_CARD), ImportSurface::DesktopApp).unwrap_err();
     let detected = read_file(&broken, None, ImportSurface::DesktopApp).unwrap_err();
 
     assert!(matches!(book, ImportError::WorldBook { .. }), "{book:?}");
@@ -280,12 +274,7 @@ fn a_forced_kind_still_needs_an_extension_it_reads() {
     let dir = tempfile::tempdir().unwrap();
     let text = write(&dir, "ada.txt", b"Ada");
 
-    let error = read_file(
-        &text,
-        Some(ImportKind::CharacterCard),
-        ImportSurface::DesktopApp,
-    )
-    .unwrap_err();
+    let error = read_file(&text, Some(CHARACTER_CARD), ImportSurface::DesktopApp).unwrap_err();
 
     assert!(
         matches!(error, ImportError::ExtensionNotAccepted { .. }),
@@ -345,7 +334,7 @@ fn a_persona_and_a_system_prompt_take_the_trimmed_stem_verbatim() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "  Dr. Who? (v2)  .txt", b"Line one\nLine two");
 
-    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+    for kind in [PERSONA, SYSTEM_PROMPT] {
         let parsed = read_file(&path, Some(kind), ImportSurface::DesktopApp).unwrap();
         let [item] = parsed.items() else {
             panic!("expected one item, got {:?}", parsed.items());
@@ -383,7 +372,7 @@ fn an_empty_trimmed_stem_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(&dir, "   .txt", b"text");
 
-    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+    for kind in [PERSONA, SYSTEM_PROMPT] {
         let error = read_file(&path, Some(kind), ImportSurface::DesktopApp).unwrap_err();
 
         assert!(matches!(error, ImportError::EmptyName { .. }), "{error:?}");
@@ -395,11 +384,14 @@ fn a_kind_keyed_by_uuid_stores_a_name_without_letters_or_digits_of_ascii() {
     let (dir, db) = database();
     let path = write(&dir, "日本.txt", b"text");
 
-    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
-        let stored = insert(&db, &only_item(&path, Some(kind))).unwrap();
+    for kind in [PERSONA, SYSTEM_PROMPT] {
+        let stored = store(&db, &only_item(&path, Some(kind)));
 
-        assert_eq!(stored.name(), "日本");
-        assert_eq!(find_by_name(&db, kind, "日本").unwrap(), Some(stored));
+        let found = find(&db, stored.kind(), "日本").unwrap();
+        assert_eq!(
+            found.map(|found| (found.id, found.name)),
+            Some((stored, "日本".to_owned()))
+        );
     }
 }
 
@@ -431,32 +423,18 @@ fn each_kind_checks_its_size_cap() {
         10 * MIB
     );
     assert_eq!(
-        limit_of(
-            read_file(
-                &json,
-                Some(ImportKind::CharacterCard),
-                ImportSurface::DesktopApp
-            )
-            .unwrap_err()
-        ),
+        limit_of(read_file(&json, Some(CHARACTER_CARD), ImportSurface::DesktopApp).unwrap_err()),
         10 * MIB
     );
     assert_eq!(
-        limit_of(
-            read_file(
-                &json,
-                Some(ImportKind::WorldBook),
-                ImportSurface::DesktopApp
-            )
-            .unwrap_err()
-        ),
+        limit_of(read_file(&json, Some(WORLD_BOOK), ImportSurface::DesktopApp).unwrap_err()),
         10 * MIB
     );
     assert_eq!(
         limit_of(read_file(&png, None, ImportSurface::DesktopApp).unwrap_err()),
         50 * MIB
     );
-    for kind in [ImportKind::Persona, ImportKind::SystemPrompt] {
+    for kind in [PERSONA, SYSTEM_PROMPT] {
         assert_eq!(
             limit_of(read_file(&txt, Some(kind), ImportSurface::DesktopApp).unwrap_err()),
             10 * MIB
@@ -488,99 +466,120 @@ fn only_item(path: &Path, forced: Option<ImportKind>) -> ImportItem {
     items.remove(0)
 }
 
+fn object(item: &ImportItem) -> &ImportObject {
+    match item {
+        ImportItem::Object(object) => object,
+        ImportItem::Theme(_) => panic!("a theme is not stored in the database"),
+    }
+}
+
+fn store(db: &Database, item: &ImportItem) -> StoredId {
+    insert(db, object(item)).unwrap()
+}
+
+fn names(db: &Database, kind: ObjectKind) -> Vec<String> {
+    let stored = list(db, kind).unwrap();
+    stored.into_iter().map(|stored| stored.name).collect()
+}
+
+fn uuid_of(id: &StoredId) -> Uuid {
+    match id {
+        StoredId::Worldbook(id)
+        | StoredId::SystemPrompt(id)
+        | StoredId::Preset(_, id)
+        | StoredId::SamplingPreset(id) => *id,
+        StoredId::Character(_) | StoredId::Persona(_) | StoredId::Macro(_) => {
+            panic!("{id} has an id type of its own")
+        }
+    }
+}
+
 /// Every kind stored in the database, with the extension and contents of a file of it, in which
 /// `NAME` and `TEXT` stand for the item's name and the one field the test reads back. A kind
 /// whose file holds no name takes the file's.
-const STORED_KINDS: [(ImportKind, &str, &str); 9] = [
+const STORED_KINDS: [(ObjectKind, &str, &str); 9] = [
     (
-        ImportKind::CharacterCard,
+        ObjectKind::Character,
         "json",
         r#"{"name": "NAME", "description": "TEXT"}"#,
     ),
-    (ImportKind::Persona, "txt", "TEXT"),
+    (ObjectKind::Persona, "txt", "TEXT"),
     (
-        ImportKind::WorldBook,
+        ObjectKind::Worldbook,
         "json",
         r#"{"name": "NAME", "entries": {"0": {"key": ["k"], "content": "TEXT"}}}"#,
     ),
-    (ImportKind::SystemPrompt, "txt", "TEXT"),
+    (ObjectKind::SystemPrompt, "txt", "TEXT"),
     (
-        ImportKind::Instruct,
+        ObjectKind::Preset(PresetKind::Instruct),
         "json",
         r#"{"name": "NAME", "input_sequence": "TEXT"}"#,
     ),
     (
-        ImportKind::Context,
+        ObjectKind::Preset(PresetKind::Context),
         "json",
         r#"{"name": "NAME", "story_string": "TEXT"}"#,
     ),
     (
-        ImportKind::Reasoning,
+        ObjectKind::Preset(PresetKind::Reasoning),
         "json",
         r#"{"name": "NAME", "prefix": "TEXT", "suffix": ""}"#,
     ),
     (
-        ImportKind::Sampling,
+        ObjectKind::SamplingPreset,
         "json",
         r#"{"name": "NAME", "temperature": TEXT}"#,
     ),
     (
-        ImportKind::Macro,
+        ObjectKind::Macro,
         "json",
         r#"{"kind": "macro", "name": "NAME", "template": "TEXT"}"#,
     ),
 ];
 
-/// The field of `stored` that the files of [`STORED_KINDS`] hold `TEXT` in.
-fn stored_text(db: &Database, stored: &StoredItem) -> String {
-    let id = || stored.key().parse::<Uuid>().unwrap();
-    match stored.kind() {
-        ImportKind::CharacterCard => {
-            db.load_character(&character_of(stored))
-                .unwrap()
-                .description
-        }
-        ImportKind::Persona => db.load_persona(&persona_of(stored)).unwrap().persona,
-        ImportKind::WorldBook => {
-            let book = db.get_worldbook(id()).unwrap();
-            book.entries[0].content.clone()
-        }
-        ImportKind::SystemPrompt => db.load_system_prompt(id()).unwrap().content,
-        ImportKind::Instruct => {
-            let row = db.get_preset::<InstructPreset>(id()).unwrap();
+/// The field of the object `id` that the files of [`STORED_KINDS`] hold `TEXT` in.
+fn stored_text(db: &Database, id: &StoredId) -> String {
+    match id {
+        StoredId::Character(id) => db.load_character(id).unwrap().description,
+        StoredId::Persona(id) => db.load_persona(id).unwrap().persona,
+        StoredId::Worldbook(id) => db.get_worldbook(*id).unwrap().entries[0].content.clone(),
+        StoredId::SystemPrompt(id) => db.load_system_prompt(*id).unwrap().content,
+        StoredId::Preset(PresetKind::Instruct, id) => {
+            let row = db.get_preset::<InstructPreset>(*id).unwrap();
             row.preset.input_sequence
         }
-        ImportKind::Context => {
-            let row = db.get_preset::<ContextPreset>(id()).unwrap();
+        StoredId::Preset(PresetKind::Context, id) => {
+            let row = db.get_preset::<ContextPreset>(*id).unwrap();
             row.preset.story_string
         }
-        ImportKind::Reasoning => {
-            let row = db.get_preset::<ReasoningPreset>(id()).unwrap();
+        StoredId::Preset(PresetKind::Reasoning, id) => {
+            let row = db.get_preset::<ReasoningPreset>(*id).unwrap();
             row.preset.prefix
         }
-        ImportKind::Sampling => {
-            let preset = sampling_presets::get(db, id()).unwrap();
+        StoredId::SamplingPreset(id) => {
+            let preset = sampling_presets::get(db, *id).unwrap();
             preset.params.temperature.to_string()
         }
-        ImportKind::Macro => db.find_macro(stored.key()).unwrap().unwrap().template,
-        ImportKind::Theme => panic!("a theme is not stored in the database"),
+        StoredId::Macro(name) => db.find_macro(name).unwrap().unwrap().template,
     }
 }
 
 #[test]
 fn an_item_of_every_kind_is_found_and_listed_by_name_and_replaced_under_its_id() {
     let (dir, mut db) = database();
-    let item = |(kind, extension, contents): (ImportKind, &str, &str), name, text| {
+    let item = |(kind, extension, contents): (ObjectKind, &str, &str), name, text| {
         let contents = contents.replace("NAME", name).replace("TEXT", text);
         let path = write(&dir, &format!("{name}.{extension}"), contents.as_bytes());
-        only_item(&path, Some(kind))
+        only_item(&path, Some(ImportKind::Object(kind)))
     };
     let stored = STORED_KINDS.map(|file| {
-        let stored = insert(&db, &item(file, "Ada", "0.5")).unwrap();
-        let found = find_by_name(&db, file.0, " aDA ").unwrap();
-        assert_eq!(found.as_ref(), Some(&stored), "{}", file.0);
-        assert_eq!(stored_text(&db, &stored), "0.5", "{}", file.0);
-        stored
+        let id = store(&db, &item(file, "Ada", "0.5"));
+        assert_eq!(id.kind(), file.0);
+        let found = find(&db, file.0, " aDA ").unwrap().unwrap();
+        assert_eq!((&found.id, found.name.as_str()), (&id, "Ada"), "{}", file.0);
+        assert_eq!(stored_text(&db, &id), "0.5", "{}", file.0);
+        assert_eq!(session_count(&db, &id).unwrap(), 0, "{}", file.0);
+        id
     });
 
     let (committed, outcomes) = commit_rows(
@@ -598,18 +597,17 @@ fn an_item_of_every_kind_is_found_and_listed_by_name_and_replaced_under_its_id()
     assert_eq!(outcomes, [const { Ok(()) }; 9]);
     for before in stored {
         let kind = before.kind();
-        let after = find_by_name(&db, kind, "ada").unwrap().unwrap();
-        assert_eq!(after.name(), "ADA", "{kind}");
+        let after = find(&db, kind, "ada").unwrap().unwrap();
         // A Macro has no id beside its name, which the replacing one gives it.
-        let key = match kind {
-            ImportKind::Macro => "ADA",
-            _ => before.key(),
+        let id = match before {
+            StoredId::Macro(_) => StoredId::Macro("ADA".to_owned()),
+            id => id,
         };
-        assert_eq!(after.key(), key, "{kind}");
-        assert_eq!(stored_text(&db, &after), "1.5", "{kind}");
-        let names = list_names(&db, kind).unwrap();
-        let held = names.iter().filter(|name| name.eq_ignore_ascii_case("ada"));
-        assert_eq!(held.collect::<Vec<_>>(), ["ADA"], "{kind}");
+        assert_eq!((&after.id, after.name.as_str()), (&id, "ADA"), "{kind}");
+        assert_eq!(stored_text(&db, &id), "1.5", "{kind}");
+        let mut names = names(&db, kind);
+        names.retain(|name| name.eq_ignore_ascii_case("ada"));
+        assert_eq!(names, ["ADA"], "{kind}");
     }
 }
 
@@ -626,7 +624,7 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
         "ada.json",
         br#"{"name": "ada", "description": "Replaced definition"}"#,
     );
-    let stored = insert(&db, &only_item(&png, None)).unwrap();
+    let stored = store(&db, &only_item(&png, None));
     let session = create_chat(
         &mut db,
         &NewChat {
@@ -637,10 +635,8 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
     )
     .unwrap();
 
-    let found = find_by_name(&db, ImportKind::CharacterCard, "ada")
-        .unwrap()
-        .unwrap();
-    replace(&mut db, &found, &only_item(&json, None)).unwrap();
+    let found = find(&db, ObjectKind::Character, "ada").unwrap().unwrap();
+    replace(&mut db, &found.id, object(&only_item(&json, None))).unwrap();
 
     let card = db.load_character(&character_of(&stored)).unwrap();
     assert_eq!(card.name, "ada");
@@ -659,12 +655,12 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
 fn replace_refuses_an_item_of_another_kind() {
     let (dir, mut db) = database();
     let text = write(&dir, "Muse.txt", b"text");
-    let persona = insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
+    let persona = store(&db, &only_item(&text, Some(PERSONA)));
 
     let error = replace(
         &mut db,
         &persona,
-        &only_item(&text, Some(ImportKind::SystemPrompt)),
+        object(&only_item(&text, Some(SYSTEM_PROMPT))),
     )
     .unwrap_err();
 
@@ -712,17 +708,9 @@ fn import_without_overwrite_reports_a_result_per_item_and_fails_only_the_collidi
         "{:?}",
         results[1].outcome
     );
-    assert_eq!(
-        db.load_character(&character_of(
-            &find_by_name(&db, ImportKind::CharacterCard, "ada")
-                .unwrap()
-                .unwrap()
-        ))
-        .unwrap()
-        .description,
-        "first"
-    );
-    assert_eq!(results[2].kind, ImportKind::CharacterCard);
+    let ada = find(&db, ObjectKind::Character, "ada").unwrap().unwrap();
+    let card = db.load_character(&character_of(&ada.id)).unwrap();
+    assert_eq!(card.description, "first");
 }
 
 #[test]
@@ -775,15 +763,15 @@ fn rename_suffixes_a_name_taken_by_a_stored_item_until_it_is_free() {
     let (dir, db) = database();
     for (file, name) in [("a.json", "Ada"), ("b.json", "ada (2)")] {
         let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
-        insert(&db, &only_item(&write(&dir, file, card.as_bytes()), None)).unwrap();
+        store(&db, &only_item(&write(&dir, file, card.as_bytes()), None));
     }
     let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::CharacterCard, "ADA", CollisionChoice::Rename),
-            entry(ImportKind::CharacterCard, "Bob", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "Ada", CollisionChoice::Rename),
+            entry(CHARACTER_CARD, "ADA", CollisionChoice::Rename),
+            entry(CHARACTER_CARD, "Bob", CollisionChoice::Rename),
+            entry(PERSONA, "Ada", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -801,10 +789,10 @@ fn an_earlier_row_of_the_batch_takes_its_name_from_the_rows_after_it() {
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::Persona, "Dana", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "dana", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "DANA", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "Dana (2)", CollisionChoice::Rename),
+            entry(PERSONA, "Dana", CollisionChoice::Rename),
+            entry(PERSONA, "dana", CollisionChoice::Rename),
+            entry(PERSONA, "DANA", CollisionChoice::Rename),
+            entry(PERSONA, "Dana (2)", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -823,22 +811,18 @@ fn an_earlier_row_of_the_batch_takes_its_name_from_the_rows_after_it() {
 #[test]
 fn a_skipped_collision_is_left_out_and_frees_nothing_for_the_rows_after_it() {
     let (dir, db) = database();
-    insert(
+    store(
         &db,
-        &only_item(
-            &write(&dir, "Dana.txt", b"stored"),
-            Some(ImportKind::Persona),
-        ),
-    )
-    .unwrap();
+        &only_item(&write(&dir, "Dana.txt", b"stored"), Some(PERSONA)),
+    );
     let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::Persona, "Dana", CollisionChoice::Skip),
-            entry(ImportKind::Persona, "Eve", CollisionChoice::Skip),
-            entry(ImportKind::Persona, "eve", CollisionChoice::Skip),
-            entry(ImportKind::Persona, "EVE", CollisionChoice::Rename),
+            entry(PERSONA, "Dana", CollisionChoice::Skip),
+            entry(PERSONA, "Eve", CollisionChoice::Skip),
+            entry(PERSONA, "eve", CollisionChoice::Skip),
+            entry(PERSONA, "EVE", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -858,32 +842,37 @@ fn a_skipped_collision_is_left_out_and_frees_nothing_for_the_rows_after_it() {
 fn a_renamed_item_is_stored_under_its_new_name() {
     let (dir, db) = database();
     let path = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
-    insert(&db, &only_item(&path, None)).unwrap();
+    store(&db, &only_item(&path, None));
     let mut item = only_item(&path, None);
 
     item.set_name("Ada (2)".to_owned());
-    let renamed = insert(&db, &item).unwrap();
+    store(&db, &item);
 
-    assert_eq!(item.name(), "Ada (2)");
-    assert_eq!(renamed.name(), "Ada (2)");
-    let mut names = list_names(&db, ImportKind::CharacterCard).unwrap();
+    let mut names = names(&db, ObjectKind::Character);
     names.sort();
     assert_eq!(names, ["Ada", "Ada (2)"]);
 }
 
 fn store_card(dir: &TempDir, db: &Database, file: &str, name: &str) -> CharacterId {
     let card = format!(r#"{{"name": "{name}", "description": "d"}}"#);
-    character_of(&insert(db, &only_item(&write(dir, file, card.as_bytes()), None)).unwrap())
+    character_of(&store(
+        db,
+        &only_item(&write(dir, file, card.as_bytes()), None),
+    ))
 }
 
-/// The card an import stored as `stored`.
-fn character_of(stored: &StoredItem) -> CharacterId {
-    CharacterId::from_uuid(Uuid::parse_str(stored.key()).unwrap())
+fn character_of(id: &StoredId) -> CharacterId {
+    match id {
+        StoredId::Character(id) => id.clone(),
+        other => panic!("{other} is a {}", other.kind()),
+    }
 }
 
-/// The persona an import stored as `stored`.
-fn persona_of(stored: &StoredItem) -> PersonaId {
-    PersonaId::from_uuid(Uuid::parse_str(stored.key()).unwrap())
+fn persona_of(id: &StoredId) -> PersonaId {
+    match id {
+        StoredId::Persona(id) => id.clone(),
+        other => panic!("{other} is a {}", other.kind()),
+    }
 }
 
 #[test]
@@ -894,7 +883,7 @@ fn a_name_that_shares_a_stored_items_key_is_taken() {
 
     let resolutions = resolve(
         &[entry(
-            ImportKind::CharacterCard,
+            CHARACTER_CARD,
             "ADA LOVELACE",
             CollisionChoice::Rename,
         )],
@@ -911,9 +900,9 @@ fn a_name_that_shares_an_earlier_rows_key_is_taken() {
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::Persona, "Ada Lovelace", CollisionChoice::Rename),
-            entry(ImportKind::Persona, "ada lovelace", CollisionChoice::Skip),
-            entry(ImportKind::Persona, "ADA LOVELACE", CollisionChoice::Rename),
+            entry(PERSONA, "Ada Lovelace", CollisionChoice::Rename),
+            entry(PERSONA, "ada lovelace", CollisionChoice::Skip),
+            entry(PERSONA, "ADA LOVELACE", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -936,11 +925,7 @@ fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
     let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
-        &[entry(
-            ImportKind::CharacterCard,
-            "Ada",
-            CollisionChoice::Rename,
-        )],
+        &[entry(CHARACTER_CARD, "Ada", CollisionChoice::Rename)],
         &names,
     );
 
@@ -950,7 +935,7 @@ fn rename_passes_over_a_suffix_whose_key_a_stored_item_has() {
         None,
     );
     item.set_name("Ada (3)".to_owned());
-    assert_eq!(insert(&db, &item).unwrap().name(), "Ada (3)");
+    store(&db, &item);
 }
 
 #[test]
@@ -961,10 +946,10 @@ fn replace_takes_a_stored_items_name_and_is_offered_only_against_a_stored_item()
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::CharacterCard, "ADA", CollisionChoice::Replace),
-            entry(ImportKind::CharacterCard, "ada", CollisionChoice::Replace),
-            entry(ImportKind::CharacterCard, "Bob", CollisionChoice::Replace),
-            entry(ImportKind::CharacterCard, "bob", CollisionChoice::Replace),
+            entry(CHARACTER_CARD, "ADA", CollisionChoice::Replace),
+            entry(CHARACTER_CARD, "ada", CollisionChoice::Replace),
+            entry(CHARACTER_CARD, "Bob", CollisionChoice::Replace),
+            entry(CHARACTER_CARD, "bob", CollisionChoice::Replace),
         ],
         &names,
     );
@@ -991,11 +976,10 @@ fn replace_takes_a_stored_items_name_and_is_offered_only_against_a_stored_item()
 #[test]
 fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the_picture() {
     let (dir, mut db) = database();
-    let stored = insert(
+    let stored = store(
         &db,
-        &only_item(&write(&dir, "Dana.txt", b"old"), Some(ImportKind::Persona)),
-    )
-    .unwrap();
+        &only_item(&write(&dir, "Dana.txt", b"old"), Some(PERSONA)),
+    );
     db.set_persona_picture(
         &persona_of(&stored),
         include_bytes!("../../cli/tests/fixtures/ada-card.png"),
@@ -1006,7 +990,7 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
     replace(
         &mut db,
         &stored,
-        &only_item(&write(&dir, "dana.txt", b"new"), Some(ImportKind::Persona)),
+        object(&only_item(&write(&dir, "dana.txt", b"new"), Some(PERSONA))),
     )
     .unwrap();
 
@@ -1029,17 +1013,17 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
 #[test]
 fn a_built_in_system_prompt_is_replaced_in_place_and_keeps_its_name() {
     let (dir, mut db) = database();
-    let found = find_by_name(&db, ImportKind::SystemPrompt, "roleplay")
+    let found = find(&db, ObjectKind::SystemPrompt, "roleplay")
         .unwrap()
         .expect("the built-in prompt is stored");
 
     replace(
         &mut db,
-        &found,
-        &only_item(
+        &found.id,
+        object(&only_item(
             &write(&dir, "roleplay.txt", b"Stay in character."),
-            Some(ImportKind::SystemPrompt),
-        ),
+            Some(SYSTEM_PROMPT),
+        )),
     )
     .unwrap();
 
@@ -1057,30 +1041,26 @@ fn a_built_in_system_prompt_is_replaced_in_place_and_keeps_its_name() {
 #[test]
 fn replacing_a_custom_system_prompt_overwrites_its_name_and_keeps_its_id_and_session_links() {
     let (dir, mut db) = database();
-    let muse = insert(
+    let muse = store(
         &db,
-        &only_item(
-            &write(&dir, "Muse.txt", b"Be poetic."),
-            Some(ImportKind::SystemPrompt),
-        ),
-    )
-    .unwrap();
-    let id: Uuid = muse.key().parse().unwrap();
+        &only_item(&write(&dir, "Muse.txt", b"Be poetic."), Some(SYSTEM_PROMPT)),
+    );
+    let id = uuid_of(&muse);
     let session = generate_session_id();
     db.insert_session(&session, &Session::default(), None)
         .unwrap();
     db.set_session_system_prompt(&session, id).unwrap();
-    let found = find_by_name(&db, ImportKind::SystemPrompt, "MUSE")
+    let found = find(&db, ObjectKind::SystemPrompt, "MUSE")
         .unwrap()
         .expect("the name matches ignoring case");
 
     replace(
         &mut db,
-        &found,
-        &only_item(
+        &found.id,
+        object(&only_item(
             &write(&dir, "MUSE.txt", b"Be loud."),
-            Some(ImportKind::SystemPrompt),
-        ),
+            Some(SYSTEM_PROMPT),
+        )),
     )
     .unwrap();
 
@@ -1102,13 +1082,12 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
     let ada = store_card(&dir, &db, "ada.json", "Ada");
     let bob = store_card(&dir, &db, "bob.json", "Bob");
     let text = write(&dir, "Dana.txt", b"text");
-    let dana = insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
-    let muse = insert(&db, &only_item(&text, Some(ImportKind::SystemPrompt))).unwrap();
-    let lore = insert(
+    let dana = store(&db, &only_item(&text, Some(PERSONA)));
+    store(&db, &only_item(&text, Some(SYSTEM_PROMPT)));
+    let lore = store(
         &db,
         &only_item(&write(&dir, "Lore.json", br#"{"entries": {}}"#), None),
-    )
-    .unwrap();
+    );
     create_chat(
         &mut db,
         &NewChat {
@@ -1133,7 +1112,7 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
             CharacterAttachment::new(bob.clone()),
             CharacterAttachment::new(ada.clone()),
         ],
-        worldbooks: vec![uuid::Uuid::parse_str(lore.key()).unwrap()],
+        worldbooks: vec![uuid_of(&lore)],
         ..Session::default()
     };
     db.insert_session(&generate_session_id(), &group, None)
@@ -1150,16 +1129,16 @@ fn the_sessions_that_use_a_stored_item_are_counted_per_kind() {
         .unwrap();
 
     let count = |kind, name| {
-        let stored = find_by_name(&db, kind, name).unwrap().unwrap();
-        session_count(&db, &stored).unwrap()
+        let stored = find(&db, kind, name).unwrap().unwrap();
+        session_count(&db, &stored.id).unwrap()
     };
-    assert_eq!(count(ImportKind::CharacterCard, "Ada"), 3);
-    assert_eq!(count(ImportKind::CharacterCard, "Bob"), 2);
-    assert_eq!(count(ImportKind::Persona, "Dana"), 1);
-    assert_eq!(count(ImportKind::WorldBook, "Lore"), 1);
-    assert_eq!(count(ImportKind::SystemPrompt, muse.name()), 0);
-    assert_eq!(count(ImportKind::SystemPrompt, "assistant"), 1);
-    assert_eq!(count(ImportKind::SystemPrompt, "roleplay"), 4);
+    assert_eq!(count(ObjectKind::Character, "Ada"), 3);
+    assert_eq!(count(ObjectKind::Character, "Bob"), 2);
+    assert_eq!(count(ObjectKind::Persona, "Dana"), 1);
+    assert_eq!(count(ObjectKind::Worldbook, "Lore"), 1);
+    assert_eq!(count(ObjectKind::SystemPrompt, "Dana"), 0);
+    assert_eq!(count(ObjectKind::SystemPrompt, "assistant"), 1);
+    assert_eq!(count(ObjectKind::SystemPrompt, "roleplay"), 4);
 }
 
 fn card_item(dir: &TempDir, file: &str, name: &str, description: &str) -> ImportItem {
@@ -1193,9 +1172,7 @@ fn commit_rows(
 fn a_commit_with_a_replace_row_takes_a_backup_first_then_stores_each_row() {
     let (dir, mut db) = database();
     store_card(&dir, &db, "ada.json", "Ada");
-    let ada = find_by_name(&db, ImportKind::CharacterCard, "Ada")
-        .unwrap()
-        .unwrap();
+    let ada = find(&db, ObjectKind::Character, "Ada").unwrap().unwrap();
 
     let (committed, outcomes) = commit_rows(
         &dir,
@@ -1215,12 +1192,12 @@ fn a_commit_with_a_replace_row_takes_a_backup_first_then_stores_each_row() {
     committed.unwrap();
     assert_eq!(outcomes, [Ok(()), Ok(())]);
     assert_eq!(list_backup_points(dir.path(), None).unwrap().len(), 1);
-    let card = db.load_character(&character_of(&ada)).unwrap();
+    let card = db.load_character(&character_of(&ada.id)).unwrap();
     assert_eq!(
         (card.name.as_str(), card.description.as_str()),
         ("ADA", "Replaced")
     );
-    let mut names = list_names(&db, ImportKind::CharacterCard).unwrap();
+    let mut names = names(&db, ObjectKind::Character);
     names.sort();
     assert_eq!(names, ["ADA", "Bob"]);
 }
@@ -1273,12 +1250,12 @@ fn a_failed_backup_aborts_the_commit_before_any_row_is_stored() {
         "{error}"
     );
     assert!(outcomes.is_empty(), "{outcomes:?}");
-    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
-    let ada = find_by_name(&db, ImportKind::CharacterCard, "Ada")
-        .unwrap()
-        .unwrap();
+    assert_eq!(names(&db, ObjectKind::Character), ["Ada"]);
+    let ada = find(&db, ObjectKind::Character, "Ada").unwrap().unwrap();
     assert_eq!(
-        db.load_character(&character_of(&ada)).unwrap().description,
+        db.load_character(&character_of(&ada.id))
+            .unwrap()
+            .description,
         "d"
     );
 }
@@ -1307,7 +1284,7 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
         panic!("{outcomes:?}");
     };
     assert!(reason.contains("\"Ada\""), "{reason}");
-    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Bob"]);
+    assert_eq!(names(&db, ObjectKind::Character), ["Bob"]);
 }
 
 const INSTRUCT_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-instruct.json");
@@ -1317,19 +1294,14 @@ const SAMPLING_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-sam
 const MASTER_EXPORT_FIXTURE: &str =
     include_str!("../../cli/tests/fixtures/preset-master-export.json");
 
-const PRESET_KINDS: [ImportKind; 4] = [
-    ImportKind::Instruct,
-    ImportKind::Context,
-    ImportKind::Reasoning,
-    ImportKind::Sampling,
-];
+const PRESET_KINDS: [ImportKind; 4] = [INSTRUCT, CONTEXT, REASONING, SAMPLING];
 
 fn preset_fixtures() -> [(&'static str, ImportKind); 4] {
     [
-        (INSTRUCT_FIXTURE, ImportKind::Instruct),
-        (CONTEXT_FIXTURE, ImportKind::Context),
-        (REASONING_FIXTURE, ImportKind::Reasoning),
-        (SAMPLING_FIXTURE, ImportKind::Sampling),
+        (INSTRUCT_FIXTURE, INSTRUCT),
+        (CONTEXT_FIXTURE, CONTEXT),
+        (REASONING_FIXTURE, REASONING),
+        (SAMPLING_FIXTURE, SAMPLING),
     ]
 }
 
@@ -1349,25 +1321,16 @@ fn each_preset_signature_is_detected_as_its_kind_and_never_as_a_card() {
 fn the_smallest_file_of_each_signature_is_detected() {
     let dir = tempfile::tempdir().unwrap();
     let signatures = [
-        (r#"{"input_sequence": ""}"#, ImportKind::Instruct),
-        (r#"{"output_sequence": ""}"#, ImportKind::Instruct),
-        (r#"{"story_string": ""}"#, ImportKind::Context),
-        (r#"{"prefix": "", "suffix": ""}"#, ImportKind::Reasoning),
-        (r#"{"temperature": 1, "top_k": 4}"#, ImportKind::Sampling),
-        (r#"{"temperature": 1, "top_p": 1}"#, ImportKind::Sampling),
-        (r#"{"temperature": 1, "min_p": 1}"#, ImportKind::Sampling),
-        (
-            r#"{"temperature": 1, "repeat_last_n": 1}"#,
-            ImportKind::Sampling,
-        ),
-        (
-            r#"{"temperature": 1, "repeat_penalty": 1}"#,
-            ImportKind::Sampling,
-        ),
-        (
-            r#"{"temperature": 1, "max_tokens": 1}"#,
-            ImportKind::Sampling,
-        ),
+        (r#"{"input_sequence": ""}"#, INSTRUCT),
+        (r#"{"output_sequence": ""}"#, INSTRUCT),
+        (r#"{"story_string": ""}"#, CONTEXT),
+        (r#"{"prefix": "", "suffix": ""}"#, REASONING),
+        (r#"{"temperature": 1, "top_k": 4}"#, SAMPLING),
+        (r#"{"temperature": 1, "top_p": 1}"#, SAMPLING),
+        (r#"{"temperature": 1, "min_p": 1}"#, SAMPLING),
+        (r#"{"temperature": 1, "repeat_last_n": 1}"#, SAMPLING),
+        (r#"{"temperature": 1, "repeat_penalty": 1}"#, SAMPLING),
+        (r#"{"temperature": 1, "max_tokens": 1}"#, SAMPLING),
     ];
 
     for (index, (json, kind)) in signatures.into_iter().enumerate() {
@@ -1430,22 +1393,22 @@ fn a_master_export_yields_one_item_per_contained_object_with_its_own_preview() {
         items,
         [
             (
-                ImportKind::Instruct,
+                INSTRUCT,
                 "Master ChatML",
                 "Instruct \u{b7} 1 stop sequence".to_owned()
             ),
             (
-                ImportKind::Context,
+                CONTEXT,
                 "Master Story",
                 "Context \u{b7} story string, 2 variables".to_owned()
             ),
             (
-                ImportKind::SystemPrompt,
+                SYSTEM_PROMPT,
                 "Master Prompt",
                 "System prompt \u{b7} 28 characters".to_owned()
             ),
             (
-                ImportKind::Reasoning,
+                REASONING,
                 "Master Think",
                 "Reasoning \u{b7} <think>\u{2026}</think>".to_owned()
             ),
@@ -1494,8 +1457,8 @@ fn a_forced_preset_kind_skips_detection() {
         let item = only_item(&nameless, Some(kind));
         assert_eq!((item.kind(), item.name()), (kind, "Loose"));
     }
-    let forced = only_item(&sampling_file, Some(ImportKind::Instruct));
-    assert_eq!(forced.kind(), ImportKind::Instruct);
+    let forced = only_item(&sampling_file, Some(INSTRUCT));
+    assert_eq!(forced.kind(), INSTRUCT);
     assert_eq!(forced.name(), "Fixture Creative");
 }
 
@@ -1504,7 +1467,7 @@ fn a_forced_preset_kind_reports_a_file_that_is_no_object() {
     let dir = tempfile::tempdir().unwrap();
     let list = write(&dir, "list.json", b"[1, 2]");
 
-    let error = read_file(&list, Some(ImportKind::Context), ImportSurface::Admc).unwrap_err();
+    let error = read_file(&list, Some(CONTEXT), ImportSurface::Admc).unwrap_err();
 
     assert!(
         matches!(error, ImportError::NotJsonObject { .. }),
@@ -1527,16 +1490,14 @@ fn unknown_keys_are_ignored_missing_keys_default_and_a_missing_name_takes_the_fi
     );
 
     let item = only_item(&instruct, None);
-    let stored = insert(&db, &item).unwrap();
-    let row = db
-        .get_preset::<InstructPreset>(stored.key().parse().unwrap())
-        .unwrap();
+    let stored = store(&db, &item);
+    let row = db.get_preset::<InstructPreset>(uuid_of(&stored)).unwrap();
     assert_eq!(row.preset.name, "Plain Instruct");
     assert_eq!(row.preset.input_sequence, "U:");
     assert_eq!(row.preset.output_sequence, "");
 
-    let stored = insert(&db, &only_item(&sampling, None)).unwrap();
-    let row = sampling_presets::get(&db, stored.key().parse().unwrap()).unwrap();
+    let stored = store(&db, &only_item(&sampling, None));
+    let row = sampling_presets::get(&db, uuid_of(&stored)).unwrap();
     assert_eq!(row.name, "Cool");
     assert!((row.params.temperature - 0.3).abs() < f64::EPSILON);
     assert_eq!(row.params.top_k, 10);
@@ -1594,7 +1555,7 @@ fn a_detected_preset_is_held_to_one_mebibyte_though_other_json_may_be_larger() {
 }
 
 #[test]
-fn an_imported_preset_gets_a_new_uuid_and_replace_keeps_it() {
+fn an_imported_preset_gets_a_new_uuid_and_replace_overwrites_every_field() {
     let (dir, mut db) = database();
     let first = write(&dir, "first.json", INSTRUCT_FIXTURE.as_bytes());
     let renamed = write(
@@ -1603,31 +1564,21 @@ fn an_imported_preset_gets_a_new_uuid_and_replace_keeps_it() {
         br#"{"name": "FIXTURE CHATML", "input_sequence": "NEW:"}"#,
     );
 
-    let stored = insert(&db, &only_item(&first, None)).unwrap();
-    let id: Uuid = stored.key().parse().unwrap();
+    let stored = store(&db, &only_item(&first, None));
+    let id = uuid_of(&stored);
     assert_eq!(id.get_version_num(), 4);
     assert_ne!(
         id,
         adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID,
         "an import never takes a built-in's identity"
     );
-    let found = find_by_name(&db, ImportKind::Instruct, "fixture chatml")
-        .unwrap()
-        .expect("found by name in any case");
-    assert_eq!(found, stored);
-    assert_eq!(session_count(&db, &found).unwrap(), 0);
 
-    replace(&mut db, &found, &only_item(&renamed, None)).unwrap();
+    replace(&mut db, &stored, object(&only_item(&renamed, None))).unwrap();
 
     let row = db.get_preset::<InstructPreset>(id).unwrap();
     assert_eq!(row.preset.name, "FIXTURE CHATML");
     assert_eq!(row.preset.input_sequence, "NEW:");
     assert_eq!(row.preset.output_sequence, "", "every field is overwritten");
-    assert!(
-        list_names(&db, ImportKind::Instruct)
-            .unwrap()
-            .contains(&"FIXTURE CHATML".to_owned())
-    );
 }
 
 #[test]
@@ -1639,13 +1590,13 @@ fn replacing_a_sampling_preset_keeps_its_identity_and_the_sessions_that_link_it(
         "second.json",
         br#"{"name": "fixture creative", "temperature": 0.1, "top_p": 0.2}"#,
     );
-    let stored = insert(&db, &only_item(&first, None)).unwrap();
-    let id: Uuid = stored.key().parse().unwrap();
+    let stored = store(&db, &only_item(&first, None));
+    let id = uuid_of(&stored);
     let session = create_session_with(&mut db, None).unwrap();
     sampling_presets::set_for_session(&db, &session, id).unwrap();
     assert_eq!(session_count(&db, &stored).unwrap(), 1);
 
-    replace(&mut db, &stored, &only_item(&second, None)).unwrap();
+    replace(&mut db, &stored, object(&only_item(&second, None))).unwrap();
 
     let row = sampling_presets::get(&db, id).unwrap();
     assert_eq!(row.name, "fixture creative");
@@ -1662,11 +1613,9 @@ fn a_story_string_with_diagnostics_is_stored_as_given() {
         br#"{"name": "Odd", "story_string": "{{#if system}}{{unknown}}"}"#,
     );
 
-    let stored = insert(&db, &only_item(&path, None)).unwrap();
+    let stored = store(&db, &only_item(&path, None));
 
-    let row = db
-        .get_preset::<ContextPreset>(stored.key().parse().unwrap())
-        .unwrap();
+    let row = db.get_preset::<ContextPreset>(uuid_of(&stored)).unwrap();
     assert_eq!(row.preset.story_string, "{{#if system}}{{unknown}}");
 }
 
@@ -1691,18 +1640,19 @@ fn a_colliding_preset_fails_without_overwriting_and_the_rest_of_a_master_export_
     assert!(results[1].outcome.is_ok(), "{:?}", results[1].outcome);
 }
 
-/// The JSON file of the stored preset `stored`, as an export writes it.
-fn exported_json(db: &Database, kind: ImportKind, stored: &StoredItem) -> String {
-    let id: Uuid = stored.key().parse().unwrap();
-    let exported = match kind {
-        ImportKind::Instruct => preset_store::export::<InstructPreset>(db, id),
-        ImportKind::Context => preset_store::export::<ContextPreset>(db, id),
-        ImportKind::Reasoning => preset_store::export::<ReasoningPreset>(db, id),
-        _ => sampling_presets::export(db, id),
-    }
-    .unwrap()
-    .contents;
-    String::from_utf8(exported).unwrap()
+/// The JSON file of the stored preset `id`, as an export writes it.
+fn exported_json(db: &Database, id: &StoredId) -> String {
+    let exported = match id {
+        StoredId::Preset(PresetKind::Instruct, id) => {
+            preset_store::export::<InstructPreset>(db, *id)
+        }
+        StoredId::Preset(PresetKind::Context, id) => preset_store::export::<ContextPreset>(db, *id),
+        StoredId::Preset(PresetKind::Reasoning, id) => {
+            preset_store::export::<ReasoningPreset>(db, *id)
+        }
+        _ => sampling_presets::export(db, uuid_of(id)),
+    };
+    String::from_utf8(exported.unwrap().contents).unwrap()
 }
 
 #[test]
@@ -1711,16 +1661,17 @@ fn a_preset_exported_and_imported_again_is_the_same_preset() {
     let (_other_dir, other) = database();
     for (json, kind) in preset_fixtures() {
         let source = write(&dir, "source.json", json.as_bytes());
-        let original = insert(&db, &only_item(&source, None)).unwrap();
-        let exported = exported_json(&db, kind, &original);
+        let item = only_item(&source, None);
+        let original = store(&db, &item);
+        let exported = exported_json(&db, &original);
         let path = write(&dir, "exported.json", exported.as_bytes());
 
         let again = only_item(&path, None);
         assert_eq!(again.kind(), kind);
-        assert_eq!(again.name(), original.name());
-        let reimported = insert(&other, &again).unwrap();
+        assert_eq!(again.name(), item.name());
+        let reimported = store(&other, &again);
 
-        assert_eq!(exported_json(&other, kind, &reimported), exported, "{kind}");
+        assert_eq!(exported_json(&other, &reimported), exported, "{kind}");
     }
 }
 
@@ -1728,9 +1679,9 @@ fn a_preset_exported_and_imported_again_is_the_same_preset() {
 fn a_sampling_export_is_one_flat_object_of_its_name_and_seven_parameters() {
     let (dir, db) = database();
     let source = write(&dir, "source.json", SAMPLING_FIXTURE.as_bytes());
-    let stored = insert(&db, &only_item(&source, None)).unwrap();
+    let stored = store(&db, &only_item(&source, None));
 
-    let exported = sampling_presets::export(&db, stored.key().parse().unwrap())
+    let exported = sampling_presets::export(&db, uuid_of(&stored))
         .unwrap()
         .contents;
 
@@ -1762,16 +1713,16 @@ fn macro_item(dir: &TempDir, name: &str, template: &str) -> ImportItem {
 #[test]
 fn macro_names_collide_ignoring_case_and_rename_with_a_hyphen_number() {
     let (dir, db) = database();
-    insert(&db, &macro_item(&dir, "Greet", "Hi")).unwrap();
-    insert(&db, &macro_item(&dir, "greet-2", "Hi")).unwrap();
+    store(&db, &macro_item(&dir, "Greet", "Hi"));
+    store(&db, &macro_item(&dir, "greet-2", "Hi"));
     let names = StoredNames::read(&db, &ThemeStore::new(dir.path(), &[])).unwrap();
 
     let resolutions = resolve(
         &[
-            entry(ImportKind::Macro, "GREET", CollisionChoice::Rename),
-            entry(ImportKind::Macro, "greet", CollisionChoice::Skip),
-            entry(ImportKind::Macro, "Other", CollisionChoice::Rename),
-            entry(ImportKind::Macro, "OTHER", CollisionChoice::Rename),
+            entry(MACRO, "GREET", CollisionChoice::Rename),
+            entry(MACRO, "greet", CollisionChoice::Skip),
+            entry(MACRO, "Other", CollisionChoice::Rename),
+            entry(MACRO, "OTHER", CollisionChoice::Rename),
         ],
         &names,
     );
@@ -1785,19 +1736,6 @@ fn macro_names_collide_ignoring_case_and_rename_with_a_hyphen_number() {
             renamed_in_batch("OTHER-2"),
         ]
     );
-    assert_eq!(
-        find_by_name(&db, ImportKind::Macro, "gReEt")
-            .unwrap()
-            .unwrap()
-            .name(),
-        "Greet"
-    );
-    assert_eq!(session_count_of(&db, ImportKind::Macro, "greet"), 0);
-}
-
-fn session_count_of(db: &Database, kind: ImportKind, name: &str) -> usize {
-    let found = find_by_name(db, kind, name).unwrap().unwrap();
-    session_count(db, &found).unwrap()
 }
 
 #[test]
@@ -1812,8 +1750,8 @@ fn import_without_overwrite_stores_a_macro_file_and_refuses_a_taken_name() {
     let first = import_without_overwrite(&db, &path, None).unwrap();
     let second = import_without_overwrite(&db, &path, None).unwrap();
 
-    assert_eq!(first[0].kind, ImportKind::Macro);
-    assert_eq!(first[0].outcome.as_ref().unwrap().key(), "greet");
+    let id = first[0].outcome.as_ref().unwrap();
+    assert_eq!(id, &StoredId::Macro("greet".to_owned()));
     assert!(
         matches!(&second[0].outcome, Err(ImportError::NameTaken { .. })),
         "{:?}",
@@ -1828,22 +1766,22 @@ fn a_preset_name_is_trimmed_and_a_null_one_falls_back_to_the_file_stem() {
         (
             "padded.json",
             &br#"{"name": "  Padded  ", "story_string": "{{persona}}"}"#[..],
-            ImportKind::Context,
+            CONTEXT,
         ),
         (
             "nameless.json",
             br#"{"name": null, "story_string": "{{persona}}"}"#,
-            ImportKind::Context,
+            CONTEXT,
         ),
         (
             "think.json",
             br#"{"name": null, "prefix": "<think>", "suffix": "</think>"}"#,
-            ImportKind::Reasoning,
+            REASONING,
         ),
         (
             "chat.json",
             br#"{"name": " Chat ", "input_sequence": "<in>", "output_sequence": "<out>"}"#,
-            ImportKind::Instruct,
+            INSTRUCT,
         ),
     ] {
         let path = write(&dir, file, body);

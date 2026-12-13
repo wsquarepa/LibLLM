@@ -2,9 +2,7 @@
 
 use adamantine_core::preset::ContextPreset;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, counted, preset};
-
-const KIND: ImportKind = ImportKind::Context;
+use super::{FileContent, ImportError, ImportObject, counted, preset};
 
 /// A JSON object with a `story_string`.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
@@ -26,10 +24,10 @@ pub(super) fn preview(preset: &ContextPreset) -> String {
 pub(super) fn from_object(
     file: &FileContent<'_>,
     object: serde_json::Map<String, serde_json::Value>,
-) -> Result<ImportItem, ImportError> {
-    preset::from_object(file, KIND, object).map(ImportItem::Context)
+) -> Result<ImportObject, ImportError> {
+    preset::from_object(file, object).map(ImportObject::Context)
 }
 
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     from_object(file, file.object()?)
 }

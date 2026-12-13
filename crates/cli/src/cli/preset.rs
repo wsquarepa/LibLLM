@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use adamantine_app::export_file::{ExportFile, write_export};
-use adamantine_app::import::{ImportKind, import_without_overwrite};
+use adamantine_app::import::import_without_overwrite;
 use adamantine_app::preset_store::{self, DeletedRestore, GlobalPreset, Origin};
 use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
@@ -123,8 +123,6 @@ trait Library {
     fn json(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
         Ok(String::from_utf8(self.export_file(db, id)?.contents)?)
     }
-    /// The kind an import of a preset file of this kind is forced to.
-    fn import_kind(&self) -> ImportKind;
     /// Replaces preset `id` with what `json` holds, through the app's save.
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()>;
     fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()>;
@@ -220,14 +218,14 @@ fn export(library: &dyn Library, db: &Database, name: &str, path: &Path) -> anyh
 }
 
 fn import(library: &dyn Library, db: &Database, path: &Path) -> anyhow::Result<()> {
-    for result in import_without_overwrite(db, path, Some(library.import_kind()))? {
-        let stored = result
+    for result in import_without_overwrite(db, path, Some(library.kind().object()))? {
+        result
             .outcome
             .map_err(|error| anyhow::anyhow!("{}: {}", path.display(), error_chain(&error)))?;
         println!(
             "Imported the {} preset \"{}\".",
             library.kind(),
-            stored.name()
+            result.name
         );
     }
     Ok(())
@@ -384,10 +382,6 @@ impl<T: GlobalPreset + Serialize + DeserializeOwned> Library for Global<T> {
         Ok(preset_store::export::<T>(db, id)?)
     }
 
-    fn import_kind(&self) -> ImportKind {
-        T::KIND.into()
-    }
-
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
         let preset: T = serde_json::from_str(json)
             .with_context(|| format!("Invalid {} preset JSON", T::KIND))?;
@@ -457,10 +451,6 @@ impl Library for Sampling {
 
     fn export_file(&self, db: &Database, id: Uuid) -> anyhow::Result<ExportFile> {
         Ok(sampling_presets::export(db, id)?)
-    }
-
-    fn import_kind(&self) -> ImportKind {
-        ImportKind::Sampling
     }
 
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {

@@ -2,9 +2,7 @@
 
 use adamantine_core::preset::ReasoningPreset;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, preset};
-
-const KIND: ImportKind = ImportKind::Reasoning;
+use super::{FileContent, ImportError, ImportObject, preset};
 
 /// A JSON object with both a `prefix` and a `suffix`.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
@@ -25,10 +23,10 @@ pub(super) fn preview(preset: &ReasoningPreset) -> String {
 pub(super) fn from_object(
     file: &FileContent<'_>,
     object: serde_json::Map<String, serde_json::Value>,
-) -> Result<ImportItem, ImportError> {
-    preset::from_object(file, KIND, object).map(ImportItem::Reasoning)
+) -> Result<ImportObject, ImportError> {
+    preset::from_object(file, object).map(ImportObject::Reasoning)
 }
 
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     from_object(file, file.object()?)
 }

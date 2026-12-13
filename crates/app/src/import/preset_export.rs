@@ -3,10 +3,11 @@
 //! detected by its keys only, since no single kind covers its items.
 
 use adamantine_core::system_prompt::SystemPromptFile;
+use adamantine_storage::ObjectKind;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, context, instruct, reasoning};
+use super::{FileContent, ImportError, ImportKind, ImportObject, context, instruct, reasoning};
 
 pub(super) const EXTENSIONS: &[&str] = &["json"];
 
@@ -66,18 +67,18 @@ struct SystemPromptMember {
 fn system_prompt(
     file: &FileContent<'_>,
     object: &Map<String, Value>,
-) -> Result<ImportItem, ImportError> {
+) -> Result<ImportObject, ImportError> {
     let member: SystemPromptMember = serde_json::from_value(Value::Object(object.clone()))
         .map_err(|source| ImportError::InvalidPreset {
             path: file.path.to_owned(),
-            kind: ImportKind::SystemPrompt,
+            kind: ImportKind::Object(ObjectKind::SystemPrompt),
             source: source.into(),
         })?;
     let name = match member.name {
         Some(name) => name.trim().to_owned(),
         None => file.name_from_stem()?,
     };
-    Ok(ImportItem::ExportedSystemPrompt(SystemPromptFile {
+    Ok(ImportObject::ExportedSystemPrompt(SystemPromptFile {
         name,
         content: member.content,
     }))
@@ -89,7 +90,7 @@ fn system_prompt(
 ///
 /// Errors when the file is not UTF-8 or not a JSON object, or with
 /// [`ImportError::InvalidPreset`] when one of the objects holds the wrong kind of value.
-pub(super) fn parse(file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<Vec<ImportObject>, ImportError> {
     let object = file.object()?;
     Member::ALL
         .into_iter()

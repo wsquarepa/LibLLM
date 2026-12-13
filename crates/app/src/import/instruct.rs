@@ -2,9 +2,7 @@
 
 use adamantine_core::preset::InstructPreset;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, counted, preset};
-
-const KIND: ImportKind = ImportKind::Instruct;
+use super::{FileContent, ImportError, ImportObject, counted, preset};
 
 /// A JSON object with an `input_sequence` or an `output_sequence`.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
@@ -25,10 +23,10 @@ pub(super) fn preview(preset: &InstructPreset) -> String {
 pub(super) fn from_object(
     file: &FileContent<'_>,
     object: serde_json::Map<String, serde_json::Value>,
-) -> Result<ImportItem, ImportError> {
-    preset::from_object(file, KIND, object).map(|preset| ImportItem::Instruct(Box::new(preset)))
+) -> Result<ImportObject, ImportError> {
+    preset::from_object(file, object).map(|preset| ImportObject::Instruct(Box::new(preset)))
 }
 
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     from_object(file, file.object()?)
 }

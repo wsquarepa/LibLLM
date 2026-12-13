@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use adamantine_app::import::ImportKind;
+use adamantine_storage::ObjectKind;
 use gpui::{
     App, Context, Div, DragMoveEvent, Entity, ExternalPaths, Focusable as _, Role, SharedString,
     Stateful, Window, div, prelude::*,
@@ -51,11 +52,11 @@ impl Kind {
     /// export still expands into its rows.
     pub(super) fn import_kind(self) -> Option<ImportKind> {
         match self {
-            Self::Character => Some(ImportKind::CharacterCard),
-            Self::Persona => Some(ImportKind::Persona),
-            Self::WorldBook => Some(ImportKind::WorldBook),
-            Self::SystemPrompt => Some(ImportKind::SystemPrompt),
-            Self::Macro => Some(ImportKind::Macro),
+            Self::Character => Some(ImportKind::Object(ObjectKind::Character)),
+            Self::Persona => Some(ImportKind::Object(ObjectKind::Persona)),
+            Self::WorldBook => Some(ImportKind::Object(ObjectKind::Worldbook)),
+            Self::SystemPrompt => Some(ImportKind::Object(ObjectKind::SystemPrompt)),
+            Self::Macro => Some(ImportKind::Object(ObjectKind::Macro)),
             Self::Theme => Some(ImportKind::Theme),
             Self::SamplingPreset
             | Self::InstructPreset

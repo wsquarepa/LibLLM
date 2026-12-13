@@ -8,7 +8,7 @@ use adamantine_app::import::{CollisionChoice, ImportKind};
 use adamantine_app::preset_store;
 use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_core::config::Config;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
@@ -27,24 +27,35 @@ use adamantine_gui::library::{
     rail_selector,
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
+use adamantine_storage::ObjectKind;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
+
+const CHARACTER_CARD: ImportKind = ImportKind::Object(ObjectKind::Character);
+const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);
+const PERSONA: ImportKind = ImportKind::Object(ObjectKind::Persona);
+const SYSTEM_PROMPT: ImportKind = ImportKind::Object(ObjectKind::SystemPrompt);
+const INSTRUCT: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct));
+const CONTEXT: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Context));
+const REASONING: ImportKind = ImportKind::Object(ObjectKind::Preset(PresetKind::Reasoning));
+const SAMPLING: ImportKind = ImportKind::Object(ObjectKind::SamplingPreset);
+const MACRO: ImportKind = ImportKind::Object(ObjectKind::Macro);
 
 const DROPPED_BOOK: &str = r#"{"name": "Lore", "entries": {"0": {"key": ["k"], "content": "c"}, "1": {"key": ["l"], "content": "d"}}}"#;
 
 /// The kinds that read a `.json` file, in the order a row offers them.
 fn json_kinds() -> Vec<ImportKind> {
     vec![
-        ImportKind::CharacterCard,
-        ImportKind::WorldBook,
+        CHARACTER_CARD,
+        WORLD_BOOK,
         ImportKind::Theme,
-        ImportKind::Instruct,
-        ImportKind::Context,
-        ImportKind::Reasoning,
-        ImportKind::Sampling,
-        ImportKind::Macro,
+        INSTRUCT,
+        CONTEXT,
+        REASONING,
+        SAMPLING,
+        MACRO,
     ]
 }
 
@@ -90,17 +101,12 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
         row_summaries(&rows),
         [
             (
-                Some(ImportKind::CharacterCard),
+                Some(CHARACTER_CARD),
                 "Grace Hopper",
                 "1 greeting · no picture",
                 &RowState::Ready
             ),
-            (
-                Some(ImportKind::WorldBook),
-                "Lore",
-                "2 entries",
-                &RowState::Ready
-            ),
+            (Some(WORLD_BOOK), "Lore", "2 entries", &RowState::Ready),
             (
                 None,
                 "Dana.txt",
@@ -112,11 +118,7 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
     let kinds: Vec<Vec<ImportKind>> = rows.iter().map(|row| row.kinds.clone()).collect();
     assert_eq!(
         kinds,
-        [
-            json_kinds(),
-            json_kinds(),
-            vec![ImportKind::Persona, ImportKind::SystemPrompt],
-        ],
+        [json_kinds(), json_kinds(), vec![PERSONA, SYSTEM_PROMPT],],
         "a row offers the kinds that read its extension"
     );
 }
@@ -207,7 +209,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
     assert_eq!(
         row_summaries(&rows),
         [(
-            Some(ImportKind::CharacterCard),
+            Some(CHARACTER_CARD),
             "Grace Hopper",
             "1 greeting · no picture",
             &RowState::Ready
@@ -343,7 +345,7 @@ async fn import_in_characters_reads_every_file_as_a_character_card(cx: &mut Test
     assert_eq!(
         row_summaries(&rows),
         [(
-            Some(ImportKind::CharacterCard),
+            Some(CHARACTER_CARD),
             "Lore",
             "0 greetings · no picture",
             &RowState::Ready
@@ -378,13 +380,13 @@ async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
         row_summaries(&rows),
         [
             (
-                Some(ImportKind::CharacterCard),
+                Some(CHARACTER_CARD),
                 "Kept",
                 "1 greeting · no picture · drops: tags, creator, character book, fav",
                 &RowState::Ready
             ),
             (
-                Some(ImportKind::CharacterCard),
+                Some(CHARACTER_CARD),
                 "Ada V3",
                 "2 greetings · picture · drops: tags, creator",
                 &RowState::Ready
@@ -406,12 +408,7 @@ async fn import_in_personas_reads_a_text_file_as_a_persona(cx: &mut TestAppConte
 
     assert_eq!(
         row_summaries(&rows),
-        [(
-            Some(ImportKind::Persona),
-            "Dana",
-            "A dancer.",
-            &RowState::Ready
-        )]
+        [(Some(PERSONA), "Dana", "A dancer.", &RowState::Ready)]
     );
 }
 
@@ -457,14 +454,9 @@ async fn import_in_system_prompts_reads_a_text_file_as_a_system_prompt_and_offer
     assert_eq!(
         row_summaries(&rows),
         [
+            (Some(SYSTEM_PROMPT), "Muse", "Be poetic.", &RowState::Ready),
             (
-                Some(ImportKind::SystemPrompt),
-                "Muse",
-                "Be poetic.",
-                &RowState::Ready
-            ),
-            (
-                Some(ImportKind::SystemPrompt),
+                Some(SYSTEM_PROMPT),
                 "ASSISTANT (2)",
                 "Be helpful.",
                 &RowState::Ready
@@ -499,7 +491,7 @@ async fn import_in_macros_reads_every_file_as_a_macro_and_lists_the_stored_one(
 
     assert_eq!(
         rows[0].kind,
-        Some(ImportKind::Macro),
+        Some(MACRO),
         "the Macro file is read as a Macro"
     );
     assert_eq!(
@@ -569,28 +561,20 @@ async fn the_kind_select_reads_a_file_as_the_kind_chosen(cx: &mut TestAppContext
     pick(
         &mut visual,
         leak(kind_select_selector(0)),
-        kind_option_selector(0, ImportKind::SystemPrompt),
+        kind_option_selector(0, SYSTEM_PROMPT),
     );
     let rows = import_rows(&view, &mut visual);
 
     assert_eq!(
         row_summaries(&rows),
-        [(
-            Some(ImportKind::SystemPrompt),
-            "Dana",
-            "A dancer.",
-            &RowState::Ready
-        )]
+        [(Some(SYSTEM_PROMPT), "Dana", "A dancer.", &RowState::Ready)]
     );
     pick(
         &mut visual,
         leak(kind_select_selector(0)),
-        kind_option_selector(0, ImportKind::Persona),
+        kind_option_selector(0, PERSONA),
     );
-    assert_eq!(
-        import_rows(&view, &mut visual)[0].kind,
-        Some(ImportKind::Persona)
-    );
+    assert_eq!(import_rows(&view, &mut visual)[0].kind, Some(PERSONA));
 }
 
 const DROPPED_ADA: &str = r#"{"name": "Ada Lovelace", "description": "Another Ada."}"#;
@@ -1116,7 +1100,7 @@ async fn a_replace_confirmed_after_the_kind_changed_leaves_the_new_item_as_it_wa
     pick(
         &mut visual,
         leak(kind_select_selector(0)),
-        kind_option_selector(0, ImportKind::Persona),
+        kind_option_selector(0, PERSONA),
     );
     import_rows(&view, &mut visual);
     click(&mut visual, leak(collision_select_selector(0, 0)));
@@ -1126,10 +1110,7 @@ async fn a_replace_confirmed_after_the_kind_changed_leaves_the_new_item_as_it_wa
         leak(collision_option_selector(0, 0, CollisionChoice::Replace)),
     );
     click_without_running_tasks(&mut visual, leak(kind_select_selector(0)));
-    click_without_running_tasks(
-        &mut visual,
-        leak(kind_option_selector(0, ImportKind::SystemPrompt)),
-    );
+    click_without_running_tasks(&mut visual, leak(kind_option_selector(0, SYSTEM_PROMPT)));
     wait_until(&mut visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
@@ -1140,10 +1121,7 @@ async fn a_replace_confirmed_after_the_kind_changed_leaves_the_new_item_as_it_wa
     let rows = import_rows(&view, &mut visual);
     assert_eq!(
         (rows[0].kind, rows[0].collision),
-        (
-            Some(ImportKind::SystemPrompt),
-            Some(CollisionChoice::Rename)
-        ),
+        (Some(SYSTEM_PROMPT), Some(CollisionChoice::Rename)),
         "the question was about the persona"
     );
 }
@@ -1224,7 +1202,7 @@ async fn replacing_the_open_chats_persona_recounts_its_prompt(cx: &mut TestAppCo
     pick(
         &mut visual,
         leak(kind_select_selector(0)),
-        kind_option_selector(0, ImportKind::Persona),
+        kind_option_selector(0, PERSONA),
     );
     import_rows(&view, &mut visual);
     choose_replace(&mut visual, 0, 0);
@@ -1845,11 +1823,7 @@ async fn an_unreadable_themes_folder_does_not_block_importing_other_kinds(cx: &m
     drop_files(&mut visual, position, &paths);
 
     let rows = import_rows(&view, &mut visual);
-    assert_eq!(
-        row_summaries(&rows)[0].0,
-        Some(ImportKind::WorldBook),
-        "{rows:?}"
-    );
+    assert_eq!(row_summaries(&rows)[0].0, Some(WORLD_BOOK), "{rows:?}");
     assert_eq!(import_status(&view, &visual), None);
 
     commit_import(&view, &mut visual);
@@ -1917,25 +1891,25 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
         row_summaries(&rows),
         [
             (
-                Some(ImportKind::Instruct),
+                Some(INSTRUCT),
                 "Master ChatML",
                 "Instruct \u{b7} 1 stop sequence",
                 &RowState::Ready
             ),
             (
-                Some(ImportKind::Context),
+                Some(CONTEXT),
                 "Master Story",
                 "Context \u{b7} story string, 2 variables",
                 &RowState::Ready
             ),
             (
-                Some(ImportKind::SystemPrompt),
+                Some(SYSTEM_PROMPT),
                 "Master Prompt",
                 "System prompt \u{b7} 28 characters",
                 &RowState::Ready
             ),
             (
-                Some(ImportKind::Reasoning),
+                Some(REASONING),
                 "Master Think",
                 "Reasoning \u{b7} <think>\u{2026}</think>",
                 &RowState::Ready
@@ -2035,11 +2009,11 @@ async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
     assert_eq!(
         kinds,
         [
-            Some(ImportKind::Instruct),
-            Some(ImportKind::Context),
-            Some(ImportKind::SystemPrompt),
-            Some(ImportKind::Reasoning),
-            Some(ImportKind::Instruct),
+            Some(INSTRUCT),
+            Some(CONTEXT),
+            Some(SYSTEM_PROMPT),
+            Some(REASONING),
+            Some(INSTRUCT),
         ],
         "a Context list's button forces nothing"
     );

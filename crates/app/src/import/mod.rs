@@ -2,12 +2,11 @@
 //!
 //! The engine owns detection order, forced kinds, size checks and per-item results. Each
 //! importable kind is an adapter module declaring its extensions, signature, parser with size
-//! cap, per-item preview line and storage operations. The engine never interprets storage keys:
-//! a [`StoredItem`] carries one opaquely, so a kind's key scheme can change behind its adapter.
+//! cap and per-item preview line.
 //!
-//! Every kind but Theme is stored in the database. A theme is a file of the themes folder
-//! (ADR-0025), so the database operations here refuse it with [`ImportError::NotInDatabase`],
-//! and the batch's stored names and commit reach themes through the theme store.
+//! Every kind but Theme is an [`ObjectKind`] of the database, whose objects [`crate::stored`]
+//! lists and finds. A theme is a file of the themes folder (ADR-0025), which the batch's stored
+//! names and commit reach through the theme store.
 
 mod batch;
 mod character_card;
@@ -24,7 +23,6 @@ mod system_prompt;
 mod theme;
 mod world_book;
 
-use std::collections::HashSet;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,30 +34,26 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, Reasoni
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
+use adamantine_storage::{DbError, ObjectKind};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
-use crate::sampling_presets::SamplingDocument;
+use crate::sampling_presets::{self, SamplingDocument};
+use crate::stored::{self, StoredId, StoredObject};
 use crate::theme_store::{ThemeStoreError, ThemeWriteError, theme_name_key};
+use crate::{preset_store, system_prompts};
 
 pub use self::batch::{Batch, BatchEntry, CollisionChoice, Resolution, StoredNames, Taken};
-pub use self::commit::{CommitError, CommitRow, commit};
+pub use self::commit::{CommitError, CommitRow, commit, replaced_object};
 
-/// A kind of stored item an import can produce.
+/// A kind of item an import can produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImportKind {
-    CharacterCard,
-    WorldBook,
-    Persona,
-    SystemPrompt,
+    /// An object of the database.
+    Object(ObjectKind),
     /// A theme of a toolkit theme set, which only the desktop app imports.
     Theme,
-    Instruct,
-    Context,
-    Reasoning,
-    Sampling,
-    Macro,
 }
 
 /// What a signature can say a file is: one kind of item, or a SillyTavern master export, which
@@ -76,41 +70,30 @@ enum Format {
 /// and System prompt have no signature, so a file of theirs is never detected and needs its kind
 /// chosen.
 const DETECTION_ORDER: [Format; 9] = [
-    Format::Kind(ImportKind::Macro),
+    Format::Kind(ImportKind::Object(ObjectKind::Macro)),
     Format::MasterExport,
-    Format::Kind(ImportKind::Instruct),
-    Format::Kind(ImportKind::Context),
-    Format::Kind(ImportKind::Reasoning),
-    Format::Kind(ImportKind::Sampling),
-    Format::Kind(ImportKind::WorldBook),
+    Format::Kind(ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct))),
+    Format::Kind(ImportKind::Object(ObjectKind::Preset(PresetKind::Context))),
+    Format::Kind(ImportKind::Object(ObjectKind::Preset(
+        PresetKind::Reasoning,
+    ))),
+    Format::Kind(ImportKind::Object(ObjectKind::SamplingPreset)),
+    Format::Kind(ImportKind::Object(ObjectKind::Worldbook)),
     Format::Kind(ImportKind::Theme),
-    Format::Kind(ImportKind::CharacterCard),
+    Format::Kind(ImportKind::Object(ObjectKind::Character)),
 ];
 
 const ALL_KINDS: [ImportKind; 10] = [
-    ImportKind::CharacterCard,
-    ImportKind::WorldBook,
-    ImportKind::Persona,
-    ImportKind::SystemPrompt,
+    ImportKind::Object(ObjectKind::Character),
+    ImportKind::Object(ObjectKind::Worldbook),
+    ImportKind::Object(ObjectKind::Persona),
+    ImportKind::Object(ObjectKind::SystemPrompt),
     ImportKind::Theme,
-    ImportKind::Instruct,
-    ImportKind::Context,
-    ImportKind::Reasoning,
-    ImportKind::Sampling,
-    ImportKind::Macro,
-];
-
-/// The kinds stored in the database.
-const DATABASE_KINDS: [ImportKind; 9] = [
-    ImportKind::CharacterCard,
-    ImportKind::WorldBook,
-    ImportKind::Persona,
-    ImportKind::SystemPrompt,
-    ImportKind::Instruct,
-    ImportKind::Context,
-    ImportKind::Reasoning,
-    ImportKind::Sampling,
-    ImportKind::Macro,
+    ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct)),
+    ImportKind::Object(ObjectKind::Preset(PresetKind::Context)),
+    ImportKind::Object(ObjectKind::Preset(PresetKind::Reasoning)),
+    ImportKind::Object(ObjectKind::SamplingPreset),
+    ImportKind::Object(ObjectKind::Macro),
 ];
 
 /// Where an import runs, which decides the kinds it offers: those it lists, detects and names
@@ -136,28 +119,28 @@ impl ImportKind {
     /// The lowercase file extensions, without the dot, that this kind's parser reads.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::CharacterCard => character_card::EXTENSIONS,
-            Self::WorldBook => world_book::EXTENSIONS,
-            Self::Persona => persona::EXTENSIONS,
-            Self::SystemPrompt => system_prompt::EXTENSIONS,
+            Self::Object(ObjectKind::Character) => character_card::EXTENSIONS,
+            Self::Object(ObjectKind::Worldbook) => world_book::EXTENSIONS,
+            Self::Object(ObjectKind::Persona) => persona::EXTENSIONS,
+            Self::Object(ObjectKind::SystemPrompt) => system_prompt::EXTENSIONS,
             Self::Theme => theme::EXTENSIONS,
-            Self::Instruct | Self::Context | Self::Reasoning => preset::EXTENSIONS,
-            Self::Sampling => sampling::EXTENSIONS,
-            Self::Macro => macro_file::EXTENSIONS,
+            Self::Object(ObjectKind::Preset(_)) => preset::EXTENSIONS,
+            Self::Object(ObjectKind::SamplingPreset) => sampling::EXTENSIONS,
+            Self::Object(ObjectKind::Macro) => macro_file::EXTENSIONS,
         }
     }
 
     /// The largest file, in bytes, this kind's parser reads for the given lowercase extension.
     fn size_cap(self, extension: &str) -> u64 {
         match self {
-            Self::CharacterCard => character_card::size_cap(extension),
-            Self::WorldBook => world_book::SIZE_CAP,
-            Self::Persona => persona::SIZE_CAP,
-            Self::SystemPrompt => system_prompt::SIZE_CAP,
+            Self::Object(ObjectKind::Character) => character_card::size_cap(extension),
+            Self::Object(ObjectKind::Worldbook) => world_book::SIZE_CAP,
+            Self::Object(ObjectKind::Persona) => persona::SIZE_CAP,
+            Self::Object(ObjectKind::SystemPrompt) => system_prompt::SIZE_CAP,
             Self::Theme => theme::SIZE_CAP,
-            Self::Instruct | Self::Context | Self::Reasoning => preset::SIZE_CAP,
-            Self::Sampling => sampling::SIZE_CAP,
-            Self::Macro => macro_file::SIZE_CAP,
+            Self::Object(ObjectKind::Preset(_)) => preset::SIZE_CAP,
+            Self::Object(ObjectKind::SamplingPreset) => sampling::SIZE_CAP,
+            Self::Object(ObjectKind::Macro) => macro_file::SIZE_CAP,
         }
     }
 
@@ -167,30 +150,28 @@ impl ImportKind {
 
     fn signature_matches(self, file: &FileContent<'_>) -> bool {
         match self {
-            Self::CharacterCard => character_card::signature_matches(file),
-            Self::WorldBook => world_book::signature_matches(file),
+            Self::Object(ObjectKind::Character) => character_card::signature_matches(file),
+            Self::Object(ObjectKind::Worldbook) => world_book::signature_matches(file),
             Self::Theme => theme::signature_matches(file),
-            Self::Instruct => instruct::signature_matches(file),
-            Self::Context => context::signature_matches(file),
-            Self::Reasoning => reasoning::signature_matches(file),
-            Self::Sampling => sampling::signature_matches(file),
-            Self::Macro => macro_file::signature_matches(file),
-            Self::Persona | Self::SystemPrompt => false,
+            Self::Object(ObjectKind::Preset(PresetKind::Instruct)) => {
+                instruct::signature_matches(file)
+            }
+            Self::Object(ObjectKind::Preset(PresetKind::Context)) => {
+                context::signature_matches(file)
+            }
+            Self::Object(ObjectKind::Preset(PresetKind::Reasoning)) => {
+                reasoning::signature_matches(file)
+            }
+            Self::Object(ObjectKind::SamplingPreset) => sampling::signature_matches(file),
+            Self::Object(ObjectKind::Macro) => macro_file::signature_matches(file),
+            Self::Object(ObjectKind::Persona | ObjectKind::SystemPrompt) => false,
         }
     }
 
-    /// The key the adapter compares names under: two names with one key collide.
+    /// The key names of the kind are compared under: two names with one key collide.
     fn name_key(self, name: &str) -> String {
         match self {
-            Self::CharacterCard
-            | Self::WorldBook
-            | Self::Persona
-            | Self::SystemPrompt
-            | Self::Instruct
-            | Self::Context
-            | Self::Reasoning
-            | Self::Sampling
-            | Self::Macro => folded_name(name),
+            Self::Object(_) => folded_name(name),
             Self::Theme => theme_name_key(name),
         }
     }
@@ -199,32 +180,25 @@ impl ImportKind {
     /// Macro, whose name cannot hold whitespace.
     fn numbered_name(self, name: &str, number: u64) -> String {
         match self {
-            Self::CharacterCard
-            | Self::WorldBook
-            | Self::Persona
-            | Self::SystemPrompt
-            | Self::Theme
-            | Self::Instruct
-            | Self::Context
-            | Self::Reasoning
-            | Self::Sampling => format!("{name} ({number})"),
-            Self::Macro => macro_file::numbered_name(name, number),
+            Self::Object(ObjectKind::Macro) => macro_file::numbered_name(name, number),
+            Self::Object(_) | Self::Theme => format!("{name} ({number})"),
         }
     }
 
     fn parse(self, file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
-        match self {
-            Self::CharacterCard => character_card::parse(file).map(|card| vec![card]),
-            Self::WorldBook => world_book::parse(file).map(|book| vec![book]),
-            Self::Persona => persona::parse(file).map(|persona| vec![persona]),
-            Self::SystemPrompt => system_prompt::parse(file).map(|prompt| vec![prompt]),
-            Self::Theme => theme::parse(file),
-            Self::Instruct => instruct::parse(file).map(|preset| vec![preset]),
-            Self::Context => context::parse(file).map(|preset| vec![preset]),
-            Self::Reasoning => reasoning::parse(file).map(|preset| vec![preset]),
-            Self::Sampling => sampling::parse(file).map(|preset| vec![preset]),
-            Self::Macro => macro_file::parse(file).map(|stored| vec![stored]),
-        }
+        let object = match self {
+            Self::Theme => return theme::parse(file),
+            Self::Object(ObjectKind::Character) => character_card::parse(file),
+            Self::Object(ObjectKind::Worldbook) => world_book::parse(file),
+            Self::Object(ObjectKind::Persona) => persona::parse(file),
+            Self::Object(ObjectKind::SystemPrompt) => system_prompt::parse(file),
+            Self::Object(ObjectKind::Preset(PresetKind::Instruct)) => instruct::parse(file),
+            Self::Object(ObjectKind::Preset(PresetKind::Context)) => context::parse(file),
+            Self::Object(ObjectKind::Preset(PresetKind::Reasoning)) => reasoning::parse(file),
+            Self::Object(ObjectKind::SamplingPreset) => sampling::parse(file),
+            Self::Object(ObjectKind::Macro) => macro_file::parse(file),
+        };
+        Ok(vec![ImportItem::Object(object?)])
     }
 }
 
@@ -261,17 +235,10 @@ impl Format {
     fn parse(self, file: &FileContent<'_>) -> Result<Vec<ImportItem>, ImportError> {
         match self {
             Self::Kind(kind) => kind.parse(file),
-            Self::MasterExport => preset_export::parse(file),
-        }
-    }
-}
-
-impl From<PresetKind> for ImportKind {
-    fn from(kind: PresetKind) -> Self {
-        match kind {
-            PresetKind::Instruct => Self::Instruct,
-            PresetKind::Context => Self::Context,
-            PresetKind::Reasoning => Self::Reasoning,
+            Self::MasterExport => {
+                let objects = preset_export::parse(file)?;
+                Ok(objects.into_iter().map(ImportItem::Object).collect())
+            }
         }
     }
 }
@@ -279,16 +246,16 @@ impl From<PresetKind> for ImportKind {
 impl fmt::Display for ImportKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::CharacterCard => "Character card",
-            Self::WorldBook => "World book",
-            Self::Persona => "Persona",
-            Self::SystemPrompt => "System prompt",
+            Self::Object(ObjectKind::Character) => "Character card",
+            Self::Object(ObjectKind::Worldbook) => "World book",
+            Self::Object(ObjectKind::Persona) => "Persona",
+            Self::Object(ObjectKind::SystemPrompt) => "System prompt",
             Self::Theme => "Theme",
-            Self::Instruct => "Instruct preset",
-            Self::Context => "Context preset",
-            Self::Reasoning => "Reasoning preset",
-            Self::Sampling => "Sampling preset",
-            Self::Macro => "Macro",
+            Self::Object(ObjectKind::Preset(PresetKind::Instruct)) => "Instruct preset",
+            Self::Object(ObjectKind::Preset(PresetKind::Context)) => "Context preset",
+            Self::Object(ObjectKind::Preset(PresetKind::Reasoning)) => "Reasoning preset",
+            Self::Object(ObjectKind::SamplingPreset) => "Sampling preset",
+            Self::Object(ObjectKind::Macro) => "Macro",
         })
     }
 }
@@ -305,6 +272,15 @@ impl fmt::Display for Format {
 /// One item a file yields, ready to insert or to replace a stored item with.
 #[derive(Clone, Debug)]
 pub enum ImportItem {
+    Object(ImportObject),
+    /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
+    /// else, which the theme's own check refuses.
+    Theme(Value),
+}
+
+/// The content of an item stored in the database.
+#[derive(Clone, Debug)]
+pub enum ImportObject {
     /// A card and, for a PNG card, the original file bytes kept as its picture (ADR-0014).
     CharacterCard {
         card: Box<CharacterCard>,
@@ -315,9 +291,6 @@ pub enum ImportItem {
     WorldBook(WorldBook),
     Persona(PersonaFile),
     SystemPrompt(SystemPromptFile),
-    /// An entry of a theme set's `themes` array as the set holds it: a theme object, or anything
-    /// else, which the theme's own check refuses.
-    Theme(Value),
     Instruct(Box<InstructPreset>),
     Context(ContextPreset),
     Reasoning(ReasoningPreset),
@@ -331,28 +304,57 @@ pub enum ImportItem {
 impl ImportItem {
     pub fn kind(&self) -> ImportKind {
         match self {
-            Self::CharacterCard { .. } => ImportKind::CharacterCard,
-            Self::WorldBook(_) => ImportKind::WorldBook,
-            Self::Persona(_) => ImportKind::Persona,
-            Self::SystemPrompt(_) => ImportKind::SystemPrompt,
+            Self::Object(object) => ImportKind::Object(object.kind()),
             Self::Theme(_) => ImportKind::Theme,
-            Self::Instruct(_) => ImportKind::Instruct,
-            Self::Context(_) => ImportKind::Context,
-            Self::Reasoning(_) => ImportKind::Reasoning,
-            Self::Sampling(_) => ImportKind::Sampling,
-            Self::ExportedSystemPrompt(_) => ImportKind::SystemPrompt,
-            Self::Macro(_) => ImportKind::Macro,
         }
     }
 
     /// The name the item is stored and matched under.
     pub fn name(&self) -> &str {
         match self {
+            Self::Object(object) => object.name(),
+            Self::Theme(theme) => theme::name(theme),
+        }
+    }
+
+    /// Gives the item the name it is stored under instead of its own, as Rename does.
+    pub fn set_name(&mut self, name: String) {
+        match self {
+            Self::Object(object) => object.set_name(name),
+            Self::Theme(theme) => theme::set_name(theme, name),
+        }
+    }
+
+    /// One line describing the item's content, empty when there is nothing to show.
+    pub fn preview(&self) -> String {
+        match self {
+            Self::Object(object) => object.preview(),
+            Self::Theme(theme) => theme::preview(theme),
+        }
+    }
+}
+
+impl ImportObject {
+    fn kind(&self) -> ObjectKind {
+        match self {
+            Self::CharacterCard { .. } => ObjectKind::Character,
+            Self::WorldBook(_) => ObjectKind::Worldbook,
+            Self::Persona(_) => ObjectKind::Persona,
+            Self::SystemPrompt(_) | Self::ExportedSystemPrompt(_) => ObjectKind::SystemPrompt,
+            Self::Instruct(_) => ObjectKind::Preset(PresetKind::Instruct),
+            Self::Context(_) => ObjectKind::Preset(PresetKind::Context),
+            Self::Reasoning(_) => ObjectKind::Preset(PresetKind::Reasoning),
+            Self::Sampling(_) => ObjectKind::SamplingPreset,
+            Self::Macro(_) => ObjectKind::Macro,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
             Self::CharacterCard { card, .. } => &card.name,
             Self::WorldBook(book) => &book.name,
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &prompt.name,
-            Self::Theme(theme) => theme::name(theme),
             Self::Instruct(preset) => &preset.name,
             Self::Context(preset) => &preset.name,
             Self::Reasoning(preset) => &preset.name,
@@ -361,24 +363,21 @@ impl ImportItem {
         }
     }
 
-    /// Gives the item the name it is stored under instead of its own, as Rename does.
-    pub fn set_name(&mut self, name: String) {
-        match self {
-            Self::CharacterCard { card, .. } => card.name = name,
-            Self::WorldBook(book) => book.name = name,
-            Self::Persona(persona) => persona.name = name,
-            Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => prompt.name = name,
-            Self::Theme(theme) => theme::set_name(theme, name),
-            Self::Instruct(preset) => preset.name = name,
-            Self::Context(preset) => preset.name = name,
-            Self::Reasoning(preset) => preset.name = name,
-            Self::Sampling(preset) => preset.name = name,
-            Self::Macro(stored) => stored.name = name,
-        }
+    fn set_name(&mut self, name: String) {
+        *match self {
+            Self::CharacterCard { card, .. } => &mut card.name,
+            Self::WorldBook(book) => &mut book.name,
+            Self::Persona(persona) => &mut persona.name,
+            Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &mut prompt.name,
+            Self::Instruct(preset) => &mut preset.name,
+            Self::Context(preset) => &mut preset.name,
+            Self::Reasoning(preset) => &mut preset.name,
+            Self::Sampling(preset) => &mut preset.name,
+            Self::Macro(stored) => &mut stored.name,
+        } = name;
     }
 
-    /// One line describing the item's content, empty when there is nothing to show.
-    pub fn preview(&self) -> String {
+    fn preview(&self) -> String {
         match self {
             Self::CharacterCard {
                 card,
@@ -388,7 +387,6 @@ impl ImportItem {
             Self::WorldBook(book) => world_book::preview(book),
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
-            Self::Theme(theme) => theme::preview(theme),
             Self::Instruct(preset) => instruct::preview(preset),
             Self::Context(preset) => context::preview(preset),
             Self::Reasoning(preset) => reasoning::preview(preset),
@@ -642,14 +640,6 @@ pub enum ImportError {
         source: Box<DbError>,
     },
 
-    #[error("failed to count the sessions that use the {kind} \"{name}\"")]
-    SessionCount {
-        kind: ImportKind,
-        name: String,
-        #[source]
-        source: Box<DbError>,
-    },
-
     #[error("failed to look up stored {kind} items")]
     Lookup {
         kind: ImportKind,
@@ -657,8 +647,9 @@ pub enum ImportError {
         source: DbError,
     },
 
-    #[error("a {kind} is not stored in the database")]
-    NotInDatabase { kind: ImportKind },
+    /// `admc import` stores objects of the database only.
+    #[error("a Theme is not stored in the database")]
+    ThemeNotInDatabase,
 
     #[error("failed to read the names of the stored themes")]
     ThemeNames(#[source] ThemeStoreError),
@@ -674,7 +665,7 @@ pub enum ImportError {
 /// `kind` after "a" or "an".
 fn with_article(kind: &ImportKind) -> String {
     match kind {
-        ImportKind::Instruct => format!("an {kind}"),
+        ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct)) => format!("an {kind}"),
         _ => format!("a {kind}"),
     }
 }
@@ -902,201 +893,123 @@ fn json_object(path: &Path, bytes: &[u8]) -> Result<Option<Map<String, Value>>, 
 /// string is refused alone, naming the key and value, and never stops the other themes of its
 /// set.
 fn check_name(path: &Path, item: &ImportItem) -> Result<(), ImportError> {
-    if item.kind() == ImportKind::Theme {
+    let ImportItem::Object(object) = item else {
         return Ok(());
-    }
-    let name = item.name();
+    };
+    let name = object.name();
     if name.trim().is_empty() {
         return Err(ImportError::EmptyName {
             path: path.to_owned(),
             kind: item.kind(),
         });
     }
-    if item.kind() == ImportKind::Macro {
-        macro_file::check_name(path, name)?;
-    }
-    Ok(())
-}
-
-/// An item in storage, found by name or just inserted. Its key is opaque to the engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredItem {
-    kind: ImportKind,
-    key: String,
-    name: String,
-}
-
-impl StoredItem {
-    pub fn kind(&self) -> ImportKind {
-        self.kind
-    }
-
-    /// The stored item's name, which may differ in case from the name it was found by.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The key sessions and `admc` options such as `--character` refer to the item by.
-    pub fn key(&self) -> &str {
-        &self.key
+    match object {
+        ImportObject::Macro(_) => macro_file::check_name(path, name),
+        _ => Ok(()),
     }
 }
 
-/// Finds the stored item of `kind` whose name matches `name` case-insensitively.
+/// [`stored::find`], with a failure that names the kind as an import does.
+fn find(db: &Database, kind: ObjectKind, name: &str) -> Result<Option<StoredObject>, ImportError> {
+    stored::find(db, kind, name).map_err(lookup_error(kind))
+}
+
+fn lookup_error(kind: ObjectKind) -> impl Fn(DbError) -> ImportError {
+    move |source| ImportError::Lookup {
+        kind: ImportKind::Object(kind),
+        source,
+    }
+}
+
+/// Stores `object` as a new one and returns its id.
 ///
-/// The kind's adapter decides what else counts as a match; a slug-keyed kind also matches names
-/// that would share its key.
+/// Errors when storage refuses it, including when an object with its name already exists.
+pub fn insert(db: &Database, object: &ImportObject) -> Result<StoredId, ImportError> {
+    match object {
+        ImportObject::CharacterCard { card, picture, .. } => db
+            .insert_character_with_picture(card, picture.as_deref())
+            .map(StoredId::Character),
+        ImportObject::WorldBook(book) => db.insert_worldbook(book).map(StoredId::Worldbook),
+        ImportObject::Persona(persona) => db.insert_persona(persona).map(StoredId::Persona),
+        ImportObject::SystemPrompt(prompt) | ImportObject::ExportedSystemPrompt(prompt) => {
+            system_prompts::create(db, &prompt.name, &prompt.content).map(StoredId::SystemPrompt)
+        }
+        ImportObject::Instruct(preset) => preset_store::create(db, preset.as_ref())
+            .map(|id| StoredId::Preset(PresetKind::Instruct, id)),
+        ImportObject::Context(preset) => {
+            preset_store::create(db, preset).map(|id| StoredId::Preset(PresetKind::Context, id))
+        }
+        ImportObject::Reasoning(preset) => {
+            preset_store::create(db, preset).map(|id| StoredId::Preset(PresetKind::Reasoning, id))
+        }
+        ImportObject::Sampling(preset) => {
+            sampling_presets::create(db, &preset.name, &preset.params).map(StoredId::SamplingPreset)
+        }
+        ImportObject::Macro(stored) => db
+            .insert_macro(stored)
+            .map(|()| StoredId::Macro(stored.name.clone())),
+    }
+    .map_err(|source| storage_error(object, source))
+}
+
+/// Overwrites every field of the stored object `id` with `object`'s in one transaction, keeping
+/// its UUID so every session reference to it survives. A card or persona that brings no picture
+/// clears the stored one, and a built-in system prompt keeps its name.
 ///
-/// Errors when the stored items cannot be read, and with [`ImportError::NotInDatabase`] for a
-/// Theme.
-pub fn find_by_name(
+/// Errors when the kinds differ, the stored object is gone, or storage fails; nothing changes
+/// then.
+pub fn replace(db: &mut Database, id: &StoredId, object: &ImportObject) -> Result<(), ImportError> {
+    match (id, object) {
+        (StoredId::Character(id), ImportObject::CharacterCard { card, picture, .. }) => {
+            db.replace_character(id, card, picture.as_deref())
+        }
+        (StoredId::Worldbook(id), ImportObject::WorldBook(book)) => db.save_worldbook(*id, book),
+        (StoredId::Persona(id), ImportObject::Persona(persona)) => db.replace_persona(id, persona),
+        (
+            StoredId::SystemPrompt(id),
+            ImportObject::SystemPrompt(prompt) | ImportObject::ExportedSystemPrompt(prompt),
+        ) => replace_system_prompt(db, *id, prompt),
+        (StoredId::Preset(PresetKind::Instruct, id), ImportObject::Instruct(preset)) => {
+            db.save_preset(*id, preset.as_ref())
+        }
+        (StoredId::Preset(PresetKind::Context, id), ImportObject::Context(preset)) => {
+            db.save_preset(*id, preset)
+        }
+        (StoredId::Preset(PresetKind::Reasoning, id), ImportObject::Reasoning(preset)) => {
+            db.save_preset(*id, preset)
+        }
+        (StoredId::SamplingPreset(id), ImportObject::Sampling(preset)) => {
+            sampling_presets::save(db, *id, &preset.name, &preset.params)
+        }
+        (StoredId::Macro(name), ImportObject::Macro(stored)) => db.update_macro(name, stored),
+        (id, object) => {
+            return Err(ImportError::KindMismatch {
+                stored: ImportKind::Object(id.kind()),
+                item: ImportKind::Object(object.kind()),
+            });
+        }
+    }
+    .map_err(|source| storage_error(object, source))
+}
+
+fn replace_system_prompt(
     db: &Database,
-    kind: ImportKind,
-    name: &str,
-) -> Result<Option<StoredItem>, ImportError> {
-    match kind {
-        ImportKind::CharacterCard => character_card::find(db, name),
-        ImportKind::WorldBook => world_book::find(db, name),
-        ImportKind::Persona => persona::find(db, name),
-        ImportKind::SystemPrompt => system_prompt::find(db, name),
-        ImportKind::Instruct => preset::find::<InstructPreset>(kind, db, name),
-        ImportKind::Context => preset::find::<ContextPreset>(kind, db, name),
-        ImportKind::Reasoning => preset::find::<ReasoningPreset>(kind, db, name),
-        ImportKind::Sampling => sampling::find(db, name),
-        ImportKind::Macro => macro_file::find(db, name),
-        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
-    }
-    .map_err(|source| ImportError::Lookup { kind, source })
+    id: Uuid,
+    prompt: &SystemPromptFile,
+) -> Result<(), DbError> {
+    let stored = db.load_system_prompt(id)?;
+    let name = if stored.builtin {
+        &stored.name
+    } else {
+        &prompt.name
+    };
+    db.update_system_prompt(id, name, &prompt.content)
 }
 
-/// The names of every stored item of `kind`, in the order storage lists them.
-///
-/// Errors when the stored items cannot be listed, and with [`ImportError::NotInDatabase`] for a
-/// Theme.
-pub fn list_names(db: &Database, kind: ImportKind) -> Result<Vec<String>, ImportError> {
-    match kind {
-        ImportKind::CharacterCard => character_card::names(db),
-        ImportKind::WorldBook => world_book::names(db),
-        ImportKind::Persona => persona::names(db),
-        ImportKind::SystemPrompt => system_prompt::names(db),
-        ImportKind::Instruct => preset::names::<InstructPreset>(db),
-        ImportKind::Context => preset::names::<ContextPreset>(db),
-        ImportKind::Reasoning => preset::names::<ReasoningPreset>(db),
-        ImportKind::Sampling => sampling::names(db),
-        ImportKind::Macro => macro_file::names(db),
-        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
-    }
-    .map_err(|source| ImportError::Lookup { kind, source })
-}
-
-/// The comparison keys of every stored item of `kind`, as its adapter's "find by name" reads
-/// them.
-///
-/// Errors when the stored items cannot be listed, and with [`ImportError::NotInDatabase`] for a
-/// Theme.
-fn stored_keys(db: &Database, kind: ImportKind) -> Result<HashSet<String>, ImportError> {
-    match kind {
-        ImportKind::CharacterCard => character_card::keys(db),
-        ImportKind::WorldBook => world_book::keys(db),
-        ImportKind::Persona => persona::keys(db),
-        ImportKind::SystemPrompt => system_prompt::keys(db),
-        ImportKind::Instruct => preset::keys::<InstructPreset>(db),
-        ImportKind::Context => preset::keys::<ContextPreset>(db),
-        ImportKind::Reasoning => preset::keys::<ReasoningPreset>(db),
-        ImportKind::Sampling => sampling::keys(db),
-        ImportKind::Macro => macro_file::keys(db),
-        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind }),
-    }
-    .map_err(|source| ImportError::Lookup { kind, source })
-}
-
-/// How many sessions use `stored`, so would read its new content once it is replaced.
-///
-/// Errors when the sessions cannot be counted, and with [`ImportError::NotInDatabase`] for a
-/// Theme.
-pub fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, ImportError> {
-    match stored.kind {
-        ImportKind::CharacterCard => character_card::session_count(db, stored),
-        ImportKind::WorldBook => world_book::session_count(db, stored),
-        ImportKind::Persona => persona::session_count(db, stored),
-        ImportKind::SystemPrompt => system_prompt::session_count(db, stored),
-        // Instruct, context and reasoning presets are global (ADR-0029): no session links one.
-        ImportKind::Instruct | ImportKind::Context | ImportKind::Reasoning => Ok(0),
-        ImportKind::Sampling => sampling::session_count(db, stored),
-        // Nothing stores a reference to a Macro, so no session reads a replaced one differently.
-        ImportKind::Macro => Ok(0),
-        ImportKind::Theme => return Err(ImportError::NotInDatabase { kind: stored.kind }),
-    }
-    .map_err(|source| ImportError::SessionCount {
-        kind: stored.kind,
-        name: stored.name.clone(),
-        source: Box::new(source),
-    })
-}
-
-/// Stores `item` as a new item, under a key its adapter assigns.
-///
-/// Errors when storage refuses it, including when an item with its name already exists, and
-/// with [`ImportError::NotInDatabase`] for a Theme.
-pub fn insert(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportError> {
-    match item {
-        ImportItem::CharacterCard { card, picture, .. } => {
-            character_card::insert(db, card, picture.as_deref())
-        }
-        ImportItem::WorldBook(book) => world_book::insert(db, book),
-        ImportItem::Persona(persona) => persona::insert(db, persona),
-        ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
-            system_prompt::insert(db, prompt)
-        }
-        ImportItem::Instruct(preset) => preset::insert(ImportKind::Instruct, db, preset.as_ref()),
-        ImportItem::Context(preset) => preset::insert(ImportKind::Context, db, preset),
-        ImportItem::Reasoning(preset) => preset::insert(ImportKind::Reasoning, db, preset),
-        ImportItem::Sampling(preset) => sampling::insert(db, preset),
-        ImportItem::Macro(stored) => macro_file::insert(db, stored),
-        ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
-    }
-    .map_err(|source| storage_error(item, source))
-}
-
-/// Overwrites every field of `stored` with `item`'s in one transaction, keeping the stored
-/// item's identity so every session reference to it survives.
-///
-/// Errors when the kinds differ, the stored item is gone, or storage fails, and with
-/// [`ImportError::NotInDatabase`] for a Theme; nothing changes then.
-pub fn replace(
-    db: &mut Database,
-    stored: &StoredItem,
-    item: &ImportItem,
-) -> Result<(), ImportError> {
-    if stored.kind != item.kind() {
-        return Err(ImportError::KindMismatch {
-            stored: stored.kind,
-            item: item.kind(),
-        });
-    }
-    match item {
-        ImportItem::CharacterCard { card, picture, .. } => {
-            character_card::replace(db, stored, card, picture.as_deref())
-        }
-        ImportItem::WorldBook(book) => world_book::replace(db, stored, book),
-        ImportItem::Persona(persona) => persona::replace(db, stored, persona),
-        ImportItem::SystemPrompt(prompt) | ImportItem::ExportedSystemPrompt(prompt) => {
-            system_prompt::replace(db, stored, prompt)
-        }
-        ImportItem::Instruct(preset) => preset::replace(db, stored, preset.as_ref()),
-        ImportItem::Context(preset) => preset::replace(db, stored, preset),
-        ImportItem::Reasoning(preset) => preset::replace(db, stored, preset),
-        ImportItem::Sampling(preset) => sampling::replace(db, stored, preset),
-        ImportItem::Macro(item) => macro_file::replace(db, stored, item),
-        ImportItem::Theme(_) => return Err(ImportError::NotInDatabase { kind: item.kind() }),
-    }
-    .map_err(|source| storage_error(item, source))
-}
-
-fn storage_error(item: &ImportItem, source: DbError) -> ImportError {
+fn storage_error(object: &ImportObject, source: DbError) -> ImportError {
     ImportError::Storage {
-        kind: item.kind(),
-        name: item.name().to_owned(),
+        kind: ImportKind::Object(object.kind()),
+        name: object.name().to_owned(),
         source: Box::new(source),
     }
 }
@@ -1104,9 +1017,8 @@ fn storage_error(item: &ImportItem, source: DbError) -> ImportError {
 /// The outcome of importing one item of a file.
 #[derive(Debug)]
 pub struct ItemResult {
-    pub kind: ImportKind,
     pub name: String,
-    pub outcome: Result<StoredItem, ImportError>,
+    pub outcome: Result<StoredId, ImportError>,
 }
 
 /// Imports every item of one file as `admc import` does: only the kinds `admc` offers are
@@ -1117,8 +1029,9 @@ pub struct ItemResult {
 pub fn import_without_overwrite(
     db: &Database,
     path: &Path,
-    forced: Option<ImportKind>,
+    forced: Option<ObjectKind>,
 ) -> Result<Vec<ItemResult>, ImportError> {
+    let forced = forced.map(ImportKind::Object);
     let path_field = path.display().to_string();
     let parsed = adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -1133,14 +1046,16 @@ pub fn import_without_overwrite(
         .into_items()
         .into_iter()
         .map(|item| {
-            let outcome = insert_new(db, &item);
+            let outcome = match &item {
+                ImportItem::Object(object) => insert_new(db, object),
+                ImportItem::Theme(_) => Err(ImportError::ThemeNotInDatabase),
+            };
             tracing::debug!(
                 kind = %item.kind(),
                 result = if outcome.is_ok() { "ok" } else { "error" },
                 "import.item"
             );
             ItemResult {
-                kind: item.kind(),
                 name: item.name().to_owned(),
                 outcome,
             }
@@ -1148,12 +1063,12 @@ pub fn import_without_overwrite(
         .collect())
 }
 
-fn insert_new(db: &Database, item: &ImportItem) -> Result<StoredItem, ImportError> {
-    if let Some(found) = find_by_name(db, item.kind(), item.name())? {
+fn insert_new(db: &Database, object: &ImportObject) -> Result<StoredId, ImportError> {
+    if let Some(found) = find(db, object.kind(), object.name())? {
         return Err(ImportError::NameTaken {
-            kind: found.kind,
+            kind: ImportKind::Object(object.kind()),
             name: found.name,
         });
     }
-    insert(db, item)
+    insert(db, object)
 }

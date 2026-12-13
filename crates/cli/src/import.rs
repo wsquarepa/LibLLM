@@ -3,22 +3,24 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::import::{ImportError, ImportKind, ItemResult, import_without_overwrite};
+use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
+use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use anyhow::Result;
 
 /// Maps a `--type` value or alias to the kind it forces.
-pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
+pub fn parse_import_kind(kind: &str) -> Result<ObjectKind> {
     match kind {
-        "character" | "char" => Ok(ImportKind::CharacterCard),
-        "worldbook" | "wb" | "book" => Ok(ImportKind::WorldBook),
-        "persona" => Ok(ImportKind::Persona),
-        "prompt" | "system-prompt" => Ok(ImportKind::SystemPrompt),
-        "instruct" => Ok(ImportKind::Instruct),
-        "context" => Ok(ImportKind::Context),
-        "reasoning" => Ok(ImportKind::Reasoning),
-        "sampling" => Ok(ImportKind::Sampling),
-        "macro" => Ok(ImportKind::Macro),
+        "character" | "char" => Ok(ObjectKind::Character),
+        "worldbook" | "wb" | "book" => Ok(ObjectKind::Worldbook),
+        "persona" => Ok(ObjectKind::Persona),
+        "prompt" | "system-prompt" => Ok(ObjectKind::SystemPrompt),
+        "instruct" => Ok(ObjectKind::Preset(PresetKind::Instruct)),
+        "context" => Ok(ObjectKind::Preset(PresetKind::Context)),
+        "reasoning" => Ok(ObjectKind::Preset(PresetKind::Reasoning)),
+        "sampling" => Ok(ObjectKind::SamplingPreset),
+        "macro" => Ok(ObjectKind::Macro),
         _ => anyhow::bail!(
             "Unknown import type: {kind}. Use: character, char, worldbook, wb, book, persona, \
              prompt, system-prompt, instruct, context, reasoning, sampling, macro"
@@ -28,32 +30,25 @@ pub fn parse_import_kind(kind: &str) -> Result<ImportKind> {
 
 /// The `--type` value that forces `kind`. A theme has none, since `admc` does not import themes.
 fn type_name(kind: ImportKind) -> Option<&'static str> {
-    match kind {
-        ImportKind::CharacterCard => Some("character"),
-        ImportKind::WorldBook => Some("worldbook"),
-        ImportKind::Persona => Some("persona"),
-        ImportKind::SystemPrompt => Some("prompt"),
-        ImportKind::Instruct => Some("instruct"),
-        ImportKind::Context => Some("context"),
-        ImportKind::Reasoning => Some("reasoning"),
-        ImportKind::Sampling => Some("sampling"),
-        ImportKind::Macro => Some("macro"),
-        ImportKind::Theme => None,
-    }
+    let ImportKind::Object(kind) = kind else {
+        return None;
+    };
+    Some(match kind {
+        ObjectKind::Character => "character",
+        ObjectKind::Worldbook => "worldbook",
+        ObjectKind::Persona => "persona",
+        ObjectKind::SystemPrompt => "prompt",
+        ObjectKind::Preset(kind) => kind.as_str(),
+        ObjectKind::SamplingPreset => "sampling",
+        ObjectKind::Macro => "macro",
+    })
 }
 
-fn success_label(kind: ImportKind) -> &'static str {
+/// `kind` as a line about a stored item names it.
+fn success_label(kind: ObjectKind) -> String {
     match kind {
-        ImportKind::CharacterCard => "character",
-        ImportKind::WorldBook => "worldbook",
-        ImportKind::Persona => "persona",
-        ImportKind::SystemPrompt => "system prompt",
-        ImportKind::Instruct => "instruct preset",
-        ImportKind::Context => "context preset",
-        ImportKind::Reasoning => "reasoning preset",
-        ImportKind::Sampling => "sampling preset",
-        ImportKind::Macro => "macro",
-        ImportKind::Theme => "theme",
+        ObjectKind::Worldbook => "worldbook".to_owned(),
+        _ => kind.to_string(),
     }
 }
 
@@ -77,11 +72,10 @@ fn report_items(path: &Path, results: &[ItemResult]) -> usize {
     let mut failed = 0;
     for result in results {
         match &result.outcome {
-            Ok(stored) => eprintln!(
-                "Imported {}: \"{}\" ({})",
-                success_label(result.kind),
+            Ok(id) => eprintln!(
+                "Imported {}: \"{}\" ({id})",
+                success_label(id.kind()),
                 result.name,
-                stored.key()
             ),
             Err(error) => {
                 eprintln!("Error: {}: {}", path.display(), error_chain(error));
@@ -144,19 +138,19 @@ mod tests {
     #[test]
     fn parse_import_kind_accepts_every_alias() {
         let aliases = [
-            ("character", ImportKind::CharacterCard),
-            ("char", ImportKind::CharacterCard),
-            ("worldbook", ImportKind::WorldBook),
-            ("wb", ImportKind::WorldBook),
-            ("book", ImportKind::WorldBook),
-            ("persona", ImportKind::Persona),
-            ("prompt", ImportKind::SystemPrompt),
-            ("system-prompt", ImportKind::SystemPrompt),
-            ("instruct", ImportKind::Instruct),
-            ("context", ImportKind::Context),
-            ("reasoning", ImportKind::Reasoning),
-            ("sampling", ImportKind::Sampling),
-            ("macro", ImportKind::Macro),
+            ("character", ObjectKind::Character),
+            ("char", ObjectKind::Character),
+            ("worldbook", ObjectKind::Worldbook),
+            ("wb", ObjectKind::Worldbook),
+            ("book", ObjectKind::Worldbook),
+            ("persona", ObjectKind::Persona),
+            ("prompt", ObjectKind::SystemPrompt),
+            ("system-prompt", ObjectKind::SystemPrompt),
+            ("instruct", ObjectKind::Preset(PresetKind::Instruct)),
+            ("context", ObjectKind::Preset(PresetKind::Context)),
+            ("reasoning", ObjectKind::Preset(PresetKind::Reasoning)),
+            ("sampling", ObjectKind::SamplingPreset),
+            ("macro", ObjectKind::Macro),
         ];
         for (alias, kind) in aliases {
             assert_eq!(parse_import_kind(alias).unwrap(), kind, "{alias}");

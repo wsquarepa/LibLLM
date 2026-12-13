@@ -2,20 +2,12 @@
 //! Unlike the global preset kinds, every session links to one sampling preset, so replacing one
 //! changes what those sessions send.
 
-use std::collections::HashSet;
-
 use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
-use adamantine_core::text::folded_name;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
+use adamantine_storage::ObjectKind;
 use serde::Deserialize;
-use uuid::Uuid;
 
-use super::preset::preset_id;
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
-use crate::sampling_presets::{self, SamplingDocument};
-
-const KIND: ImportKind = ImportKind::Sampling;
+use super::{FileContent, ImportError, ImportKind, ImportObject};
+use crate::sampling_presets::SamplingDocument;
 
 pub(super) const EXTENSIONS: &[&str] = &["json"];
 
@@ -51,19 +43,19 @@ struct SamplingFile {
 ///
 /// Errors with [`ImportError::InvalidPreset`] when a key holds the wrong kind of value, for
 /// example a fractional `top_k`.
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     let object = file.object()?;
     let sampling: SamplingFile = serde_json::from_value(serde_json::Value::Object(object))
         .map_err(|source| ImportError::InvalidPreset {
             path: file.path.to_owned(),
-            kind: KIND,
+            kind: ImportKind::Object(ObjectKind::SamplingPreset),
             source: source.into(),
         })?;
     let name = match sampling.name {
         Some(name) => name.trim().to_owned(),
         None => file.name_from_stem()?,
     };
-    Ok(ImportItem::Sampling(SamplingDocument {
+    Ok(ImportObject::Sampling(SamplingDocument {
         name,
         params: SamplingParams::default().with_overrides(&sampling.parameters),
     }))
@@ -75,55 +67,4 @@ pub(super) fn preview(preset: &SamplingDocument) -> String {
         "Sampling \u{b7} temperature {}, top-p {}",
         preset.params.temperature, preset.params.top_p
     )
-}
-
-fn stored_item(id: Uuid, name: String) -> StoredItem {
-    StoredItem {
-        kind: KIND,
-        key: id.to_string(),
-        name,
-    }
-}
-
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    let key = folded_name(name);
-    Ok(sampling_presets::list(db)?
-        .into_iter()
-        .find(|preset| folded_name(&preset.name) == key)
-        .map(|preset| stored_item(preset.id, preset.name)))
-}
-
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    Ok(sampling_presets::list(db)?
-        .iter()
-        .map(|preset| folded_name(&preset.name))
-        .collect())
-}
-
-pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
-    Ok(sampling_presets::list(db)?
-        .into_iter()
-        .map(|preset| preset.name)
-        .collect())
-}
-
-/// The sessions that link the preset.
-pub(super) fn session_count(db: &Database, stored: &StoredItem) -> Result<usize, DbError> {
-    sampling_presets::session_count(db, preset_id(stored))
-}
-
-/// Stores the preset under a new UUIDv4.
-pub(super) fn insert(db: &Database, preset: &SamplingDocument) -> Result<StoredItem, DbError> {
-    let id = sampling_presets::create(db, &preset.name, &preset.params)?;
-    Ok(stored_item(id, preset.name.clone()))
-}
-
-/// Overwrites the stored preset's name and parameters, keeping its UUID and the sessions that
-/// link it.
-pub(super) fn replace(
-    db: &Database,
-    stored: &StoredItem,
-    preset: &SamplingDocument,
-) -> Result<(), DbError> {
-    sampling_presets::save(db, preset_id(stored), &preset.name, &preset.params)
 }

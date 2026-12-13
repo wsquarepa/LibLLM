@@ -6,10 +6,12 @@ use std::path::Path;
 use adamantine_backup::BackupError;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
+use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 
-use super::{ImportError, ImportItem, find_by_name, insert, replace, theme};
+use super::{ImportError, ImportItem, ImportKind, find, insert, replace, theme};
 use crate::backup_points::{self, IndexUnavailable};
+use crate::stored::StoredObject;
 use crate::theme_store::ThemeStore;
 
 /// One row of a commit: an item, already under the name it is stored as.
@@ -61,7 +63,7 @@ pub fn commit(
 ) -> Result<(), CommitError> {
     let replaces_in_database = rows
         .iter()
-        .any(|row| row.replaces && !matches!(row.item, ImportItem::Theme(_)));
+        .any(|row| row.replaces && matches!(row.item, ImportItem::Object(_)));
     if replaces_in_database {
         backup_points::back_up_now(data_dir, keys, backup)?;
     }
@@ -78,8 +80,9 @@ pub fn commit(
                     source: Box::new(source),
                 })
             }
-            (_, true) => replace_by_name(db, &row.item),
-            (_, false) => insert(db, &row.item).map(drop),
+            (ImportItem::Object(object), true) => replaced_object(db, object.kind(), object.name())
+                .and_then(|found| replace(db, &found.id, object)),
+            (ImportItem::Object(object), false) => insert(db, object).map(drop),
         };
         tracing::debug!(
             kind = %row.item.kind(),
@@ -92,13 +95,17 @@ pub fn commit(
     Ok(())
 }
 
-/// Puts `item` in place of the stored item of its kind that its name finds.
-fn replace_by_name(db: &mut Database, item: &ImportItem) -> Result<(), ImportError> {
-    let found = find_by_name(db, item.kind(), item.name())?.ok_or_else(|| {
-        ImportError::ReplacedItemGone {
-            kind: item.kind(),
-            name: item.name().to_owned(),
-        }
-    })?;
-    replace(db, &found, item)
+/// The stored object an item of `kind` named `name` replaces: the one its name finds.
+///
+/// Errors with [`ImportError::ReplacedItemGone`] when there is none, and with
+/// [`ImportError::Lookup`] when the stored objects cannot be read.
+pub fn replaced_object(
+    db: &Database,
+    kind: ObjectKind,
+    name: &str,
+) -> Result<StoredObject, ImportError> {
+    find(db, kind, name)?.ok_or_else(|| ImportError::ReplacedItemGone {
+        kind: ImportKind::Object(kind),
+        name: name.to_owned(),
+    })
 }

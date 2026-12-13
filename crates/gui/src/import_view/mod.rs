@@ -17,7 +17,9 @@ use adamantine_app::import::{
     self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ParsedFile, Resolution, StoredNames,
 };
+use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
+use adamantine_storage::ObjectKind;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
 };
@@ -44,16 +46,16 @@ const COLLISION_CHOICES: [CollisionChoice; 3] = [
 
 fn kind_key(kind: ImportKind) -> &'static str {
     match kind {
-        ImportKind::CharacterCard => "character-card",
-        ImportKind::WorldBook => "world-book",
-        ImportKind::Persona => "persona",
-        ImportKind::SystemPrompt => "system-prompt",
+        ImportKind::Object(ObjectKind::Character) => "character-card",
+        ImportKind::Object(ObjectKind::Worldbook) => "world-book",
+        ImportKind::Object(ObjectKind::Persona) => "persona",
+        ImportKind::Object(ObjectKind::SystemPrompt) => "system-prompt",
         ImportKind::Theme => "theme",
-        ImportKind::Instruct => "instruct-preset",
-        ImportKind::Context => "context-preset",
-        ImportKind::Reasoning => "reasoning-preset",
-        ImportKind::Sampling => "sampling-preset",
-        ImportKind::Macro => "macro",
+        ImportKind::Object(ObjectKind::Preset(PresetKind::Instruct)) => "instruct-preset",
+        ImportKind::Object(ObjectKind::Preset(PresetKind::Context)) => "context-preset",
+        ImportKind::Object(ObjectKind::Preset(PresetKind::Reasoning)) => "reasoning-preset",
+        ImportKind::Object(ObjectKind::SamplingPreset) => "sampling-preset",
+        ImportKind::Object(ObjectKind::Macro) => "macro",
     }
 }
 

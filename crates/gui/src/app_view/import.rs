@@ -6,11 +6,14 @@ use std::path::PathBuf;
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
+use adamantine_app::stored;
 use adamantine_app::theme_store::{ThemeStore, same_theme_name};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
+use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
+use anyhow::Context as _;
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
 };
@@ -24,7 +27,7 @@ use crate::library::{Arrival, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
-fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String {
+fn replace_consequence(kind: ObjectKind, name: &str, sessions: usize) -> String {
     let used = usage_label(sessions);
     format!(
         "Replace the {} \"{name}\" with the imported one? {used}. Every field is overwritten, \
@@ -33,12 +36,11 @@ fn replace_consequence(kind: ImportKind, name: &str, sessions: usize) -> String 
     )
 }
 
-/// `kind` as a sentence names it after its first word: lowercase, except "World book", which
-/// the glossary capitalises everywhere.
-fn kind_in_sentence(kind: ImportKind) -> String {
+/// `kind` as the question names it: a character as the card that replaces it.
+fn kind_in_sentence(kind: ObjectKind) -> String {
     match kind {
-        ImportKind::WorldBook => kind.to_string(),
-        _ => kind.to_string().to_lowercase(),
+        ObjectKind::Character => "character card".to_owned(),
+        _ => kind.to_string(),
     }
 }
 
@@ -267,7 +269,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == ImportKind::Theme {
+        let ImportKind::Object(object) = kind else {
             let themes = self.theme_store.clone();
             let asked = name.clone();
             let reading = run_blocking(cx, move || {
@@ -275,17 +277,21 @@ impl AppView {
             });
             ask_import_replace(import, id, kind, asked, reading, window, cx);
             return;
-        }
+        };
         let Some(location) = self.database_location() else {
             return;
         };
         let asked = name.clone();
         let reading = read_database(cx, location, move |db| {
-            let stored = import::find_by_name(db, kind, &name)?
-                .ok_or(ImportError::ReplacedItemGone { kind, name })?;
-            let sessions = import::session_count(db, &stored)?;
+            let replaced = import::replaced_object(db, object, &name)?;
+            let sessions = stored::session_count(db, &replaced.id).with_context(|| {
+                format!(
+                    "failed to count the sessions that use the {kind} \"{}\"",
+                    replaced.name
+                )
+            })?;
             tracing::info!(kind = %kind, sessions, "app_view.import_replace");
-            Ok::<_, anyhow::Error>(replace_consequence(kind, stored.name(), sessions))
+            Ok::<_, anyhow::Error>(replace_consequence(object, &replaced.name, sessions))
         });
         ask_import_replace(import, id, kind, asked, reading, window, cx);
     }
@@ -512,13 +518,13 @@ fn ask_import_replace(
 
 #[cfg(test)]
 mod tests {
-    use adamantine_app::import::ImportKind;
+    use adamantine_storage::ObjectKind;
 
     use super::replace_consequence;
 
     #[test]
     fn a_replace_confirmation_names_the_item_and_the_sessions_that_use_it() {
-        let used = |sessions| replace_consequence(ImportKind::WorldBook, "Lore", sessions);
+        let used = |sessions| replace_consequence(ObjectKind::Worldbook, "Lore", sessions);
         assert_eq!(
             used(0),
             "Replace the World book \"Lore\" with the imported one? Used by no sessions. Every \

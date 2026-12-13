@@ -2,18 +2,12 @@
 //! which the Library's Export… writes. The `kind` field is what tells it from a Character card,
 //! whose parser takes any object with a `name`.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_core::macros::{Macro, check_macro_name, validate};
-use adamantine_core::text::folded_name;
-use adamantine_storage::DbError;
-use adamantine_storage::db::Database;
 
-use super::{FileContent, ImportError, ImportItem, ImportKind, StoredItem};
+use super::{FileContent, ImportError, ImportObject};
 use crate::macros::{FILE_KIND, MacroFile};
-
-const KIND: ImportKind = ImportKind::Macro;
 
 const KIND_KEY: &str = "kind";
 
@@ -37,7 +31,7 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
 /// is not `"macro"` (a forced read of another kind of file), and
 /// [`ImportError::InvalidMacroTemplate`] when the template is invalid. The engine checks the name
 /// afterwards, as it does every kind's (see [`check_name`]).
-pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
+pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     let parsed: MacroFile =
         serde_json::from_str(file.text()?).map_err(|source| ImportError::MacroFileShape {
             path: file.path.to_owned(),
@@ -54,7 +48,7 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportItem, ImportError> {
         name: parsed.name.clone(),
         source,
     })?;
-    Ok(ImportItem::Macro(Macro {
+    Ok(ImportObject::Macro(Macro {
         name: parsed.name,
         template: parsed.template,
     }))
@@ -76,56 +70,19 @@ pub(super) fn numbered_name(name: &str, number: u64) -> String {
     format!("{name}-{number}")
 }
 
-/// A Macro is keyed by its name, since nothing stores a reference to one (ADR-0021).
-fn stored_item(stored: Macro) -> StoredItem {
-    StoredItem {
-        kind: KIND,
-        key: stored.name.clone(),
-        name: stored.name,
-    }
-}
-
-pub(super) fn find(db: &Database, name: &str) -> Result<Option<StoredItem>, DbError> {
-    Ok(db.find_macro(name)?.map(stored_item))
-}
-
-pub(super) fn keys(db: &Database) -> Result<HashSet<String>, DbError> {
-    Ok(db
-        .list_macros()?
-        .iter()
-        .map(|stored| folded_name(&stored.name))
-        .collect())
-}
-
-pub(super) fn names(db: &Database) -> Result<Vec<String>, DbError> {
-    Ok(db
-        .list_macros()?
-        .into_iter()
-        .map(|stored| stored.name)
-        .collect())
-}
-
-pub(super) fn insert(db: &Database, stored: &Macro) -> Result<StoredItem, DbError> {
-    db.insert_macro(stored)?;
-    Ok(stored_item(stored.clone()))
-}
-
-/// Overwrites the stored Macro's name and template, which a Replace of a name that differs in
-/// case from the stored one renames.
-pub(super) fn replace(db: &Database, stored: &StoredItem, item: &Macro) -> Result<(), DbError> {
-    db.update_macro(stored.name(), item)
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use adamantine_core::macros::MacroError;
+    use adamantine_storage::ObjectKind;
     use tempfile::TempDir;
 
     use super::*;
     use crate::import::batch::{Batch, BatchEntry, CollisionChoice, Resolution, StoredNames};
-    use crate::import::{ImportSurface, read_file};
+    use crate::import::{ImportItem, ImportKind, ImportSurface, read_file};
+
+    const MACRO: ImportKind = ImportKind::Object(ObjectKind::Macro);
 
     fn write(dir: &TempDir, file_name: &str, contents: &[u8]) -> PathBuf {
         let path = dir.path().join(file_name);
@@ -144,7 +101,7 @@ mod tests {
         let mut items = parsed.into_items();
         assert_eq!(items.len(), 1, "{items:?}");
         match items.remove(0) {
-            ImportItem::Macro(stored) => stored,
+            ImportItem::Object(ImportObject::Macro(stored)) => stored,
             other => panic!("not a Macro: {other:?}"),
         }
     }
@@ -160,7 +117,7 @@ mod tests {
 
         let parsed = read(&path, None).unwrap();
 
-        assert_eq!(parsed.kind(), Some(ImportKind::Macro));
+        assert_eq!(parsed.kind(), Some(MACRO));
         assert_eq!(parsed.items()[0].preview(), "Hello {{1}}");
         assert_eq!(
             only_macro(parsed),
@@ -197,7 +154,7 @@ mod tests {
                 "{}",
                 path.display()
             );
-            let forced = read(path, Some(ImportKind::Macro)).unwrap_err();
+            let forced = read(path, Some(MACRO)).unwrap_err();
             assert!(
                 matches!(
                     forced,
@@ -259,13 +216,7 @@ mod tests {
             "{spaced:?}"
         );
         assert!(
-            matches!(
-                &empty,
-                ImportError::EmptyName {
-                    kind: ImportKind::Macro,
-                    ..
-                }
-            ),
+            matches!(&empty, ImportError::EmptyName { kind: MACRO, .. }),
             "{empty:?}"
         );
         assert!(
@@ -294,7 +245,7 @@ mod tests {
             format!(r#"{{"kind": "macro", "name": "big", "template": "{template}"}}"#).as_bytes(),
         );
 
-        for forced in [None, Some(ImportKind::Macro)] {
+        for forced in [None, Some(MACRO)] {
             let error = read(&path, forced).unwrap_err();
             assert!(
                 matches!(&error, ImportError::TooLarge { limit, .. } if *limit == SIZE_CAP),
@@ -307,7 +258,7 @@ mod tests {
     #[test]
     fn a_renamed_macro_is_numbered_with_a_hyphen_so_it_stays_a_valid_name() {
         let entry = |name| BatchEntry {
-            kind: KIND,
+            kind: MACRO,
             name,
             choice: CollisionChoice::Rename,
         };

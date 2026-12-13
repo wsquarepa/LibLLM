@@ -12,6 +12,7 @@ use adamantine_app::settings::ConnectionFlags;
 use adamantine_core::config::CliOverrides;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::sampling::SamplingOverrides;
+use adamantine_storage::ObjectKind;
 use anyhow::{Context, anyhow};
 use clap::{Parser, Subcommand};
 
@@ -158,6 +159,12 @@ impl PresetKindArg {
             Self::Context => Some(PresetKind::Context),
             Self::Reasoning => Some(PresetKind::Reasoning),
         }
+    }
+
+    /// The kind as storage names it.
+    pub fn object(self) -> ObjectKind {
+        self.global()
+            .map_or(ObjectKind::SamplingPreset, ObjectKind::Preset)
     }
 }
 

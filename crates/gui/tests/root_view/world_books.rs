@@ -44,6 +44,7 @@ use adamantine_gui::library::{
     WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
+use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -51,6 +52,8 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 use crate::support::*;
+
+const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);
 
 /// An entry whose content always reaches the prompt. Built from JSON so that fields the entry
 /// gains with their defaults leave these tests alone.
@@ -1568,7 +1571,7 @@ async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_
     assert_eq!(
         import_row_summaries(&view, &mut visual),
         [(
-            Some(ImportKind::WorldBook),
+            Some(WORLD_BOOK),
             "Lore".to_owned(),
             "2 entries".to_owned(),
             None
@@ -1620,7 +1623,7 @@ async fn a_name_collision_defaults_to_rename_and_skip_stores_nothing(cx: &mut Te
     assert_eq!(
         rows,
         [(
-            Some(ImportKind::WorldBook),
+            Some(WORLD_BOOK),
             "alpha (2)".to_owned(),
             "2 entries".to_owned(),
             Some(CollisionChoice::Rename)
@@ -1825,7 +1828,7 @@ async fn an_exported_file_dropped_on_the_window_is_detected_as_a_world_book_and_
     assert_eq!(
         import_row_summaries(&view, &mut visual),
         [(
-            Some(ImportKind::WorldBook),
+            Some(WORLD_BOOK),
             "Atlas".to_owned(),
             "2 entries".to_owned(),
             None

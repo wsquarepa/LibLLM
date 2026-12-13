@@ -50,6 +50,7 @@ pub mod session_prompt;
 pub mod sessions;
 pub mod sessions_store;
 pub mod settings;
+pub mod stored;
 pub mod system_prompts;
 pub mod theme_store;
 pub mod turn_prompt_preview;

@@ -2,9 +2,8 @@
 //! name a stored item or an earlier item of the batch already has is renamed, put in place of the
 //! stored item, or skipped, as the user chooses.
 //!
-//! Names are compared under each kind's own comparison key, which its adapter supplies: the slug
-//! while the kind is keyed by slug, the case-folded name after its UUID migration (ADR-0018).
-//! So a name is taken exactly when the adapter's "find by name" would find it.
+//! Names are compared under each kind's own comparison key, the one [`stored::find`] and the theme
+//! store compare under, so a name is taken exactly when a stored item would be found by it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +11,8 @@ use std::sync::Arc;
 use adamantine_core::text::first_free_name;
 use adamantine_storage::db::Database;
 
-use super::{DATABASE_KINDS, ImportError, ImportKind, stored_keys, theme};
+use super::{ALL_KINDS, ImportError, ImportKind, lookup_error, theme};
+use crate::stored;
 use crate::theme_store::ThemeStore;
 
 /// What the user chose for an item whose name is taken.
@@ -101,31 +101,33 @@ pub struct StoredNames {
 type BatchKeys = HashMap<ImportKind, HashMap<String, Taken>>;
 
 impl StoredNames {
-    /// Reads the comparison keys of every kind's stored items as their adapters store them, so
-    /// they are the keys "find by name" compares against: those of `db`, and the names `themes`
-    /// takes beside its built-in themes. A themes folder that cannot be listed is kept as
+    /// Reads the comparison keys of every kind's stored items: the objects of `db`, and the names
+    /// `themes` takes beside its built-in themes. A themes folder that cannot be listed is kept as
     /// [`Self::unreadable`] for themes, so it holds back only a batch that holds a theme.
     ///
-    /// Errors when a database kind's stored items cannot be listed.
+    /// Errors when a database kind's stored objects cannot be listed.
     pub fn read(db: &Database, themes: &ThemeStore) -> Result<Self, ImportError> {
-        let mut stored = DATABASE_KINDS
-            .into_iter()
-            .map(|kind| Ok((kind, stored_keys(db, kind)?)))
-            .collect::<Result<HashMap<_, _>, ImportError>>()?;
-        let mut unreadable = HashMap::new();
-        match theme::stored_keys(themes) {
-            Ok(custom) => {
-                stored.insert(ImportKind::Theme, custom);
-            }
-            Err(error) => {
-                unreadable.insert(ImportKind::Theme, Arc::new(ImportError::ThemeNames(error)));
+        let mut names = Self {
+            built_in: HashMap::from([(ImportKind::Theme, theme::built_in_keys(themes))]),
+            ..Self::default()
+        };
+        for kind in ALL_KINDS {
+            if let ImportKind::Object(object) = kind {
+                let stored = stored::list(db, object).map_err(lookup_error(object))?;
+                let keys = stored.iter().map(|stored| kind.name_key(&stored.name));
+                names.stored.insert(kind, keys.collect());
             }
         }
-        Ok(Self {
-            stored,
-            built_in: HashMap::from([(ImportKind::Theme, theme::built_in_keys(themes))]),
-            unreadable,
-        })
+        match theme::stored_keys(themes) {
+            Ok(keys) => {
+                names.stored.insert(ImportKind::Theme, keys);
+            }
+            Err(error) => {
+                let error = Arc::new(ImportError::ThemeNames(error));
+                names.unreadable.insert(ImportKind::Theme, error);
+            }
+        }
+        Ok(names)
     }
 
     /// Why the stored names of `kind` could not be read, when they could not. A batch that holds

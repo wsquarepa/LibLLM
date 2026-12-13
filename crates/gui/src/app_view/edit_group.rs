@@ -115,7 +115,8 @@ impl AppView {
         window.focus(&dialog.read(cx).initial_focus(cx), cx);
     }
 
-    /// Closes the dialog whose view is `id` if it is still open, then goes on to `next`.
+    /// Goes on to `next` from the dialog whose view is `id`, if it is still open, and closes it
+    /// unless something took its place.
     fn leave_edit_group(
         &mut self,
         id: EntityId,
@@ -123,11 +124,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_modal(id, window, cx)
-            && let Some(next) = next
-        {
+        let open = self.edit_group_dialog().map(Entity::entity_id);
+        if open != Some(id) {
+            return;
+        }
+        if let Some(next) = next {
             next(self, window, cx);
         }
+        self.close_modal(id, window, cx);
     }
 
     /// Goes on to `next`, which closes Edit group… or opens something in its place, once the
@@ -156,8 +160,8 @@ impl AppView {
         })
     }
 
-    /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it,
-    /// shows the group again and goes on to `next`. A change that cannot be stored leaves the
+    /// Stores what `dialog` asks for as the cast and settings of the group `id`, then shows the
+    /// group again and leaves the dialog for `next`. A change that cannot be stored leaves the
     /// dialog open with the reason, which a toast gives when the dialog was closed meanwhile. The
     /// write is a session write, so a request the chat starts meanwhile waits for it, and a running
     /// turn chain picks it up at its next speaker choice.

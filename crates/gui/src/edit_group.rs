@@ -102,13 +102,14 @@ pub(crate) struct GroupChoices {
     pub(crate) scenario: String,
 }
 
-/// What the app goes on to once the dialog has closed.
+/// What the app goes on to from the dialog, which is still open then so that what takes its place
+/// takes over where the focus returns to. It closes afterwards if nothing has.
 pub(crate) type Next = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 pub(crate) enum EditGroupEvent {
-    /// Answered by closing the dialog, or by [`EditGroupDialog::fail`], which drops what was next.
+    /// Answered by leaving the dialog for what is next, or by [`EditGroupDialog::fail`], which drops what was next.
     Save(GroupChoices, Option<Next>),
-    /// The choices are dropped and the dialog closes.
+    /// The choices are dropped, and the dialog is left for what is next.
     Discard(Option<Next>),
 }
 
@@ -120,6 +121,8 @@ enum Progress {
     /// What Save asked for to be stored. The dialog takes no input meanwhile, as the answer drops
     /// what it shows. It holds what had the focus.
     Saving(FocusHandle),
+    /// What is next to take its place, now that the change is discarded.
+    Leaving,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +302,7 @@ impl EditGroupDialog {
         match self.progress {
             Progress::Editing => {}
             Progress::Asking => return true,
-            Progress::Saving(_) => return false,
+            Progress::Saving(_) | Progress::Leaving => return false,
         }
         if !self.is_dirty(cx) {
             return false;
@@ -308,13 +311,13 @@ impl EditGroupDialog {
         let dialog = cx.entity().downgrade();
         confirm::unsaved_changes(TITLE, window, cx, move |choice, window, cx| {
             dialog
-                .update(cx, |dialog, cx| {
-                    dialog.progress = Progress::Editing;
-                    match choice {
-                        UnsavedChoice::Save => dialog.save(next.clone(), window, cx),
-                        UnsavedChoice::Discard => cx.emit(EditGroupEvent::Discard(next.clone())),
-                        UnsavedChoice::Cancel => {}
+                .update(cx, |dialog, cx| match choice {
+                    UnsavedChoice::Save => dialog.save(next.clone(), window, cx),
+                    UnsavedChoice::Discard => {
+                        dialog.progress = Progress::Leaving;
+                        cx.emit(EditGroupEvent::Discard(next.clone()));
                     }
+                    UnsavedChoice::Cancel => dialog.progress = Progress::Editing,
                 })
                 .ok();
         });

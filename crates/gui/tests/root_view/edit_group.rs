@@ -88,6 +88,15 @@ fn open_edit_group(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     wait_until(visual, |visual| dialog(view, visual).is_some());
 }
 
+pub(crate) fn open_edit_group_by_key(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    activate_window(visual);
+    allow_library_reads(visual);
+    click(visual, CHARACTER_CHIP_SELECTOR);
+    press(visual, "tab");
+    activate_focused(visual);
+    wait_until(visual, |visual| dialog(view, visual).is_some());
+}
+
 /// The dialog's cast, its speaker mode, its scenario and each member's talkativeness by name.
 fn dialog_choices(
     view: &Entity<AppView>,
@@ -272,12 +281,7 @@ async fn closing_edit_group_opened_by_key_returns_to_the_cast_chip(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) =
         open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
-    activate_window(&mut visual);
-    allow_library_reads(&visual);
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    press(&mut visual, "tab");
-    activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| dialog(&view, visual).is_some());
+    open_edit_group_by_key(&view, &mut visual);
 
     keys(&mut visual, "escape");
 

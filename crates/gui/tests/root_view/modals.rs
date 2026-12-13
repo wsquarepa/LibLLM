@@ -12,7 +12,8 @@ use adamantine_gui::app_view::{
     AppView, OPEN_SETTINGS_KEYS, REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+    ChipKind, PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
+    WORLD_BOOKS_CHIP_SELECTOR,
 };
 use adamantine_gui::confirm::{
     UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
@@ -38,7 +39,10 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
-use crate::late_answers::{change_the_group, open_app_with_settings_toast, store_group};
+use crate::edit_group::open_edit_group_by_key;
+use crate::late_answers::{
+    change_the_group, choose_directed, open_app_with_settings_toast, store_group,
+};
 use crate::support::*;
 use crate::themes::set_colour;
 
@@ -166,7 +170,8 @@ async fn edit_group_asks_about_its_changes_before_settings_takes_its_place(
     ] {
         let _data_dir = isolated_data_dir();
         let (view, mut visual, key) = open_app_with_settings_toast(cx, store_group);
-        change_the_group(&view, &mut visual);
+        open_edit_group_by_key(&view, &mut visual);
+        choose_directed(&mut visual);
 
         click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
         assert!(guard_open(&mut visual), "nothing asked before {answer}");
@@ -180,6 +185,13 @@ async fn edit_group_asks_about_its_changes_before_settings_takes_its_place(
         });
         assert_eq!(open, (!settings_open, settings_open), "{answer}");
         assert_eq!(stored_mode(&unlocked_database(&key)), mode, "{answer}");
+        if settings_open {
+            press(&mut visual, "escape");
+            assert!(
+                chip_focused(&view, &mut visual, ChipKind::Character),
+                "{answer}: the focus is not back where Edit group was opened from"
+            );
+        }
     }
 }
 
@@ -217,12 +229,17 @@ async fn a_value_typed_in_settings_is_saved_when_the_window_closes(cx: &mut Test
     );
 }
 
+/// Stores a rule that the app skips as it opens, with a toast that opens Library › Regex rules.
+fn store_a_skipped_rule(db: &mut Database) {
+    adamantine_app::regex_rules::create(db, &display_rule("(", "b", Target::User))
+        .expect("the rule is stored");
+}
+
 /// Opens the app with a toast that opens Library › Regex rules.
 fn open_with_a_library_toast(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let startup = startup_after(|db| {
         store_group(db);
-        adamantine_app::regex_rules::create(db, &display_rule("(", "b", Target::User))
-            .expect("the rule is stored");
+        store_a_skipped_rule(db);
     });
     let (view, visual) = open_visual_app_with_config(cx, Config::default(), startup);
     allow_library_reads(&visual);

@@ -181,8 +181,13 @@ pub(crate) fn change_the_group(view: &Entity<AppView>, visual: &mut VisualTestCo
     wait_until(visual, |visual| {
         view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
     });
-    click(visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
-    click(visual, speaker_mode_selector(ChatMode::Directed));
+    choose_directed(visual);
+}
+
+/// Chooses Directed in the open Edit group….
+pub(crate) fn choose_directed(visual: &mut VisualTestContext) {
+    click_unsettled(visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
+    click_unsettled(visual, speaker_mode_selector(ChatMode::Directed));
 }
 
 #[gpui::test]

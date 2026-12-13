@@ -10,7 +10,7 @@ use adamantine_core::files::{RowKind, fold_file_snapshots as fold_runs, snapshot
 use adamantine_core::session::{NodeId, Role};
 use adamantine_core::text::format_size;
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
@@ -179,7 +179,7 @@ impl ChatView {
                     .role(gpui::Role::Button)
                     .aria_label(label.clone())
                     .cursor_pointer();
-                if let Some(focus) = self.chip_focus.get(index).and_then(|row| row.get(chip)) {
+                if let Some(focus) = self.chip_focus(index, chip) {
                     element = element.track_focus(focus);
                 }
                 theme::focus_ring(element, false, cx)
@@ -201,25 +201,13 @@ impl ChatView {
             }))
     }
 
-    /// Gives every chip of every row its own focus handle, which a chip keeps while its row
-    /// keeps its place in the list.
-    pub(super) fn sync_chip_focus(&mut self, cx: &mut Context<Self>) {
-        let counts: Vec<usize> = self
-            .messages()
-            .iter()
-            .map(|message| message.attachments.len())
-            .collect();
-        self.chip_focus.resize_with(counts.len(), Vec::new);
-        for (handles, count) in self.chip_focus.iter_mut().zip(counts) {
-            handles.resize_with(count, || cx.focus_handle().tab_stop(true));
-        }
+    fn chip_focus(&self, index: usize, chip: usize) -> Option<&FocusHandle> {
+        self.rows.get(index)?.files.get(chip)
     }
 
     /// Whether chip `chip` of row `index` has the keyboard focus.
     pub fn chip_focused(&self, index: usize, chip: usize, window: &Window) -> bool {
-        self.chip_focus
-            .get(index)
-            .and_then(|row| row.get(chip))
+        self.chip_focus(index, chip)
             .is_some_and(|focus| focus.is_focused(window))
     }
 
@@ -239,12 +227,7 @@ impl ChatView {
         else {
             return;
         };
-        let Some(focus) = self
-            .chip_focus
-            .get(index)
-            .and_then(|row| row.get(chip))
-            .cloned()
-        else {
+        let Some(focus) = self.chip_focus(index, chip).cloned() else {
             return;
         };
         self.open_attachment_viewer(file, Holding::Stored, &focus, window, cx);
@@ -267,7 +250,7 @@ impl ChatView {
         else {
             return;
         };
-        let Some(focus) = self.message_focus.get(index).cloned() else {
+        let Some(focus) = self.rows.get(index).map(|row| row.focus.clone()) else {
             return;
         };
         self.open_attachment_viewer(file, Holding::Stored, &focus, window, cx);

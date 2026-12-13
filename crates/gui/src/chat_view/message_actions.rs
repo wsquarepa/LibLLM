@@ -493,9 +493,9 @@ impl ChatView {
 
     /// Whether the keyboard focus is on row `index` or on something in it.
     fn row_has_focus(&self, index: usize, window: &Window, cx: &App) -> bool {
-        self.message_focus
+        self.rows
             .get(index)
-            .is_some_and(|focus| focus.contains_focused(window, cx))
+            .is_some_and(|row| row.focus.contains_focused(window, cx))
     }
 
     /// Whether the focus is in a text field of row `index`, where the message's keys are text.

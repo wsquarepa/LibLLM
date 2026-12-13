@@ -69,11 +69,7 @@ impl ChatView {
     fn rendered_markdown(&self, index: usize) -> Option<&str> {
         match self.messages().get(index) {
             Some(message) if message.role == Role::Summary || message.is_file_row() => None,
-            Some(_) => self.bodies.get(index).map(|body| body.markdown.as_str()),
-            None if index == self.messages().len() && self.draft_shown.is_some() => {
-                Some(&self.draft_body.markdown)
-            }
-            None => None,
+            _ => self.rows.get(index).map(|row| row.body.markdown.as_str()),
         }
     }
 

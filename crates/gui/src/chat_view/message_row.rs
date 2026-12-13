@@ -22,7 +22,7 @@ use super::summary_row::UNSENT_OPACITY;
 use super::{
     ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, Editing, MessageHeader,
-    RowBody, SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
+    SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
     display_rules_badge_selector, header_portrait_selector, message_selector, raw_selector,
     reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
     thought_chevron_selector, timestamp_selector,
@@ -135,7 +135,7 @@ fn portrait_tile(
             cx.theme().radius_lg,
             MonogramText::scaled(PORTRAIT_WIDTH),
         ));
-    let Some(focus) = header.picture.as_ref().and(view.portrait_focus.get(index)) else {
+    let Some(row) = header.picture.as_ref().and(view.rows.get(index)) else {
         return portrait.into_any_element();
     };
     let ring = div()
@@ -143,7 +143,7 @@ fn portrait_tile(
         .role(gpui::Role::Button)
         .aria_label(format!("View the portrait of {}", header.name))
         .cursor_pointer()
-        .track_focus(focus)
+        .track_focus(&row.portrait)
         .flex_shrink_0()
         .m(-theme::FOCUS_RING_WIDTH)
         .rounded(cx.theme().radius_lg);
@@ -389,7 +389,7 @@ impl ChatView {
             .when(index < self.unsent_count(), |row| {
                 row.opacity(UNSENT_OPACITY)
             })
-            .track_focus(&self.message_focus[index])
+            .track_focus(&self.rows[index].focus)
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
@@ -410,10 +410,10 @@ impl ChatView {
                     cx.stop_propagation();
                     // A right-click can reach the previous frame's listeners after a session
                     // switch cleared the rows, so a row that is gone is ignored.
-                    let Some(focus) = view.message_focus.get(index) else {
+                    let Some(row) = view.rows.get(index) else {
                         return;
                     };
-                    window.focus(focus, cx);
+                    window.focus(&row.focus, cx);
                     view.open_message_menu(index, event.position, window, cx);
                 }),
             )
@@ -465,10 +465,10 @@ impl ChatView {
         &self,
         index: usize,
         message: &ChatMessage,
-        body: &RowBody,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let body = &self.rows[index].body;
         let reasoning_open = self.is_reasoning_open(index);
         let editing_here = self
             .editing
@@ -610,7 +610,7 @@ impl ChatView {
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
                 read_only_markdown(
-                    &self.draft_body.state,
+                    &self.rows[index].body.state,
                     self.code_block_header(index, window, cx),
                     window,
                     cx,

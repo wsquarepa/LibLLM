@@ -43,9 +43,10 @@ impl ChatView {
         let Some(header) = self.message_header(index, cx) else {
             return;
         };
-        let (Some(picture), Some(return_focus)) =
-            (header.picture, self.portrait_focus.get(index).cloned())
-        else {
+        let (Some(picture), Some(return_focus)) = (
+            header.picture,
+            self.rows.get(index).map(|row| row.portrait.clone()),
+        ) else {
             return;
         };
         let natural = match picture.to_image_data(cx.svg_renderer()) {

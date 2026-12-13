@@ -664,15 +664,36 @@ impl RowBody {
     }
 }
 
+/// What the row at one place in the list keeps for as long as a row is there, whichever message it
+/// shows. A reply keeps the row it streamed in once it is stored: its focus, and its text as
+/// drawn, which a new row would leave blank until it was parsed.
+struct Row {
+    focus: FocusHandle,
+    /// The portrait tile, which a pictured author's tile is a tab stop by.
+    portrait: FocusHandle,
+    /// The chip of each file.
+    files: Vec<FocusHandle>,
+    body: RowBody,
+}
+
+impl Row {
+    fn new(cx: &mut App) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            portrait: cx.focus_handle().tab_stop(true),
+            files: Vec::new(),
+            body: RowBody::new(cx),
+        }
+    }
+}
+
 pub struct ChatView {
     /// The window the chat is in, through which the composer's placeholder is set.
     window: AnyWindowHandle,
     display: Arc<DisplaySettings>,
-    /// The rendered markdown of each message row, by position, kept in step with the messages as
-    /// the view renders.
-    bodies: Vec<RowBody>,
-    /// The rendered markdown of the reply streaming in.
-    draft_body: RowBody,
+    /// The rows of the list, the reply streaming in last, kept in step with the messages as the
+    /// view renders.
+    rows: Vec<Row>,
     /// The reply streaming in as it is shown, updated as the view renders.
     draft_shown: Option<ShownMessage>,
     /// The status line's text as it was last drawn.
@@ -773,11 +794,6 @@ pub struct ChatView {
     /// session id. They are not stored.
     active_entries: HashMap<String, Vec<Activation>>,
     focus_handle: FocusHandle,
-    message_focus: Vec<FocusHandle>,
-    /// The portrait tile of each row, which a pictured author's tile is a tab stop by.
-    portrait_focus: Vec<FocusHandle>,
-    /// The focus of each file chip, by row and then chip.
-    chip_focus: Vec<Vec<FocusHandle>>,
     /// The open attachment viewer, which is gone once its dialog is.
     viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
@@ -863,15 +879,13 @@ impl ChatView {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
-        let draft_body = RowBody::new(cx);
         let rows_changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
             view.keep_focus_on_drawn_rows(window, cx);
         });
         Self {
             window: window.window_handle(),
             display,
-            bodies: Vec::new(),
-            draft_body,
+            rows: Vec::new(),
             draft_shown: None,
             drawn_status: None,
             raw: HashMap::new(),
@@ -921,9 +935,6 @@ impl ChatView {
             chips: cx.new(ComposerChips::new),
             active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
-            message_focus: Vec::new(),
-            portrait_focus: Vec::new(),
-            chip_focus: Vec::new(),
             viewer: None,
             scroll: ScrollHandle::new(),
             follow: AutoFollow::new(),
@@ -1089,16 +1100,16 @@ impl ChatView {
 
     /// Whether message row `index` itself has the keyboard focus.
     pub fn message_focused(&self, index: usize, window: &Window) -> bool {
-        self.message_focus
+        self.rows
             .get(index)
-            .is_some_and(|focus| focus.is_focused(window))
+            .is_some_and(|row| row.focus.is_focused(window))
     }
 
     /// Whether the portrait of row `index` has the keyboard focus.
     pub fn portrait_focused(&self, index: usize, window: &Window) -> bool {
-        self.portrait_focus
+        self.rows
             .get(index)
-            .is_some_and(|focus| focus.is_focused(window))
+            .is_some_and(|row| row.portrait.is_focused(window))
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
@@ -1113,12 +1124,10 @@ impl ChatView {
     /// stands for (headings, list items, quotes, code) is laid out as text. `None` when there is
     /// no such row or it has not been drawn yet.
     pub fn rendered_text(&self, index: usize, cx: &gpui::App) -> Option<String> {
-        if self.raw_state(index).is_some() {
+        if index >= self.messages().len() || self.raw_state(index).is_some() {
             return None;
         }
-        self.bodies
-            .get(index)
-            .map(|body| body.state.read(cx).rendered_text().as_str().to_owned())
+        self.drawn_text(index, cx)
     }
 
     /// The text of message row `index` as it is stored, while the row shows that instead of the
@@ -1212,14 +1221,14 @@ impl ChatView {
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
     pub fn rendered_draft_text(&self, cx: &gpui::App) -> Option<String> {
-        self.draft.is_some().then(|| {
-            self.draft_body
-                .state
-                .read(cx)
-                .rendered_text()
-                .as_str()
-                .to_owned()
-        })
+        self.draft.as_ref()?;
+        self.drawn_text(self.messages().len(), cx)
+    }
+
+    fn drawn_text(&self, index: usize, cx: &App) -> Option<String> {
+        self.rows
+            .get(index)
+            .map(|row| row.body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// Whether the list follows new text.
@@ -1309,9 +1318,7 @@ impl ChatView {
             self.failure = None;
             self.note = None;
             self.who_speaks_next = WhoSpeaksNext::Hidden;
-            self.message_focus.clear();
-            self.portrait_focus.clear();
-            self.chip_focus.clear();
+            self.rows.clear();
             self.raw.clear();
             self.expanded_summaries.clear();
             self.cut_summaries.clear();
@@ -2087,13 +2094,13 @@ impl ChatView {
     /// menu closes and the list takes the focus. Runs on every change of the view, before the
     /// rows are drawn and while the gone rows still hold their focus handles.
     fn keep_focus_on_drawn_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.row_count();
+        let drawn = self.row_count();
         let menu_returns_to = self.row_menu.read(cx).returns_focus_to().cloned();
-        let focus_goes_with_a_row = self.message_focus.iter().skip(rows).any(|row| {
-            row.contains_focused(window, cx)
+        let focus_goes_with_a_row = self.rows.iter().skip(drawn).any(|row| {
+            row.focus.contains_focused(window, cx)
                 || menu_returns_to
                     .as_ref()
-                    .is_some_and(|target| row.contains(target, window))
+                    .is_some_and(|target| row.focus.contains(target, window))
         });
         if focus_goes_with_a_row {
             self.row_menu.update(cx, |menu, cx| menu.close(cx));
@@ -2360,12 +2367,16 @@ impl ChatView {
         );
     }
 
-    /// Gives each row a focus handle of its own, the streaming one included. A reply keeps the
-    /// handle it streamed under once it is stored.
-    fn sync_message_focus(&mut self, cx: &mut Context<Self>) {
+    /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
+    fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let row_count = self.row_count();
-        self.message_focus
-            .resize_with(row_count, || cx.focus_handle());
+        self.rows.resize_with(row_count, || Row::new(cx));
+        let messages = self.shown.iter().flat_map(|shown| &shown.messages);
+        for (row, message) in self.rows.iter_mut().zip(messages) {
+            row.files.resize_with(message.attachments.len(), || {
+                cx.focus_handle().tab_stop(true)
+            });
+        }
     }
 
     /// The row of stored message `node`, or of the message that file snapshot `node` is attached
@@ -2414,8 +2425,8 @@ impl ChatView {
         if match_in_reasoning {
             self.reasoning_choices.insert(node, true);
         }
-        self.sync_message_focus(cx);
-        window.focus(&self.message_focus[index], cx);
+        self.sync_rows(cx);
+        window.focus(&self.rows[index].focus, cx);
         self.follow.following = false;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(index));
@@ -2430,14 +2441,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let current = self
-            .message_focus
+            .rows
             .iter()
-            .position(|focus| focus.contains_focused(window, cx));
-        let Some(index) = cursor_step(current, self.message_focus.len(), direction) else {
+            .position(|row| row.focus.contains_focused(window, cx));
+        let Some(index) = cursor_step(current, self.rows.len(), direction) else {
             cx.propagate();
             return;
         };
-        window.focus(&self.message_focus[index], cx);
+        window.focus(&self.rows[index].focus, cx);
         self.follow.following = false;
         self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
@@ -2449,22 +2460,17 @@ impl ChatView {
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
         let Self {
             shown,
-            bodies,
+            rows,
             draft,
             draft_speaker,
-            draft_body,
             draft_shown,
             reasoning,
             display,
             ..
         } = self;
         let messages = shown.as_ref().map_or(&[][..], |shown| &shown.messages);
-        bodies.truncate(messages.len());
-        while bodies.len() < messages.len() {
-            bodies.push(RowBody::new(cx));
-        }
-        for (body, message) in bodies.iter_mut().zip(messages) {
-            body.show(&message.text, cx);
+        for (row, message) in rows.iter_mut().zip(messages) {
+            row.body.show(&message.text, cx);
         }
         *draft_shown = draft.as_ref().map(|draft| {
             let speaker = draft_speaker.as_ref().map(|speaker| &speaker.id);
@@ -2473,13 +2479,13 @@ impl ChatView {
                 .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker));
             display.shown_draft(names.as_ref(), reasoning, draft)
         });
-        if let Some(draft) = draft_shown {
+        if let (Some(draft), Some(row)) = (draft_shown, rows.get_mut(messages.len())) {
             let text = if draft.text.is_empty() {
                 WAITING_FOR_REPLY
             } else {
                 &draft.text
             };
-            draft_body.show(text, cx);
+            row.body.show(text, cx);
         }
     }
 }
@@ -2492,19 +2498,14 @@ impl Render for ChatView {
         if self.follow.following() {
             self.scroll.scroll_to_bottom();
         }
+        self.sync_rows(cx);
         self.sync_markdown(cx);
-        self.sync_message_focus(cx);
-        let row_count = self.row_count();
-        self.portrait_focus
-            .resize_with(row_count, || cx.focus_handle().tab_stop(true));
-        self.sync_chip_focus(cx);
         let rows: Vec<_> = self
             .messages()
             .iter()
-            .zip(&self.bodies)
             .enumerate()
-            .map(|(index, (message, body))| {
-                let row = self.stored_row(index, message, body, window, cx);
+            .map(|(index, message)| {
+                let row = self.stored_row(index, message, window, cx);
                 message_row::in_column(row, self.chat_width)
             })
             .collect();

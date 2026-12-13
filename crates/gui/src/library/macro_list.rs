@@ -180,10 +180,6 @@ impl Library {
         });
     }
 
-    pub(super) fn browsing_macros(&self) -> bool {
-        self.kind == Kind::Macro && !self.holds_editor_or_import()
-    }
-
     pub(super) fn duplicate_selected_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.macros.rows.selected() {
             self.duplicate_macro(row.id(), window, cx);

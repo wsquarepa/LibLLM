@@ -37,7 +37,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.is_some() {
+        if self.holds_editor_or_import() {
             return false;
         }
         self.switch_kind(Kind::WorldBook, window, cx);

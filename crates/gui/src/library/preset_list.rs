@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
-use super::{DuplicateItem, Layout, Library, LibraryEvent, NewItem, PresetRequest};
+use super::{Layout, Library, LibraryEvent, PresetRequest};
 use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
 
@@ -292,70 +292,5 @@ impl Library {
                 },
             )),
         )
-    }
-
-    /// Runs the row lists' own keys that work from anywhere in the Library, such as its filter.
-    pub(super) fn on_row_list_keys<E: InteractiveElement>(
-        &self,
-        element: E,
-        cx: &Context<Self>,
-    ) -> E {
-        element
-            .on_action(cx.listener(|library, _: &NewItem, window, cx| {
-                if library.browsing_presets() {
-                    library.new_preset(window, cx);
-                } else if library.browsing_global_presets(cx) {
-                    library.new_browsed_global_preset(window, cx);
-                } else if library.browsing_system_prompts() {
-                    library.new_system_prompt(window, cx);
-                } else if library.browsing_regex_rules() {
-                    library.new_regex_rule(window, cx);
-                } else if library.browsing_macros() {
-                    library.new_macro(super::Arrival::List, window, cx);
-                } else if library.browsing_world_books() {
-                    library.new_world_book(window, cx);
-                } else if library.browsing_characters() {
-                    library.new_character(window, cx);
-                } else if library.browsing_personas() {
-                    library.new_persona(window, cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
-            .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
-                if library.browsing_characters() || library.browsing_personas() {
-                    library.duplicate_card_at_cursor(cx);
-                    return;
-                }
-                if library.browsing_global_presets(cx) {
-                    library.duplicate_browsed_global_preset(cx);
-                    return;
-                }
-                if library.browsing_system_prompts() {
-                    if let Some(entry) = library.system_prompts.rows.selected() {
-                        library.duplicate_system_prompt(entry.prompt.id, window, cx);
-                    }
-                    return;
-                }
-                if library.browsing_macros() {
-                    library.duplicate_selected_macro(window, cx);
-                    return;
-                }
-                let preset = library
-                    .selected_preset()
-                    .filter(|_| library.browsing_presets());
-                let rule = library
-                    .selected_regex_rule()
-                    .filter(|_| library.browsing_regex_rules());
-                let book = library
-                    .selected_world_book()
-                    .filter(|_| library.browsing_world_books());
-                match (preset, rule, book) {
-                    (Some(id), _, _) => library.duplicate_preset(id, cx),
-                    (None, Some(id), _) => library.duplicate_regex_rule(id, cx),
-                    (None, None, Some(id)) => library.duplicate_world_book(id, cx),
-                    (None, None, None) => cx.propagate(),
-                }
-            }))
     }
 }

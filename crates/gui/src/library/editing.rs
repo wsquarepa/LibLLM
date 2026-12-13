@@ -633,7 +633,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.is_some() {
+        if self.holds_editor_or_import() {
             return;
         }
         T::shelf_mut(self).settle(cx);
@@ -690,7 +690,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.is_some() {
+        if self.holds_editor_or_import() {
             return;
         }
         self.presets.settle(cx);
@@ -707,7 +707,7 @@ impl Library {
     }
 
     fn open_regex_draft(&mut self, draft: RegexDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_some() {
+        if self.holds_editor_or_import() {
             return;
         }
         self.regex.settle(cx);
@@ -745,7 +745,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditorRefused> {
-        if self.editor.is_some() || self.system_prompts.deleting {
+        if self.holds_editor_or_import() || self.system_prompts.deleting {
             return Err(EditorRefused::Busy);
         }
         let draft = self

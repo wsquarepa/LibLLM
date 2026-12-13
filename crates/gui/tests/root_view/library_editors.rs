@@ -7,11 +7,11 @@ use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     CHARACTER_EDITOR_NAME_SELECTOR, CHARACTER_EDITOR_SAVE_SELECTOR, CLOSE_SELECTOR,
     CONTEXT_EDITOR_NAME_SELECTOR, CONTEXT_EDITOR_SAVE_SELECTOR, EDITOR_BACK_SELECTOR,
-    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
-    INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, PERSONA_EDITOR_NAME_SELECTOR,
-    PERSONA_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_NAME_SELECTOR, REASONING_EDITOR_SAVE_SELECTOR,
-    REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
-    WORLD_BOOK_EDITOR_SAVE_SELECTOR, rail_selector,
+    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, IMPORT_BACK_SELECTOR,
+    INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, LIBRARY_SELECTOR,
+    PERSONA_EDITOR_NAME_SELECTOR, PERSONA_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_NAME_SELECTOR,
+    REASONING_EDITOR_SAVE_SELECTOR, REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_SAVE_SELECTOR,
+    WORLD_BOOK_EDITOR_NAME_SELECTOR, WORLD_BOOK_EDITOR_SAVE_SELECTOR, rail_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{ClipboardItem, TestAppContext, VisualTestContext};
@@ -312,6 +312,36 @@ async fn a_save_that_runs_shows_nothing_of_it(cx: &mut TestAppContext) {
     });
 
     assert_eq!(changed, STORED_EDITORS.map(|editor| (editor.kind, false)));
+}
+
+#[gpui::test]
+async fn new_is_refused_over_an_import_view_in_every_section(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+
+    let opened = STORED_EDITORS.each_ref().map(|editor| {
+        show_section(&mut visual, editor.kind);
+        let place = bounds_of(&mut visual, LIBRARY_SELECTOR).center();
+        drop_files(&mut visual, place, &paths);
+        press(&mut visual, NEW_ITEM_KEYS);
+        let shown = (
+            editor.kind,
+            editor_breadcrumb(&view, &visual),
+            import_view(&view, &visual).is_some(),
+        );
+        if shown.1.is_some() {
+            click(&mut visual, EDITOR_BACK_SELECTOR);
+        }
+        click(&mut visual, IMPORT_BACK_SELECTOR);
+        shown
+    });
+
+    assert_eq!(
+        opened,
+        STORED_EDITORS.map(|editor| (editor.kind, None, true))
+    );
 }
 
 /// Opens a new object of `kind`, saves it over a held write lock that runs `sql` as it ends, and

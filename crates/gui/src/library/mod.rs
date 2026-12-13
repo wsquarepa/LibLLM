@@ -882,24 +882,59 @@ impl Library {
         self.kind.cards().and(self.selected_portrait().cloned())
     }
 
-    fn browsing_characters(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::Character
+    /// Makes a new object of the kind on show, as the New button and its key ask.
+    fn new_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::Character => self.new_character(window, cx),
+            Kind::Persona => self.new_persona(window, cx),
+            Kind::WorldBook => self.new_world_book(window, cx),
+            Kind::SamplingPreset => self.new_preset(window, cx),
+            Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
+            Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),
+            Kind::ReasoningPreset => self.new_global_preset::<ReasoningPreset>(window, cx),
+            Kind::SystemPrompt => self.new_system_prompt(window, cx),
+            Kind::RegexRule => self.new_regex_rule(window, cx),
+            Kind::Macro => self.new_macro(Arrival::List, window, cx),
+            Kind::Theme => self.new_theme(window, cx),
+        }
     }
 
-    fn browsing_personas(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::Persona
+    /// Whether New and Duplicate answer their keys from anywhere in the Library: not over an
+    /// editor or the Import view, and not for Themes, whose list answers them itself.
+    fn answers_item_keys(&self) -> bool {
+        !self.holds_editor_or_import() && self.kind != Kind::Theme
     }
 
-    fn browsing_presets(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::SamplingPreset
-    }
-
-    fn browsing_system_prompts(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::SystemPrompt
-    }
-
-    fn browsing_regex_rules(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::RegexRule
+    /// Duplicates the object at the cursor of the list on show.
+    fn duplicate_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::Character | Kind::Persona => self.duplicate_card_at_cursor(cx),
+            Kind::WorldBook => {
+                if let Some(id) = self.selected_world_book() {
+                    self.duplicate_world_book(id, cx);
+                }
+            }
+            Kind::SamplingPreset => {
+                if let Some(id) = self.selected_preset() {
+                    self.duplicate_preset(id, cx);
+                }
+            }
+            Kind::InstructPreset => self.duplicate_selected_global_preset::<InstructPreset>(cx),
+            Kind::ContextPreset => self.duplicate_selected_global_preset::<ContextPreset>(cx),
+            Kind::ReasoningPreset => self.duplicate_selected_global_preset::<ReasoningPreset>(cx),
+            Kind::SystemPrompt => {
+                if let Some(entry) = self.system_prompts.rows.selected() {
+                    self.duplicate_system_prompt(entry.prompt.id, window, cx);
+                }
+            }
+            Kind::RegexRule => {
+                if let Some(id) = self.selected_regex_rule() {
+                    self.duplicate_regex_rule(id, cx);
+                }
+            }
+            Kind::Macro => self.duplicate_selected_macro(window, cx),
+            Kind::Theme => {}
+        }
     }
 
     /// Moves the cursor, or removes it. Leaving an object dismisses the failure it showed.
@@ -1323,12 +1358,25 @@ impl Render for Library {
             .on_action(cx.listener(|library, _: &FocusFilter, window, cx| {
                 library.focus_filter(window, cx);
             }))
+            .on_action(cx.listener(|library, _: &NewItem, window, cx| {
+                if library.answers_item_keys() {
+                    library.new_item(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|library, _: &DuplicateItem, window, cx| {
+                if library.answers_item_keys() {
+                    library.duplicate_item(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_drag_move(
                 cx.listener(|library, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                     library.file_drag_moved(event, cx);
                 }),
             )
-            .map(|library| self.on_row_list_keys(library, cx))
             .relative()
             .w_full()
             .h(height - DIALOG_BORDER * 2.)

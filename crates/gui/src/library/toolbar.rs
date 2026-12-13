@@ -10,8 +10,8 @@ use gpui_kit_assets::IconName;
 
 use super::global_preset_list::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
 use super::{
-    Arrival, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Kind, Layout,
-    Library, LibraryEvent, NEW_SELECTOR,
+    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Layout, Library,
+    LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
@@ -48,19 +48,7 @@ impl Library {
         toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
             button
                 .primary()
-                .on_click(cx.listener(|library, _, window, cx| match library.kind {
-                    Kind::SystemPrompt => library.new_system_prompt(window, cx),
-                    Kind::RegexRule => library.new_regex_rule(window, cx),
-                    Kind::Macro => library.new_macro(Arrival::List, window, cx),
-                    Kind::SamplingPreset => library.new_preset(window, cx),
-                    Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset => {
-                        library.new_browsed_global_preset(window, cx);
-                    }
-                    Kind::WorldBook => library.new_world_book(window, cx),
-                    Kind::Theme => library.new_theme(window, cx),
-                    Kind::Character => library.new_character(window, cx),
-                    Kind::Persona => library.new_persona(window, cx),
-                }))
+                .on_click(cx.listener(|library, _, window, cx| library.new_item(window, cx)))
         })
     }
 

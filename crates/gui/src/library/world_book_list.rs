@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
-use super::{Kind, Layout, Library, LibraryEvent, WorldBookRequest};
+use super::{Layout, Library, LibraryEvent, WorldBookRequest};
 use crate::keyboard::CursorDirection;
 
 pub const WORLD_BOOK_RENAME_ERROR_SELECTOR: &str = "library-world-book-rename-error";
@@ -61,10 +61,6 @@ impl Library {
     /// The id of the World book whose context menu is open.
     pub fn world_book_menu(&self, cx: &App) -> Option<Uuid> {
         self.world_books.rows.menu_open_for(cx)
-    }
-
-    pub(super) fn browsing_world_books(&self) -> bool {
-        self.editor.is_none() && self.kind == Kind::WorldBook
     }
 
     /// Shows the stored World books, or why they could not be read, and keeps the selection.

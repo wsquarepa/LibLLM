@@ -271,53 +271,6 @@ impl Library {
         self.global_shelf_view(kind, cx)?.rename_error
     }
 
-    /// Whether the list of an instruct, context or reasoning preset is on show, with no editor
-    /// over it.
-    pub(super) fn browsing_global_presets(&self, cx: &App) -> bool {
-        self.editor.is_none() && self.global_shelf_view(self.kind, cx).is_some()
-    }
-
-    /// Starts a new preset in the global preset list being browsed.
-    pub(super) fn new_browsed_global_preset(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.kind {
-            Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
-            Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),
-            Kind::ReasoningPreset => self.new_global_preset::<ReasoningPreset>(window, cx),
-            Kind::Character
-            | Kind::Persona
-            | Kind::WorldBook
-            | Kind::SamplingPreset
-            | Kind::SystemPrompt
-            | Kind::RegexRule
-            | Kind::Macro
-            | Kind::Theme => {}
-        }
-    }
-
-    /// Duplicates the selected preset of the global preset list being browsed.
-    pub(super) fn duplicate_browsed_global_preset(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_global_preset(self.kind, cx) else {
-            return;
-        };
-        match self.kind {
-            Kind::InstructPreset => self.duplicate_global_preset::<InstructPreset>(id, cx),
-            Kind::ContextPreset => self.duplicate_global_preset::<ContextPreset>(id, cx),
-            Kind::ReasoningPreset => self.duplicate_global_preset::<ReasoningPreset>(id, cx),
-            Kind::Character
-            | Kind::Persona
-            | Kind::WorldBook
-            | Kind::SamplingPreset
-            | Kind::SystemPrompt
-            | Kind::RegexRule
-            | Kind::Macro
-            | Kind::Theme => {}
-        }
-    }
-
     /// Whether a built-in of the global preset list being browsed is not stored, which is when
     /// Restore deleted built-ins is offered.
     pub(super) fn browsed_built_ins_missing(&self) -> bool {
@@ -574,6 +527,15 @@ impl Library {
     ) {
         T::shelf_mut(self).fail_rename(id, name, PRESET_NOT_RENAMED, reason, window, cx);
         cx.notify();
+    }
+
+    pub(super) fn duplicate_selected_global_preset<T: LibraryPreset>(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = T::shelf(self).rows.selected().map(|entry| entry.id) {
+            self.duplicate_global_preset::<T>(id, cx);
+        }
     }
 
     pub(super) fn duplicate_global_preset<T: LibraryPreset>(

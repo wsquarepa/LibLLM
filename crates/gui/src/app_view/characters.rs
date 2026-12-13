@@ -128,7 +128,7 @@ impl AppView {
         }
     }
 
-    /// Reads the card `id` and opens the editor on it, leaving for where `arrival` says.
+    /// Reads the card `id` and its picture and opens the editor on them, leaving for where `arrival` says.
     pub(super) fn edit_character(
         &mut self,
         library: &Entity<Library>,
@@ -142,9 +142,12 @@ impl AppView {
             Read::NextCard,
             move |db| characters::to_edit(db, &read),
             move |view, loaded, window, cx| match loaded {
-                Ok(RoleDraft { document: card, .. }) => {
+                Ok(RoleDraft {
+                    document: card,
+                    picture_png,
+                }) => {
                     library.update(cx, |library, cx| {
-                        library.open_character_editor(id, card, arrival, window, cx);
+                        library.open_character_editor(id, card, picture_png, arrival, window, cx);
                     });
                     view.reveal_library(&library, window, cx);
                 }

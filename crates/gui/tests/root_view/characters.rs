@@ -1298,6 +1298,29 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
 }
 
 #[gpui::test]
+async fn editing_a_character_from_its_chip_opens_on_its_stored_picture(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_deleted_character(&[], None);
+    let bob = character_id(BOB_NAME);
+    stored_database()
+        .set_character_picture(&bob, ADA_PICTURE)
+        .expect("the picture is stored");
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    allow_library_reads(&visual);
+
+    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, leak(character_edit_selector(bob.uuid())));
+
+    assert!(
+        in_editor(&view, &visual, |editor, _| editor.picture().is_some()),
+        "the Library was closed, so the editor must read the picture itself"
+    );
+}
+
+#[gpui::test]
 async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_and_new(
     cx: &mut TestAppContext,
 ) {

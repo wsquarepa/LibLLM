@@ -8,7 +8,7 @@ use super::character_editor::{CharacterDraft, CharacterEditor};
 use super::draft_identity::StartingPicture;
 use super::editing::EditorForm;
 use super::{Arrival, CharacterRequest, Kind, Library, LibraryEvent};
-use crate::portrait::{PortraitId, shown_picture};
+use crate::portrait::shown_picture;
 
 impl Library {
     /// Asks for the stored card `id` to be read and opened in the editor.
@@ -47,22 +47,22 @@ impl Library {
         }
     }
 
-    /// Opens the editor on the stored card `id`, which reads as `card`, with the Name field
-    /// ready. Finishing leads where `arrival` says: back to the list, or out of the Library.
-    /// Does nothing while another editor or an import is open.
+    /// Opens the editor on the stored card `id`, which reads as `card` with the PNG `picture_png`,
+    /// with the Name field ready. Finishing leads where `arrival` says: back to the list, or out of
+    /// the Library. Does nothing while another editor or an import is open.
     pub(crate) fn open_character_editor(
         &mut self,
         id: CharacterId,
         card: CharacterCard,
+        picture_png: Option<Vec<u8>>,
         arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picture = self.picture(&PortraitId::Character(id.clone())).cloned();
         let draft = CharacterDraft {
             id: Some(id),
             card,
-            picture: picture.map(StartingPicture::Stored),
+            picture: picture_png.map(|png| StartingPicture::Stored(shown_picture(png))),
         };
         self.open_character_draft(draft, arrival, window, cx);
     }

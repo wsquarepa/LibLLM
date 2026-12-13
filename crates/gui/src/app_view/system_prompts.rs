@@ -12,7 +12,8 @@ use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{
-    EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest, SystemPromptSaved,
+    EditorId, EditorRefused, Library, SystemPromptEditorStart, SystemPromptRequest,
+    SystemPromptSaved,
 };
 
 impl AppView {
@@ -171,8 +172,11 @@ impl AppView {
         request: SystemPromptRequest,
         cx: &mut Context<Self>,
     ) {
-        let saving = matches!(request, SystemPromptRequest::Save { .. });
-        let library = library.downgrade();
+        let saving = match &request {
+            SystemPromptRequest::Save { editor, .. } => Some(*editor),
+            SystemPromptRequest::Delete(_) => None,
+        };
+        let library = library.clone();
         self.write(
             request.clone(),
             move |db| {
@@ -181,6 +185,7 @@ impl AppView {
                         id: Some(id),
                         name,
                         content,
+                        ..
                     } => {
                         system_prompts::save(db, id, &name, &content)?;
                         Some(id)
@@ -189,6 +194,7 @@ impl AppView {
                         id: None,
                         name,
                         content,
+                        ..
                     } => Some(system_prompts::create(db, &name, &content)?),
                     SystemPromptRequest::Delete(id) => {
                         system_prompts::delete(db, id)?;
@@ -200,11 +206,9 @@ impl AppView {
             move |view, written, window, cx| {
                 // A reading still under way may predate the change.
                 view.work.forget_read(&Read::LibrarySystemPrompts);
-                library
-                    .update(cx, |library, cx| {
-                        show_written(library, written, saving, window, cx);
-                    })
-                    .ok();
+                library.update(cx, |library, cx| {
+                    show_written(library, written, saving, window, cx);
+                });
             },
             cx,
         );
@@ -266,11 +270,12 @@ pub(super) fn prompt_editor_refused(refused: EditorRefused, window: &mut Window,
     }
 }
 
-/// Shows the Library what a save or a delete left stored, or why it failed.
+/// Shows the Library what the save that the editor `saving` asked for, or a delete when it is
+/// `None`, left stored, or why it failed.
 fn show_written(
     library: &mut Library,
     written: Written,
-    saving: bool,
+    saving: Option<EditorId>,
     window: &mut Window,
     cx: &mut Context<Library>,
 ) {
@@ -278,18 +283,20 @@ fn show_written(
         Ok((saved, entries)) => {
             log_unlisted(&entries);
             library.show_system_prompts(entries, saved, cx);
-            match saved {
-                Some(id) => library.system_prompt_saved(id, window, cx),
+            match saving.zip(saved) {
+                Some((editor, id)) => library.system_prompt_saved(editor, id, window, cx),
                 None => library.system_prompt_delete_finished(cx),
             }
         }
-        Err(error) if saving => {
-            library.draft_save_failed(error_chain(error.as_ref()), window, cx);
-        }
         Err(error) => {
-            library.system_prompt_delete_finished(cx);
             let report = error_chain(error.as_ref());
-            feedback::failure("Could not delete the system prompt", report, window, cx);
+            match saving {
+                Some(editor) => library.draft_save_failed(editor, report, window, cx),
+                None => {
+                    library.system_prompt_delete_finished(cx);
+                    feedback::failure("Could not delete the system prompt", report, window, cx);
+                }
+            }
         }
     }
 }

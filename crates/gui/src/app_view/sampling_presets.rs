@@ -13,7 +13,7 @@ use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
-use crate::library::{EditorStart, Library, PresetDraft, PresetRequest};
+use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest};
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -184,7 +184,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
-            PresetRequest::Save(draft) => self.save_preset(library, draft, cx),
+            PresetRequest::Save(editor, draft) => {
+                self.save_preset(library, *editor, draft, cx);
+            }
             PresetRequest::Rename { id, name } => {
                 self.rename_preset(library, *id, name.clone(), cx);
             }
@@ -196,13 +198,14 @@ impl AppView {
     fn save_preset(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: &PresetDraft,
         cx: &mut Context<Self>,
     ) {
         let PresetDraft { id, name, params } = draft.clone();
         let library = library.clone();
         self.write(
-            PresetRequest::Save(draft.clone()),
+            PresetRequest::Save(editor, draft.clone()),
             move |db| {
                 let saved = match id {
                     Some(id) => sampling_presets::save(db, id, &name, &params).map(|()| id),
@@ -212,14 +215,18 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed)) => {
-                    view.choose_for_wizard(&listed, id, window, cx);
+                    if library.read(cx).holds_editor(editor) {
+                        view.choose_for_wizard(&listed, id, window, cx);
+                    }
                     view.sampling_presets_changed(listed, cx);
-                    library.update(cx, |library, cx| library.preset_saved(id, window, cx));
+                    library.update(cx, |library, cx| {
+                        library.preset_saved(editor, id, window, cx);
+                    });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_save");
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(format!("{error:#}"), window, cx);
+                        library.draft_save_failed(editor, format!("{error:#}"), window, cx);
                     });
                 }
             },
@@ -245,14 +252,13 @@ impl AppView {
                 Ok(listed) => {
                     view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.finish_rename(window, cx);
-                        library.select_preset(id, cx);
+                        library.preset_renamed(id, window, cx);
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_rename");
                     library.update(cx, |library, cx| {
-                        library.fail_rename(format!("{error:#}"), cx);
+                        library.fail_rename(id, format!("{error:#}"), window, cx);
                     });
                 }
             },

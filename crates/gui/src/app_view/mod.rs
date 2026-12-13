@@ -579,9 +579,8 @@ impl AppView {
     /// would do through their close callbacks.
     fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_all_dialogs(cx);
-        self.library = None;
+        self.put_library_away(cx);
         self.hidden_library = None;
-        self._library_subscription = None;
         self.end_theme_preview(window, cx);
         self.new_chat = None;
         self.work.forget_read(&Read::NewChat);

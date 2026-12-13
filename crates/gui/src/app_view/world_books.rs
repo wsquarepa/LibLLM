@@ -13,7 +13,7 @@ use super::export::report_export_failure;
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Arrival, Library, WorldBookDraft, WorldBookRequest};
+use crate::library::{Arrival, EditorId, Library, WorldBookDraft, WorldBookRequest};
 
 const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
 
@@ -109,7 +109,9 @@ impl AppView {
             WorldBookRequest::Edit(id) => {
                 self.edit_world_book(library, *id, None, Arrival::List, cx);
             }
-            WorldBookRequest::Save(draft) => self.save_world_book(library, draft, cx),
+            WorldBookRequest::Save(editor, draft) => {
+                self.save_world_book(library, *editor, draft, cx);
+            }
             WorldBookRequest::Rename { id, name } => {
                 self.rename_world_book(library, *id, name.clone(), cx);
             }
@@ -143,14 +145,13 @@ impl AppView {
                 Ok(listed) => {
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.finish_world_book_rename(window, cx);
-                        library.select_world_book(id, cx);
+                        library.world_book_renamed(id, window, cx);
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_rename");
                     library.update(cx, |library, cx| {
-                        library.fail_world_book_rename(format!("{error:#}"), cx);
+                        library.fail_world_book_rename(id, format!("{error:#}"), window, cx);
                     });
                 }
             },
@@ -214,6 +215,7 @@ impl AppView {
     fn save_world_book(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: &WorldBookDraft,
         cx: &mut Context<Self>,
     ) {
@@ -226,7 +228,7 @@ impl AppView {
             .filter(|_| draft.id.is_none());
         let attach_asked = attach_to.is_some();
         self.write_world_books(
-            WorldBookRequest::Save(draft.clone()),
+            WorldBookRequest::Save(editor, draft.clone()),
             move |db, config_path| {
                 let id = worldbooks::save(db, stored.id, &stored.book())?;
                 let attached = attach_to
@@ -236,23 +238,25 @@ impl AppView {
             },
             move |view, saved, window, cx| match saved {
                 Ok((id, listed, attached)) => {
-                    if attach_asked {
+                    if attach_asked && library.read(cx).holds_editor(editor) {
                         view.world_book_for_chat = None;
                     }
                     if let Err(error) = &attached {
                         Self::report_unattached_world_book(error, window, cx);
                     }
                     view.world_books_changed(listed, cx);
-                    library.update(cx, |library, cx| library.world_book_saved(id, window, cx));
+                    library.update(cx, |library, cx| {
+                        library.world_book_saved(editor, id, window, cx);
+                    });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_save");
                     let message = format!("{error:#}");
                     library.update(cx, |library, cx| {
                         if refuses_the_name(&error) {
-                            library.world_book_name_refused(message, window, cx);
+                            library.world_book_name_refused(editor, message, window, cx);
                         } else {
-                            library.draft_save_failed(message, window, cx);
+                            library.draft_save_failed(editor, message, window, cx);
                         }
                     });
                 }

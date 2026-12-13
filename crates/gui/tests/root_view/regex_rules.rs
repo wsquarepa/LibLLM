@@ -1065,10 +1065,9 @@ async fn typing_a_sample_keeps_why_the_save_was_refused(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn a_save_that_fails_after_its_editor_was_left_says_why_above_the_list(
-    cx: &mut TestAppContext,
-) {
+async fn a_save_that_fails_after_its_editor_was_left_says_so_in_a_toast(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
     press(&mut visual, "f2");
@@ -1086,8 +1085,7 @@ async fn a_save_that_fails_after_its_editor_was_left_says_why_above_the_list(
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
 
-    let error = list_error(&view, &visual).expect("the failure is shown");
-    assert!(error.starts_with("Could not save the rule: "), "{error}");
+    assert_toast_text(&shown, "Could not save the rule");
 }
 
 #[gpui::test]

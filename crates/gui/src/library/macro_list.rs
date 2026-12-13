@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::editing::{Arrival, EditorForm, open_once_stored};
+use super::editing::{Arrival, EditorForm, EditorId, open_once_stored};
 use super::macro_editor::{MacroDraft, MacroEditor};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::{Kind, Layout, Library, LibraryEvent};
@@ -22,7 +22,7 @@ const ROW_HEIGHT: Pixels = px(52.);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MacroRequest {
-    Save(MacroDraft),
+    Save(EditorId, MacroDraft),
     Export(String),
     Delete(String),
 }

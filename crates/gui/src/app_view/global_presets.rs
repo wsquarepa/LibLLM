@@ -24,7 +24,7 @@ use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{
-    Arrival, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
+    Arrival, EditorId, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
 };
 use crate::settings_modal::Section;
 
@@ -229,8 +229,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match change {
-            GlobalPresetChange::Save(draft) => {
-                self.save_global_preset(library, draft.clone(), cx);
+            GlobalPresetChange::Save(editor, draft) => {
+                self.save_global_preset(library, *editor, draft.clone(), cx);
             }
             GlobalPresetChange::Rename { id, name } => {
                 self.rename_global_preset::<T>(library, *id, name.clone(), cx);
@@ -254,12 +254,13 @@ impl AppView {
     fn save_global_preset<T: LibraryPreset>(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: GlobalDraft<T>,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
         let config = self.saved_config.clone();
-        let asked = GlobalPresetChange::Save(draft.clone());
+        let asked = GlobalPresetChange::Save(editor, draft.clone());
         let GlobalDraft { id, preset } = draft;
         self.write(
             asked,
@@ -278,13 +279,13 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(&library, listed, presets, cx);
                     library.update(cx, |library, cx| {
-                        library.global_preset_saved::<T>(id, window, cx);
+                        library.global_preset_saved::<T>(editor, id, window, cx);
                     });
                 }
                 Err(error) => {
                     log_failure::<T>("save", &error);
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(format!("{error:#}"), window, cx);
+                        library.draft_save_failed(editor, format!("{error:#}"), window, cx);
                     });
                 }
             },
@@ -316,14 +317,13 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(&library, listed, presets, cx);
                     library.update(cx, |library, cx| {
-                        library.finish_global_rename::<T>(window, cx);
-                        library.select_global_preset::<T>(id, cx);
+                        library.global_preset_renamed::<T>(id, window, cx);
                     });
                 }
                 Err(error) => {
                     log_failure::<T>("rename", &error);
                     library.update(cx, |library, cx| {
-                        library.fail_global_rename::<T>(format!("{error:#}"), cx);
+                        library.fail_global_rename::<T>(id, format!("{error:#}"), window, cx);
                     });
                 }
             },

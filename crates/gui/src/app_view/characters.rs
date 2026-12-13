@@ -16,14 +16,14 @@ use super::library::{prompt_for_picture, read_picture_file};
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{Arrival, CharacterRequest, CharacterSave, Library, PersonaSave};
+use crate::library::{Arrival, CharacterRequest, CharacterSave, EditorId, Library, PersonaSave};
 use crate::portrait::PortraitId;
 
 /// A change to the stored characters and personas, with everything it stores.
 #[derive(PartialEq)]
 pub(super) enum CardWrite {
-    SaveCharacter(Box<CharacterSave>),
-    SavePersona(PersonaSave),
+    SaveCharacter(EditorId, Box<CharacterSave>),
+    SavePersona(EditorId, PersonaSave),
     /// Store the picture in this file.
     ChangePicture(PortraitId, PathBuf),
     Delete(PortraitId),
@@ -104,12 +104,17 @@ fn name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Op
     }
 }
 
-/// What a save of a character or persona reads once it has committed: the stored picture's
-/// content key when the save stored a picture, and the Library as the save left them. Each read
-/// fails on its own, not the save.
+/// What a save of a character or persona left: the picture it stored, if any, with its content
+/// key, and the Library read again once it had committed. Each read fails on its own, not the
+/// save.
 pub(super) struct AfterSave {
-    pub(super) picture_key: Result<Option<String>, SessionStoreError>,
+    pub(super) picture: Option<SavedPicture>,
     pub(super) entries: anyhow::Result<LibraryEntries>,
+}
+
+pub(super) struct SavedPicture {
+    pub(super) png: Vec<u8>,
+    pub(super) key: Result<Option<String>, SessionStoreError>,
 }
 
 impl AppView {
@@ -124,7 +129,9 @@ impl AppView {
                 self.edit_character(library, id.clone(), Arrival::List, cx)
             }
             CharacterRequest::Duplicate(id) => self.duplicate_character(library, id.clone(), cx),
-            CharacterRequest::Save(draft) => self.save_character(library, (**draft).clone(), cx),
+            CharacterRequest::Save(editor, draft) => {
+                self.save_character(library, *editor, (**draft).clone(), cx);
+            }
         }
     }
 
@@ -237,77 +244,72 @@ impl AppView {
     fn save_character(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: CharacterSave,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let asked = CardWrite::SaveCharacter(Box::new(draft.clone()));
+        let asked = CardWrite::SaveCharacter(editor, Box::new(draft.clone()));
         let CharacterSave {
             id,
             card,
             picture_png,
         } = draft;
-        let png = picture_png.clone();
         let saving = id.clone();
         self.write(
             asked,
             move |db| -> anyhow::Result<_> {
                 let stored = characters::save_character(db, id, &card, picture_png.as_deref())?;
-                let picture_key = match picture_png {
-                    Some(_) => characters::character_picture_key(db, &stored),
-                    None => Ok(None),
-                };
+                let picture = picture_png.map(|png| SavedPicture {
+                    png,
+                    key: characters::character_picture_key(db, &stored),
+                });
                 let entries = characters::list_library(db).map_err(anyhow::Error::new);
-                Ok((
-                    stored,
-                    AfterSave {
-                        picture_key,
-                        entries,
-                    },
-                ))
+                Ok((stored, AfterSave { picture, entries }))
             },
             move |view, saved, window, cx| match saved {
-                Ok((id, after)) => view.role_saved(&library, id.into(), png, after, window, cx),
-                Err(error) => role_save_refused(&library, saving.as_ref(), &error, window, cx),
+                Ok((id, after)) => view.role_saved(&library, editor, id.into(), after, window, cx),
+                Err(error) => {
+                    role_save_refused(&library, editor, saving.as_ref(), &error, window, cx)
+                }
             },
             cx,
         );
     }
 
-    /// Shows a committed save of the character or persona `card`, whose draft held the picture
-    /// `png` when it stored one: the Library shows the picture and lists the cards as the save
-    /// left them, with the cursor on `card`, and the sidebar its sessions, which a rename names
-    /// anew. A read after the save that fails is logged, and the list says why it is missing.
+    /// Shows the committed save of the character or persona `card` that `editor` asked for: the
+    /// Library shows the picture it stored and lists the cards as the save left them, with the
+    /// cursor on `card`, and the sidebar its sessions, which a rename names anew. A read after the
+    /// save that fails is logged, and the list says why it is missing.
     pub(super) fn role_saved(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         card: PortraitId,
-        png: Option<Vec<u8>>,
         after: AfterSave,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let AfterSave {
-            picture_key,
-            entries,
-        } = after;
-        let picture_key = picture_key.unwrap_or_else(|error| {
-            tracing::warn!(?card, error = %error_chain(&error), "app_view.role_picture_key");
-            None
-        });
+        let AfterSave { picture, entries } = after;
         if let Err(error) = &entries {
             tracing::warn!(?card, error = %error_chain(error.as_ref()), "app_view.role_relist");
         }
-        if let (Some(key), Some(png)) = (picture_key, png) {
-            let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
-            let target = card.clone();
-            library.update(cx, |library, cx| {
-                library.show_changed_picture(target, picture, cx);
-            });
+        match picture.map(|SavedPicture { png, key }| (png, key)) {
+            Some((png, Ok(Some(key)))) => {
+                let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
+                let target = card.clone();
+                library.update(cx, |library, cx| {
+                    library.show_changed_picture(target, picture, cx);
+                });
+            }
+            Some((_, Err(error))) => {
+                tracing::warn!(?card, error = %error_chain(&error), "app_view.role_picture_key");
+            }
+            Some((_, Ok(None))) | None => {}
         }
         self.relist_new_chat(&entries, window, cx);
         library.update(cx, |library, cx| {
-            library.role_saved(card, entries, window, cx);
+            library.role_saved(editor, card, entries, window, cx);
         });
         self.relist_sessions(cx);
     }
@@ -429,10 +431,11 @@ impl AppView {
     }
 }
 
-/// Says in the open editor why a save of the character or persona `saving`, or of a new one when
-/// it is `None`, failed: at its Name field for a refused name, else at its foot.
+/// Says in `editor`, which asked, why a save of the character or persona `saving`, or of a new one
+/// when it is `None`, failed: at its Name field for a refused name, else at its foot.
 pub(super) fn role_save_refused<Id: RoleId + Send + Sync + 'static>(
     library: &Entity<Library>,
+    editor: EditorId,
     saving: Option<&Id>,
     error: &anyhow::Error,
     window: &mut Window,
@@ -445,8 +448,8 @@ pub(super) fn role_save_refused<Id: RoleId + Send + Sync + 'static>(
         "app_view.role_save"
     );
     library.update(cx, |library, cx| match name_refusal::<Id>(error) {
-        Some(message) => library.role_name_refused(message, window, cx),
-        None => library.draft_save_failed(format!("{error:#}"), window, cx),
+        Some(message) => library.role_name_refused(editor, message, window, cx),
+        None => library.draft_save_failed(editor, format!("{error:#}"), window, cx),
     });
 }
 

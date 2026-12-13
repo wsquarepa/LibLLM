@@ -40,7 +40,7 @@ fn deletion_question(number: usize, name: &str) -> String {
 fn shown_at_once(request: &RegexRequest) -> bool {
     match request {
         RegexRequest::Move { .. } | RegexRequest::SetEnabled { .. } => true,
-        RegexRequest::Save(_) | RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => false,
+        RegexRequest::Save(..) | RegexRequest::Duplicate(_) | RegexRequest::Delete { .. } => false,
     }
 }
 
@@ -50,7 +50,7 @@ fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
     let what = match request {
         RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
         RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
-        RegexRequest::Save(_) => "Could not save the rule",
+        RegexRequest::Save(..) => "Could not save the rule",
         RegexRequest::Duplicate(_) => "Could not duplicate the rule",
         RegexRequest::Move { .. } => "Could not move the rule",
         RegexRequest::Delete { .. } => "Could not delete the rule",
@@ -64,11 +64,13 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
             regex_rules::set_enabled(db, *id, *enabled)?;
             None
         }
-        RegexRequest::Save(RegexDraft { id: Some(id), rule }) => {
+        RegexRequest::Save(_, RegexDraft { id: Some(id), rule }) => {
             regex_rules::update(db, *id, rule)?;
             Some(*id)
         }
-        RegexRequest::Save(RegexDraft { id: None, rule }) => Some(regex_rules::create(db, rule)?),
+        RegexRequest::Save(_, RegexDraft { id: None, rule }) => {
+            Some(regex_rules::create(db, rule)?)
+        }
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
         RegexRequest::Move { id, followers } => {
             regex_rules::move_before(db, *id, followers)?;
@@ -166,7 +168,9 @@ impl AppView {
                     view.regex_rules_changed(Ok(rules), window, cx);
                     if let Some(id) = select {
                         library.update(cx, |library, cx| match request {
-                            RegexRequest::Save(_) => library.regex_rule_saved(id, window, cx),
+                            RegexRequest::Save(editor, _) => {
+                                library.regex_rule_saved(editor, id, window, cx);
+                            }
                             _ => library.select_regex_rule(id, window, cx),
                         });
                     }
@@ -203,8 +207,8 @@ impl AppView {
         }
     }
 
-    /// Says why `request` was not stored in the Library that asked, inside its open editor for a
-    /// Save and above its list otherwise, or in a toast once that Library has closed. A change
+    /// Says why `request` was not stored in the Library that asked, inside the editor for a Save
+    /// and above its list otherwise, or in a toast once that editor or Library has closed. A change
     /// the Library already shows is undone by reading the rules again, unless a later one it shows
     /// is still being stored, which ends with a listing of its own.
     fn regex_change_failed(
@@ -225,9 +229,13 @@ impl AppView {
                 cx,
             );
         }
-        if self.library.as_ref() == Some(library) {
+        if let RegexRequest::Save(editor, _) = request {
             library.update(cx, |library, cx| {
-                library.regex_change_failed(request, message, window, cx);
+                library.draft_save_failed(*editor, message, window, cx);
+            });
+        } else if self.library.as_ref() == Some(library) {
+            library.update(cx, |library, cx| {
+                library.regex_change_failed(request, message, cx);
             });
         } else {
             feedback::failure("Could not change the regex rules", message, window, cx);
@@ -262,10 +270,6 @@ mod tests {
                     followers: Vec::new(),
                 },
                 "Could not move the rule: the disk is full",
-            ),
-            (
-                RegexRequest::Save(RegexDraft::default()),
-                "Could not save the rule: the disk is full",
             ),
             (
                 RegexRequest::Delete {

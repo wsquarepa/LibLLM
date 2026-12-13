@@ -22,7 +22,7 @@ use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest,
+    Arrival, EditorId, Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest,
 };
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
@@ -32,8 +32,17 @@ const THEME_EXPORT_FAILED: &str = "Could not export the theme";
 /// A change to the themes folder, with everything it stores.
 #[derive(PartialEq)]
 enum ThemeWrite {
-    Save(Box<ThemeDraft>),
+    Save(EditorId, Box<ThemeDraft>),
     Delete(PathBuf),
+}
+
+/// A theme draft whose save was asked for.
+struct SavingTheme {
+    library: Entity<Library>,
+    /// The editor of `library` that asked.
+    editor: EditorId,
+    /// The name the save stores it under.
+    name: String,
 }
 
 /// The themes folder as read, or why it could not be.
@@ -240,7 +249,9 @@ impl AppView {
                 self.apply_theme(window, cx);
             }
             ThemeDraftRequest::EndPreview => self.end_theme_preview(window, cx),
-            ThemeDraftRequest::Save(draft) => self.save_theme(library, draft, window, cx),
+            ThemeDraftRequest::Save(editor, draft) => {
+                self.save_theme(library, *editor, draft, window, cx);
+            }
         }
     }
 
@@ -281,25 +292,29 @@ impl AppView {
     fn save_theme(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: &ThemeDraft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let saving = SavingTheme {
+            library: library.clone(),
+            editor,
+            name: draft.edit.name.clone(),
+        };
         let moved = match self.move_renamed_theme_choice(draft) {
             Ok(moved) => moved,
             Err(error) => {
-                self.theme_save_failed(library, &draft.edit.name, error.into(), window, cx);
+                self.theme_save_failed(&saving, error.into(), window, cx);
                 return;
             }
         };
         let draft = draft.clone();
-        let library = library.clone();
-        let name = draft.edit.name.clone();
         self.write_themes(
-            ThemeWrite::Save(Box::new(draft.clone())),
+            ThemeWrite::Save(editor, Box::new(draft.clone())),
             move |store| write_theme(store, draft),
             move |view, written, listing, window, cx| match written {
-                Ok(leftover) => view.theme_written(&library, name, leftover, listing, window, cx),
+                Ok(leftover) => view.theme_written(&saving, leftover, listing, window, cx),
                 Err(error) => {
                     let error = match moved.map(|before| view.settings.save_appearance(before)) {
                         Some(Err(rollback)) => ThemeSaveError::Rollback {
@@ -308,7 +323,7 @@ impl AppView {
                         },
                         None | Some(Ok(())) => ThemeSaveError::Write(error),
                     };
-                    view.theme_not_written(&library, &name, error, listing, window, cx);
+                    view.theme_not_written(&saving, error, listing, window, cx);
                 }
             },
             cx,
@@ -345,12 +360,11 @@ impl AppView {
         Ok(Some(before))
     }
 
-    /// Shows `listing`, the themes folder with the draft called `name` saved in it, and closes its
+    /// Shows `listing`, the themes folder with the draft `saving` stored in it, and closes its
     /// editor. `leftover` is the old file of a renamed theme that could not be removed.
     fn theme_written(
         &mut self,
-        library: &Entity<Library>,
-        name: String,
+        saving: &SavingTheme,
         leftover: Option<LeftoverThemeFile>,
         listing: Option<Listed>,
         window: &mut Window,
@@ -359,8 +373,17 @@ impl AppView {
         self.show_written_themes(listing, window, cx);
         // The preview ends with the editor; the window shows the configured theme, which now
         // reads the saved file.
-        self.theme_preview = None;
-        library.update(cx, |library, cx| library.theme_saved(&name, window, cx));
+        let SavingTheme {
+            library,
+            editor,
+            name,
+        } = saving;
+        if library.read(cx).holds_editor(*editor) {
+            self.theme_preview = None;
+        }
+        library.update(cx, |library, cx| {
+            library.theme_saved(*editor, name, window, cx);
+        });
         self.apply_theme(window, cx);
         if let Some(LeftoverThemeFile { path, error }) = leftover {
             tracing::warn!(
@@ -373,13 +396,12 @@ impl AppView {
         }
     }
 
-    /// Says in the editor why the draft called `name` was not saved, with the choice its save moved
+    /// Says in the editor why the draft `saving` was not stored, with the choice its save moved
     /// put back. A save refused because the file changed under the draft shows the editor's
     /// notice about what the file holds now, as `listing` has it.
     fn theme_not_written(
         &mut self,
-        library: &Entity<Library>,
-        name: &str,
+        saving: &SavingTheme,
         error: ThemeSaveError,
         listing: Option<Listed>,
         window: &mut Window,
@@ -389,28 +411,30 @@ impl AppView {
             ThemeSaveError::Write(cause)
                 if matches!(cause.downcast_ref(), Some(ThemeWriteError::Changed { .. })) =>
             {
-                tracing::info!(name = %name, error = %error_chain(&error), "theme.save");
+                tracing::info!(name = %saving.name, error = %error_chain(&error), "theme.save");
                 self.show_written_themes(listing, window, cx);
-                library.update(cx, |library, cx| library.theme_file_changed(window, cx));
+                let reason = error_chain(&error);
+                saving.library.update(cx, |library, cx| {
+                    library.theme_file_changed(saving.editor, reason, window, cx);
+                });
                 return;
             }
             ThemeSaveError::Rollback { .. } => self.show_written_themes(listing, window, cx),
             ThemeSaveError::Write(_) | ThemeSaveError::Config(_) => {}
         }
-        self.theme_save_failed(library, name, error, window, cx);
+        self.theme_save_failed(saving, error, window, cx);
     }
 
     fn theme_save_failed(
         &self,
-        library: &Entity<Library>,
-        name: &str,
+        saving: &SavingTheme,
         error: ThemeSaveError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        tracing::warn!(name = %name, error = %error_chain(&error), "theme.save");
-        library.update(cx, |library, cx| {
-            library.draft_save_failed(error_chain(&error), window, cx);
+        tracing::warn!(name = %saving.name, error = %error_chain(&error), "theme.save");
+        saving.library.update(cx, |library, cx| {
+            library.draft_save_failed(saving.editor, error_chain(&error), window, cx);
         });
     }
 

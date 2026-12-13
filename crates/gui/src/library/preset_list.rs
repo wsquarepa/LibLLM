@@ -13,6 +13,8 @@ use crate::composer_chips::sampling_summary;
 use crate::keyboard::CursorDirection;
 
 pub const PRESET_RENAME_ERROR_SELECTOR: &str = "library-preset-rename-error";
+/// The title of the toast about a name that was not stored once its row is left.
+pub(super) const PRESET_NOT_RENAMED: &str = "Could not rename the preset";
 pub(super) const DEFAULT_PRESET_KEPT: &str = "The Default preset cannot be deleted";
 
 /// What the list holds, as its status line names it.
@@ -158,17 +160,30 @@ impl Library {
         }
     }
 
-    /// Ends a rename the application accepted, or one the user cancelled.
-    pub(crate) fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.presets.end_rename(window, cx) {
             cx.notify();
         }
     }
 
-    pub(crate) fn fail_rename(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.presets.fail_rename(message) {
-            cx.notify();
+    /// Ends the rename of the preset `id`, whose name was stored, with the cursor on it. A rename
+    /// begun since stays as it is.
+    pub(crate) fn preset_renamed(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presets.finish_rename(id, window, cx) {
+            self.select_preset(id, cx);
         }
+    }
+
+    pub(crate) fn fail_rename(
+        &mut self,
+        id: Uuid,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.presets
+            .fail_rename(id, PRESET_NOT_RENAMED, reason, window, cx);
+        cx.notify();
     }
 
     pub(super) fn duplicate_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -261,7 +276,7 @@ impl Library {
             summary: sampling_summary(&preset.params),
             error_selector: PRESET_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_row_menu,
-            cancel: Self::finish_rename,
+            cancel: Self::cancel_rename,
         };
         Some(
             renamable_row(&self.presets, position, row, cx)?.on_click(cx.listener(

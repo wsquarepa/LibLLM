@@ -246,29 +246,18 @@ impl Library {
         cx.notify();
     }
 
-    /// Says why `request` was not stored above the list, or inside the open editor for a Save, and
-    /// withdraws the announcement of a move. The list is put right by
-    /// [`Self::show_regex_rules`].
+    /// Says above the list why `request` was not stored, and withdraws the announcement of a
+    /// move. The list is put right by [`Self::show_regex_rules`].
     pub(crate) fn regex_change_failed(
         &mut self,
         request: &RegexRequest,
         message: String,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match request {
-            RegexRequest::Move { .. } => {
-                self.regex
-                    .order
-                    .update(cx, |order, cx| order.clear_status(cx));
-            }
-            RegexRequest::Save(_) if self.awaits_save() => {
-                return self.draft_save_failed(message, window, cx);
-            }
-            RegexRequest::SetEnabled { .. }
-            | RegexRequest::Save(_)
-            | RegexRequest::Duplicate(_)
-            | RegexRequest::Delete { .. } => {}
+        if let RegexRequest::Move { .. } = request {
+            self.regex
+                .order
+                .update(cx, |order, cx| order.clear_status(cx));
         }
         self.regex.error = Some(message.into());
         cx.notify();

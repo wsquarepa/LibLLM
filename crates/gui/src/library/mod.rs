@@ -91,7 +91,7 @@ pub use self::context_editor::{
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
+pub(crate) use self::editing::{Arrival, EditorId, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR, editor_diagnostic_selector};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
@@ -486,7 +486,7 @@ pub(crate) enum CharacterRequest {
     /// Store the editor's draft, as a new character when it has no id. Answered by
     /// [`Library::role_saved`], or, when it is not stored, by
     /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
-    Save(Box<CharacterSave>),
+    Save(EditorId, Box<CharacterSave>),
 }
 
 /// What the user asked of the stored personas.
@@ -501,15 +501,15 @@ pub(crate) enum PersonaRequest {
     /// Store the editor's draft, as a new persona when it has no id. Answered by
     /// [`Library::role_saved`], or, when it is not stored, by
     /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
-    Save(Box<PersonaSave>),
+    Save(EditorId, Box<PersonaSave>),
 }
 
 /// A change to the stored sampling presets that the user asked for.
 #[derive(PartialEq)]
 pub(crate) enum PresetRequest {
     /// Answered by [`Library::preset_saved`] or [`Library::draft_save_failed`].
-    Save(PresetDraft),
-    /// Answered by [`Library::finish_rename`] or [`Library::fail_rename`].
+    Save(EditorId, PresetDraft),
+    /// Answered by [`Library::preset_renamed`] or [`Library::fail_rename`].
     Rename {
         id: Uuid,
         name: String,
@@ -526,8 +526,8 @@ pub(crate) enum ThemeDraftRequest {
     /// The editor closed: show the configured theme again.
     EndPreview,
     /// Store the draft. Answered by [`Library::theme_saved`] or, when it is not stored, by
-    /// [`Library::draft_save_failed`], which says why in the editor.
-    Save(ThemeDraft),
+    /// [`Library::draft_save_failed`].
+    Save(EditorId, ThemeDraft),
 }
 
 /// A change to the stored regex rules that the user asked for. Answered by
@@ -539,8 +539,8 @@ pub(crate) enum RegexRequest {
         enabled: bool,
     },
     /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
-    /// stored, by [`Library::regex_change_failed`], which says why in the editor.
-    Save(RegexDraft),
+    /// stored, by [`Library::draft_save_failed`].
+    Save(EditorId, RegexDraft),
     Duplicate(Uuid),
     /// Move the rule to just before `followers`, the rules the list already shows after it, in
     /// their order. Names the rules because a place in the list no longer holds once a change
@@ -565,8 +565,8 @@ pub(crate) enum WorldBookRequest {
     /// by a toast when the book cannot be read.
     Edit(Uuid),
     /// Answered by [`Library::world_book_saved`] or [`Library::draft_save_failed`].
-    Save(WorldBookDraft),
-    /// Answered by [`Library::finish_world_book_rename`] or
+    Save(EditorId, WorldBookDraft),
+    /// Answered by [`Library::world_book_renamed`] or
     /// [`Library::fail_world_book_rename`].
     Rename {
         id: Uuid,
@@ -947,6 +947,17 @@ impl Library {
         }
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
+        self.settle_lists(cx);
+        self.kind = kind;
+        self.filter.update(cx, |filter, cx| {
+            filter.set_value("", window, cx);
+            filter.set_placeholder(kind.filter_label(), window, cx);
+        });
+        self.refilter(cx);
+    }
+
+    /// Ends whatever was in progress on a row of any list.
+    fn settle_lists(&mut self, cx: &mut Context<Self>) {
         self.presets.settle(cx);
         self.instruct.settle(cx);
         self.context.settle(cx);
@@ -957,12 +968,6 @@ impl Library {
         self.themes.close_menu(cx);
         self.world_books.settle(cx);
         self.close_card_menu(cx);
-        self.kind = kind;
-        self.filter.update(cx, |filter, cx| {
-            filter.set_value("", window, cx);
-            filter.set_placeholder(kind.filter_label(), window, cx);
-        });
-        self.refilter(cx);
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {

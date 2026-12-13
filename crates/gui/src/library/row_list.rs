@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::{
     DeleteItem, EMPTY_SELECTOR, Layout, Library, OpenCard, RenameItem, ShowItemMenu, name_matches,
 };
+use crate::app_view::feedback;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
@@ -410,8 +411,13 @@ impl<T: Row> RenamableList<T> {
         Some((renaming.id, renaming.input.read(cx).value().to_string()))
     }
 
-    /// Ends the rename, accepted or cancelled, giving the list the focus back. Returns whether
-    /// one was under way.
+    /// Ends the rename of the row `id`, whose name was stored, giving the list the focus back.
+    /// Returns whether that row was still being renamed.
+    pub(super) fn finish_rename(&mut self, id: Uuid, window: &mut Window, cx: &mut App) -> bool {
+        self.is_renaming_row(id) && self.end_rename(window, cx)
+    }
+
+    /// Ends the rename under way, giving the list the focus back. Returns whether there was one.
     pub(super) fn end_rename(&mut self, window: &mut Window, cx: &mut App) -> bool {
         if self.renaming.take().is_some() {
             window.focus(&self.rows.focus, cx);
@@ -425,14 +431,19 @@ impl<T: Row> RenamableList<T> {
         self.renaming = None;
     }
 
-    /// Shows why the name typed was refused. Returns whether a rename was under way.
-    pub(super) fn fail_rename(&mut self, message: String) -> bool {
-        match &mut self.renaming {
-            Some(renaming) => {
-                renaming.error = Some(message.into());
-                true
-            }
-            None => false,
+    /// Shows at the row `id` why the name typed was refused, or, once it is no longer being
+    /// renamed, in a toast titled `title`.
+    pub(super) fn fail_rename(
+        &mut self,
+        id: Uuid,
+        title: &'static str,
+        reason: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self.renaming.as_mut().filter(|renaming| renaming.id == id) {
+            Some(renaming) => renaming.error = Some(reason.into()),
+            None => feedback::failure(title, reason, window, cx),
         }
     }
 

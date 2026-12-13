@@ -159,17 +159,35 @@ impl Library {
         }
     }
 
-    /// Ends a World book rename the application accepted, or one the user cancelled.
-    pub(crate) fn finish_world_book_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_world_book_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.world_books.end_rename(window, cx) {
             cx.notify();
         }
     }
 
-    pub(crate) fn fail_world_book_rename(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.world_books.fail_rename(message) {
-            cx.notify();
+    /// Ends the rename of the book `id`, whose name was stored, with the cursor on it. A rename
+    /// begun since stays as it is.
+    pub(crate) fn world_book_renamed(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.world_books.finish_rename(id, window, cx) {
+            self.select_world_book(id, cx);
         }
+    }
+
+    pub(crate) fn fail_world_book_rename(
+        &mut self,
+        id: Uuid,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.world_books
+            .fail_rename(id, "Could not rename the World book", reason, window, cx);
+        cx.notify();
     }
 
     pub(super) fn duplicate_world_book(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -253,7 +271,7 @@ impl Library {
             summary: entry_count(book.entries),
             error_selector: WORLD_BOOK_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_world_book_menu,
-            cancel: Self::finish_world_book_rename,
+            cancel: Self::cancel_world_book_rename,
         };
         Some(
             renamable_row(&self.world_books, position, row, cx)?.on_click(cx.listener(

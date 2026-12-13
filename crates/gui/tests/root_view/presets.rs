@@ -763,6 +763,54 @@ async fn the_sampling_menus_editor_waits_for_every_change_still_being_stored(
 }
 
 #[gpui::test]
+async fn a_rename_that_fails_after_another_began_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, _, creative) = startup_with_preset();
+    let beta = store_preset(&stored_database(), "beta", 0.5);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_presets(&mut visual);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, "f2");
+    press_unsettled(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "beta");
+    press_unsettled(&mut visual, "enter");
+
+    click_unsettled(&mut visual, preset_row(beta));
+    press_unsettled(&mut visual, "f2");
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    let rename_error = library(&view, &visual).read_with(&visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    });
+    assert_eq!(rename_error, None, "beta's own rename is still being typed");
+    assert_toast_text(&shown, "Could not rename the preset");
+}
+
+#[gpui::test]
+async fn a_rename_that_fails_after_the_library_closed_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (_, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
+    click(&mut visual, preset_row(creative));
+    let (release, holder) = hold_write_lock();
+    press_unsettled(&mut visual, "f2");
+    press_unsettled(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "default");
+    press_unsettled(&mut visual, "enter");
+
+    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    settle_stored_work(&mut visual);
+
+    assert_toast_text(&shown, "Could not rename the preset");
+}
+
+#[gpui::test]
 async fn a_rename_asked_for_while_a_duplicate_is_stored_is_stored_after_it(
     cx: &mut TestAppContext,
 ) {

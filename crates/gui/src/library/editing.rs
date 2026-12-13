@@ -6,8 +6,8 @@ use std::rc::Rc;
 use adamantine_core::preset::{Diagnostic, Severity};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, Role,
-    SharedString, Subscription, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    FontWeight, Role, SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
@@ -30,6 +30,7 @@ use super::{
     CharacterRequest, Kind, Library, LibraryEvent, MacroRequest, PersonaRequest, PresetRequest,
     RegexRequest, SaveDraft, SystemPromptRequest, ThemeDraftRequest, WorldBookRequest,
 };
+use crate::app_view::feedback;
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::settings_modal::Section;
@@ -44,6 +45,33 @@ pub(super) fn open_once_stored(
     open: impl Fn(&mut Library, &mut Window, &mut Context<Library>) + 'static,
 ) {
     cx.emit(LibraryEvent::OnceStored(Rc::new(open)));
+}
+
+/// Names the open editor that asked for a save, so that the answer reaches it and no editor opened
+/// since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditorId {
+    form: EntityId,
+    kind: Kind,
+}
+
+impl EditorId {
+    /// The title of the toast about a draft that was not stored once its editor is gone.
+    fn save_failed(self) -> &'static str {
+        match self.kind {
+            Kind::Character => "Could not save the character",
+            Kind::Persona => "Could not save the persona",
+            Kind::WorldBook => "Could not save the World book",
+            Kind::SamplingPreset
+            | Kind::InstructPreset
+            | Kind::ContextPreset
+            | Kind::ReasoningPreset => "Could not save the preset",
+            Kind::SystemPrompt => "Could not save the system prompt",
+            Kind::RegexRule => "Could not save the rule",
+            Kind::Macro => "Could not save the macro",
+            Kind::Theme => "Could not save the theme",
+        }
+    }
 }
 
 /// Where the user is going when they leave an editor.
@@ -254,6 +282,22 @@ impl EditorForm {
         }
     }
 
+    fn entity_id(&self) -> EntityId {
+        match self {
+            Self::Character(form) => form.entity_id(),
+            Self::Persona(form) => form.entity_id(),
+            Self::Sampling(form) => form.entity_id(),
+            Self::Instruct(form) => form.entity_id(),
+            Self::Context(form) => form.entity_id(),
+            Self::Reasoning(form) => form.entity_id(),
+            Self::SystemPrompt(form) => form.entity_id(),
+            Self::Regex(form) => form.entity_id(),
+            Self::Macro(form) => form.entity_id(),
+            Self::WorldBook(form) => form.entity_id(),
+            Self::Theme(form) => form.entity_id(),
+        }
+    }
+
     /// The name the draft started with, or that it is a new one.
     fn title(&self, cx: &App) -> String {
         match self {
@@ -360,7 +404,7 @@ pub(super) struct OpenEditor {
     on_prompt_saved: Option<SystemPromptSaved>,
     arrival: Arrival,
     /// Where to go once the save in progress succeeds.
-    pub(super) after_save: Option<Leave>,
+    after_save: Option<Leave>,
     /// A way out asked for while a save that answers later was under way, taken once it ends:
     /// in place of `after_save` when the save succeeds, through the unsaved-changes guard when
     /// it fails.
@@ -371,8 +415,11 @@ pub(super) struct OpenEditor {
 }
 
 impl OpenEditor {
-    fn saving_prompt(&self) -> bool {
-        self.after_save.is_some() && matches!(self.form, EditorForm::SystemPrompt(_))
+    fn id(&self) -> EditorId {
+        EditorId {
+            form: self.form.entity_id(),
+            kind: self.form.kind(),
+        }
     }
 
     /// Whether a save that answers later is under way, which the form waits for: no second save
@@ -870,33 +917,37 @@ impl Library {
         if editor.saving() {
             return;
         }
+        let id = editor.id();
         let request = match &editor.form {
             EditorForm::Character(form) => form
                 .read(cx)
                 .draft(cx)
-                .map(|draft| LibraryEvent::Character(CharacterRequest::Save(Box::new(draft))))
+                .map(|draft| LibraryEvent::Character(CharacterRequest::Save(id, Box::new(draft))))
                 .map_err(|error| error.to_string()),
-            EditorForm::Persona(form) => Ok(LibraryEvent::Persona(PersonaRequest::Save(Box::new(
-                form.read(cx).draft(cx),
-            )))),
+            EditorForm::Persona(form) => Ok(LibraryEvent::Persona(PersonaRequest::Save(
+                id,
+                Box::new(form.read(cx).draft(cx)),
+            ))),
             EditorForm::Sampling(form) => form
                 .read(cx)
                 .draft(cx)
-                .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(draft)))
+                .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(id, draft)))
                 .map_err(|error| error_chain(&error)),
             EditorForm::Instruct(form) => Ok(LibraryEvent::InstructPreset(
-                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+                GlobalPresetChange::Save(id, form.read(cx).draft(cx)),
             )),
             EditorForm::Context(form) => Ok(LibraryEvent::ContextPreset(GlobalPresetChange::Save(
+                id,
                 form.read(cx).draft(cx),
             ))),
             EditorForm::Reasoning(form) => Ok(LibraryEvent::ReasoningPreset(
-                GlobalPresetChange::Save(form.read(cx).draft(cx)),
+                GlobalPresetChange::Save(id, form.read(cx).draft(cx)),
             )),
             EditorForm::SystemPrompt(form) => {
                 let draft = form.read(cx).draft(cx);
                 form.update(cx, |form, cx| form.start_saving(cx));
                 Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
+                    editor: id,
                     id: draft.id,
                     name: draft.name,
                     content: draft.content,
@@ -907,21 +958,21 @@ impl Library {
                     self.forget_held_import();
                     return;
                 };
-                Ok(LibraryEvent::Macro(MacroRequest::Save(draft)))
+                Ok(LibraryEvent::Macro(MacroRequest::Save(id, draft)))
             }
             EditorForm::Regex(form) => form
                 .read(cx)
                 .draft(cx)
-                .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(draft)))
+                .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(id, draft)))
                 .map_err(|error| error.to_string()),
             EditorForm::WorldBook(form) => form
                 .update(cx, |form, cx| form.draft(window, cx))
-                .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(draft)))
+                .map(|draft| LibraryEvent::WorldBook(WorldBookRequest::Save(id, draft)))
                 .map_err(|error| error_chain(&error)),
             EditorForm::Theme(form) => form.update(cx, |form, cx| {
                 let draft = form.draft(cx)?;
                 form.start_saving(cx);
-                Ok(LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(draft)))
+                Ok(LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(id, draft)))
             }),
         };
         match request {
@@ -938,15 +989,15 @@ impl Library {
 
     pub(crate) fn system_prompt_saved(
         &mut self,
+        editor: EditorId,
         id: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.editor.as_mut().filter(|editor| editor.saving_prompt()) else {
-            return;
-        };
-        let callback = editor.on_prompt_saved.take();
-        let Some(then) = self.finish_save() else {
+        let callback = self
+            .asked_from(editor)
+            .and_then(|editor| editor.on_prompt_saved.take());
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.leave(then, window, cx);
@@ -955,9 +1006,16 @@ impl Library {
         }
     }
 
-    /// Records that the draft was stored under `id`, and leaves for where the save was headed.
-    pub(crate) fn preset_saved(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self.finish_save() else {
+    /// Records that the draft of `editor` was stored under `id`, and leaves for where the save was
+    /// headed. An editor opened since stays as it is.
+    pub(crate) fn preset_saved(
+        &mut self,
+        editor: EditorId,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.select_preset(id, cx);
@@ -968,11 +1026,12 @@ impl Library {
     /// was headed.
     pub(crate) fn global_preset_saved<T: LibraryPreset>(
         &mut self,
+        editor: EditorId,
         id: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(then) = self.finish_save() else {
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.select_global_preset::<T>(id, cx);
@@ -982,19 +1041,25 @@ impl Library {
     /// Records that the draft was stored as rule `id`, and leaves for where the save was headed.
     pub(crate) fn regex_rule_saved(
         &mut self,
+        editor: EditorId,
         id: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(then) = self.finish_save() else {
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.select_regex_rule(id, window, cx);
         self.leave(then, window, cx);
     }
 
-    pub(crate) fn macro_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self.finish_save() else {
+    pub(crate) fn macro_saved(
+        &mut self,
+        editor: EditorId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.leave(then, window, cx);
@@ -1002,13 +1067,16 @@ impl Library {
 
     pub(crate) fn macro_save_refused(
         &mut self,
+        editor: EditorId,
         message: String,
         at_name: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.refuse_save(
-            |form, _, cx| {
+            editor,
+            message,
+            |form, message, _, cx| {
                 if let EditorForm::Macro(form) = form {
                     form.update(cx, |form, cx| form.fail(message, at_name, cx));
                 }
@@ -1024,51 +1092,78 @@ impl Library {
         self.editor.take().map(|editor| editor.arrival)
     }
 
-    /// Whether the open editor waits for the answer to its save, which a draft left before the
-    /// answer came no longer does.
-    pub(super) fn awaits_save(&self) -> bool {
-        self.editor
-            .as_ref()
-            .is_some_and(|editor| editor.after_save.is_some())
+    /// The editor `editor` names, while it is open.
+    fn asked_from(&mut self, editor: EditorId) -> Option<&mut OpenEditor> {
+        self.editor.as_mut().filter(|open| open.id() == editor)
     }
 
-    /// Ends the save under way, and returns where to go now that it succeeded: the way out asked
-    /// for while it ran, else where the save was headed.
-    pub(super) fn finish_save(&mut self) -> Option<Leave> {
-        let editor = self.editor.as_mut()?;
-        let then = editor.after_save.take()?;
+    /// Whether `editor` is still open.
+    pub(crate) fn holds_editor(&self, editor: EditorId) -> bool {
+        self.editor.as_ref().is_some_and(|open| open.id() == editor)
+    }
+
+    /// Ends the save that `editor` asked for, and returns where to go now that it succeeded: the
+    /// way out asked for while it ran, else where the save was headed. `None` once that editor is
+    /// gone.
+    pub(super) fn finish_save(&mut self, editor: EditorId) -> Option<Leave> {
+        let editor = self.asked_from(editor)?;
+        // An earlier save of the same draft that failed meanwhile has taken `after_save`.
+        let then = editor
+            .after_save
+            .take()
+            .unwrap_or_else(|| editor.finished());
         Some(editor.held_leave.take().unwrap_or(then))
     }
 
-    /// Says inside the open editor why its draft was not stored, and keeps it open.
+    /// Says inside `editor` why its draft was not stored, and keeps it open, or says so in a toast
+    /// once it is gone.
     pub(crate) fn draft_save_failed(
         &mut self,
+        editor: EditorId,
         message: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.refuse_save(|form, _, cx| form.fail(message, cx), window, cx);
+        self.refuse_save(
+            editor,
+            message,
+            |form, message, _, cx| form.fail(message, cx),
+            window,
+            cx,
+        );
     }
 
-    /// Keeps the editor open, lets `show` say why its save was refused, and drops the import
-    /// the save held back. A way out asked for while the save ran is asked for again.
+    /// Keeps `editor` open, lets `show` say there that its save was refused for `reason`, and
+    /// drops the import the save held back. A way out asked for while the save ran is asked for
+    /// again. Once that editor is gone, a toast says why instead.
     pub(super) fn refuse_save(
         &mut self,
-        show: impl FnOnce(&EditorForm, &mut Window, &mut Context<Self>),
+        editor: EditorId,
+        reason: String,
+        show: impl FnOnce(&EditorForm, String, &mut Window, &mut Context<Self>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = self.editor.as_mut().and_then(|editor| {
-            editor.after_save = None;
-            show(&editor.form, window, cx);
-            editor.held_leave.take()
-        });
+        let Some(open) = self.asked_from(editor) else {
+            feedback::failure(editor.save_failed(), reason, window, cx);
+            return;
+        };
+        open.after_save = None;
+        show(&open.form, reason, window, cx);
+        let held = open.held_leave.take();
         if held != Some(Leave::Import) {
             self.forget_held_import();
         }
         if let Some(leave) = held {
             self.request_leave(leave, window, cx);
         }
+    }
+
+    /// Lets go of the open editor and of the row being renamed as the Library closes, so that an
+    /// answer still to come is said in a toast and not where nobody sees it.
+    pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.settle_lists(cx);
     }
 
     /// Drops the editor and its draft. Leaving the theme editor ends its preview.

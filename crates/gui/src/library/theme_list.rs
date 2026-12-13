@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 
-use super::editing::Arrival;
+use super::editing::{Arrival, EditorForm, EditorId};
 use super::row_list::{Row, RowList, RowListView, row_frame};
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
 use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, ThemeDraftRequest};
@@ -529,7 +529,7 @@ impl Library {
         let subscription = self.subscribe_to_form(&form, window, cx);
         let theme = form.read(cx).theme(cx);
         self.open_editor(
-            super::editing::EditorForm::Theme(form),
+            EditorForm::Theme(form),
             arrival,
             None,
             subscription,
@@ -540,20 +540,38 @@ impl Library {
         true
     }
 
-    /// Keeps the theme editor open after its save was refused because the draft's file no longer
-    /// held what the user last saw, and shows the notice about what it holds now.
-    pub(crate) fn theme_file_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = self.theme_editor().cloned();
-        self.refuse_save(|_, _, _| {}, window, cx);
-        if let Some(form) = form {
-            form.update(cx, |form, cx| form.file_changed_under_save(cx));
-        }
+    /// Keeps the theme editor open after its save was refused for `reason`, that the draft's file
+    /// no longer held what the user last saw, and shows the notice about what it holds now.
+    pub(crate) fn theme_file_changed(
+        &mut self,
+        editor: EditorId,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refuse_save(
+            editor,
+            reason,
+            |form, _, _, cx| {
+                if let EditorForm::Theme(form) = form {
+                    form.update(cx, |form, cx| form.file_changed_under_save(cx));
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Records that the draft was stored as the theme called `name`, and leaves for where the
     /// save was headed.
-    pub(crate) fn theme_saved(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self.finish_save() else {
+    pub(crate) fn theme_saved(
+        &mut self,
+        editor: EditorId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(then) = self.finish_save(editor) else {
             return;
         };
         self.themes.select_id(ThemeRowId::Name(name.to_owned()));

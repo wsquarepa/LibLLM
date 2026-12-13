@@ -6,7 +6,7 @@ use adamantine_app::characters::LibraryEntries;
 use gpui::{Context, EntityId, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
-use super::editing::EditorForm;
+use super::editing::{EditorForm, EditorId};
 use super::{CardGridHost as _, Library};
 use crate::portrait::PortraitId;
 
@@ -69,34 +69,40 @@ impl Library {
         }
     }
 
-    /// Records that the draft was stored as the character or persona `card`, leaves for where
-    /// the save was headed, and lists `entries` as the save left them with the cursor on the card,
-    /// or says why they could not be read after the save.
+    /// Lists `entries` as the save of the character or persona `card` left them, or says why they
+    /// could not be read after it. While `editor`, which asked, is still open, leaves it for where
+    /// the save was headed, with the cursor on the card.
     pub(crate) fn role_saved(
         &mut self,
+        editor: EditorId,
         card: PortraitId,
         entries: anyhow::Result<LibraryEntries>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(then) = self.finish_save() else {
-            return;
-        };
-        self.leave(then, window, cx);
+        let then = self.finish_save(editor);
+        if let Some(then) = then {
+            self.leave(then, window, cx);
+        }
         self.load(entries, cx);
-        self.select_card(&card, cx);
+        if then.is_some() {
+            self.select_card(&card, cx);
+        }
     }
 
     /// Keeps the editor open and says at its Name field why the name was refused, or at the foot
     /// of an editor that is neither a character's nor a persona's.
     pub(crate) fn role_name_refused(
         &mut self,
+        editor: EditorId,
         message: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.refuse_save(
-            |form, window, cx| match form {
+            editor,
+            message,
+            |form, message, window, cx| match form {
                 EditorForm::Character(form) => {
                     form.update(cx, |form, cx| form.fail_name(message, window, cx));
                 }

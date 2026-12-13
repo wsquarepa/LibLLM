@@ -13,7 +13,7 @@ use super::library::LibraryStart;
 use super::work::{Exported, Read};
 use super::{AppView, Screen};
 use crate::confirm::{self, Reported};
-use crate::library::{Library, MacroDraft, MacroRequest};
+use crate::library::{EditorId, Library, MacroDraft, MacroRequest};
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.
@@ -63,7 +63,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match request {
-            MacroRequest::Save(draft) => self.save_macro(library, draft.clone(), cx),
+            MacroRequest::Save(editor, draft) => {
+                self.save_macro(library, *editor, draft.clone(), cx);
+            }
             MacroRequest::Export(name) => self.export_macro(name, cx),
             MacroRequest::Delete(name) => self.confirm_macro_deletion(library, name, window, cx),
         }
@@ -87,11 +89,17 @@ impl AppView {
         );
     }
 
-    fn save_macro(&mut self, library: &Entity<Library>, draft: MacroDraft, cx: &mut Context<Self>) {
+    fn save_macro(
+        &mut self,
+        library: &Entity<Library>,
+        editor: EditorId,
+        draft: MacroDraft,
+        cx: &mut Context<Self>,
+    ) {
         let library = library.clone();
         let name = draft.stored.name.clone();
         self.write(
-            MacroRequest::Save(draft.clone()),
+            MacroRequest::Save(editor, draft.clone()),
             move |db| {
                 match draft.original_name {
                     Some(original) => macros::update(db, &original, &draft.stored)?,
@@ -106,7 +114,7 @@ impl AppView {
                     view.work.forget_read(&Read::LibraryMacros);
                     library.update(cx, |library, cx| {
                         library.show_macros(listed.map_err(Into::into), Some(&name), cx);
-                        library.macro_saved(window, cx);
+                        library.macro_saved(editor, window, cx);
                     });
                 }
                 Err(error) => {
@@ -116,7 +124,13 @@ impl AppView {
                         Some(DbError::NameInUse { .. } | DbError::InvalidMacroName { .. })
                     );
                     library.update(cx, |library, cx| {
-                        library.macro_save_refused(format!("{error:#}"), at_name, window, cx);
+                        library.macro_save_refused(
+                            editor,
+                            format!("{error:#}"),
+                            at_name,
+                            window,
+                            cx,
+                        );
                     });
                 }
             },

@@ -315,11 +315,18 @@ impl AppView {
         }
     }
 
+    /// Lets the view of a Library go that is no longer on screen.
+    pub(super) fn put_library_away(&mut self, cx: &mut Context<Self>) {
+        if let Some(library) = self.library.take() {
+            library.update(cx, |library, cx| library.put_away(cx));
+        }
+        self._library_subscription = None;
+    }
+
     /// Lets the view of the closed Library go and shows what it may have changed. A wizard it
     /// covered starts its step anew, as what had the focus there may be gone.
     fn library_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.library = None;
-        self._library_subscription = None;
+        self.put_library_away(cx);
         self.preset_for_wizard = None;
         self.world_book_for_chat = None;
         self.publish_prompt_chip(cx);

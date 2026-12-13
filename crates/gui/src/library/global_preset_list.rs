@@ -12,8 +12,9 @@ use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
 use super::context_editor::ContextEditor;
-use super::editing::EditorForm;
+use super::editing::{EditorForm, EditorId};
 use super::instruct_editor::InstructEditor;
+use super::preset_list::PRESET_NOT_RENAMED;
 use super::reasoning_editor::ReasoningEditor;
 use super::row_list::RENAMABLE_ROW_HEIGHT;
 use super::row_list::{RenamableList, RenamableRow, Row, RowListView, menu_item, renamable_row};
@@ -53,8 +54,8 @@ pub(crate) struct GlobalDraft<T> {
 #[derive(PartialEq)]
 pub(crate) enum GlobalPresetChange<T> {
     /// Answered by [`Library::global_preset_saved`] or [`Library::draft_save_failed`].
-    Save(GlobalDraft<T>),
-    /// Answered by [`Library::finish_global_rename`] or [`Library::fail_global_rename`].
+    Save(EditorId, GlobalDraft<T>),
+    /// Answered by [`Library::global_preset_renamed`] or [`Library::fail_global_rename`].
     Rename {
         id: Uuid,
         name: String,
@@ -528,8 +529,7 @@ impl Library {
         }
     }
 
-    /// Ends a rename the application accepted, or one the user cancelled.
-    pub(crate) fn finish_global_rename<T: LibraryPreset>(
+    fn cancel_global_rename<T: LibraryPreset>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -539,14 +539,28 @@ impl Library {
         }
     }
 
-    pub(crate) fn fail_global_rename<T: LibraryPreset>(
+    /// Ends the rename of the preset `id`, whose name was stored, with the cursor on it. A rename
+    /// begun since stays as it is.
+    pub(crate) fn global_preset_renamed<T: LibraryPreset>(
         &mut self,
-        message: String,
+        id: Uuid,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if T::shelf_mut(self).fail_rename(message) {
-            cx.notify();
+        if T::shelf_mut(self).finish_rename(id, window, cx) {
+            self.select_global_preset::<T>(id, cx);
         }
+    }
+
+    pub(crate) fn fail_global_rename<T: LibraryPreset>(
+        &mut self,
+        id: Uuid,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        T::shelf_mut(self).fail_rename(id, PRESET_NOT_RENAMED, reason, window, cx);
+        cx.notify();
     }
 
     pub(super) fn duplicate_global_preset<T: LibraryPreset>(
@@ -678,7 +692,7 @@ impl Library {
             summary: badges(entry).join(BADGE_SEPARATOR),
             error_selector: GLOBAL_PRESET_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_global_menu::<T>,
-            cancel: Self::finish_global_rename::<T>,
+            cancel: Self::cancel_global_rename::<T>,
         };
         Some(
             renamable_row(shelf, position, row, cx)?.on_click(cx.listener(

@@ -10,7 +10,7 @@ use gpui_component::text::TextViewState;
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::editing::open_once_stored;
+use super::editing::{EditorId, open_once_stored};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
 use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
@@ -27,6 +27,7 @@ const ROW_HEIGHT: Pixels = px(36.);
 #[derive(Clone, PartialEq)]
 pub(crate) enum SystemPromptRequest {
     Save {
+        editor: EditorId,
         id: Option<Uuid>,
         name: String,
         content: String,

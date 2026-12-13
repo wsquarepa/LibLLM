@@ -6,10 +6,10 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Entity};
 
-use super::characters::{AfterSave, CardWrite, role_save_refused};
+use super::characters::{AfterSave, CardWrite, SavedPicture, role_save_refused};
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, Library, PersonaRequest, PersonaSave};
+use crate::library::{Arrival, EditorId, Library, PersonaRequest, PersonaSave};
 
 impl AppView {
     pub(super) fn library_persona_request(
@@ -21,7 +21,9 @@ impl AppView {
         match request {
             PersonaRequest::Edit(id) => self.edit_persona(library, id.clone(), Arrival::List, cx),
             PersonaRequest::Duplicate(id) => self.duplicate_persona(library, id.clone(), cx),
-            PersonaRequest::Save(draft) => self.save_persona(library, (**draft).clone(), cx),
+            PersonaRequest::Save(editor, draft) => {
+                self.save_persona(library, *editor, (**draft).clone(), cx);
+            }
         }
     }
 
@@ -104,38 +106,34 @@ impl AppView {
     fn save_persona(
         &mut self,
         library: &Entity<Library>,
+        editor: EditorId,
         draft: PersonaSave,
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let asked = CardWrite::SavePersona(draft.clone());
+        let asked = CardWrite::SavePersona(editor, draft.clone());
         let PersonaSave {
             id,
             persona,
             picture_png,
         } = draft;
-        let png = picture_png.clone();
         let saving = id.clone();
         self.write(
             asked,
             move |db| -> anyhow::Result<_> {
                 let stored = characters::save_persona(db, id, &persona, picture_png.as_deref())?;
-                let picture_key = match picture_png {
-                    Some(_) => characters::persona_picture_key(db, &stored),
-                    None => Ok(None),
-                };
+                let picture = picture_png.map(|png| SavedPicture {
+                    png,
+                    key: characters::persona_picture_key(db, &stored),
+                });
                 let entries = characters::list_library(db).map_err(anyhow::Error::new);
-                Ok((
-                    stored,
-                    AfterSave {
-                        picture_key,
-                        entries,
-                    },
-                ))
+                Ok((stored, AfterSave { picture, entries }))
             },
             move |view, saved, window, cx| match saved {
-                Ok((id, after)) => view.role_saved(&library, id.into(), png, after, window, cx),
-                Err(error) => role_save_refused(&library, saving.as_ref(), &error, window, cx),
+                Ok((id, after)) => view.role_saved(&library, editor, id.into(), after, window, cx),
+                Err(error) => {
+                    role_save_refused(&library, editor, saving.as_ref(), &error, window, cx)
+                }
             },
             cx,
         );

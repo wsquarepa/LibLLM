@@ -848,6 +848,195 @@ mod tests {
         }
     }
 
+    type Flags = CliOverrides;
+
+    /// Resolves one setting under each combination of the places that can set it. Each place is
+    /// what it sets the setting to and how; `mode` is the authentication the config starts with.
+    struct Precedence<'a> {
+        setting: &'a str,
+        flag: Option<(&'a str, fn(&mut Flags))>,
+        variable: Option<&'a str>,
+        config: (&'a str, &'a dyn Fn(&mut Config)),
+        unset: &'a str,
+        mode: Auth,
+        read: &'a dyn Fn(EffectiveConnectionConfig) -> String,
+    }
+
+    impl Precedence<'_> {
+        fn check(self) {
+            for sources in 0..8 {
+                let [by_flag, by_env, by_config] = [4, 2, 1].map(|source| sources & source != 0);
+                let mut expected = self.unset;
+                let mut config = Config {
+                    auth: self.mode.clone(),
+                    ..Config::default()
+                };
+                let mut env = Environment::default();
+                let mut flags = Flags::default();
+                if by_config {
+                    (self.config.1)(&mut config);
+                    expected = self.config.0;
+                }
+                if let Some(variable) = self.variable.filter(|_| by_env) {
+                    env = environment(&[(variable, "environment")]);
+                    expected = "environment";
+                }
+                if let Some((value, set)) = self.flag.filter(|_| by_flag) {
+                    set(&mut flags);
+                    expected = value;
+                }
+
+                let connection = effective_settings(&config, &env, &flags)
+                    .connection()
+                    .clone();
+
+                assert_eq!(
+                    (self.read)(connection),
+                    expected,
+                    "{}: flag {by_flag}, environment {by_env}, config {by_config}",
+                    self.setting
+                );
+            }
+        }
+    }
+
+    fn auth_text<'a>(auth: &'a mut Auth, setting: &str) -> &'a mut String {
+        match (auth, setting) {
+            (Auth::Basic { username, .. }, "username") => username,
+            (Auth::Basic { password, .. }, "password") => password,
+            (Auth::Bearer { token }, "token") => token,
+            (Auth::Header { name, .. } | Auth::Query { name, .. }, "name") => name,
+            (Auth::Header { value, .. } | Auth::Query { value, .. }, "value") => value,
+            (auth, _) => panic!("{} has no {setting}", auth.kind()),
+        }
+    }
+
+    #[test]
+    fn each_setting_is_taken_from_the_flag_then_the_environment_then_the_config() {
+        Precedence {
+            setting: "api_url",
+            flag: Some(("flag", |flags| flags.api_url = Some("flag".to_owned()))),
+            variable: Some("ADAMANTINE_API_URL"),
+            config: ("config", &|cfg| cfg.api_url = Some("config".to_owned())),
+            unset: "http://localhost:5001/v1",
+            mode: Auth::None,
+            read: &|connection| connection.api_url().to_owned(),
+        }
+        .check();
+        Precedence {
+            setting: "tls_skip_verify",
+            flag: Some(("true", |flags| flags.tls_skip_verify = true)),
+            variable: None,
+            config: ("true", &|cfg| cfg.tls_skip_verify = true),
+            unset: "false",
+            mode: Auth::None,
+            read: &|connection| connection.tls_skip_verify().to_string(),
+        }
+        .check();
+        Precedence {
+            setting: "auth type",
+            flag: Some(("Header", |flags| flags.auth_type = Some(AuthKind::Header))),
+            variable: None,
+            config: ("Bearer", &|cfg| cfg.auth = bearer_config().auth),
+            unset: "None",
+            mode: Auth::None,
+            read: &|connection| connection.auth().kind().to_string(),
+        }
+        .check();
+
+        let empty = String::new;
+        let basic = Auth::Basic {
+            username: empty(),
+            password: empty(),
+        };
+        let bearer = Auth::Bearer { token: empty() };
+        let header = Auth::Header {
+            name: empty(),
+            value: empty(),
+        };
+        let query = Auth::Query {
+            name: empty(),
+            value: empty(),
+        };
+        // A secret has no flag, which would show it in the process list.
+        let texts: [(&Auth, &str, Option<fn(&mut Flags)>, Option<&str>); 7] = [
+            (
+                &basic,
+                "username",
+                Some(|flags| flags.auth_basic_username = Some("flag".to_owned())),
+                None,
+            ),
+            (
+                &basic,
+                "password",
+                None,
+                Some("ADAMANTINE_AUTH_BASIC_PASSWORD"),
+            ),
+            (&bearer, "token", None, Some("ADAMANTINE_AUTH_BEARER_TOKEN")),
+            (
+                &header,
+                "name",
+                Some(|flags| flags.auth_header_name = Some("flag".to_owned())),
+                None,
+            ),
+            (&header, "value", None, Some("ADAMANTINE_AUTH_HEADER_VALUE")),
+            (
+                &query,
+                "name",
+                Some(|flags| flags.auth_query_name = Some("flag".to_owned())),
+                None,
+            ),
+            (&query, "value", None, Some("ADAMANTINE_AUTH_QUERY_VALUE")),
+        ];
+        for (mode, setting, flag, variable) in texts {
+            Precedence {
+                setting: &format!("{} {setting}", mode.kind()),
+                flag: flag.map(|set| ("flag", set)),
+                variable,
+                config: ("config", &|cfg| {
+                    *auth_text(&mut cfg.auth, setting) = "config".to_owned();
+                }),
+                unset: "",
+                mode: mode.clone(),
+                read: &|connection| auth_text(&mut connection.auth().clone(), setting).clone(),
+            }
+            .check();
+        }
+    }
+
+    #[test]
+    fn a_flag_for_another_mode_leaves_the_saved_credentials_out() {
+        let env = environment(&[("ADAMANTINE_AUTH_HEADER_VALUE", "environment")]);
+        let resolve = |kind, env: &Environment| {
+            let flags = CliOverrides {
+                auth_type: Some(kind),
+                auth_basic_username: Some("ann".to_owned()),
+                ..CliOverrides::default()
+            };
+            effective_settings(&bearer_config(), env, &flags)
+                .connection()
+                .auth()
+                .clone()
+        };
+
+        assert_eq!(resolve(AuthKind::None, &env), Auth::None);
+        assert_eq!(
+            resolve(AuthKind::Basic, &env),
+            Auth::Basic {
+                username: "ann".to_owned(),
+                password: String::new()
+            }
+        );
+        assert_eq!(
+            resolve(AuthKind::Header, &env),
+            Auth::Header {
+                name: String::new(),
+                value: "environment".to_owned()
+            }
+        );
+        assert_eq!(resolve(AuthKind::Bearer, &env), bearer_config().auth);
+    }
+
     #[test]
     fn values_without_overrides_come_from_the_file() {
         let settings = effective_settings(

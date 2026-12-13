@@ -240,113 +240,78 @@ mod tests {
     use crate::config::Config;
 
     #[test]
-    fn backup_config_defaults_when_missing() {
-        let toml_str = r#"
-            api_url = "http://localhost:5001/v1"
-        "#;
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert!(cfg.backup.enabled);
-        assert_eq!(cfg.backup.keep_all_days, 7);
-        assert_eq!(cfg.backup.keep_daily_days, 30);
-        assert_eq!(cfg.backup.keep_weekly_days, 90);
-        assert_eq!(cfg.backup.rebase_threshold_percent, 50);
-        assert_eq!(cfg.backup.rebase_hard_ceiling, 10);
-    }
-
-    #[test]
-    fn backup_config_round_trips_through_toml() {
-        let toml_str = r#"
+    fn a_partly_filled_section_takes_the_default_of_each_key_left_out() {
+        let config: Config = toml::from_str(
+            r#"
+            [summarization]
+            keep_last = 9
             [backup]
-            enabled = false
             keep_all_days = 14
-            keep_daily_days = 60
-            keep_weekly_days = 180
-            rebase_threshold_percent = 30
-            rebase_hard_ceiling = 5
-        "#;
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert!(!cfg.backup.enabled);
-        assert_eq!(cfg.backup.keep_all_days, 14);
-        assert_eq!(cfg.backup.rebase_hard_ceiling, 5);
-    }
+            [files]
+            per_file_bytes = 1024
+            [group_chat]
+            max_consecutive_turns = 12
+            "#,
+        )
+        .unwrap();
 
-    #[test]
-    fn files_config_defaults() {
-        let config = Config::default();
+        let summarization = config.summarization;
+        assert!(summarization.enabled);
+        assert_eq!(summarization.api_url, None);
+        assert_eq!(summarization.context_size, 131_072);
+        assert_eq!(summarization.trigger_percent, 90);
+        assert_eq!(summarization.keep_last, 9);
+        assert_eq!(
+            summarization.prompt,
+            "Summarize the following conversation. Preserve key decisions, important details, \
+             character information, and narrative developments. Be concise but comprehensive."
+        );
+        assert_eq!(
+            config.backup,
+            BackupConfig {
+                enabled: true,
+                keep_all_days: 14,
+                keep_daily_days: 30,
+                keep_weekly_days: 90,
+                rebase_threshold_percent: 50,
+                rebase_hard_ceiling: 10,
+            }
+        );
         assert!(config.files.enabled);
-        assert_eq!(config.files.per_file_bytes, 524_288);
-        assert_eq!(config.files.per_message_bytes, 4_194_304);
-        assert!(config.files.summary_prompt.contains("Summarize this file"));
-    }
-
-    #[test]
-    fn files_config_round_trips_toml() {
-        let toml_text =
-            "[files]\nenabled = false\nper_file_bytes = 1024\nper_message_bytes = 4096\n";
-        let config: Config = toml::from_str(toml_text).expect("parse");
-        assert!(!config.files.enabled);
         assert_eq!(config.files.per_file_bytes, 1024);
-        assert_eq!(config.files.per_message_bytes, 4096);
-    }
+        assert_eq!(config.files.per_message_bytes, 4_194_304);
+        assert_eq!(
+            config.files.summary_prompt,
+            "Summarize this file. Focus on its purpose, structure, and key facts useful for \
+             answering questions about its contents. Be concise."
+        );
+        assert_eq!(config.group_chat.max_consecutive_turns, 12);
+        assert_eq!(
+            config.group_chat.nudge_prompt,
+            "[Write the next reply only as {{char}}.]"
+        );
 
-    #[test]
-    fn files_config_parses_summarize_fields() {
-        let toml_text = r#"
-[files]
-enabled = true
-per_file_bytes = 1024
-per_message_bytes = 4096
-summary_prompt = "custom prompt"
-"#;
-        let config: Config = toml::from_str(toml_text).unwrap();
-        assert_eq!(config.files.summary_prompt, "custom prompt");
-    }
-
-    #[test]
-    fn effective_max_consecutive_turns_clamps_zero_to_one() {
-        let cfg = GroupChatConfig {
-            max_consecutive_turns: 0,
-            ..Default::default()
-        };
-        assert_eq!(cfg.effective_max_consecutive_turns(), 1);
-    }
-
-    #[test]
-    fn effective_max_consecutive_turns_clamps_over_max() {
-        let cfg = GroupChatConfig {
-            max_consecutive_turns: 51,
-            ..Default::default()
-        };
-        assert_eq!(cfg.effective_max_consecutive_turns(), 50);
-        let cfg = GroupChatConfig {
-            max_consecutive_turns: u32::MAX,
-            ..Default::default()
-        };
-        assert_eq!(cfg.effective_max_consecutive_turns(), 50);
-    }
-
-    #[test]
-    fn effective_max_consecutive_turns_in_range_passthrough() {
-        for v in [1u32, 2, 6, 25, 50] {
-            let cfg = GroupChatConfig {
-                max_consecutive_turns: v,
-                ..Default::default()
-            };
-            assert_eq!(cfg.effective_max_consecutive_turns(), v);
+        for empty in ["", "[summarization]\n[backup]\n[files]\n[group_chat]\n"] {
+            let config: Config = toml::from_str(empty).unwrap();
+            assert_eq!(config.summarization.keep_last, 4, "{empty:?}");
+            assert_eq!(config.backup.keep_all_days, 7, "{empty:?}");
+            assert_eq!(config.files.per_file_bytes, 524_288, "{empty:?}");
+            assert_eq!(config.group_chat.max_consecutive_turns, 6, "{empty:?}");
         }
     }
 
     #[test]
-    fn group_chat_config_defaults_when_missing() {
-        let toml_str = r#"api_url = "http://localhost:5001/v1""#;
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.group_chat.max_consecutive_turns, 6);
-    }
-
-    #[test]
-    fn group_chat_config_round_trips_through_toml() {
-        let toml_str = "[group_chat]\nmax_consecutive_turns = 12\n";
-        let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.group_chat.max_consecutive_turns, 12);
+    fn the_consecutive_replies_cap_is_clamped_into_1_to_50() {
+        for (stored, effective) in [(0, 1), (1, 1), (25, 25), (50, 50), (51, 50), (u32::MAX, 50)] {
+            let config = GroupChatConfig {
+                max_consecutive_turns: stored,
+                ..Default::default()
+            };
+            assert_eq!(
+                config.effective_max_consecutive_turns(),
+                effective,
+                "{stored}"
+            );
+        }
     }
 }

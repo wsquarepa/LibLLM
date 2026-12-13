@@ -149,7 +149,7 @@ impl LibraryEditor for MacroEditor {
     ) -> Result<LibraryEvent, Refusal> {
         let name = self.head.name(cx);
         let template = self.template.read(cx).value(cx);
-        check_macro_name(&name).map_err(|error| Refusal::Name(error.to_string()))?;
+        check_macro_name(&name).map_err(|error| Refusal::Name(error.into(), error.to_string()))?;
         macros::validate(&template).map_err(|error| Refusal::Form(error.to_string()))?;
         let draft = MacroDraft {
             original_name: self.original.original_name.clone(),

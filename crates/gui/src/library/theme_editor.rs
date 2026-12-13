@@ -17,7 +17,9 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::ColourKey;
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{
+    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+};
 use super::theme_colours::{ColourChanged, ThemeColours};
 use super::{Kind, LibraryEvent, ThemeDraftRequest};
 use crate::confirm;
@@ -448,7 +450,7 @@ impl ThemeEditor {
     fn check_name(&mut self, cx: &mut Context<Self>) {
         self.head.clear();
         if let Some(clash) = self.name_clash(cx) {
-            self.head.refuse(Refusal::Name(clash));
+            self.head.refuse(Refusal::Name(BadName::Taken, clash));
         }
         cx.notify();
     }
@@ -632,10 +634,13 @@ impl LibraryEditor for ThemeEditor {
             .colours
             .update(cx, |colours, cx| colours.invalid_count(cx));
         if self.typed_name(cx).is_empty() {
-            return Err(Refusal::Name("A theme needs a name".to_owned()));
+            return Err(Refusal::Name(
+                BadName::Missing,
+                "A theme needs a name".to_owned(),
+            ));
         }
         if let Some(clash) = self.name_clash(cx) {
-            return Err(Refusal::Name(clash));
+            return Err(Refusal::Name(BadName::Taken, clash));
         }
         match unreadable {
             0 => {

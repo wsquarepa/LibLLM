@@ -1,6 +1,7 @@
 //! What every editor of the Library has in common: the head of its form, the footer and error
 //! lines, what a form asks of the Library, and how the Library handles it whatever it edits.
 
+use adamantine_core::macros::MacroNameError;
 use adamantine_core::preset::{Diagnostic, Severity};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EntityId, EventEmitter,
@@ -14,7 +15,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{Kind, LibraryEvent};
-use crate::feedback_line::{Tone, beside, feedback_line};
+use crate::feedback_line::{Tone, beside, summed_up_line};
 
 pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
 pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
@@ -28,11 +29,41 @@ pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EditorId(EntityId);
 
+/// What is wrong with a name that was refused.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BadName {
+    Missing,
+    Taken,
+    /// A macro's name holds whitespace.
+    Spaced,
+}
+
+impl BadName {
+    /// What fits beside the label of a Name field that takes half of the smallest window.
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Missing => "Needs a name",
+            Self::Taken => "Name already in use",
+            Self::Spaced => "Cannot hold spaces",
+        }
+    }
+}
+
+impl From<MacroNameError> for BadName {
+    fn from(error: MacroNameError) -> Self {
+        match error {
+            MacroNameError::Empty => Self::Missing,
+            MacroNameError::Whitespace => Self::Spaced,
+        }
+    }
+}
+
 /// Why a draft was not stored.
 #[derive(Debug)]
 pub(crate) enum Refusal {
-    /// Its name was refused, which the editor says at its Name field.
-    Name(String),
+    /// Its name was refused, which the editor says at its Name field: what is wrong in short, and
+    /// the whole reason in Details.
+    Name(BadName, String),
     /// Anything else, which the editor says above its footer.
     Form(String),
 }
@@ -40,7 +71,7 @@ pub(crate) enum Refusal {
 impl Refusal {
     pub(super) fn into_reason(self) -> String {
         match self {
-            Self::Name(reason) | Self::Form(reason) => reason,
+            Self::Name(_, reason) | Self::Form(reason) => reason,
         }
     }
 }
@@ -63,7 +94,7 @@ pub(crate) enum EditorEvent {
 pub struct DraftHead {
     title: SharedString,
     name: Entity<InputState>,
-    name_error: Option<SharedString>,
+    name_error: Option<(BadName, SharedString)>,
     error: Option<SharedString>,
     /// Scrolls the page that the Name field is at the top of, in a form that scrolls.
     page: ScrollHandle,
@@ -119,7 +150,12 @@ impl DraftHead {
 
     /// Why the last save refused the name.
     pub fn name_error(&self) -> Option<&str> {
-        self.name_error.as_deref()
+        self.name_error.as_ref().map(|(_, reason)| reason.as_ref())
+    }
+
+    /// What the Name field says of [`Self::name_error`] beside its label.
+    pub fn name_error_summary(&self) -> Option<&'static str> {
+        self.name_error.as_ref().map(|(wrong, _)| wrong.summary())
     }
 
     /// Why the last save was refused, unless it was the name.
@@ -143,7 +179,7 @@ impl DraftHead {
     pub(super) fn refuse(&mut self, refusal: Refusal) {
         self.clear();
         match refusal {
-            Refusal::Name(reason) => self.name_error = Some(reason.into()),
+            Refusal::Name(wrong, reason) => self.name_error = Some((wrong, reason.into())),
             Refusal::Form(reason) => self.error = Some(reason.into()),
         }
     }
@@ -161,8 +197,15 @@ impl DraftHead {
 
     /// [`Self::name_field`] drawn as `input`, which shows [`Self::input`].
     pub(super) fn name_field_as(&self, label: Div, input: Input, cx: &App) -> Div {
-        let error = self.name_error.clone().map(|error| {
-            feedback_line(EDITOR_NAME_ERROR_SELECTOR, "Name", error, Tone::Failed, cx)
+        let error = self.name_error.clone().map(|(wrong, reason)| {
+            summed_up_line(
+                EDITOR_NAME_ERROR_SELECTOR,
+                "Name",
+                wrong.summary().into(),
+                reason,
+                Tone::Failed,
+                cx,
+            )
         });
         v_flex()
             .gap_1()
@@ -260,7 +303,7 @@ impl<E: LibraryEditor> EditorForm for Entity<E> {
 
     fn refuse(&self, refusal: Refusal, window: &mut Window, cx: &mut App) {
         self.update(cx, |form, cx| {
-            if matches!(refusal, Refusal::Name(_)) {
+            if matches!(refusal, Refusal::Name(..)) {
                 form.collapse(window, cx);
                 form.head().page.set_offset(Point::default());
                 window.focus(&form.head().focus_handle(cx), cx);

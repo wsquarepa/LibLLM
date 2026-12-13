@@ -91,11 +91,11 @@ pub(crate) use self::draft_identity::RoleSave;
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
+pub(crate) use self::editor::{BadName, EditorId, LibraryEditor, Refusal};
 pub use self::editor::{
     DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
 };
-pub(crate) use self::editor::{EditorId, LibraryEditor, Refusal};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
     GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,

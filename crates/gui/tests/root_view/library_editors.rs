@@ -298,6 +298,13 @@ async fn a_save_that_runs_shows_nothing_of_it(cx: &mut TestAppContext) {
     assert_eq!(changed, STORED_KINDS.map(|(kind, _)| (kind, false)));
 }
 
+/// What the Name field of the open editor says beside its label.
+fn name_error_summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<&'static str> {
+    library(view, visual).read_with(visual, |library, cx| {
+        library.draft_head(cx)?.name_error_summary()
+    })
+}
+
 #[gpui::test]
 async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -315,6 +322,11 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
             press(&mut visual, SAVE_DRAFT_KEYS);
             let shown = [EDITOR_NAME_ERROR_SELECTOR, EDITOR_ERROR_SELECTOR]
                 .map(|selector| rendered(&mut visual, selector).is_some());
+            assert_eq!(
+                name_error_summary(&view, &visual),
+                Some("Needs a name"),
+                "{kind:?}"
+            );
             type_into_focus(&mut visual, "N");
             assert_eq!(editor_name(&view, &visual), "N", "{kind:?} has the focus");
             assert_eq!(name_error(&view, &visual), None, "{kind:?}");
@@ -329,6 +341,17 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
         .filter(|(_, shown)| *shown != [true, false])
         .collect();
     assert!(elsewhere.is_empty(), "{elsewhere:?}");
+
+    for kind in [Kind::Character, Kind::ContextPreset] {
+        for _ in 0..2 {
+            name_a_new_one(&mut visual, kind);
+            press(&mut visual, SAVE_DRAFT_KEYS);
+        }
+        let summary = name_error_summary(&view, &visual);
+        assert_eq!(summary, Some("Name already in use"), "{kind:?}");
+        press(&mut visual, "escape");
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    }
 }
 
 #[gpui::test]

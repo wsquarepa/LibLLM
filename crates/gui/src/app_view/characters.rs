@@ -15,8 +15,8 @@ use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, CharacterEditor, CharacterRequest, CharacterSave, EditorId, Library, LibraryEditor,
-    PersonaSave, Refusal, RoleSave,
+    Arrival, BadName, CharacterEditor, CharacterRequest, CharacterSave, EditorId, Library,
+    LibraryEditor, PersonaSave, Refusal, RoleSave,
 };
 use crate::portrait::PortraitId;
 
@@ -94,9 +94,12 @@ fn persona_deletion_question(usage: &PersonaUsage) -> String {
 /// What the editor says about a save of a character or persona that failed with `error`.
 fn role_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Refusal {
     match error.downcast_ref::<RoleSaveError<Id>>() {
-        Some(RoleSaveError::NameRequired) => Refusal::Name("Name is required".to_owned()),
+        Some(RoleSaveError::NameRequired) => {
+            Refusal::Name(BadName::Missing, "Name is required".to_owned())
+        }
         Some(RoleSaveError::NameTaken { name }) => {
-            Refusal::Name(format!("A {} named {name} already exists", Id::KIND))
+            let reason = format!("A {} named {name} already exists", Id::KIND);
+            Refusal::Name(BadName::Taken, reason)
         }
         Some(
             RoleSaveError::NotFound { .. }

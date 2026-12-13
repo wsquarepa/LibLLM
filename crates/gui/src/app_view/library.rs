@@ -24,8 +24,8 @@ use super::work::{Read, in_window};
 use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
-    Arrival, CardGridHost, DIALOG_MINIMUM_SIZE, EditorStart, Library, LibraryEvent, PictureRequest,
-    Refusal, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
+    Arrival, BadName, CardGridHost, DIALOG_MINIMUM_SIZE, EditorStart, Library, LibraryEvent,
+    PictureRequest, Refusal, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
 use crate::portrait::PortraitId;
 
@@ -37,11 +37,11 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     };
     let reason = format!("{error:#}");
     match stored {
-        Some(
-            DbError::NameInUse { .. }
-            | DbError::BlankName { .. }
-            | DbError::InvalidMacroName { .. },
-        ) => Refusal::Name(reason),
+        Some(DbError::NameInUse { .. }) => Refusal::Name(BadName::Taken, reason),
+        Some(DbError::BlankName { .. }) => Refusal::Name(BadName::Missing, reason),
+        Some(DbError::InvalidMacroName { reason: rule, .. }) => {
+            Refusal::Name((*rule).into(), reason)
+        }
         _ => Refusal::Form(reason),
     }
 }

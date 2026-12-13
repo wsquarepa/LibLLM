@@ -14,7 +14,9 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{
+    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+};
 use super::regex_list::{scope_label, target_label};
 use super::{Kind, LibraryEvent, RegexRequest};
 use crate::feedback_line::{Tone, beside, summed_up_line};
@@ -440,7 +442,7 @@ impl LibraryEditor for RegexEditor {
         self.draft(cx)
             .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(editor, draft)))
             .map_err(|error| match error {
-                RuleError::EmptyName => Refusal::Name(error.to_string()),
+                RuleError::EmptyName => Refusal::Name(BadName::Missing, error.to_string()),
                 RuleError::InvalidPattern(_) | RuleError::NoScope | RuleError::NoTarget => {
                     Refusal::Form(error.to_string())
                 }

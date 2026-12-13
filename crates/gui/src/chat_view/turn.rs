@@ -213,6 +213,12 @@ impl ChatView {
 
     fn turn_ended(&mut self, end: TurnEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_who_speaks_after(&end);
+        if let TurnEnd::Stopped { node_id } | TurnEnd::Failed { node_id, .. } = &end
+            && let (Some(node_id), Some(draft)) = (*node_id, self.open.turn.draft())
+        {
+            let reasoning_open = draft.reasoning_open;
+            self.look_mut(node_id).reasoning_open = reasoning_open;
+        }
         match end {
             TurnEnd::HandedBack
             | TurnEnd::NoMemberEligible

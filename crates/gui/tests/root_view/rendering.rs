@@ -11,7 +11,7 @@ use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    MESSAGE_COLUMN_SELECTOR, author_selector, body_selector, copy_selector,
+    MESSAGE_COLUMN_SELECTOR, STOP_SELECTOR, author_selector, body_selector, copy_selector,
     display_rules_badge_selector, previous_selector, raw_selector, raw_toggle_selector,
     reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
     thought_chevron_selector, timestamp_selector,
@@ -1043,6 +1043,32 @@ async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut Tes
     let message = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
     assert_eq!(message.reasoning.as_deref(), Some("plan the answer"));
     assert_eq!(message.text, "Done.");
+}
+
+#[gpui::test]
+async fn the_reasoning_of_a_stopped_reply_stays_open(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["plan\n</think>\n\n", "Do"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Do")
+    });
+    click(&mut visual, DRAFT_REASONING_TOGGLE_SELECTOR);
+
+    click(&mut visual, STOP_SELECTOR);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert!(reasoning_open(&view, &visual, 1));
 }
 
 #[gpui::test]

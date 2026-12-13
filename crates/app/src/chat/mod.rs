@@ -987,8 +987,8 @@ pub(crate) mod tests {
         events
     }
 
-    /// The next event about the reply, past the report that the prompt was sent and the fragments
-    /// as they were received.
+    /// The next event about the reply, past the reports that the message was posted and the prompt
+    /// sent, and the fragments as they were received.
     pub(crate) async fn next_event(events: &mut mpsc::Receiver<TurnEvent>) -> Option<TurnEvent> {
         loop {
             let event = timeout(WAIT, events.recv())
@@ -996,7 +996,7 @@ pub(crate) mod tests {
                 .expect("an event arrives in time");
             if !matches!(
                 event,
-                Some(TurnEvent::PromptSent { .. } | TurnEvent::Received(_))
+                Some(TurnEvent::Posted | TurnEvent::PromptSent { .. } | TurnEvent::Received(_))
             ) {
                 return event;
             }
@@ -1014,11 +1014,9 @@ pub(crate) mod tests {
     /// Why the turn `ask` asks of `session_id` is refused.
     pub(crate) async fn refusal(ctx: &ChatContext, session_id: &str, ask: Ask) -> ChatError {
         let mut running = start(ctx, session_id, ask, StopHandle::default());
-        match (
-            next_event(&mut running).await,
-            next_event(&mut running).await,
-        ) {
-            (Some(TurnEvent::Ended(TurnEnd::Refused(error))), None) => error,
+        let mut events = raw_events(&mut running).await;
+        match (events.pop(), events.as_slice()) {
+            (Some(TurnEvent::Ended(TurnEnd::Refused(error))), []) => error,
             other => panic!("the turn is refused, and nothing else happens: {other:?}"),
         }
     }
@@ -2055,12 +2053,10 @@ pub(crate) mod tests {
             say("the harbour"),
             StopHandle::default(),
         );
-        let first = timeout(WAIT, running.recv())
-            .await
-            .expect("an event arrives in time");
+        let events = raw_events(&mut running).await;
 
         assert_shown(
-            first,
+            events.get(1),
             Some(TurnEvent::PromptSent {
                 activations: vec![Activation {
                     book: lore,
@@ -2071,7 +2067,6 @@ pub(crate) mod tests {
                 }],
             }),
         );
-        all_events(&mut running).await;
         let requests = server
             .received_requests()
             .await
@@ -2181,7 +2176,10 @@ pub(crate) mod tests {
         // Nothing is sent, so no prompt is reported.
         assert_shown(
             raw_events(&mut running).await,
-            [TurnEvent::Ended(TurnEnd::Stopped { node_id: None })],
+            [
+                TurnEvent::Posted,
+                TurnEvent::Ended(TurnEnd::Stopped { node_id: None }),
+            ],
         );
         assert_eq!(
             contents(&stored(&store)),
@@ -2224,7 +2222,7 @@ pub(crate) mod tests {
             .filter(|(_, event)| matches!(event, TurnEvent::PromptSent { .. }))
             .map(|(position, _)| position)
             .collect();
-        assert_eq!(reports, [0], "{events:?}");
+        assert_eq!(reports, [1], "{events:?}");
         assert!(
             events
                 .iter()
@@ -2255,7 +2253,10 @@ pub(crate) mod tests {
 
         assert_shown(
             &raw_events(&mut running).await,
-            &[TurnEvent::Ended(TurnEnd::Stopped { node_id: None })],
+            &[
+                TurnEvent::Posted,
+                TurnEvent::Ended(TurnEnd::Stopped { node_id: None }),
+            ],
         );
     }
 
@@ -2281,7 +2282,10 @@ pub(crate) mod tests {
         let stopped = tokio::time::timeout(Duration::from_secs(1), raw_events(&mut running)).await;
         assert_shown(
             stopped.expect("the turn does not wait for the tokenizer"),
-            [TurnEvent::Ended(TurnEnd::Stopped { node_id: None })],
+            [
+                TurnEvent::Posted,
+                TurnEvent::Ended(TurnEnd::Stopped { node_id: None }),
+            ],
         );
     }
 
@@ -2302,7 +2306,10 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 events.as_slice(),
-                [TurnEvent::Ended(TurnEnd::Failed { node_id: None, .. })]
+                [
+                    TurnEvent::Posted,
+                    TurnEvent::Ended(TurnEnd::Failed { node_id: None, .. })
+                ]
             ),
             "{events:?}"
         );

@@ -4,7 +4,6 @@
 //! the composer held are set aside meanwhile, and come back when the edit is sent or cancelled.
 //! Replies and Summaries are still edited in their rows.
 
-use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::ChatConnection;
 use adamantine_core::session::NodeId;
 use gpui::{
@@ -31,7 +30,7 @@ const LINE_GAP: Pixels = px(6.);
 /// A user message open in the composer, and the draft it set aside.
 pub(super) struct ComposerEdit {
     node_id: NodeId,
-    /// The stored text the edit started from, and the thumbnails of the message's files.
+    /// The message's stored text, and the thumbnails its stored files were given.
     original: String,
     original_files: Vec<EntryId>,
     set_aside_text: String,
@@ -43,30 +42,6 @@ impl ComposerEdit {
     pub(super) fn set_aside_files_mut(&mut self) -> &mut PendingAttachments {
         &mut self.set_aside_files
     }
-
-    /// Takes back a send that was refused while this edit is open: its text becomes the draft
-    /// set aside unless that has text of its own, and its files go back ahead of the draft's.
-    pub(super) fn take_back_send(
-        &mut self,
-        text: &str,
-        attachments: Vec<Attachment>,
-        focus: impl FnMut() -> gpui::FocusHandle,
-        per_message_bytes: usize,
-    ) {
-        if self.set_aside_text.is_empty() {
-            text.clone_into(&mut self.set_aside_text);
-        }
-        self.set_aside_files
-            .restore(attachments, focus, per_message_bytes);
-    }
-}
-
-/// An edit sent from the composer and refused while another was open there, which opens again
-/// once that one ends.
-pub(super) struct HeldComposerEdit {
-    pub(super) node_id: NodeId,
-    pub(super) text: String,
-    pub(super) attachments: Vec<Attachment>,
 }
 
 impl ChatView {
@@ -111,25 +86,10 @@ impl ChatView {
         }
     }
 
-    /// Opens again an edit that was refused, with the text and the files it was sent with.
-    pub(super) fn reopen_composer_edit(
-        &mut self,
-        held: HeldComposerEdit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.begin_composer_edit(held.node_id, held.text, window, cx);
-        self.attachments.restore(
-            held.attachments,
-            || cx.focus_handle().tab_stop(true),
-            self.files.per_message_bytes,
-        );
-    }
-
     /// Sets the draft aside and puts `text` in the composer, with the caret after it, as the
     /// edit of `node_id`. An edit already open gives its draft back first, so the draft set aside
     /// is always the user's own.
-    fn begin_composer_edit(
+    pub(super) fn begin_composer_edit(
         &mut self,
         node_id: NodeId,
         text: String,
@@ -138,11 +98,16 @@ impl ChatView {
     ) {
         self.end_composer_edit(window, cx);
         self.end_paste_offer(window, cx);
+        let original = self
+            .messages()
+            .iter()
+            .find(|message| message.node_id == Some(node_id))
+            .map_or_else(String::new, |message| message.stored_text.clone());
         let set_aside_text = self.composer.read(cx).value().to_string();
         let set_aside_files = self.attachments.set_aside();
         self.composer_edit = Some(ComposerEdit {
             node_id,
-            original: text.clone(),
+            original,
             original_files: Vec::new(),
             set_aside_text,
             set_aside_files,
@@ -158,38 +123,6 @@ impl ChatView {
         window.focus(&self.composer_focus(cx), cx);
         self.recount_prompt(cx);
         cx.notify();
-    }
-
-    /// Ends the edit open in the composer, if any, and brings back the draft it set aside. An
-    /// edit refused meanwhile then opens in its place.
-    pub(super) fn cancel_composer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.end_composer_edit(window, cx) {
-            self.reopen_held_composer_edit(window, cx);
-        }
-    }
-
-    /// Ends the edit open in the composer, if any, and brings back the draft it set aside,
-    /// dropping an edit refused meanwhile, as leaving the chat does.
-    pub fn abandon_composer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.held_composer_edit = None;
-        self.end_composer_edit(window, cx);
-    }
-
-    /// Opens the edit held while another was open in the composer, now that that one ended,
-    /// unless its message is no longer shown.
-    pub(super) fn reopen_held_composer_edit(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let held = self.held_composer_edit.take().filter(|held| {
-            self.messages()
-                .iter()
-                .any(|message| message.node_id == Some(held.node_id))
-        });
-        if let Some(held) = held {
-            self.reopen_composer_edit(held, window, cx);
-        }
     }
 
     /// Puts the draft the open edit set aside back in the composer, dropping what the edit
@@ -227,7 +160,7 @@ impl ChatView {
             .tab_stop(false)
             .label(CANCEL_LABEL)
             .on_click(cx.listener(|view, _, window, cx| {
-                view.cancel_composer_edit(window, cx);
+                view.end_composer_edit(window, cx);
                 window.focus(&view.composer_focus(cx), cx);
             }));
         Some(

@@ -130,6 +130,9 @@ pub enum Storing {
 /// What a turn reports, in order.
 #[derive(Debug)]
 pub enum TurnEvent {
+    /// The turn is no longer refused. With [`Storing::MessageFirst`], what the ask posts is stored.
+    /// Comes first.
+    Posted,
     /// The older part of the branch is being condensed, and the Summary is asked for. With
     /// [`Storing::MessageFirst`], what the turn posts is stored already.
     Condensing,
@@ -269,6 +272,8 @@ pub fn run_turn(
     let work = async move {
         let end = match reading(move || TurnSource::post(ctx, turn)).await {
             Ok(source) => {
+                // The runner finds out at its next event that the receiver is gone.
+                events_tx.send(TurnEvent::Posted).await.ok();
                 let runner = Runner {
                     source: Arc::new(source),
                     lane,

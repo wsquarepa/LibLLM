@@ -57,7 +57,7 @@ pub use self::command_drawer::{
     MACRO_LIST_FAILURE_SELECTOR, NEW_MACRO_ROW_SELECTOR, drawer_category_selector,
     drawer_macro_row_selector, drawer_row_selector,
 };
-use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit, HeldComposerEdit};
+use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
 use self::condensing::ActiveCondensing;
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
@@ -611,6 +611,8 @@ struct ActiveGeneration {
     before: Vec<ChatMessage>,
     /// When the request was made, which the line over the composer counts from.
     started_at: Instant,
+    /// Whether what it posts is stored, after which it is no longer refused.
+    posted: bool,
     /// How many replies it has stored so far.
     replies: usize,
     /// Held until the view has followed the request to its end.
@@ -761,9 +763,6 @@ pub struct ChatView {
     editing: Option<Editing>,
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
-    /// An edit refused while another was open in the composer, opened once that one is
-    /// cancelled.
-    held_composer_edit: Option<HeldComposerEdit>,
     composer: Entity<TextareaState>,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
@@ -917,7 +916,6 @@ impl ChatView {
             card_top: Rc::default(),
             editing: None,
             composer_edit: None,
-            held_composer_edit: None,
             composer,
             send_with_enter: true,
             chat_width: ChatWidth::default(),
@@ -1325,7 +1323,7 @@ impl ChatView {
             self.dismissed_role_problem = None;
         }
         if !same_session {
-            self.abandon_composer_edit(window, cx);
+            self.end_composer_edit(window, cx);
             self.end_paste_offer(window, cx);
             self.abandon_generation();
             self.show_chain_turn(ChainTurn::Idle, cx);
@@ -1368,7 +1366,7 @@ impl ChatView {
                 .any(|message| message.node_id == Some(node_id))
         });
         if !composer_edit_is_shown {
-            self.abandon_composer_edit(window, cx);
+            self.end_composer_edit(window, cx);
         }
         self.recount_prompt(cx);
         cx.notify();
@@ -1529,7 +1527,6 @@ impl ChatView {
         };
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(request, window, cx);
-        self.reopen_held_composer_edit(window, cx);
     }
 
     /// What submitting the composer asks for when `text` is the message it holds, with the files
@@ -1798,6 +1795,7 @@ impl ChatView {
             request,
             before,
             started_at: cx.background_executor().now(),
+            posted: false,
             replies: 0,
             _in_flight: self.in_flight.guard(),
             events,
@@ -1863,9 +1861,9 @@ impl ChatView {
 
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
-    /// the composer with its attachments (to the draft set aside, during an edit), and an edited
-    /// message back to the composer as an edit, instead of being lost. While another edit is open
-    /// there, it waits for that one to be closed.
+    /// the composer with its attachments, and an edited message back to the composer as an edit,
+    /// instead of being lost. No edit can have been opened there meanwhile: Edit is offered again
+    /// once what the request posts is stored.
     fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_mut() else {
             return;
@@ -1888,12 +1886,8 @@ impl ChatView {
                 text,
                 attachments,
             } => {
-                let held = HeldComposerEdit {
-                    node_id,
-                    text,
-                    attachments,
-                };
-                self.return_refused_composer_edit(held, window, cx);
+                self.begin_composer_edit(node_id, text, window, cx);
+                self.restore_attachments(attachments, cx);
             }
             Ask::Answer { .. } | Ask::RetryReply(_) | Ask::Continue => {}
         }
@@ -1902,7 +1896,7 @@ impl ChatView {
     }
 
     /// Puts a refused message back in the composer with its files, ahead of those attached
-    /// meanwhile, or in the draft an open edit set aside. Its text goes back only where the
+    /// meanwhile. Its text goes back only where the
     /// draft is empty, so nothing typed meanwhile is lost, with the mention `chip` of a forced
     /// turn, its member and where its name is, as it was typed. A chip that cannot be placed
     /// again is reported under the messages, and its name goes back as plain text.
@@ -1914,16 +1908,6 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let per_message_bytes = self.files.per_message_bytes;
-        if let Some(edit) = self.composer_edit.as_mut() {
-            edit.take_back_send(
-                text,
-                attachments,
-                || cx.focus_handle().tab_stop(true),
-                per_message_bytes,
-            );
-            return;
-        }
         if self.composer.read(cx).value().is_empty() {
             let content = mention_drawer::with_chip(text, chip).unwrap_or_else(|error| {
                 tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
@@ -1937,27 +1921,16 @@ impl ChatView {
                 .update(cx, |composer, cx| composer.set_value(content, window, cx));
             self.draft_changed(cx);
         }
-        self.attachments.restore(
-            attachments,
-            || cx.focus_handle().tab_stop(true),
-            per_message_bytes,
-        );
+        self.restore_attachments(attachments, cx);
         self.recount_prompt(cx);
     }
 
-    /// Opens a refused user-message edit in the composer again, or holds it until the edit open
-    /// there ends.
-    fn return_refused_composer_edit(
-        &mut self,
-        held: HeldComposerEdit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.composer_edit.is_none() {
-            self.reopen_composer_edit(held, window, cx);
-        } else {
-            self.held_composer_edit = Some(held);
-        }
+    fn restore_attachments(&mut self, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.attachments.restore(
+            attachments,
+            || cx.focus_handle().tab_stop(true),
+            self.files.per_message_bytes,
+        );
     }
 
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.

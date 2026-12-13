@@ -423,7 +423,8 @@ async fn run_and_write(
                     .map_err(OneShotError::Output)?;
                 replies += 1;
             }
-            TurnEvent::PromptSent { .. }
+            TurnEvent::Posted
+            | TurnEvent::PromptSent { .. }
             | TurnEvent::Received(_)
             | TurnEvent::Token(_)
             | TurnEvent::ReasoningToken(_)

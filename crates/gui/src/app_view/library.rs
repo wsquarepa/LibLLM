@@ -408,8 +408,6 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        self.chat
-            .update(cx, |chat, cx| chat.abandon_composer_edit(window, cx));
         let reads = start.reads_before_opening();
         let operations = self.data_operations.clone();
         let settings = self.settings.clone();

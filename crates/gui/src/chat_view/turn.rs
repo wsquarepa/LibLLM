@@ -99,6 +99,12 @@ impl ChatView {
 
     pub(super) fn apply(&mut self, event: TurnEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            TurnEvent::Posted => {
+                if let Some(generation) = self.generation.as_mut() {
+                    generation.posted = true;
+                }
+                cx.notify();
+            }
             TurnEvent::Condensing => {
                 self.summarizing = true;
                 cx.notify();

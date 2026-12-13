@@ -15,59 +15,68 @@ use super::row_edit::Editing;
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
 
-/// What is not stored, at least one of the two.
+/// Something that is not stored.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Unsaved {
-    edit: Option<String>,
-    reply: Option<UnsavedReply>,
+pub(crate) enum Unsaved {
+    /// What the open edit reads.
+    Edit(String),
+    Reply(Box<UnsavedReply>),
 }
 
 impl Unsaved {
     pub(crate) fn title(&self) -> &'static str {
-        match (&self.edit, &self.reply) {
-            (Some(_), Some(_)) => "The edit and the reply are not saved",
-            (Some(_), None) => "The edit is not saved",
-            (None, _) => "The reply is not saved",
+        match self {
+            Self::Edit(_) => "The edit is not saved",
+            Self::Reply(_) => "The reply is not saved",
         }
     }
 
     /// How to keep it, for a window that did not close because of it.
-    pub(crate) fn kept_by(&self) -> String {
-        let edit = self
-            .edit
-            .as_ref()
-            .map(|_| "To keep the edit, save or send it in the chat. ");
-        let reply = self
-            .reply
-            .as_ref()
-            .map(|_| "To keep the reply, choose Save under it in the chat. ");
-        [edit, reply].into_iter().flatten().collect()
+    pub(crate) fn kept_by(&self) -> &'static str {
+        match self {
+            Self::Edit(_) => "To keep it, save or send it in the chat.",
+            Self::Reply(_) => "To keep it, choose Save under it in the chat.",
+        }
     }
 }
 
 impl ChatView {
-    /// What is not stored of the session shown, if anything.
-    pub(crate) fn unsaved(&self, cx: &App) -> Option<Unsaved> {
-        let (edit, reply) = (self.unsaved_edit(cx), self.unsaved_reply.clone());
-        (edit.is_some() || reply.is_some()).then_some(Unsaved { edit, reply })
+    /// What is not stored of the session shown: the edit, then the reply.
+    fn all_unsaved(&self, cx: &App) -> impl Iterator<Item = Unsaved> + use<> {
+        let edit = self.unsaved_edit(cx).map(Unsaved::Edit);
+        let reply = self.unsaved_reply.clone().map(Box::new).map(Unsaved::Reply);
+        edit.into_iter().chain(reply)
     }
 
-    /// Drops what [`Self::unsaved`] names.
-    pub(crate) fn discard_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
-        self.end_composer_edit(window, cx);
-        self.forget_draft();
+    /// The first thing of the session shown that is not stored, if any.
+    pub(crate) fn unsaved(&self, cx: &App) -> Option<Unsaved> {
+        self.all_unsaved(cx).next()
+    }
+
+    pub(crate) fn discard(
+        &mut self,
+        unsaved: &Unsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match unsaved {
+            Unsaved::Edit(_) => {
+                self.editing = None;
+                self.end_composer_edit(window, cx);
+            }
+            Unsaved::Reply(_) => self.forget_draft(),
+        }
         cx.notify();
     }
 
-    /// What is not stored and no close of the window was refused for yet.
+    /// The first thing that is not stored and that no close of the window was refused for yet.
     pub(crate) fn refuses_close(&self, cx: &App) -> Option<Unsaved> {
-        self.unsaved(cx)
-            .filter(|unsaved| self.refused_close.as_ref() != Some(unsaved))
+        self.all_unsaved(cx)
+            .find(|unsaved| !self.refused_close.contains(unsaved))
     }
 
     pub(crate) fn close_was_refused(&mut self, unsaved: Unsaved) {
-        self.refused_close = Some(unsaved);
+        self.refused_close.push(unsaved);
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

@@ -722,8 +722,8 @@ pub struct ChatView {
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
     unsaved_reply: Option<UnsavedReply>,
-    /// What closing the window was last refused for.
-    refused_close: Option<Unsaved>,
+    /// What closing the window was refused for, each once.
+    refused_close: Vec<Unsaved>,
     /// Whether `unsaved_reply` is being saved, until the owner has shown it stored or it has
     /// failed. Nothing that stores messages starts meanwhile.
     saving_reply: bool,
@@ -897,7 +897,7 @@ impl ChatView {
             draft: None,
             draft_speaker: None,
             unsaved_reply: None,
-            refused_close: None,
+            refused_close: Vec::new(),
             saving_reply: false,
             reasoning: String::new(),
             failure: None,

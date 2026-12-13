@@ -362,6 +362,14 @@ impl NewChatWizard {
         }
     }
 
+    /// Takes no input while the chat asked for is stored.
+    pub(crate) fn wait_for_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
+        self.creating = true;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Says why the chat asked for could not be stored, and takes input again.
     pub(crate) fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.creating = false;
@@ -417,11 +425,11 @@ impl NewChatWizard {
         match self.step {
             Step::Character => self.go_to(Step::Persona, window, cx),
             Step::Persona => self.go_to(Step::Finalize, window, cx),
-            Step::Finalize => self.create(window, cx),
+            Step::Finalize => self.create(cx),
         }
     }
 
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn create(&mut self, cx: &mut Context<Self>) {
         let cast = match self.chosen_characters() {
             [] => return,
             [character] => ChosenCast::Character(character.clone()),
@@ -445,11 +453,7 @@ impl NewChatWizard {
             persona,
             sampling_preset: self.sampling_preset(),
         };
-        self.failure = None;
-        self.creating = true;
-        window.focus(&self.focus, cx);
         cx.emit(WizardEvent::Create(chosen));
-        cx.notify();
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

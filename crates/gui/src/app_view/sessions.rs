@@ -19,7 +19,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{App, Context, EntityId, Window};
+use gpui::{Context, EntityId, Window};
 use uuid::Uuid;
 
 use super::AppView;
@@ -442,6 +442,44 @@ impl AppView {
         self.read_and_show_sessions(self.current_opening(), FailedListing::ShowsNone, cx);
     }
 
+    /// Runs `leave`, which stores or opens another session, once nothing of the open one that is
+    /// not stored would go with it: a write under way may be storing it, and the user is asked
+    /// about the rest, an edit and then a reply. Cancel stores nothing and stays.
+    pub(super) fn leave_session(
+        &mut self,
+        leave: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(unsaved) = self.chat.read(cx).unsaved(cx) else {
+            leave(self, window, cx);
+            return;
+        };
+        if self.work.is_writing() {
+            self.after_writes(
+                move |view, window, cx| view.leave_session(leave, window, cx),
+                cx,
+            );
+            return;
+        }
+        let this = cx.weak_entity();
+        confirm::destructive(
+            unsaved.title(),
+            "Leaving this session discards it.",
+            "Discard",
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |view, cx| {
+                    view.chat
+                        .update(cx, |chat, cx| chat.discard(&unsaved, window, cx));
+                    view.leave_session(leave.clone(), window, cx);
+                })
+                .ok();
+            },
+        );
+    }
+
     /// Opens the session remembered in the settings if it still exists, otherwise the most
     /// recent one, otherwise none.
     pub(super) fn reopen_remembered_session(&mut self, cx: &mut Context<Self>) {
@@ -467,74 +505,14 @@ impl AppView {
         let display = Arc::clone(&self.display);
         let live = self.portraits.live_keys();
         self.sessions_opening = Some(opening.clone());
-        let asked = opening.clone();
         self.read(
             Read::Sessions,
             move |db| read_sessions(db, &opening, &display, &live),
             move |view, read, window, cx| {
                 view.sessions_opening = None;
-                match read {
-                    Ok(read) if view.would_drop_unsaved(&read, cx) => {
-                        view.ask_to_leave_unsaved(asked, window, cx);
-                    }
-                    read => view.sessions_read(read, on_failure, window, cx),
-                }
+                view.sessions_read(read, on_failure, window, cx);
             },
             cx,
-        );
-    }
-
-    /// Whether showing what `read` opened would take the user from a session that is still listed
-    /// while the chat holds something of it that is not stored.
-    fn would_drop_unsaved(&self, read: &SessionsRead, cx: &App) -> bool {
-        let shown = self.open_session_id();
-        let opened = match &read.open {
-            Some(Ok(open)) => Some(open.id.as_str()),
-            Some(Err(_)) | None => None,
-        };
-        opened != shown
-            && read
-                .sessions
-                .iter()
-                .any(|summary| Some(summary.id.as_str()) == shown)
-            && self.chat.read(cx).unsaved(cx).is_some()
-    }
-
-    /// Asks before what the chat holds is dropped for what `opening` opens. Cancel stays, with the
-    /// sessions listed again: one may have been made to be opened.
-    fn ask_to_leave_unsaved(
-        &mut self,
-        opening: Opening,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(unsaved) = self.chat.read(cx).unsaved(cx) else {
-            return;
-        };
-        let (leaving, staying) = (cx.weak_entity(), cx.weak_entity());
-        confirm::destructive_or_cancelled(
-            unsaved.title(),
-            "Leaving this session discards what is not saved.",
-            "Discard",
-            window,
-            cx,
-            move |window, cx| {
-                leaving
-                    .update(cx, |view, cx| {
-                        view.chat
-                            .update(cx, |chat, cx| chat.discard_unsaved(window, cx));
-                        view.show_sessions(opening.clone(), cx);
-                    })
-                    .ok();
-            },
-            move |_, cx| {
-                staying
-                    .update(cx, |view, cx| {
-                        view.message_to_reveal = None;
-                        view.relist_sessions(cx);
-                    })
-                    .ok();
-            },
         );
     }
 

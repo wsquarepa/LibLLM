@@ -11,11 +11,12 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::launch::Startup;
+use adamantine_gui::new_chat::{WIZARD_NEXT_SELECTOR, WIZARD_WITHOUT_CHARACTER_SELECTOR};
 use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
-use crate::message_search::seeded_sessions;
+use crate::message_search::{jump_to_first_hit, seeded_sessions};
 use crate::support::*;
 
 /// Opens the editor of the reply or Summary in row `index` and types `addition` at its end. By
@@ -192,20 +193,23 @@ async fn an_edit_that_is_being_stored_or_fails_keeps_its_editor_and_nothing_move
 }
 
 /// The sessions "Other" and "Open", which is open, each with [`FOUR_MESSAGES`] and another version
-/// of its first answer.
-fn two_chats() -> (Startup, Vec<String>) {
-    let chat = || {
+/// of its first answer off its Branch: "Elsewhere" and "Another answer".
+pub(crate) fn two_chats() -> (Startup, Vec<String>) {
+    let chat = |version| {
         let mut session = Session::default();
         let mut push = |parent, (role, text): (Role, &str)| {
             let message = Message::new(role, text.to_owned());
             Some(session.tree.push(parent, message))
         };
         let question = push(None, FOUR_MESSAGES[0]);
-        push(question, (Role::Assistant, "Another answer"));
+        push(question, (Role::Assistant, version));
         FOUR_MESSAGES[1..].iter().copied().fold(question, push);
         session
     };
-    seeded_sessions(vec![("Other", chat()), ("Open", chat())])
+    seeded_sessions(vec![
+        ("Other", chat("Elsewhere")),
+        ("Open", chat("Another answer")),
+    ])
 }
 
 /// Where an edit is made: a reply in its row, and a user message in the composer.
@@ -241,32 +245,95 @@ impl Place {
     }
 }
 
+/// A way to another session: what opens first, and the step that leaves the session.
+struct Way {
+    name: &'static str,
+    prepare: fn(&Entity<AppView>, &mut VisualTestContext),
+    leave: fn(&mut VisualTestContext, other: &str),
+}
+
+const WAYS: [Way; 6] = [
+    Way {
+        name: "its row in the sidebar",
+        prepare: |_, _| {},
+        leave: |visual, other| click_row(visual, other),
+    },
+    Way {
+        name: "a hit in it",
+        prepare: |_, _| {},
+        leave: |visual, _| jump_to_first_hit(visual, "elsewhere"),
+    },
+    Way {
+        name: "Fork",
+        prepare: |_, _| {},
+        leave: |visual, _| {
+            focus_message(visual, 0);
+            press(visual, "f");
+        },
+    },
+    Way {
+        name: "/clear",
+        prepare: |_, _| {},
+        leave: |visual, _| submit(visual, "/clear"),
+    },
+    Way {
+        name: "Start without a character",
+        prepare: open_wizard,
+        leave: |visual, _| click(visual, WIZARD_WITHOUT_CHARACTER_SELECTOR),
+    },
+    Way {
+        name: "the new-chat wizard",
+        prepare: |view, visual| {
+            import_card(&stored_database(), BOB_CARD);
+            open_wizard(view, visual);
+            click(visual, leak(new_chat_card(BOB_NAME)));
+            press(visual, primary_enter());
+            press(visual, primary_enter());
+        },
+        leave: |visual, _| click(visual, WIZARD_NEXT_SELECTOR),
+    },
+];
+
 #[gpui::test]
-async fn leaving_an_edit_for_another_session_asks_first(cx: &mut TestAppContext) {
+async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
+    cx: &mut TestAppContext,
+) {
     cx.executor().allow_parking();
     for place in [Place::Row, Place::Composer] {
-        let _data_dir = isolated_data_dir();
-        let (startup, ids) = two_chats();
-        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-        let text = place.edit(&mut visual);
+        // No command runs while the composer holds an edit.
+        let ways = WAYS
+            .iter()
+            .filter(|way| matches!(place, Place::Row) || way.name != "/clear");
+        for way in ways {
+            let case = format!("{place:?}, {}", way.name);
+            let _data_dir = isolated_data_dir();
+            let (startup, ids) = two_chats();
+            let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+            let text = place.edit(&mut visual);
+            (way.prepare)(&view, &mut visual);
+            let stored = || {
+                let heads: Vec<_> = ids
+                    .iter()
+                    .map(|id| stored_session(id).tree.head())
+                    .collect();
+                (stored_sessions().len(), heads)
+            };
+            let before = stored();
 
-        click_row(&mut visual, &ids[0]);
+            (way.leave)(&mut visual, &ids[0]);
+            click(&mut visual, CONFIRM_CANCEL_SELECTOR);
 
-        assert_eq!(
-            place.text(&view, &visual).as_deref(),
-            Some(text),
-            "{place:?}"
-        );
-        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
-        assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
-        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+            assert_eq!(stored(), before, "{case}");
+            assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
+            assert_eq!(place.text(&view, &visual).as_deref(), Some(text), "{case}");
 
-        click_row(&mut visual, &ids[0]);
-        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-        settle_stored_work(&mut visual);
-        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[0]));
-        assert_eq!(place.text(&view, &visual), None);
-        assert_eq!(stored_messages(&ids[1]).len(), 5, "nothing is stored");
+            (way.leave)(&mut visual, &ids[0]);
+            click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+            assert_ne!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
+            assert_eq!(place.text(&view, &visual), None, "{case}");
+            assert_eq!(stored_messages(&ids[1]).len(), 5, "{case}");
+        }
     }
 }
 

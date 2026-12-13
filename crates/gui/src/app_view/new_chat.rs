@@ -161,11 +161,25 @@ impl AppView {
                     view.check_wizard_cast(wizard, members.clone(), cx);
                 }
                 WizardEvent::Create(chosen) => {
-                    view.create_chosen_chat(wizard, chosen, cx);
+                    let (wizard, chosen) = (wizard.clone(), chosen.clone());
+                    view.leave_session(
+                        move |view, window, cx| {
+                            view.create_chosen_chat(&wizard, chosen.clone(), window, cx);
+                        },
+                        window,
+                        cx,
+                    );
                 }
                 WizardEvent::StartWithoutCharacter => {
-                    view.close_new_chat(wizard, window, cx);
-                    view.create_session(cx);
+                    let wizard = wizard.clone();
+                    view.leave_session(
+                        move |view, window, cx| {
+                            view.close_new_chat(&wizard, window, cx);
+                            view.create_session(cx);
+                        },
+                        window,
+                        cx,
+                    );
                 }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
                 WizardEvent::CreateCharacter => view.open_new_character_editor(window, cx),
@@ -240,10 +254,11 @@ impl AppView {
     fn create_chosen_chat(
         &mut self,
         wizard: &Entity<NewChatWizard>,
-        chosen: &ChosenChat,
+        chosen: ChosenChat,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let chosen = chosen.clone();
+        wizard.update(cx, |wizard, cx| wizard.wait_for_chat(window, cx));
         let stored = wizard.clone();
         let failed = wizard.clone();
         self.write_sessions(

@@ -122,19 +122,33 @@ impl AppView {
                 chat.make_way_for_jump(message, first_match, window, cx)
             });
             match jump {
-                JumpInShown::Store => {}
+                JumpInShown::Store => self.jump_to(session_id, message, first_match, cx),
                 JumpInShown::Revealed => {
                     self.sidebar
                         .update(cx, |sidebar, cx| sidebar.hit_opened(cx));
-                    return;
                 }
                 JumpInShown::Refused(reason) => {
                     self.sidebar
                         .update(cx, |sidebar, cx| sidebar.say_hit_unopened(reason, cx));
-                    return;
                 }
             }
+        } else {
+            self.leave_session(
+                move |view, _, cx| view.jump_to(session_id.clone(), message, first_match, cx),
+                window,
+                cx,
+            );
         }
+    }
+
+    /// Stores the jump to `message`, then shows its session there.
+    fn jump_to(
+        &mut self,
+        session_id: String,
+        message: NodeId,
+        first_match: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let id = session_id.clone();
         let asked = SessionWrite::JumpTo {
             session: id.clone(),

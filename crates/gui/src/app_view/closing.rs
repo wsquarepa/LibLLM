@@ -173,7 +173,7 @@ impl AppView {
     fn stay_open_for(&mut self, unsaved: Unsaved, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         let report = format!(
-            "{}Closing the window again does not save it.",
+            "{} Closing the window again does not save it.",
             unsaved.kept_by()
         );
         let title = unsaved.title();

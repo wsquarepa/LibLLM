@@ -703,7 +703,7 @@ fn open_thoughtful(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestConte
 }
 
 /// Enters the first hit for `query`.
-fn jump_to_first_hit(visual: &mut VisualTestContext, query: &str) {
+pub(crate) fn jump_to_first_hit(visual: &mut VisualTestContext, query: &str) {
     search(visual, query);
     keys(visual, "down");
     activate_focused(visual);

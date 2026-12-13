@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn render_story_string_populated() {
+    fn render_story_segments_populated() {
         let preset = builtin_context_presets().remove(0).preset;
         let vars = ContextVars {
             system: "SystemText".to_string(),
@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn render_story_string_empty_vars() {
+    fn render_story_segments_empty_vars() {
         let preset = builtin_context_presets().remove(0).preset;
         let vars = ContextVars {
             system: String::new(),
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn render_story_string_resolves_the_speaker_vars_and_leaves_the_legacy_blocks_empty() {
+    fn render_story_segments_resolves_the_speaker_vars_and_leaves_the_legacy_blocks_empty() {
         let preset = ContextPreset {
             name: "test".to_owned(),
             story_string:

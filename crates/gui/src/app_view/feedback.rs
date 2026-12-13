@@ -195,14 +195,7 @@ pub(super) fn import_finished(
     } else {
         Notification::error(message)
     };
-    let notification = with_view_action(
-        notification,
-        FEEDBACK_DETAILS_SELECTOR,
-        "Details",
-        details,
-        cx,
-    );
-    window.push_notification(notification, cx);
+    push_with_import_details(notification, details, window, cx);
 }
 
 /// The toast for a commit that was aborted after the Library closed, such as by a failed
@@ -214,7 +207,16 @@ pub(super) fn import_aborted(
     cx: &mut Context<AppView>,
 ) {
     observe(cx, || FeedbackText::Toast(reason.clone()));
-    let notification = Notification::error(reason);
+    push_with_import_details(Notification::error(reason), details, window, cx);
+}
+
+/// Shows `notification` with a Details button, which runs `details`.
+fn push_with_import_details(
+    notification: Notification,
+    details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
     let notification = with_view_action(
         notification,
         FEEDBACK_DETAILS_SELECTOR,

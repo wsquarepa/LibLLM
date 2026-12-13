@@ -10,6 +10,7 @@ use futures_util::{
 };
 use reqwest::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::json;
 
 use adamantine_core::config::Auth;
@@ -71,6 +72,14 @@ pub struct ApiClient {
 #[derive(Deserialize)]
 struct CompletionChoice {
     text: Option<String>,
+    /// Set in the event that ends the reply.
+    finish_reason: Option<IgnoredAny>,
+}
+
+#[derive(Default)]
+struct CompletionPart {
+    text: String,
+    finished: bool,
 }
 
 #[derive(Deserialize)]
@@ -80,7 +89,7 @@ struct CompletionEvent {
 }
 
 impl CompletionEvent {
-    fn parse(data: &[u8]) -> Result<Option<String>> {
+    fn parse(data: &[u8]) -> Result<CompletionPart> {
         let event: Self = serde_json::from_slice(data).map_err(|_| ApiError::InvalidCompletion)?;
 
         if let Some(error) = event.error {
@@ -100,8 +109,11 @@ impl CompletionEvent {
         Ok(choices
             .into_iter()
             .next()
-            .and_then(|choice| choice.text)
-            .filter(|text| !text.is_empty()))
+            .map(|choice| CompletionPart {
+                text: choice.text.unwrap_or_default(),
+                finished: choice.finish_reason.is_some(),
+            })
+            .unwrap_or_default())
     }
 }
 
@@ -216,7 +228,8 @@ impl ApiClient {
     }
 
     /// A successful return means the server accepted the prompt. Reading the stream yields
-    /// text fragments or a transport, decoding or server error. Dropping it cancels the read.
+    /// text fragments or a transport, decoding or server error, with [`ApiError::ReplyCutOff`]
+    /// for a body that ends before the reply does. Dropping it cancels the read.
     pub async fn stream_completion_tokens(
         &self,
         prompt: &str,
@@ -253,7 +266,7 @@ impl ApiClient {
         .inspect_err(|err| {
             log_request_failure("client.complete", &self.completions_url(), start, err)
         })?
-        .unwrap_or_default();
+        .text;
         tracing::info!(
             phase = "done",
             result = "ok",
@@ -510,14 +523,22 @@ async fn read_error_body(mut response: reqwest::Response) -> String {
 
 // llama.cpp sends one JSON value per data line. The line reader reassembles UTF-8 across
 // HTTP chunks. A server using multi-line SSE data would need event framing here.
+// `[DONE]` or a finish reason ends the reply: without either, the end of the body is a lost
+// connection, because HTTP/1.0 responses end by closing it.
 fn completion_tokens(
     reader: impl AsyncBufRead + Unpin,
     start: Instant,
 ) -> impl Stream<Item = Result<String>> {
     stream::try_unfold(
-        (reader.lines(), 0usize, 0usize),
-        move |(mut lines, response_bytes, token_chunks)| async move {
-            while let Some(line) = lines.try_next().await? {
+        (reader.lines(), false, 0usize, 0usize),
+        move |(mut lines, mut finished, response_bytes, token_chunks)| async move {
+            loop {
+                let line = match lines.try_next().await {
+                    Ok(Some(line)) => line,
+                    Ok(None) | Err(_) if finished => break,
+                    Ok(None) => return Err(ApiError::ReplyCutOff),
+                    Err(error) => return Err(error.into()),
+                };
                 let line = line.trim();
                 let data = match line.strip_prefix("data:") {
                     Some(data) => data.trim(),
@@ -527,9 +548,16 @@ fn completion_tokens(
                 if data == "[DONE]" {
                     break;
                 }
-                if let Some(text) = CompletionEvent::parse(data.as_bytes())? {
-                    let next = (lines, response_bytes + text.len(), token_chunks + 1);
-                    return Ok(Some((text, next)));
+                let part = CompletionEvent::parse(data.as_bytes())?;
+                finished |= part.finished;
+                if !part.text.is_empty() {
+                    let next = (
+                        lines,
+                        finished,
+                        response_bytes + part.text.len(),
+                        token_chunks + 1,
+                    );
+                    return Ok(Some((part.text, next)));
                 }
             }
             tracing::info!(
@@ -591,6 +619,31 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(!error_chain(&error).contains("private"));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_finish_reason_or_done_ends_a_reply() {
+        const TEXT: &str = "data: {\"choices\":[{\"text\":\"Hi\",\"finish_reason\":null}]}\n\n";
+        const FINISH: &str = "data: {\"choices\":[{\"text\":\"\",\"finish_reason\":\"stop\"}]}\n\n";
+        const DONE: &str = "data: [DONE]\n\n";
+        let reset = || Err(io::Error::from(io::ErrorKind::ConnectionReset));
+        for (wire, complete) in [
+            (vec![Ok(TEXT), Ok(DONE)], true),
+            (vec![Ok(TEXT), Ok(FINISH)], true),
+            (vec![Ok(TEXT), Ok(FINISH), reset()], true),
+            (vec![Ok(TEXT)], false),
+            (vec![Ok(TEXT), reset()], false),
+            (vec![], false),
+        ] {
+            let case = format!("{wire:?}");
+            let reader = stream::iter(wire).into_async_read();
+
+            let read = completion_tokens(reader, Instant::now())
+                .try_collect::<String>()
+                .await;
+
+            assert_eq!(read.is_ok(), complete, "{case}: {read:?}");
         }
     }
 

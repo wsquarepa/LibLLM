@@ -36,6 +36,10 @@ pub enum ApiError {
     #[error("invalid JSON in a completion event")]
     InvalidCompletion,
 
+    /// The response body ended without a finish reason or an end marker.
+    #[error("the server closed the connection before the reply ended")]
+    ReplyCutOff,
+
     #[error("/props response exceeded {limit} bytes")]
     PropsTooLarge { limit: usize },
 

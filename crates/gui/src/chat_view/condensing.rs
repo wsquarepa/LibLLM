@@ -97,9 +97,7 @@ impl ChatView {
     /// Whether condensing, or saving an unsaved reply or an edit, can start now: none of them nor a
     /// request is running, since each stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.open.condensing.is_none()
-            && self.generation.is_none()
-            && self.saving_reason().is_none()
+        self.open.condensing.is_none() && !self.is_generating() && self.saving_reason().is_none()
     }
 
     /// Shows how making a Summary ended, on its own or in a turn.

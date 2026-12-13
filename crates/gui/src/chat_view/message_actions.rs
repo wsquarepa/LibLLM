@@ -210,25 +210,26 @@ impl ChatView {
     pub(super) fn message_actions(&self, index: usize) -> Vec<Offered> {
         let node_id = self.message_node(index);
         let state = ActionState {
-            idle: self.generation.is_none(),
+            idle: !self.is_generating(),
             connected: self.connection.is_some(),
             unsettled: self.path_writes > 0
                 || self.open.editing.as_ref().is_some_and(Editing::is_saving)
                 || self
-                    .generation
-                    .as_ref()
-                    .is_some_and(|generation| !generation.posted),
+                    .open
+                    .turn
+                    .running()
+                    .is_some_and(|running| !running.posted),
             can_condense: self.can_condense(),
             regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
             editing: self.is_editing_row(index),
         };
         let row = match self.messages().get(index) {
             Some(message) => RowKind::Message(message),
-            None => match &self.draft_shown {
-                Some(draft) if index == self.messages().len() => RowKind::Streaming {
+            None => match self.shown_draft(index) {
+                Some(draft) => RowKind::Streaming {
                     has_text: !draft.text.is_empty(),
                 },
-                _ => return Vec::new(),
+                None => return Vec::new(),
             },
         };
         offered_actions(row, state)

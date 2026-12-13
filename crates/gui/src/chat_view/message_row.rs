@@ -330,7 +330,9 @@ impl ChatView {
         let role = match self.messages().get(index) {
             Some(message) if message.is_file_row() => return Some(FILE_ROW_LABEL.to_owned()),
             Some(message) => message.role,
-            None if self.draft.is_some() && index == self.messages().len() => Role::Assistant,
+            None if self.open.turn.draft().is_some() && index == self.messages().len() => {
+                Role::Assistant
+            }
             None => return None,
         };
         announced(role, self.message_header(index, cx).as_ref())
@@ -586,18 +588,23 @@ impl ChatView {
     }
 
     /// The reply streaming in, or the one that arrived but could not be stored, marked so.
-    pub(super) fn streaming_row(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn streaming_row(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
         let index = self.messages().len();
-        let reasoning = self
-            .draft_shown
+        let draft = self.open.turn.draft()?;
+        let reasoning = draft
+            .shown
             .as_ref()
-            .and_then(|draft| draft.reasoning.clone());
+            .and_then(|shown| shown.reasoning.clone());
         let mut parts = reasoning.map_or_else(Vec::new, |reasoning| {
             Self::reasoning_parts(
                 index,
-                self.draft_reasoning_label(),
+                draft.thought.label(),
                 reasoning,
-                self.is_draft_reasoning_open(),
+                draft.reasoning_open.unwrap_or(self.show_thinking),
                 (
                     DRAFT_REASONING_TOGGLE_SELECTOR.to_owned(),
                     DRAFT_REASONING_BODY_SELECTOR.to_owned(),
@@ -637,7 +644,7 @@ impl ChatView {
                                 Button::new("chat-draft-save")
                                     .label("Save")
                                     .xsmall()
-                                    .loading(self.saving_reply)
+                                    .loading(self.open.turn.is_saving_reply())
                                     .disabled(self.open.condensing.is_some())
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.save_unsaved_reply(cx);
@@ -655,7 +662,7 @@ impl ChatView {
             self.action_pill(index, window, cx),
             cx,
         );
-        self.with_message_keys(row, index, window, cx)
+        Some(self.with_message_keys(row, index, window, cx))
     }
 }
 

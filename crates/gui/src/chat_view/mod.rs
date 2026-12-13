@@ -78,11 +78,10 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
-use self::unsaved::Unsaved;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
-use crate::app_view::feedback;
+use self::unsaved::{Progress, Unsaved};
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
-use crate::composer_chips::{ChainTurn, ChipKind, ComposerChips};
+use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
@@ -543,9 +542,47 @@ fn at_bottom(offset_y: f32, max_offset_y: f32) -> bool {
     -offset_y >= max_offset_y - BOTTOM_TOLERANCE_PX
 }
 
-enum DraftReasoning {
+/// The reply streaming in, or the one that has arrived, for as long as it is shown as it streamed.
+#[derive(Default)]
+struct Draft {
+    /// The member it is by, in a group.
+    speaker: Option<DraftSpeaker>,
+    text: String,
+    /// The model's thinking, ahead of the text.
+    reasoning: String,
+    thought: Thought,
+    /// Whether the user opened its reasoning or closed it. Otherwise it follows `show_thinking`.
+    reasoning_open: Option<bool>,
+    /// It as it is shown, updated as the view renders.
+    shown: Option<ShownMessage>,
+}
+
+impl Draft {
+    /// It as the chat of `session` shows it.
+    fn show(&self, session: Option<&ShownSession>, display: &DisplaySettings) -> ShownMessage {
+        let speaker = self.speaker.as_ref().map(|speaker| &speaker.id);
+        let names =
+            session.and_then(|session| session.authors.role_names(Role::Assistant, speaker));
+        display.shown_draft(names.as_ref(), &self.reasoning, &self.text)
+    }
+}
+
+#[derive(Default)]
+enum Thought {
+    #[default]
     Thinking,
-    Finished { seconds: Option<u32> },
+    Finished {
+        seconds: Option<u32>,
+    },
+}
+
+impl Thought {
+    fn label(&self) -> String {
+        match self {
+            Self::Thinking => "Thinking".to_owned(),
+            Self::Finished { seconds } => thought_label(*seconds),
+        }
+    }
 }
 
 pub(crate) fn thought_label(seconds: Option<u32>) -> String {
@@ -601,9 +638,95 @@ impl From<Ask> for Request {
     }
 }
 
-/// A generation the view is following. Dropping it ends the generation, even one whose request is
-/// still being stored.
-struct ActiveGeneration {
+/// Where the open session is in asking the model and storing what it says.
+#[derive(Default)]
+enum TurnState {
+    /// Nothing runs, and all that is shown is stored.
+    #[default]
+    Idle,
+    Running(Box<Running>),
+    /// A turn has ended, and the owner has not yet shown the session as stored since. Until it
+    /// does, the reply stays on screen as it streamed, so the row that has the focus keeps it, and
+    /// nothing new is started from what is on screen.
+    Reloading {
+        draft: Option<Draft>,
+        next: Option<Request>,
+    },
+    /// The reply arrived but could not be stored. It stays on screen, so the user keeps what they
+    /// read, until it is saved and the owner has shown it stored, or until the next request or
+    /// session. Nothing that stores messages starts while it is being saved.
+    Unsaved {
+        draft: Draft,
+        reply: Box<UnsavedReply>,
+        progress: Progress,
+    },
+}
+
+impl TurnState {
+    fn draft(&self) -> Option<&Draft> {
+        match self {
+            Self::Idle => None,
+            Self::Running(running) => running.draft.as_ref(),
+            Self::Reloading { draft, .. } => draft.as_ref(),
+            Self::Unsaved { draft, .. } => Some(draft),
+        }
+    }
+
+    fn draft_mut(&mut self) -> Option<&mut Draft> {
+        match self {
+            Self::Idle => None,
+            Self::Running(running) => running.draft.as_mut(),
+            Self::Reloading { draft, .. } => draft.as_mut(),
+            Self::Unsaved { draft, .. } => Some(draft),
+        }
+    }
+
+    fn running(&self) -> Option<&Running> {
+        match self {
+            Self::Running(running) => Some(running),
+            _ => None,
+        }
+    }
+
+    fn running_mut(&mut self) -> Option<&mut Running> {
+        match self {
+            Self::Running(running) => Some(running),
+            _ => None,
+        }
+    }
+
+    /// The reply that what arrives now belongs to, begun if none is.
+    fn streaming_draft(&mut self) -> Option<&mut Draft> {
+        Some(self.running_mut()?.draft.get_or_insert_default())
+    }
+
+    /// The reply on screen, while it is not stored.
+    fn unsaved_reply(&self) -> Option<&UnsavedReply> {
+        match self {
+            Self::Unsaved {
+                reply,
+                progress: Progress::NotSaving | Progress::Saving,
+                ..
+            } => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// Whether the reply is being saved, until the owner has shown it stored.
+    fn is_saving_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::Unsaved {
+                progress: Progress::Saving | Progress::Stored,
+                ..
+            }
+        )
+    }
+}
+
+/// A turn the view is following. Dropping it ends the turn, even one whose request is still being
+/// stored.
+struct Running {
     stop: StopHandle,
     request: Request,
     /// The messages shown before the request changed them, shown again if it is refused.
@@ -614,6 +737,11 @@ struct ActiveGeneration {
     posted: bool,
     /// How many replies it has stored so far.
     replies: usize,
+    /// The reply streaming in: none between two replies of a group.
+    draft: Option<Draft>,
+    /// What the user asked for meanwhile, which starts once this has ended and the owner has shown
+    /// what it stored.
+    next: Option<Request>,
     /// Held until the view has followed the request to its end.
     _in_flight: InFlightGuard,
     events: Task<()>,
@@ -623,7 +751,7 @@ struct ActiveGeneration {
     _tick: Task<()>,
 }
 
-impl Drop for ActiveGeneration {
+impl Drop for Running {
     fn drop(&mut self) {
         self.stop.stop();
     }
@@ -694,6 +822,7 @@ impl Row {
 #[derive(Default)]
 struct Open {
     session: Option<ShownSession>,
+    turn: TurnState,
     /// What the session's turns and condensing it take turns in.
     lane: SessionLane,
     /// Condensing the session on its own, while it runs.
@@ -758,38 +887,16 @@ pub struct ChatView {
     display: Arc<DisplaySettings>,
     /// The open session.
     open: Open,
-    /// The reply streaming in as it is shown, updated as the view renders.
-    draft_shown: Option<ShownMessage>,
     /// The status line's text as it was last drawn.
     drawn_status: Option<String>,
-    draft_reasoning_choice: Option<bool>,
-    draft_reasoning: DraftReasoning,
     /// Whether reasoning starts expanded.
     show_thinking: bool,
     row_menu: Entity<RowMenu>,
     /// Where replies are requested from. Each turn and each count reads `config.toml` again
     /// through it.
     connection: Option<ChatConnection>,
-    generation: Option<ActiveGeneration>,
-    draft: Option<String>,
-    /// The member `draft` is by, in a group.
-    draft_speaker: Option<DraftSpeaker>,
-    /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
-    /// the user keeps what they read, until it is saved, or the next request or session.
-    unsaved_reply: Option<Box<UnsavedReply>>,
-    /// Whether `unsaved_reply` is being saved, until the owner has shown it stored or it has
-    /// failed. Nothing that stores messages starts meanwhile.
-    saving_reply: bool,
-    reasoning: String,
     /// Why nothing can be sent, while the settings the chat needs are not loaded.
     unavailable: Option<SharedString>,
-    /// A retry asked for while a generation runs, started once that generation has ended
-    /// and the owner has shown what it stored.
-    queued: Option<Request>,
-    /// Whether a generation has ended and the owner has not yet shown the session as stored
-    /// since. Until it does, the reply stays on screen as it streamed, so the row that has the
-    /// focus keeps it, and nothing new is started from what is on screen.
-    awaiting_reload: bool,
     /// What the Server template banner offers, shown on whichever session is open.
     template_suggestion: Option<TemplateSuggestion>,
     /// The commands matching the command name being typed, which the command drawer lists.
@@ -893,29 +1000,19 @@ impl ChatView {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
-        let rows_changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
+        let changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
             view.keep_focus_on_drawn_rows(window, cx);
+            view.show_chain_turn(cx);
         });
         Self {
             window: window.window_handle(),
             display,
             open: Open::default(),
-            draft_shown: None,
             drawn_status: None,
-            draft_reasoning_choice: None,
-            draft_reasoning: DraftReasoning::Thinking,
             show_thinking: false,
             row_menu: cx.new(|_| RowMenu::default()),
             connection: None,
-            generation: None,
-            draft: None,
-            draft_speaker: None,
-            unsaved_reply: None,
-            saving_reply: false,
-            reasoning: String::new(),
             unavailable: None,
-            queued: None,
-            awaiting_reload: false,
             template_suggestion: None,
             suggestions: None,
             macro_listing: MacroListing::default(),
@@ -945,7 +1042,7 @@ impl ChatView {
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
             files: FilesConfig::default(),
-            _subscriptions: vec![subscription, rows_changed],
+            _subscriptions: vec![subscription, changed],
         }
     }
 
@@ -1021,12 +1118,12 @@ impl ChatView {
     /// The reply as received so far, while one is streaming, or as it arrived when it could not
     /// be stored.
     pub fn draft(&self) -> Option<&str> {
-        self.draft.as_deref()
+        self.open.turn.draft().map(|draft| draft.text.as_str())
     }
 
     /// Whether the reply on screen arrived but could not be stored.
     pub fn is_draft_unsaved(&self) -> bool {
-        self.unsaved_reply.is_some()
+        self.open.turn.unsaved_reply().is_some()
     }
 
     /// Asks the owner to store the reply that arrived but could not be stored, as it arrived. Once
@@ -1036,20 +1133,23 @@ impl ChatView {
         if !self.can_condense() {
             return;
         }
-        if let Some(reply) = self.unsaved_reply.clone() {
-            self.saving_reply = true;
-            cx.emit(ChatViewEvent::Save(Save::Reply(reply)));
+        if let TurnState::Unsaved {
+            reply, progress, ..
+        } = &mut self.open.turn
+        {
+            *progress = Progress::Saving;
+            cx.emit(ChatViewEvent::Save(Save::Reply(reply.clone())));
             cx.notify();
         }
     }
 
     /// The model's thinking received so far in the current reply, shown collapsed above it.
     pub fn reasoning(&self) -> &str {
-        &self.reasoning
+        self.open.turn.draft().map_or("", |draft| &draft.reasoning)
     }
 
     pub fn is_generating(&self) -> bool {
-        self.generation.is_some()
+        self.open.turn.running().is_some()
     }
 
     /// Why the last send failed, as shown over the composer.
@@ -1144,10 +1244,6 @@ impl ChatView {
             .unwrap_or(self.show_thinking)
     }
 
-    fn is_draft_reasoning_open(&self) -> bool {
-        self.draft_reasoning_choice.unwrap_or(self.show_thinking)
-    }
-
     /// The text of the toggle over the reasoning of row `index`, when it has reasoning. The row
     /// after the last message is the reply streaming in.
     pub fn reasoning_label(&self, index: usize) -> Option<String> {
@@ -1157,18 +1253,10 @@ impl ChatView {
                 .as_ref()
                 .map(|_| thought_label(message.thought_seconds)),
             None => self
-                .draft_shown
-                .as_ref()
-                .filter(|_| index == self.messages().len())
-                .and_then(|draft| draft.reasoning.as_ref())
-                .map(|_| self.draft_reasoning_label()),
-        }
-    }
-
-    fn draft_reasoning_label(&self) -> String {
-        match self.draft_reasoning {
-            DraftReasoning::Thinking => "Thinking".to_owned(),
-            DraftReasoning::Finished { seconds } => thought_label(seconds),
+                .shown_draft(index)
+                .and_then(|shown| shown.reasoning.as_ref())
+                .and(self.open.turn.draft())
+                .map(|draft| draft.thought.label()),
         }
     }
 
@@ -1187,18 +1275,18 @@ impl ChatView {
     /// The header of row `index`. The row after the last message is the reply streaming in,
     /// while there is one.
     pub fn message_header(&self, index: usize, cx: &App) -> Option<MessageHeader> {
+        let draft = self.open.turn.draft();
         let (role, speaker, sent_at) = match self.messages().get(index) {
             Some(message) => (
                 message.role,
                 message.speaker.as_ref(),
                 Some(message.sent_at.clone()),
             ),
-            None if self.draft.is_some() && index == self.messages().len() => (
-                Role::Assistant,
-                self.draft_speaker.as_ref().map(|speaker| &speaker.id),
-                None,
-            ),
-            None => return None,
+            None => {
+                let draft = draft.filter(|_| index == self.messages().len())?;
+                let speaker = draft.speaker.as_ref().map(|speaker| &speaker.id);
+                (Role::Assistant, speaker, None)
+            }
         };
         let nobody = MessageAuthors::default();
         let authors = self
@@ -1224,7 +1312,7 @@ impl ChatView {
 
     /// [`ChatView::rendered_text`] of the reply streaming in, while there is one.
     pub fn rendered_draft_text(&self, cx: &gpui::App) -> Option<String> {
-        self.draft.as_ref()?;
+        self.open.turn.draft()?;
         self.drawn_text(self.messages().len(), cx)
     }
 
@@ -1288,21 +1376,20 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reloaded = self.end_awaited_reload(window, cx);
         self.close_stored_edit(window, cx);
+        let mut next = None;
         if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
+            next = self.reloaded();
             self.show_again(shown);
         } else {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
-            // What the generation left behind cannot store is still reported.
-            if let Some(mut generation) = self.generation.take() {
-                generation.left.set(true);
-                std::mem::replace(&mut generation.events, Task::ready(())).detach();
+            self.report_unsaved_reply(window, cx);
+            // What the turn left behind cannot store is still reported.
+            if let Some(running) = self.open.turn.running_mut() {
+                running.left.set(true);
+                std::mem::replace(&mut running.events, Task::ready(())).detach();
             }
-            self.queued = None;
-            self.forget_draft(window, cx);
-            self.show_chain_turn(ChainTurn::Idle, cx);
             self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
             self.open = Open {
                 session: shown,
@@ -1318,7 +1405,7 @@ impl ChatView {
         }
         self.recount_prompt(cx);
         cx.notify();
-        if reloaded && let Some(request) = self.queued.take() {
+        if let Some(request) = next {
             self.begin(request, window, cx);
         }
     }
@@ -1332,11 +1419,11 @@ impl ChatView {
         if session.role_problem != self.open.dismissed_role_problem {
             self.open.dismissed_role_problem = None;
         }
-        if self.generation.is_some()
+        if let Some(running) = self.open.turn.running()
             && let Some(former) = former
         {
             session.messages = former.messages;
-            if let Some(speaker) = &self.draft_speaker {
+            if let Some(speaker) = running.draft.as_ref().and_then(|it| it.speaker.as_ref()) {
                 session
                     .authors
                     .add_speaker(speaker.id.clone(), speaker.name.clone());
@@ -1344,25 +1431,27 @@ impl ChatView {
         }
     }
 
-    /// Ends the wait for the owner to show what a generation or a Save stored, dropping the reply
-    /// shown as it streamed unless it could not be stored. Returns whether there was such a wait.
-    fn end_awaited_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let awaited = std::mem::take(&mut self.awaiting_reload);
-        // While a reply is unsaved, a Save under way has not ended: the wait was for what came
-        // before it.
-        if awaited && self.unsaved_reply.is_none() {
-            self.forget_draft(window, cx);
-        }
-        awaited
+    /// Ends the wait for the owner to show what a turn or a Save stored, and with it the reply shown
+    /// as it streamed. Returns the request that waited too. A reply that is not stored yet stays:
+    /// what the owner shows was stored before it.
+    fn reloaded(&mut self) -> Option<Request> {
+        let next = match &mut self.open.turn {
+            TurnState::Reloading { next, .. } => next.take(),
+            TurnState::Unsaved {
+                progress: Progress::Stored,
+                ..
+            } => None,
+            TurnState::Idle | TurnState::Running(_) | TurnState::Unsaved { .. } => return None,
+        };
+        self.open.turn = TurnState::Idle;
+        next
     }
 
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_stored_edit(window, cx);
-        if self.end_awaited_reload(window, cx)
-            && let Some(request) = self.queued.take()
-        {
+        if let Some(request) = self.reloaded() {
             self.begin(request, window, cx);
         }
         cx.notify();
@@ -1372,25 +1461,12 @@ impl ChatView {
     /// reached the model. Over a reply that is not stored it is a note, so that the reason and the
     /// Retry of that reply stay.
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.unsaved_reply.is_some() {
+        if self.is_draft_unsaved() {
             self.show_note(message, cx);
             return;
         }
         self.open.failure = Some(Failure::plain(message, None));
         cx.notify();
-    }
-
-    /// Clears the reply on screen. One that is not stored is reported with its text.
-    fn forget_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(reply) = self.unsaved_reply.take() {
-            let report = format!("The chat went on before it was saved.\n\n{}", reply.text());
-            feedback::failure(turn::REPLY_NOT_SAVED, report, window, cx);
-        }
-        self.draft = None;
-        self.draft_speaker = None;
-        self.saving_reply = false;
-        self.reasoning.clear();
-        self.draft_reasoning = DraftReasoning::Thinking;
     }
 
     /// Shows `message` floating over the composer as the answer to a slash command.
@@ -1468,9 +1544,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.waits_for_save(cx)
-            || self.generation.is_some()
+            || matches!(
+                self.open.turn,
+                TurnState::Running(_) | TurnState::Reloading { .. }
+            )
             || self.attachments.is_reading()
-            || self.awaiting_reload
             || self.path_writes > 0
             || self.connection.is_none()
             || self.character_deleted(cx)
@@ -1606,7 +1684,9 @@ impl ChatView {
     /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
     fn saving_reason(&self) -> Option<&'static str> {
         let edit = self.open.editing.as_ref().is_some_and(Editing::is_saving);
-        self.saving_reply
+        self.open
+            .turn
+            .is_saving_reply()
             .then_some(composer::SAVING_REPLY_REASON)
             .or(edit.then_some(composer::SAVING_EDIT_REASON))
     }
@@ -1628,11 +1708,13 @@ impl ChatView {
         if self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
-        if self.generation.is_some() || self.awaiting_reload {
-            self.end_generation();
-            self.queued = Some(request);
-        } else {
-            self.start(request, window, cx);
+        match &mut self.open.turn {
+            TurnState::Running(running) => {
+                running.stop.stop();
+                running.next = Some(request);
+            }
+            TurnState::Reloading { next, .. } => *next = Some(request),
+            TurnState::Idle | TurnState::Unsaved { .. } => self.start(request, window, cx),
         }
     }
 
@@ -1664,14 +1746,9 @@ impl ChatView {
                 shown.messages.push(pending);
             }
             Ask::Continue => {
-                if shown
+                shown
                     .messages
-                    .last()
-                    .is_some_and(|message| message.role == Role::Assistant)
-                    && let Some(original) = shown.messages.pop()
-                {
-                    self.draft = Some(original.stored_text);
-                }
+                    .pop_if(|message| message.role == Role::Assistant);
             }
             Ask::RetryReply(_) | Ask::Answer { .. } => {}
         }
@@ -1690,9 +1767,8 @@ impl ChatView {
         self.open.failure = None;
         self.open.note = None;
         self.open.asking_who_speaks = false;
-        self.forget_draft(window, cx);
-        self.show_who_answers(&request.ask, cx);
-        self.draft_reasoning_choice = None;
+        self.report_unsaved_reply(window, cx);
+        let draft = self.first_draft(&request.ask);
         self.open.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
@@ -1765,18 +1841,20 @@ impl ChatView {
                     .ok();
             }
         });
-        self.generation = Some(ActiveGeneration {
+        self.open.turn = TurnState::Running(Box::new(Running {
             stop,
             request,
             before,
             started_at: cx.background_executor().now(),
             posted: false,
             replies: 0,
+            draft,
+            next: None,
             _in_flight: self.in_flight.guard(),
             events,
             left,
             _tick: Self::tick_status(cx),
-        });
+        }));
         cx.notify();
     }
 
@@ -1796,16 +1874,16 @@ impl ChatView {
     /// for is cancelled and the request goes on without one; otherwise the generation ends, and the
     /// partial reply is kept as a branch.
     pub fn stop_generation(&self) {
-        let Some(generation) = &self.generation else {
+        let Some(running) = self.open.turn.running() else {
             return;
         };
         if self.open.summarizing {
-            generation.stop.cancel_summary();
+            running.stop.cancel_summary();
             if let Some(condensing) = &self.open.condensing {
                 condensing.stop.stop();
             }
         } else {
-            generation.stop.stop();
+            running.stop.stop();
         }
     }
 
@@ -1822,15 +1900,15 @@ impl ChatView {
     /// Ends the request in progress whatever it is doing: from then on it waits for nothing but the
     /// database.
     pub(crate) fn end_generation(&self) {
-        if let Some(generation) = &self.generation {
-            generation.stop.stop();
+        if let Some(running) = self.open.turn.running() {
+            running.stop.stop();
         }
     }
 
     /// [`Self::finish_for_close`] for an app that quits without waiting for the window, whose
     /// views go away at once.
     pub(crate) fn finish_for_quit(&mut self) -> InFlight {
-        self.generation = None;
+        self.open.turn = TurnState::Idle;
         self.take_in_flight()
     }
 
@@ -1841,12 +1919,12 @@ impl ChatView {
     /// edit can have been opened there meanwhile: Edit is offered again once what the request
     /// posts is stored.
     fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(generation) = self.generation.as_mut() else {
+        let Some(running) = self.open.turn.running_mut() else {
             return;
         };
-        let Request { ask, mention } = generation.request.clone();
+        let Request { ask, mention } = running.request.clone();
         if let Some(shown) = self.open.session.as_mut() {
-            shown.messages = std::mem::take(&mut generation.before);
+            shown.messages = std::mem::take(&mut running.before);
         }
         let composer_taken = !self.composer.read(cx).value().is_empty();
         if composer_taken && matches!(ask, Ask::Send { .. }) {
@@ -1933,12 +2011,13 @@ impl ChatView {
             .retain(|session, _| listed.contains(&session.as_str()));
     }
 
-    /// Ends the generation and asks the owner to show what it stored, keeping the reply on
-    /// screen until it does.
+    /// Ends the turn and asks the owner to show what it stored, keeping the reply on screen until it
+    /// does.
     fn finish_generation(&mut self, cx: &mut Context<Self>) {
-        self.show_chain_turn(ChainTurn::Idle, cx);
-        self.generation = None;
-        self.awaiting_reload = true;
+        if let Some(running) = self.open.turn.running_mut() {
+            let (draft, next) = (running.draft.take(), running.next.take());
+            self.open.turn = TurnState::Reloading { draft, next };
+        }
         cx.emit(ChatViewEvent::Settled);
         cx.notify();
     }
@@ -1956,7 +2035,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.generation.is_some() || self.waits_for_save(cx) || self.keeps_open_edit(cx) {
+        if self.is_generating() || self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
         if let Some(node_id) = self.message_node(index) {
@@ -1974,7 +2053,12 @@ impl ChatView {
         // A reply that failed or could not be stored answers the branch on screen, not the next
         // one.
         self.open.failure = None;
-        self.forget_draft(window, cx);
+        self.report_unsaved_reply(window, cx);
+        match &mut self.open.turn {
+            TurnState::Idle | TurnState::Running(_) => {}
+            TurnState::Reloading { draft, .. } => *draft = None,
+            TurnState::Unsaved { .. } => self.open.turn = TurnState::Idle,
+        }
     }
 
     /// What a jump to message `node` of the shown session may do. While a reply generates or is
@@ -1988,7 +2072,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> JumpInShown {
-        let held = if self.generation.is_some() || self.saving_reply {
+        let held = if self.is_generating() || self.open.turn.is_saving_reply() {
             UnopenedHit::ReplyGenerating
         } else if self.has_unsaved_edit(cx) {
             UnopenedHit::EditOpen
@@ -2054,18 +2138,26 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The reply streaming in as it was last drawn, when its row is `index`.
+    fn shown_draft(&self, index: usize) -> Option<&ShownMessage> {
+        let draft = self.open.turn.draft()?;
+        draft
+            .shown
+            .as_ref()
+            .filter(|_| index == self.messages().len())
+    }
+
     fn toggle_draft_reasoning(&mut self, cx: &mut Context<Self>) {
-        self.draft_reasoning_choice = Some(!self.is_draft_reasoning_open());
-        cx.notify();
+        let show_thinking = self.show_thinking;
+        if let Some(draft) = self.open.turn.draft_mut() {
+            draft.reasoning_open = Some(!draft.reasoning_open.unwrap_or(show_thinking));
+            cx.notify();
+        }
     }
 
     /// Copies the text of row `index`, which for the streaming reply is what has arrived.
     fn copy_message(&mut self, index: usize, cx: &mut Context<Self>) {
-        let streaming = self
-            .draft_shown
-            .as_ref()
-            .filter(|_| index == self.messages().len())
-            .map(|draft| &draft.text);
+        let streaming = self.shown_draft(index).map(|draft| &draft.text);
         let stored = self.messages().get(index).map(|message| &message.text);
         if let Some(text) = stored.or(streaming) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -2086,7 +2178,7 @@ impl ChatView {
 
     /// How many rows the list draws: the messages and the reply streaming in.
     fn row_count(&self) -> usize {
-        self.messages().len() + usize::from(self.draft.is_some())
+        self.messages().len() + usize::from(self.open.turn.draft().is_some())
     }
 
     /// When a row that has the focus, or that an open menu would give it back to, is gone, the
@@ -2459,11 +2551,13 @@ impl ChatView {
     /// appends to a row whose text only grew.
     fn sync_markdown(&mut self, cx: &mut Context<Self>) {
         let Self {
-            open: Open { session, rows, .. },
-            draft,
-            draft_speaker,
-            draft_shown,
-            reasoning,
+            open:
+                Open {
+                    session,
+                    turn,
+                    rows,
+                    ..
+                },
             display,
             ..
         } = self;
@@ -2471,20 +2565,15 @@ impl ChatView {
         for (row, message) in rows.iter_mut().zip(messages) {
             row.body.show(&message.text, cx);
         }
-        *draft_shown = draft.as_ref().map(|draft| {
-            let speaker = draft_speaker.as_ref().map(|speaker| &speaker.id);
-            let names = session
-                .as_ref()
-                .and_then(|shown| shown.authors.role_names(Role::Assistant, speaker));
-            display.shown_draft(names.as_ref(), reasoning, draft)
-        });
-        if let (Some(draft), Some(row)) = (draft_shown, rows.get_mut(messages.len())) {
-            let text = if draft.text.is_empty() {
+        if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
+            let shown = draft.show(session.as_ref(), display);
+            let text = if shown.text.is_empty() {
                 WAITING_FOR_REPLY
             } else {
-                &draft.text
+                &shown.text
             };
             row.body.show(text, cx);
+            draft.shown = Some(shown);
         }
     }
 }
@@ -2539,10 +2628,10 @@ impl Render for ChatView {
             }))
             .children(divider)
             .children(rows)
-            .when(self.draft.is_some(), |list| {
-                let row = self.streaming_row(window, cx);
-                list.child(message_row::in_column(row, self.chat_width))
-            })
+            .children(
+                self.streaming_row(window, cx)
+                    .map(|row| message_row::in_column(row, self.chat_width)),
+            )
             // A child, because the list is never less high than its padding.
             .child(div().flex_shrink_0().h(composer::STATUS_HEIGHT));
 
@@ -2594,7 +2683,7 @@ impl Render for ChatView {
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.open.editing.is_some() {
                     view.cancel_edit(window, cx);
-                } else if view.generation.is_some() {
+                } else if view.is_generating() {
                     view.stop_generation();
                 } else {
                     cx.propagate();

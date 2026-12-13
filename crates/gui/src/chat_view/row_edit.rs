@@ -9,7 +9,7 @@ use adamantine_storage::db::Database;
 use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use gpui_component::input::{InputEvent, Position, TextareaState};
 
-use super::{ChatView, ChatViewEvent, Save};
+use super::{ChatView, ChatViewEvent, Progress, Save};
 
 /// Why an edit is not saved yet: a reply or condensing that stores messages runs, and the edit
 /// would end it.
@@ -26,19 +26,11 @@ pub(super) struct Editing {
     _subscription: Subscription,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Progress {
-    Typing,
-    Saving,
-    /// The text is stored, and the row shows it once the owner has read the session again.
-    Stored,
-}
-
 impl Editing {
     /// Whether the text is on its way to the database or to the screen. The editor takes no
     /// input then.
     pub(super) fn is_saving(&self) -> bool {
-        self.progress != Progress::Typing
+        self.progress != Progress::NotSaving
     }
 
     /// The text it holds, when that is neither stored nor what the edit started from.
@@ -112,7 +104,7 @@ impl ChatView {
             role,
             original,
             state,
-            progress: Progress::Typing,
+            progress: Progress::NotSaving,
             _subscription: subscription,
         });
         cx.notify();
@@ -168,7 +160,7 @@ impl ChatView {
         }
         self.open.note = None;
         // The reason a reply is unsaved stays with that reply.
-        if self.unsaved_reply.is_none() {
+        if !self.is_draft_unsaved() {
             self.open.failure = None;
         }
         cx.emit(ChatViewEvent::Save(Save::Edit(edit)));
@@ -198,7 +190,7 @@ impl ChatView {
                 self.look_mut(edit.node_id).summary_failure = None;
             }
             Err(reason) => {
-                editing.progress = Progress::Typing;
+                editing.progress = Progress::NotSaving;
                 self.show_error(format!("The edit could not be saved: {reason}"), cx);
             }
         }

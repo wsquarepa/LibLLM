@@ -155,18 +155,18 @@ impl ChatView {
     /// runs. Between a group's replies, while its turn chain has no reply streaming, it says the
     /// next speaker is being chosen; a solo reply streams from the request's start.
     pub fn writing_status(&self, cx: &App) -> Option<String> {
-        let generation = self.generation.as_ref()?;
+        let running = self.open.turn.running()?;
         if self.open.summarizing {
             return Some(CONDENSING_STATUS.to_owned());
         }
         let seconds = cx
             .background_executor()
             .now()
-            .saturating_duration_since(generation.started_at)
+            .saturating_duration_since(running.started_at)
             .as_secs();
-        let writer = match (&self.draft_speaker, &self.open.session) {
+        let writer = match (self.draft_speaker(), &self.open.session) {
             (Some(speaker), _) => &speaker.name,
-            (None, _) if self.draft.is_none() && self.answerer() == Answerer::Cast => {
+            (None, _) if running.draft.is_none() && self.answerer() == Answerer::Cast => {
                 return Some(choosing_label(seconds));
             }
             (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name,
@@ -178,9 +178,8 @@ impl ChatView {
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is
     /// replying", while that reply streams.
     pub fn replying_announcement(&self) -> Option<String> {
-        self.generation.as_ref()?;
-        self.draft_speaker
-            .as_ref()
+        self.open.turn.running()?;
+        self.draft_speaker()
             .map(|speaker| format!("{} is replying", speaker.name))
     }
 
@@ -456,7 +455,7 @@ impl ChatView {
 
     /// The paperclip, the chips pushed to the right, and the round button after them.
     fn composer_footer(&self, cx: &mut Context<Self>) -> Div {
-        let action = if self.generation.is_some() {
+        let action = if self.is_generating() {
             self.stop_button(cx)
         } else {
             self.send_button(cx)

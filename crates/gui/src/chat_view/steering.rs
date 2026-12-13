@@ -92,9 +92,10 @@ impl ChatView {
             .as_ref()
             .and_then(|shown| shown.speaker_mode);
         let replies = self
-            .generation
-            .as_ref()
-            .map_or(0, |generation| generation.replies);
+            .open
+            .turn
+            .running()
+            .map_or(0, |running| running.replies);
         if mode.is_some_and(|mode| asks_who_speaks(end, mode, replies)) {
             self.open.asking_who_speaks = true;
         }

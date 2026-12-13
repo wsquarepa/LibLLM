@@ -8,11 +8,20 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
 use super::row_edit::RowEdit;
-use super::{ChatView, Failure};
+use super::{ChatView, Failure, TurnState};
 use crate::app_view::feedback;
 
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
+
+/// How far what a Save stores has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Progress {
+    NotSaving,
+    Saving,
+    /// It is stored, and the chat shows it once the owner has read the session again.
+    Stored,
+}
 
 /// Something that is not stored.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,28 +65,44 @@ impl ChatView {
         saved: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        match (save, saved) {
-            (Save::Edit(edit), saved) => self.edit_save_ended(edit, saved, cx),
-            (Save::Reply(reply), _) if self.unsaved_reply.as_ref() != Some(reply) => {}
-            (Save::Reply(_), Ok(())) => {
-                self.unsaved_reply = None;
+        match save {
+            Save::Edit(edit) => self.edit_save_ended(edit, saved, cx),
+            Save::Reply(reply) => self.reply_save_ended(reply, saved),
+        }
+        cx.notify();
+    }
+
+    /// Keeps the reply that was saved on screen, once it is stored until the session is shown with
+    /// it, and otherwise as it was, with the new reason said.
+    fn reply_save_ended(&mut self, saved_reply: &UnsavedReply, saved: Result<(), String>) {
+        let TurnState::Unsaved {
+            reply, progress, ..
+        } = &mut self.open.turn
+        else {
+            return;
+        };
+        if **reply != *saved_reply || *progress != Progress::Saving {
+            return;
+        }
+        match saved {
+            Ok(()) => {
+                *progress = Progress::Stored;
                 self.open.failure = None;
-                self.awaiting_reload = true;
             }
-            (Save::Reply(_), Err(reason)) => {
-                self.saving_reply = false;
+            Err(reason) => {
+                *progress = Progress::NotSaving;
                 let retry = self.open.failure.take().and_then(|failure| failure.retry);
                 let reason = format!("The reply could not be saved: {reason}");
                 self.open.failure = Some(Failure::plain(reason, retry));
             }
         }
-        cx.notify();
     }
 
     /// What is not stored of the session shown: the edit, then the reply.
     pub(crate) fn all_unsaved(&self, cx: &App) -> impl Iterator<Item = Unsaved> + use<> {
         let edit = self.unsaved_edit(cx).map(Unsaved::Edit);
-        let reply = self.unsaved_reply.clone().map(Unsaved::Reply);
+        let reply = self.open.turn.unsaved_reply();
+        let reply = reply.map(|reply| Unsaved::Reply(Box::new(reply.clone())));
         edit.into_iter().chain(reply)
     }
 
@@ -90,8 +115,9 @@ impl ChatView {
         match unsaved {
             Unsaved::Edit(_) => self.end_edit(window, cx),
             Unsaved::Reply(_) => {
-                self.unsaved_reply = None;
-                self.forget_draft(window, cx);
+                if matches!(self.open.turn, TurnState::Unsaved { .. }) {
+                    self.open.turn = TurnState::Idle;
+                }
             }
         }
         cx.notify();

@@ -123,7 +123,7 @@ admc recover verify --full
 admc recover rebuild-index
 ```
 
-Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
+Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey. `restore` says when that passkey is the wrong one. For a chain whose key is unknown (see `rebuild-index`) it cannot tell a wrong passkey from a damaged file, and says so. If the passkey from that time does not open it, try one you were changing to when a passkey change was interrupted.
 
 `list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index format is older than this build, they say that the backup index needs maintenance and exit non-zero. A passkey change left unfinished, or one the app is making, is maintenance too for `verify`; `list` shows the points all the same, because `restore` needs an id from it, and warns on stderr that the change is pending. The desktop app does that maintenance when it unlocks the directory, and so do `restore`, `rebuild-index` and the interactive menu. When the index is missing, unreadable or empty while there are backup files, they and `restore` name `rebuild-index` and exit non-zero.
 

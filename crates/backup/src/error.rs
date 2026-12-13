@@ -5,6 +5,11 @@ use std::path::{Path, PathBuf};
 use adamantine_core::crypto::CryptoError;
 use adamantine_core::redact::JsonError;
 
+/// Which passkey an archived chain can be under. A passkey change moves the chains of the passkey
+/// before it along, and may have been killed once it had moved them.
+const PASSKEYS_TO_TRY: &str = "Try each passkey this data directory has had since the backup was \
+                               taken, and the new passkey of a change that was interrupted";
+
 /// All errors produced by the backup crate.
 ///
 /// The first five say what was tried and what went wrong. Each of the others is one that a caller
@@ -130,6 +135,44 @@ pub enum BackupError {
          Provide the originating passkey with --archived-passkey to restore."
     )]
     ArchivedChainUnknown { target_id: String },
+
+    /// The archived passkey given is another one than the chain was made under.
+    #[error(
+        "the archived passkey given is not the one for backup chain {target_id}: the chain is \
+         archived under passkey fingerprint {needed}, and the passkey given has {given}. \
+         {PASSKEYS_TO_TRY}"
+    )]
+    WrongArchivedPasskey {
+        target_id: String,
+        needed: String,
+        given: String,
+    },
+
+    /// The archived passkey given does not open a chain that records no passkey fingerprint, so
+    /// nothing says whether the passkey is wrong or the stored key is damaged.
+    #[error(
+        "the archived passkey given does not open backup chain {target_id}. The chain has no \
+         recorded passkey fingerprint, so this can be a wrong passkey or a damaged backup file. \
+         {PASSKEYS_TO_TRY}"
+    )]
+    ArchivedPasskeyRefused { target_id: String },
+
+    /// No stored copy of the chain's key opens with the passkey that was tried, or, for a chain
+    /// without one, the base itself does not.
+    #[error("the passkey does not open backup chain {id}")]
+    ChainLocked {
+        id: String,
+        #[source]
+        source: Box<BackupError>,
+    },
+
+    /// The chain's key is the right one, but the file does not decrypt with it.
+    #[error("the backup file {path} is damaged: the passkey opens its chain, but not this file")]
+    DamagedFile {
+        path: PathBuf,
+        #[source]
+        source: Box<BackupError>,
+    },
 
     /// The chain replay succeeded but the plaintext hash did not match the recorded value.
     #[error("hash mismatch after chain replay: expected {expected}, got {actual}")]

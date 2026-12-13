@@ -121,8 +121,8 @@ pub fn check_point_replay(
 /// Whether `kek` is the key the chain whose base is `root` was made with.
 ///
 /// A chain that records its key's fingerprint is judged by the fingerprint. One that does not is
-/// judged by decrypting its base: only a base whose file is intact (see [`check_point_file`])
-/// and still fails to decrypt says no. A base that is missing or damaged cannot judge the key,
+/// judged by opening its base: only a base whose file is intact (see [`check_point_file`])
+/// and whose stored key `kek` still does not open says no. A base that is missing or damaged cannot judge the key,
 /// so it says yes and leaves the damage for the check to report. An unencrypted chain needs no
 /// key and says yes.
 pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -> bool {
@@ -135,7 +135,7 @@ pub fn key_opens_chain(backups_dir: &Path, root: &BackupEntry, kek: &[u8; 32]) -
             check_point_file(backups_dir, root).is_err()
                 || !matches!(
                     crate::restore::replay(backups_dir, Point::of_base(root), Some(kek)),
-                    Err(BackupError::Decrypt(_))
+                    Err(BackupError::ChainLocked { .. })
                 )
         }
     }
@@ -455,5 +455,17 @@ mod key_tests {
         std::fs::write(tmp.path().join(&root.filename), b"damaged").unwrap();
 
         assert!(key_opens_chain(tmp.path(), &root, &other));
+    }
+
+    #[test]
+    fn a_base_damaged_before_the_index_was_rebuilt_does_not_refuse_the_key_that_opens_its_chain() {
+        let tmp = TempDir::new().unwrap();
+        let archived = *key_set(tmp.path(), "archived").backup_key();
+        let mut root = encrypted_base(tmp.path(), &archived, FingerprintField::Unknown);
+        let path = tmp.path().join(&root.filename);
+        std::fs::write(&path, [0; 64]).unwrap();
+        root.file_hash = crate::hash::hash_file(&path).unwrap();
+
+        assert!(key_opens_chain(tmp.path(), &root, &archived));
     }
 }

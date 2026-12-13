@@ -309,6 +309,40 @@ fn a_rebuild_replaces_an_index_that_does_not_parse_after_copying_it_aside() {
 }
 
 #[test]
+fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
+    let dir = directory_with_a_pending_passkey_change(false);
+    let index = dir.path().join("backups/index.json");
+    std::fs::remove_file(&index).unwrap();
+    let recover = |arguments: &[&str]| {
+        Command::new(client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--passkey", "old", "recover"])
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    assert!(recover(&["rebuild-index"]).status.success());
+    let point = load_index(&index).unwrap().entries[0].id.clone();
+    let restore =
+        |archived: &str| recover(&["restore", &point, "--yes", "--archived-passkey", archived]);
+
+    let wrong = restore("old");
+
+    let stderr = String::from_utf8_lossy(&wrong.stderr);
+    assert_eq!(wrong.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "the archived passkey given does not open backup chain {point}"
+        )) && stderr.contains("the new passkey of a change that was interrupted")
+            && !stderr.contains("aead"),
+        "{stderr}"
+    );
+    let right = restore("new");
+    assert!(right.status.success(), "{right:?}");
+}
+
+#[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
     for (rekeyed, opening, other, cut_short) in [
         (false, "old", "new", false),

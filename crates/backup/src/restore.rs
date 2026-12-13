@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
 use zeroize::Zeroizing;
 
-use crate::crypto::{decrypt_payload, unwrap_dek};
+use crate::crypto::{compute_kek_fingerprint, decrypt_payload, unwrap_dek};
 use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
 use crate::format::decode_base_blob;
@@ -22,6 +22,9 @@ use crate::kill_point;
 
 /// The plaintext database `point` holds: its base, decrypted under the chain's key and
 /// decompressed, with its diff applied. `backup_key` opens the chain, see [`crate::index::chain_key`].
+///
+/// Errors with [`BackupError::ChainLocked`] when `backup_key` does not open the chain, and with
+/// [`BackupError::DamagedFile`] when it does and a file still does not decrypt.
 pub(crate) fn replay(
     backups_dir: &Path,
     point: Point<'_>,
@@ -38,18 +41,13 @@ pub(crate) fn replay(
     let base_path = backups_dir.join(&point.base.filename);
     let base_file = std::fs::read(&base_path)
         .map_err(BackupError::io("failed to read base backup:", &base_path))?;
-    let (payload, chain_dek) = match backup_key {
+    let (base_plaintext, chain_dek) = match backup_key {
         Some(kek) if point.base.encrypted => {
-            let (payload, dek) = open_base(point.base, &base_file, kek)?;
-            (payload, Some(dek))
+            let (compressed, dek) = open_base(point.base, &base_file, &base_path, kek)?;
+            (decompress(&compressed)?, Some(dek))
         }
-        _ => (base_file.as_slice(), None),
+        _ => (decompress(&base_file)?, None),
     };
-    let unpack = |payload: &[u8]| match &chain_dek {
-        Some(dek) => decompress(&decrypt_payload(payload, dek)?),
-        None => decompress(payload),
-    };
-    let base_plaintext = unpack(payload)?;
 
     let Some(diff) = point.diff else {
         return Ok(base_plaintext);
@@ -57,28 +55,46 @@ pub(crate) fn replay(
     let diff_path = backups_dir.join(&diff.filename);
     let diff_file = std::fs::read(&diff_path)
         .map_err(BackupError::io("failed to read diff backup:", &diff_path))?;
-    apply_patch(&base_plaintext, &unpack(&diff_file)?)
+    let patch = match &chain_dek {
+        Some(dek) => decompress(&decrypt_file(&diff_file, dek, &diff_path)?)?,
+        None => decompress(&diff_file)?,
+    };
+    apply_patch(&base_plaintext, &patch)
 }
 
-/// The payload of the encrypted base file `file`, and the key of its chain: the one in its header,
-/// else the one in the index, else `kek` itself, which 2.0 encrypted files with. A header that
-/// `kek` does not open was left by an older build that was killed after it re-wrapped headers and
-/// before its journal, or is damaged; the payload follows it all the same.
-fn open_base<'f>(
+/// What the encrypted base file `file`, read from `path`, holds, still compressed, and the key of
+/// its chain: the one in its header, else the one in the index, else `kek` itself, which 2.0
+/// encrypted files with. A header that `kek` does not open was left by an older build that was
+/// killed after it re-wrapped headers and before its journal, or is damaged; the payload follows
+/// it all the same.
+fn open_base(
     base: &BackupEntry,
-    file: &'f [u8],
+    file: &[u8],
+    path: &Path,
     kek: &[u8; 32],
-) -> Result<(&'f [u8], [u8; 32])> {
+) -> Result<(Vec<u8>, [u8; 32])> {
+    let locked = |source| BackupError::ChainLocked {
+        id: base.id.clone(),
+        source: Box::new(source),
+    };
     let (in_header, payload) = match decode_base_blob(file) {
         Some((wrapped, payload)) => (unwrap_dek(&wrapped, kek).ok(), payload),
         None => (None, file),
     };
     let dek = match (in_header, &base.wrapped_dek) {
         (Some(dek), _) => dek,
-        (None, Some(wrapped)) => unwrap_dek(wrapped, kek)?,
-        (None, None) => *kek,
+        (None, Some(wrapped)) => unwrap_dek(wrapped, kek).map_err(locked)?,
+        (None, None) => return Ok((decrypt_payload(payload, kek).map_err(locked)?, *kek)),
     };
-    Ok((payload, dek))
+    Ok((decrypt_file(payload, &dek, path)?, dek))
+}
+
+/// `payload` of the file at `path`, decrypted with the key of its chain.
+fn decrypt_file(payload: &[u8], dek: &[u8; 32], path: &Path) -> Result<Vec<u8>> {
+    decrypt_payload(payload, dek).map_err(|source| BackupError::DamagedFile {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
 }
 
 /// A backup point replayed into memory and verified, with the live database still untouched.
@@ -92,7 +108,9 @@ pub struct ReplayedPoint {
 /// database before [`ReplayedPoint::restore`] puts it in place.
 ///
 /// `keys` supplies the current backup key. Archived chains require `archived_keys`, derived using
-/// their originating salt. Returns an error for unavailable keys or invalid chain content.
+/// their originating salt. Returns an error for unavailable keys or invalid chain content, and
+/// [`BackupError::WrongArchivedPasskey`] or [`BackupError::ArchivedPasskeyRefused`] when
+/// `archived_keys` do not open the chain.
 pub fn replay_point(
     data_dir: &Path,
     target_id: &str,
@@ -105,7 +123,12 @@ pub fn replay_point(
     let key = chain_key(point.base, keys, archived_keys)
         .map_err(|made_with| archived_chain_error(target_id, made_with))?;
 
-    let plaintext = replay(&backups_dir, point, key)?;
+    let plaintext = replay(&backups_dir, point, key).map_err(|error| match (error, key) {
+        (locked @ BackupError::ChainLocked { .. }, Some(key)) => {
+            locked_chain_error(target_id, point.base.kek_fingerprint.as_ref(), key, locked)
+        }
+        (error, _) => error,
+    })?;
 
     let actual = hash_bytes(&plaintext);
     if let Some(expected) = expected_plaintext_hash(point.base, point.entry())
@@ -498,6 +521,31 @@ fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(P
             "stage pre-restore safety WAL from",
             &wal_path,
         )(source)),
+    }
+}
+
+/// Why `key`, which does not open the chain of `target_id`, was refused: `made_with`, what the
+/// index says of the chain's passkey, tells another passkey from a damaged chain. `locked` is the
+/// error of trying it.
+fn locked_chain_error(
+    target_id: &str,
+    made_with: Option<&FingerprintField>,
+    key: &[u8; 32],
+    locked: BackupError,
+) -> BackupError {
+    let given = compute_kek_fingerprint(key);
+    match made_with {
+        Some(FingerprintField::Known(needed)) if *needed != given => {
+            BackupError::WrongArchivedPasskey {
+                target_id: target_id.to_owned(),
+                needed: needed.clone(),
+                given,
+            }
+        }
+        Some(FingerprintField::Unknown) => BackupError::ArchivedPasskeyRefused {
+            target_id: target_id.to_owned(),
+        },
+        Some(FingerprintField::Known(_)) | None => locked,
     }
 }
 
@@ -1152,47 +1200,72 @@ mod archived_tests {
     use chrono::Utc;
     use tempfile::TempDir;
 
+    const ID: &str = "20260421T030000.000Z";
+
     #[test]
-    fn restore_refuses_archived_chain_without_archived_passkey() {
+    fn a_refused_restore_of_an_archived_chain_says_only_what_is_known_of_the_passkey() {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path();
         let backups_dir = data_dir.join("backups");
         std::fs::create_dir_all(&backups_dir).unwrap();
-
-        let _current_kek = *key_set(data_dir, "current").backup_key();
-        let foreign_kek = *key_set(data_dir, "foreign").backup_key();
+        let [current, archived, other] =
+            ["current", "archived", "other"].map(|passkey| key_set(data_dir, passkey));
+        let fingerprint = compute_kek_fingerprint(archived.backup_key());
         let dek = [7u8; 32];
-        let id = "20260421T030000.000Z".to_string();
-        let filename = backup_filename(&id, &crate::index::BackupFileKind::Base);
-        adamantine_core::crypto::write_atomic(
-            &backups_dir.join(&filename),
-            &encrypt_payload(b"x", &dek).unwrap(),
-        )
-        .unwrap();
+        let filename = backup_filename(ID, &crate::index::BackupFileKind::Base);
+        let path = backups_dir.join(&filename);
+        let intact = encrypt_payload(b"x", &dek).unwrap();
+        let damaged = vec![0; intact.len()];
+        let known = || FingerprintField::Known(fingerprint.clone());
 
-        let index = BackupIndex {
-            version: SCHEMA_VERSION,
-            entries: vec![BackupEntry {
-                id: id.clone(),
-                entry_type: BackupType::Base,
-                filename,
-                base_id: None,
-                plaintext_hash: "u".into(),
-                file_hash: "u".into(),
-                plaintext_size: 1,
-                stored_size: 0,
-                encrypted: true,
-                created_at: Utc::now(),
-                wrapped_dek: Some(wrap_dek(&dek, &foreign_kek).unwrap()),
-                kek_fingerprint: Some(FingerprintField::Known(compute_kek_fingerprint(
-                    &foreign_kek,
-                ))),
-            }],
-        };
-        save_index(&backups_dir.join("index.json"), &index).unwrap();
+        let needs_known = format!("is archived under passkey fingerprint {fingerprint}. Provide");
+        let wrong = format!(
+            "is archived under passkey fingerprint {fingerprint}, and the passkey given has {}",
+            compute_kek_fingerprint(other.backup_key())
+        );
+        let either = "this can be a wrong passkey or a damaged backup file";
+        let damage = format!("the backup file {} is damaged", path.display());
+        for (made_with, file, given, expected) in [
+            (known(), &intact, None, needs_known.as_str()),
+            (known(), &intact, Some(&other), &wrong),
+            (known(), &damaged, Some(&archived), &damage),
+            (
+                FingerprintField::Unknown,
+                &intact,
+                None,
+                "has no recorded passkey fingerprint (likely",
+            ),
+            (FingerprintField::Unknown, &intact, Some(&other), either),
+            (
+                FingerprintField::Unknown,
+                &damaged,
+                Some(&archived),
+                &damage,
+            ),
+        ] {
+            std::fs::write(&path, file).unwrap();
+            let index = BackupIndex {
+                version: SCHEMA_VERSION,
+                entries: vec![BackupEntry {
+                    id: ID.to_owned(),
+                    entry_type: BackupType::Base,
+                    filename: filename.clone(),
+                    base_id: None,
+                    plaintext_hash: "u".into(),
+                    file_hash: "u".into(),
+                    plaintext_size: 1,
+                    stored_size: 0,
+                    encrypted: true,
+                    created_at: Utc::now(),
+                    wrapped_dek: Some(wrap_dek(&dek, archived.backup_key()).unwrap()),
+                    kek_fingerprint: Some(made_with),
+                }],
+            };
+            save_index(&backups_dir.join("index.json"), &index).unwrap();
 
-        let err = super::restore_to_point(data_dir, &id, Some(&key_set(data_dir, "current")), None)
-            .unwrap_err();
-        assert!(err.to_string().contains("archived"));
+            let error = super::restore_to_point(data_dir, ID, Some(&current), given).unwrap_err();
+
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 }

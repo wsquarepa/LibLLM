@@ -11,7 +11,7 @@ use reqwest::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderV
 use serde::Deserialize;
 use serde_json::json;
 
-use adamantine_core::config::{Auth, AuthKind};
+use adamantine_core::config::Auth;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::{error_chain, truncate_bytes_with_ellipsis};
 
@@ -24,11 +24,6 @@ const MAX_ERROR_BODY_BYTES: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    #[error("auth {variant}: {field} is required")]
-    EmptyRequiredField {
-        variant: AuthKind,
-        field: &'static str,
-    },
     #[error("invalid header name: {0}")]
     InvalidHeaderName(InvalidHeaderName),
     #[error("invalid header value: {0}")]
@@ -64,68 +59,6 @@ pub fn validate_header_name(name: &str) -> std::result::Result<(), AuthError> {
     HeaderName::from_bytes(name.as_bytes())
         .map(drop)
         .map_err(AuthError::InvalidHeaderName)
-}
-
-pub fn validate_auth(auth: &Auth) -> std::result::Result<(), AuthError> {
-    match auth {
-        Auth::None => Ok(()),
-        Auth::Basic { username, password } => {
-            if username.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Basic,
-                    field: "username",
-                });
-            }
-            if password.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Basic,
-                    field: "password",
-                });
-            }
-            Ok(())
-        }
-        Auth::Bearer { token } => {
-            if token.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Bearer,
-                    field: "token",
-                });
-            }
-            Ok(())
-        }
-        Auth::Header { name, value } => {
-            if name.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Header,
-                    field: "name",
-                });
-            }
-            if value.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Header,
-                    field: "value",
-                });
-            }
-            HeaderName::from_bytes(name.as_bytes()).map_err(AuthError::InvalidHeaderName)?;
-            HeaderValue::from_str(value).map_err(AuthError::InvalidHeaderValue)?;
-            Ok(())
-        }
-        Auth::Query { name, value } => {
-            if name.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Query,
-                    field: "name",
-                });
-            }
-            if value.is_empty() {
-                return Err(AuthError::EmptyRequiredField {
-                    variant: AuthKind::Query,
-                    field: "value",
-                });
-            }
-            Ok(())
-        }
-    }
 }
 
 /// HTTP client for the llama.cpp `/completions` and `/models` endpoints.
@@ -978,15 +911,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_required_field_display_names_variant_and_field() {
-        let err = AuthError::EmptyRequiredField {
-            variant: AuthKind::Basic,
-            field: "username",
-        };
-        assert_eq!(err.to_string(), "auth Basic: username is required");
-    }
-
-    #[test]
     fn auth_error_reports_no_source() {
         let inner = HeaderName::from_bytes(b"bad header").expect_err("space is invalid");
         let err = AuthError::InvalidHeaderName(inner);
@@ -1108,105 +1032,6 @@ mod tests {
         let query = req.url().query().unwrap();
         assert!(query.contains("existing=1"));
         assert!(query.contains("k=v"));
-    }
-
-    #[test]
-    fn validate_none_always_ok() {
-        assert!(validate_auth(&Auth::None).is_ok());
-    }
-
-    #[test]
-    fn validate_basic_requires_both_fields() {
-        assert!(
-            validate_auth(&Auth::Basic {
-                username: String::new(),
-                password: "p".into()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Basic {
-                username: "u".into(),
-                password: String::new()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Basic {
-                username: "u".into(),
-                password: "p".into()
-            })
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn validate_bearer_requires_token() {
-        assert!(
-            validate_auth(&Auth::Bearer {
-                token: String::new()
-            })
-            .is_err()
-        );
-        assert!(validate_auth(&Auth::Bearer { token: "t".into() }).is_ok());
-    }
-
-    #[test]
-    fn validate_header_requires_both_fields_and_valid_header_name() {
-        assert!(
-            validate_auth(&Auth::Header {
-                name: String::new(),
-                value: "v".into()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Header {
-                name: "X-Key".into(),
-                value: String::new()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Header {
-                name: "X Key".into(),
-                value: "v".into()
-            })
-            .is_err(),
-            "spaces are invalid header chars"
-        );
-        assert!(
-            validate_auth(&Auth::Header {
-                name: "X-Key".into(),
-                value: "v".into()
-            })
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn validate_query_requires_both_fields() {
-        assert!(
-            validate_auth(&Auth::Query {
-                name: String::new(),
-                value: "v".into()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Query {
-                name: "k".into(),
-                value: String::new()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_auth(&Auth::Query {
-                name: "k".into(),
-                value: "v".into()
-            })
-            .is_ok()
-        );
     }
 
     #[tokio::test]

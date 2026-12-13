@@ -1,8 +1,8 @@
 //! Stored message rows and the streaming reply in the chat pane.
 
-use adamantine_app::message_header::role_name;
+use adamantine_app::message_header::{role_name, sent_label};
 use adamantine_core::config::ChatWidth;
-use adamantine_core::session::Role;
+use adamantine_core::session::{Role, now_iso8601};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
@@ -41,6 +41,10 @@ const EDITOR_SIZE: Size = Size::XSmall;
 const PORTRAIT_WIDTH: Pixels = px(64.);
 const PORTRAIT_GAP: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
+/// A longer name ends in an ellipsis.
+const NAME_LINES: usize = 2;
+/// Room for the widest action pill, that of a reply with three-digit branch numbers.
+const PILL_ROOM: Pixels = px(200.);
 const COLUMN_GAP: Pixels = px(4.);
 const THOUGHT_TOGGLE_GAP: Pixels = px(6.);
 const THOUGHT_ICON_SIZE: Pixels = px(14.);
@@ -156,29 +160,15 @@ fn portrait_tile(
         .into_any_element()
 }
 
-/// What fills the free width of a line up to the action `pill` at its far end.
-fn pushed_to_the_end(line: Div, pill: Option<Div>) -> Div {
-    line.when_some(pill, |line, pill| {
-        line.child(div().flex_1()).child(pill.self_center())
-    })
-}
-
-/// The label line of a row with no author, a Summary or a "File" row: its `label`, and the
-/// action `pill` at the far end.
-fn label_line(label: Div, pill: Option<Div>) -> Div {
-    pushed_to_the_end(h_flex().gap(HEADER_GAP).child(label), pill)
-}
-
 /// The name with the timestamp beside it, then the display rules `badge` and the chips of the
-/// message's files, and the action `pill` at the far end. The user's own header is the mirror
-/// image, ending at the right with its pill at the left.
+/// message's files. What does not fit beside the name goes under it. The user's own header is the
+/// mirror image, ending at the right.
 fn header_line(
     index: usize,
     role: Role,
     header: MessageHeader,
-    badge: Option<gpui::Stateful<Div>>,
+    badge: Option<Div>,
     chips: Option<Div>,
-    pill: Option<Div>,
     cx: &App,
 ) -> Div {
     let MessageHeader {
@@ -187,32 +177,52 @@ fn header_line(
         name_colour,
         ..
     } = header;
-    let line = h_flex()
+    let mirrored = |line: Div| line.when(role == Role::User, |line| line.flex_row_reverse());
+    h_flex()
+        .flex_wrap()
         .items_baseline()
-        .gap(HEADER_GAP)
-        .when(role == Role::User, |line| line.flex_row_reverse())
+        .gap_x(HEADER_GAP)
+        // Puts what is under the name clear of the action pill, which is as high as a line.
+        .gap_y_px()
+        .map(mirrored)
         .child(
             div()
-                .min_w_0()
+                .max_w_full()
+                .line_clamp(NAME_LINES)
+                .text_ellipsis()
                 .debug_selector(|| author_selector(index))
                 .text_size(cx.theme().font_size)
                 .font_semibold()
                 .when_some(name_colour, |name, colour| name.text_color(colour))
                 .child(name),
         )
-        .when_some(sent_at, |line, sent_at| {
+        .child(
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| timestamp_selector(index))
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground)
+                // A reply has no time before it has ended, and keeps the room of one.
+                .when(sent_at.is_none(), Styled::invisible)
+                .child(sent_at.unwrap_or_else(|| sent_label(&now_iso8601()))),
+        )
+        .when(badge.is_some() || chips.is_some(), |line| {
             line.child(
-                div()
-                    .flex_shrink_0()
-                    .debug_selector(|| timestamp_selector(index))
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(sent_at),
+                mirrored(h_flex())
+                    .max_w_full()
+                    .child(
+                        mirrored(h_flex())
+                            .flex_shrink_0()
+                            .max_w_full()
+                            .gap(HEADER_GAP)
+                            .children(badge)
+                            .children(chips),
+                    )
+                    // Keeps them out from under the action pill, on a line of their own if need
+                    // be, where this gives way.
+                    .child(div().w(PILL_ROOM)),
             )
         })
-        .when_some(badge, |line, badge| line.child(badge))
-        .when_some(chips, |line, chips| line.child(chips));
-    pushed_to_the_end(line, pill)
 }
 
 /// What the toggle over the reasoning of row `index` shows: a brain, `label` and a chevron that
@@ -340,10 +350,10 @@ impl ChatView {
 
     /// What every message row is, stored or still streaming: an article that takes the keyboard
     /// focus and notices the pointer, with its author's portrait beside a column of the header
-    /// and `parts`. The header ends in the action `pill`, and so does the label of a Summary or a
-    /// "File" row, which have no author. The user's own row is the mirror image. A reply has the same
-    /// element id in both states, so a button focused while it streams stays focused once it is
-    /// stored.
+    /// and `parts`. The action `pill` floats over the far end of the header, or of the label of a
+    /// Summary or a "File" row, which have no author, so that its buttons can come and go without
+    /// moving anything. The user's own row is the mirror image. A reply has the same element id in
+    /// both states, so a button focused while it streams stays focused once it is stored.
     fn row_frame(
         &self,
         index: usize,
@@ -377,12 +387,19 @@ impl ChatView {
                 header,
                 self.display_rules_badge(index, cx),
                 chips,
-                pill,
                 cx,
             )),
-            None => heading.map(|heading| label_line(heading, pill)),
+            None => heading,
         };
         let mirrored = role == Role::User;
+        let pill = pill.map(|pill| {
+            let pill = pill.absolute().top_0();
+            if mirrored {
+                pill.left_0()
+            } else {
+                pill.right_0()
+            }
+        });
         h_flex()
             .id(("chat-message", index))
             .flex_shrink_0()
@@ -425,32 +442,35 @@ impl ChatView {
             })
             .child(
                 v_flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    // The user's text hangs from the right, so it stays clear of the column
-                    // where the replies' portraits stand.
-                    .when(mirrored, |column| column.pl(PORTRAIT_WIDTH + PORTRAIT_GAP))
                     .line_height(relative(NORMAL_LINE_HEIGHT))
+                    .gap(COLUMN_GAP)
+                    .children(head)
+                    // Ahead of the parts, as its buttons are in the Tab order.
+                    .children(pill)
                     .child(
                         v_flex()
                             .gap(COLUMN_GAP)
-                            .when_some(head, |content, head| content.child(head))
+                            // The user's text hangs from the right, so it stays clear of the
+                            // column where the replies' portraits stand.
+                            .when(mirrored, |text| text.pl(PORTRAIT_WIDTH + PORTRAIT_GAP))
                             .children(parts),
                     ),
             )
     }
 
-    fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let message = self.messages().get(index)?;
-        message.node_id?;
-        if message.matched_display_rules.is_empty() {
+    fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<Div> {
+        let (rules, stored) = match self.messages().get(index) {
+            Some(message) => (&message.matched_display_rules, message.node_id.is_some()),
+            None => (&self.shown_draft(index)?.matched_display_rules, false),
+        };
+        if rules.is_empty() {
             return None;
         }
 
-        let label = SharedString::from(format!(
-            "Changed by display rules: {}",
-            message.matched_display_rules.join(", ")
-        ));
+        let label = SharedString::from(format!("Changed by display rules: {}", rules.join(", ")));
         let raw = self.raw_state(index).is_some();
         let button = Button::new(("chat-display-rules", index))
             .icon(IconName::Regex)
@@ -460,7 +480,16 @@ impl ChatView {
             .selected(raw)
             .toggled(raw)
             .on_click(cx.listener(move |view, _, window, cx| view.toggle_raw(index, window, cx)));
-        Some(tooltipped(display_rules_badge_selector(index), Some(label), button).flex_shrink_0())
+        // It toggles the stored text. Until there is one it only keeps its room.
+        Some(if stored {
+            div().child(tooltipped(
+                display_rules_badge_selector(index),
+                Some(label),
+                button,
+            ))
+        } else {
+            div().invisible().child(button)
+        })
     }
 
     pub(super) fn stored_row(

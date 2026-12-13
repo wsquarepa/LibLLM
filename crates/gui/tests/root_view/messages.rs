@@ -541,7 +541,7 @@ async fn messages_are_24_pixels_apart_under_the_taller_of_portrait_and_text(
 async fn a_messages_action_pill_ends_its_header_opposite_the_time(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_framed_chat(cx);
-    let reply = body_text_bounds(&mut visual, 2);
+    let column = bounds_of(&mut visual, MESSAGE_COLUMN_SELECTOR);
 
     for index in [1, 2] {
         hover(&mut visual, leak(message_selector(index)));
@@ -553,13 +553,13 @@ async fn a_messages_action_pill_ends_its_header_opposite_the_time(cx: &mut TestA
         assert!(pill.top() <= name.top(), "{pill:?} {name:?}");
         if index == 1 {
             assert_near(
-                pill.left() - reply.left(),
-                0.,
-                "the user's pill starts the column",
+                pill.left() - column.left(),
+                20.,
+                "the user's pill starts the lane",
             );
             assert!(pill.right() < time.left(), "{pill:?} {time:?}");
         } else {
-            assert_near(pill.right() - reply.right(), 0., "the pill ends the column");
+            assert_near(column.right() - pill.right(), 20., "the pill ends the lane");
             assert!(pill.left() > time.right(), "{pill:?} {time:?}");
         }
 

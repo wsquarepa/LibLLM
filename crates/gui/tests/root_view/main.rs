@@ -50,6 +50,7 @@ mod settings_store;
 mod sidebar;
 mod slash_commands;
 mod startup;
+mod steady_layout;
 mod steering;
 mod support;
 mod template_match;

@@ -139,7 +139,7 @@ impl DisplaySettings {
             Role::Assistant,
             tagged.as_deref().unwrap_or(reply),
         );
-        self.render(Role::Assistant, &received, names)
+        self.shown(Role::Assistant, &received, names)
     }
 }
 
@@ -151,7 +151,6 @@ pub struct ShownMessage {
     /// The message itself, without the thinking.
     pub text: String,
     /// Names of display rules matching the stored text, before replacements, in rule list order.
-    /// Empty for a streaming reply.
     pub matched_display_rules: Vec<String>,
 }
 
@@ -392,12 +391,10 @@ mod tests {
         let streaming = display.shown_draft(None, "\nplan\n", "\n\nDone.");
 
         let stored = stored_view(&display, "<think>\nplan\n</think>\n\nDone.");
-        assert_eq!(streaming.reasoning, stored.reasoning);
-        assert_eq!(streaming.text, stored.text);
+        assert_eq!(streaming, stored);
         assert_eq!(streaming.reasoning, None);
         assert_eq!(streaming.text, "Done.");
-        assert!(streaming.matched_display_rules.is_empty());
-        assert_eq!(stored.matched_display_rules, ["test"]);
+        assert_eq!(streaming.matched_display_rules, ["test"]);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! "type-3" refers to the v3 backup-index schema introduced alongside this header;
 //! files written by earlier schema versions carry no header.
 
+use crate::crypto::{encrypt_payload, generate_dek, wrap_dek};
 use crate::error::{BackupError, Result};
 use crate::index::WrappedDek;
 
@@ -30,6 +31,26 @@ pub fn encode_base_blob(wrapped: &WrappedDek, payload: &[u8]) -> Result<Vec<u8>>
     out.extend_from_slice(&wrapped.blob);
     out.extend_from_slice(payload);
     Ok(out)
+}
+
+/// A new encrypted base file, and the key of the chain it starts.
+pub struct SealedBase {
+    pub file: Vec<u8>,
+    pub dek: [u8; 32],
+    pub wrapped_dek: WrappedDek,
+}
+
+/// Encrypts `payload`, a compressed database, with a new chain key that the file's header holds
+/// wrapped under the backup key `kek`.
+pub fn seal_base(payload: &[u8], kek: &[u8; 32]) -> Result<SealedBase> {
+    let dek = generate_dek();
+    let wrapped_dek = wrap_dek(&dek, kek)?;
+    let file = encode_base_blob(&wrapped_dek, &encrypt_payload(payload, &dek)?)?;
+    Ok(SealedBase {
+        file,
+        dek,
+        wrapped_dek,
+    })
 }
 
 /// Splits a type-3 base file into its wrapped DEK and payload slice.

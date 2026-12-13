@@ -487,37 +487,12 @@ pub enum BackupError {
         source: Box<BackupError>,
     },
 
-    /// Re-encrypting a backup file during migration failed.
-    #[error("re-encrypt {id} under DEK")]
-    MigrationReEncrypt {
-        id: String,
-        #[source]
-        source: Box<BackupError>,
-    },
-
-    /// Staging (atomic write) a migrated file failed.
-    #[error("stage {path}")]
-    MigrationStageFile {
+    /// Writing a migrated backup file failed.
+    #[error("rewrite {path}")]
+    MigrationRewriteFile {
         path: PathBuf,
         #[source]
         source: CryptoError,
-    },
-
-    /// Renaming a staged migrated file to its final location failed.
-    #[error("rename {src} -> {dst}")]
-    MigrationRenameFile {
-        src: PathBuf,
-        dst: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The index could not be persisted during or after migration.
-    #[error("persist index after chain {chain_id}")]
-    MigrationPersistIndex {
-        chain_id: String,
-        #[source]
-        source: Box<BackupError>,
     },
 
     /// Migration of encrypted index was attempted without a KEK.

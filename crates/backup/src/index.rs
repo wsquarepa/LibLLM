@@ -502,6 +502,13 @@ pub fn open_index(path: &Path, keys: Option<&KeySet>) -> Result<BackupIndex> {
     let starting_version = index.version;
     crate::migrations::run_migrations(&mut index, backups_dir, keys.map(KeySet::backup_key))?;
     if index.version != starting_version {
+        // A migrated index must not outlive, in a power cut, the files it describes.
+        adamantine_core::crypto::sync_dir(backups_dir).map_err(|source| {
+            BackupError::SyncDirectory {
+                path: backups_dir.to_owned(),
+                source,
+            }
+        })?;
         save_index(path, &index)?;
     }
     Ok(index)

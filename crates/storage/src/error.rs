@@ -256,3 +256,39 @@ pub fn optional<T>(loaded: Result<T>) -> Result<Option<T>> {
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fmt;
+
+    use super::*;
+
+    struct CountedContext<'a>(&'a Cell<u32>);
+
+    impl fmt::Display for CountedContext<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.0.set(self.0.get() + 1);
+            f.write_str("failed to do it")
+        }
+    }
+
+    #[test]
+    fn a_query_error_renders_its_context_only_when_the_query_fails() {
+        let renders = Cell::new(0);
+        let on_failure = query_error(CountedContext(&renders));
+        assert_eq!(renders.get(), 0);
+
+        let error = on_failure(rusqlite::Error::InvalidQuery);
+
+        assert_eq!(error.to_string(), "failed to do it");
+        assert_eq!(renders.get(), 1);
+        assert!(matches!(
+            error,
+            DbError::Query {
+                source: rusqlite::Error::InvalidQuery,
+                ..
+            }
+        ));
+    }
+}

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sampling_parameters::Parameter;
-use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
 use adamantine_core::persona::PersonaId;
@@ -1008,7 +1007,9 @@ async fn a_preset_created_in_the_library_can_be_chosen_from_the_chip(cx: &mut Te
     );
     press(&mut visual, "escape");
 
-    let stored = sampling_presets::list(&stored_database()).expect("presets are listed");
+    let stored = stored_database()
+        .list_sampling_presets()
+        .expect("presets are listed");
     let warm = stored
         .iter()
         .find(|preset| preset.name == "Warm")

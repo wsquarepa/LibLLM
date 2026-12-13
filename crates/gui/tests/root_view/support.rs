@@ -3019,7 +3019,8 @@ pub(crate) fn stored_database() -> Database {
 }
 
 pub(crate) fn linked_preset(session_id: &str) -> Uuid {
-    sampling_presets::for_session(&stored_database(), session_id)
+    stored_database()
+        .session_sampling_preset(session_id)
         .expect("the session has a preset")
         .id
 }
@@ -3128,11 +3129,14 @@ pub(crate) fn guard_open(visual: &mut VisualTestContext) -> bool {
 }
 
 pub(crate) fn stored_preset(id: Uuid) -> adamantine_core::sampling::SamplingPreset {
-    sampling_presets::get(&stored_database(), id).expect("the preset is stored")
+    stored_database()
+        .get_sampling_preset(id)
+        .expect("the preset is stored")
 }
 
 pub(crate) fn stored_preset_names() -> Vec<String> {
-    sampling_presets::list(&stored_database())
+    stored_database()
+        .list_sampling_presets()
         .expect("presets are listed")
         .into_iter()
         .map(|preset| preset.name)

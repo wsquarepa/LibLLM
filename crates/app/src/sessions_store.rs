@@ -892,7 +892,7 @@ mod tests {
         assert_eq!(stored.scenario.as_deref(), Some("A shared workshop."));
         assert_eq!(stored.persona, Some(persona));
         assert_eq!(stored.tree.node_count(), 0, "a group posts no greetings");
-        assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, warm);
+        assert_eq!(db.session_sampling_preset(&id).unwrap().id, warm);
         assert_eq!(
             db.session_system_prompt(&id).unwrap().id,
             ROLEPLAY_SYSTEM_PROMPT_ID
@@ -1190,9 +1190,7 @@ mod tests {
         assert_eq!(stored.persona, Some(persona));
         assert_eq!(stored.tree.node_count(), 1);
         assert_eq!(
-            sampling_presets::for_session(&db, &id)
-                .expect("the link reads")
-                .id,
+            db.session_sampling_preset(&id).expect("the link reads").id,
             preset
         );
         assert_eq!(

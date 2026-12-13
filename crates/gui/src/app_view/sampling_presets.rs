@@ -29,16 +29,16 @@ fn deletion_consequence(name: &str, sessions: usize) -> String {
 type Listed = Result<Vec<SamplingPreset>, DbError>;
 
 fn list_presets(db: &Database) -> Listed {
-    sampling_presets::list(db).inspect_err(|error| {
+    db.list_sampling_presets().inspect_err(|error| {
         tracing::error!(error = %error_chain(error), "app_view.list_sampling_presets");
     })
 }
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {
-    let presets = sampling_presets::list(db)?;
+    let presets = db.list_sampling_presets()?;
     let active = session_id
-        .map(|id| sampling_presets::for_session(db, id))
+        .map(|id| db.session_sampling_preset(id))
         .transpose()?
         .map(|preset| preset.id);
     Ok(SamplingChoices { presets, active })
@@ -87,7 +87,7 @@ impl AppView {
                 session: session_id.clone(),
                 preset: preset_id,
             },
-            move |db| sampling_presets::set_for_session(db, &session_id, preset_id),
+            move |db| db.set_session_sampling_preset(&session_id, preset_id),
             |view, (), _, cx| view.refresh_open_session(cx),
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
@@ -208,7 +208,7 @@ impl AppView {
             PresetRequest::Save(editor, draft.clone()),
             move |db| {
                 let saved = match id {
-                    Some(id) => sampling_presets::save(db, id, &name, &params).map(|()| id),
+                    Some(id) => db.save_sampling_preset(id, &name, &params).map(|()| id),
                     None => sampling_presets::create(db, &name, &params),
                 };
                 saved.map(|id| (id, list_presets(db)))
@@ -248,7 +248,7 @@ impl AppView {
                 id,
                 name: name.clone(),
             },
-            move |db| sampling_presets::rename(db, id, &name).map(|()| list_presets(db)),
+            move |db| db.rename_preset::<SamplingPreset>(id, &name).map(|()| list_presets(db)),
             move |view, renamed, window, cx| match renamed {
                 Ok(listed) => {
                     view.sampling_presets_changed(listed, cx);
@@ -310,8 +310,8 @@ impl AppView {
         self.read(
             Read::NextPreset,
             move |db| {
-                sampling_presets::get(db, id).and_then(|preset| {
-                    sampling_presets::session_count(db, id)
+                db.get_sampling_preset(id).and_then(|preset| {
+                    db.count_sessions_using_sampling_preset(id)
                         .map(|sessions| deletion_consequence(&preset.name, sessions))
                 })
             },
@@ -338,7 +338,10 @@ impl AppView {
     fn delete_preset(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.write(
             PresetRequest::Delete(id),
-            move |db| sampling_presets::delete(db, id).map(|moved| (moved, list_presets(db))),
+            move |db| {
+                db.delete_sampling_preset(id)
+                    .map(|moved| (moved, list_presets(db)))
+            },
             move |view, deleted, window, cx| match deleted {
                 Ok((moved, listed)) => {
                     tracing::info!(preset = %id, moved, "app_view.sampling_preset_delete");

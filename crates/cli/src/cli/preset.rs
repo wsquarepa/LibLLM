@@ -15,7 +15,7 @@ use adamantine_app::sampling_presets::{self, SamplingDocument};
 use adamantine_app::server_template;
 use adamantine_app::settings::{self, Environment, SettingChange};
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
-use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -389,7 +389,8 @@ impl Library for Sampling {
     }
 
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
-        Ok(sampling_presets::list(db)?
+        Ok(db
+            .list_sampling_presets()?
             .into_iter()
             .map(|preset| Entry {
                 id: preset.id,
@@ -405,7 +406,7 @@ impl Library for Sampling {
     }
 
     fn name(&self, db: &Database, id: Uuid) -> anyhow::Result<String> {
-        Ok(sampling_presets::get(db, id)?.name)
+        Ok(db.get_sampling_preset(id)?.name)
     }
 
     fn export_file(&self, db: &Database, id: Uuid) -> anyhow::Result<ExportFile> {
@@ -415,16 +416,11 @@ impl Library for Sampling {
     fn save_json(&self, db: &Database, id: Uuid, json: &str) -> anyhow::Result<()> {
         let document: SamplingDocument =
             serde_json::from_str(json).context("Invalid sampling preset JSON")?;
-        Ok(sampling_presets::save(
-            db,
-            id,
-            &document.name,
-            &document.params,
-        )?)
+        Ok(db.save_sampling_preset(id, &document.name, &document.params)?)
     }
 
     fn rename(&self, db: &Database, id: Uuid, name: &str) -> anyhow::Result<()> {
-        Ok(sampling_presets::rename(db, id, name)?)
+        Ok(db.rename_preset::<SamplingPreset>(id, name)?)
     }
 
     fn duplicate(&self, db: &Database, id: Uuid) -> anyhow::Result<Uuid> {
@@ -432,6 +428,6 @@ impl Library for Sampling {
     }
 
     fn delete(&self, db: &mut Database, id: Uuid) -> anyhow::Result<usize> {
-        Ok(sampling_presets::delete(db, id)?)
+        Ok(db.delete_sampling_preset(id)?)
     }
 }

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, LibraryEntries};
 use adamantine_app::group_cast::validate_cast;
-use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
@@ -34,7 +33,7 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
         unreadable: unreadable_cards(db)?,
         personas: characters::list_personas(db)?,
         persona_entries: library.personas,
-        presets: sampling_presets::list(db)?,
+        presets: db.list_sampling_presets()?,
     })
 }
 

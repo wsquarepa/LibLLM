@@ -249,7 +249,8 @@ async fn a_draft_that_cannot_be_saved_stays_open_and_says_why(cx: &mut TestAppCo
 async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, creative) = open_preset_library(cx, WIDE_WINDOW);
-    sampling_presets::set_for_session(&stored_database(), &id, creative)
+    stored_database()
+        .set_session_sampling_preset(&id, creative)
         .expect("the session is linked");
     click(&mut visual, preset_row(creative));
 
@@ -523,7 +524,7 @@ async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &m
         db.insert_session(&second, &adamantine_core::session::Session::default(), None)
             .expect("session is stored");
         for session in [&first, &second] {
-            sampling_presets::set_for_session(&db, session, creative)
+            db.set_session_sampling_preset(session, creative)
                 .expect("the session is linked");
         }
         drop(db);
@@ -999,7 +1000,9 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
     click(&mut visual, EDITOR_SAVE_SELECTOR);
 
     assert!(back_in_the_composer(&view, &mut visual));
-    let stored = sampling_presets::list(&stored_database()).expect("presets are listed");
+    let stored = stored_database()
+        .list_sampling_presets()
+        .expect("presets are listed");
     let copy = stored
         .iter()
         .find(|preset| preset.name == "Creative copy")

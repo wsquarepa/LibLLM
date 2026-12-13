@@ -432,7 +432,8 @@ async fn new_preset_in_the_wizard_opens_the_editor_over_it_and_chooses_the_saved
     type_into_focus(&mut visual, "Terse");
     press(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| library_closed(&view, visual));
-    let terse = sampling_presets::list(&stored_database())
+    let terse = stored_database()
+        .list_sampling_presets()
         .expect("presets are listed")
         .into_iter()
         .find(|preset| preset.name == "Terse")

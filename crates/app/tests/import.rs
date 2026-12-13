@@ -556,7 +556,7 @@ fn stored_text(db: &Database, id: &StoredId) -> String {
             row.preset.prefix
         }
         StoredId::SamplingPreset(id) => {
-            let preset = sampling_presets::get(db, *id).unwrap();
+            let preset = db.get_sampling_preset(*id).unwrap();
             preset.params.temperature.to_string()
         }
         StoredId::Macro(name) => db.find_macro(name).unwrap().unwrap().template,
@@ -1496,7 +1496,7 @@ fn unknown_keys_are_ignored_missing_keys_default_and_a_missing_name_takes_the_fi
     assert_eq!(row.preset.output_sequence, "");
 
     let stored = store(&db, &only_item(&sampling, None));
-    let row = sampling_presets::get(&db, uuid_of(&stored)).unwrap();
+    let row = db.get_sampling_preset(uuid_of(&stored)).unwrap();
     assert_eq!(row.name, "Cool");
     assert!((row.params.temperature - 0.3).abs() < f64::EPSILON);
     assert_eq!(row.params.top_k, 10);
@@ -1592,15 +1592,15 @@ fn replacing_a_sampling_preset_keeps_its_identity_and_the_sessions_that_link_it(
     let stored = store(&db, &only_item(&first, None));
     let id = uuid_of(&stored);
     let session = create_session_with(&mut db, None).unwrap();
-    sampling_presets::set_for_session(&db, &session, id).unwrap();
+    db.set_session_sampling_preset(&session, id).unwrap();
     assert_eq!(session_count(&db, &stored).unwrap(), 1);
 
     replace(&mut db, &stored, object(&only_item(&second, None))).unwrap();
 
-    let row = sampling_presets::get(&db, id).unwrap();
+    let row = db.get_sampling_preset(id).unwrap();
     assert_eq!(row.name, "fixture creative");
     assert!((row.params.temperature - 0.1).abs() < f64::EPSILON);
-    assert_eq!(sampling_presets::for_session(&db, &session).unwrap().id, id);
+    assert_eq!(db.session_sampling_preset(&session).unwrap().id, id);
 }
 
 #[test]

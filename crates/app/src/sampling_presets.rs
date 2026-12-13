@@ -1,8 +1,6 @@
 //! Operations on the sampling preset library and per-session choice.
 
-use adamantine_core::sampling::{
-    DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams, SamplingPreset,
-};
+use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingOverrides, SamplingParams};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
@@ -24,22 +22,12 @@ pub struct SamplingDocument {
 /// Preset `id` as the file the Library exports, as [`SamplingDocument`] writes it. Errors with
 /// `NotFound` or a serialization failure.
 pub fn export(db: &Database, id: Uuid) -> std::result::Result<ExportFile, PresetExportError> {
-    let preset = get(db, id)?;
+    let preset = db.get_sampling_preset(id)?;
     let json = serde_json::to_string_pretty(&SamplingDocument {
         name: preset.name.clone(),
         params: preset.params,
     })?;
     Ok(ExportFile::new(preset.name, json, FALLBACK_EXPORT_STEM))
-}
-
-/// Lists sampling presets ordered by name. Returns a database error if the rows cannot be read.
-pub fn list(db: &Database) -> Result<Vec<SamplingPreset>> {
-    db.list_sampling_presets()
-}
-
-/// Loads the preset identified by `id`, or returns `NotFound` if it is absent.
-pub fn get(db: &Database, id: Uuid) -> Result<SamplingPreset> {
-    db.get_sampling_preset(id)
 }
 
 /// Creates a preset under a new UUID, its name trimmed. Returns `BlankName`,
@@ -49,19 +37,6 @@ pub fn create(db: &Database, name: &str, params: &SamplingParams) -> Result<Uuid
     let id = Uuid::new_v4();
     db.insert_sampling_preset(id, name, params)?;
     Ok(id)
-}
-
-/// Changes only the name, trimmed. Returns `NotFound` for a missing ID,
-/// `BlankName`, or `NameInUse` when another preset has the name in
-/// any case.
-pub fn rename(db: &Database, id: Uuid, name: &str) -> Result<()> {
-    db.rename_preset::<SamplingPreset>(id, name)
-}
-
-/// Replaces the name and parameters together, or neither. Returns `NotFound`,
-/// `BlankName`, `NameInUse` or `NonFiniteSamplingParameter`.
-pub fn save(db: &Database, id: Uuid, name: &str, params: &SamplingParams) -> Result<()> {
-    db.save_sampling_preset(id, name, params)
 }
 
 /// The first of "`source` copy", "`source` copy 2", "`source` copy 3" and so on that is not
@@ -85,8 +60,8 @@ fn copy_name(source: &str, taken: &[&str]) -> String {
 /// has yet, and its parameters. Stores nothing. Returns `NotFound` for a missing
 /// source.
 pub fn copy_of(db: &Database, id: Uuid) -> Result<(String, SamplingParams)> {
-    let source = get(db, id)?;
-    let presets = list(db)?;
+    let source = db.get_sampling_preset(id)?;
+    let presets = db.list_sampling_presets()?;
     let taken: Vec<&str> = presets.iter().map(|preset| preset.name.as_str()).collect();
     Ok((copy_name(&source.name, &taken), source.params))
 }
@@ -98,34 +73,10 @@ pub fn duplicate_as_copy(db: &Database, id: Uuid) -> Result<Uuid> {
     create(db, &name, &params)
 }
 
-/// The number of sessions that deleting the preset would move to Default.
-pub fn session_count(db: &Database, id: Uuid) -> Result<usize> {
-    db.count_sessions_using_sampling_preset(id)
-}
-
 /// Creates a preset under a new UUID and copies the source's parameters. Returns
 /// `NotFound` for a missing source or `NameInUse` for a duplicate name.
 pub fn duplicate(db: &Database, id: Uuid, name: &str) -> Result<Uuid> {
-    create(db, name, &get(db, id)?.params)
-}
-
-/// Moves any sessions using `id` to Default and deletes the preset in one transaction. Returns
-/// the number moved. Returns `DeleteDefaultSamplingPreset` for Default or
-/// `NotFound` for a missing preset.
-pub fn delete(db: &mut Database, id: Uuid) -> Result<usize> {
-    db.delete_sampling_preset(id)
-}
-
-/// Looks up the sampling preset linked to `session_id`. Returns `SessionNotFound` for a missing
-/// session.
-pub fn for_session(db: &Database, session_id: &str) -> Result<SamplingPreset> {
-    db.session_sampling_preset(session_id)
-}
-
-/// Assigns a preset to a session. Returns `SessionNotFound` or `NotFound` if either
-/// ID is missing.
-pub fn set_for_session(db: &Database, session_id: &str, preset_id: Uuid) -> Result<()> {
-    db.set_session_sampling_preset(session_id, preset_id)
+    create(db, name, &db.get_sampling_preset(id)?.params)
 }
 
 /// Resolves a session's linked sampling, or Default for a new session. Applies the supplied
@@ -136,8 +87,8 @@ pub fn resolve(
     overrides: &SamplingOverrides,
 ) -> Result<SamplingParams> {
     let preset = match session_id {
-        Some(id) => for_session(db, id)?,
-        None => get(db, DEFAULT_SAMPLING_PRESET_ID)?,
+        Some(id) => db.session_sampling_preset(id)?,
+        None => db.get_sampling_preset(DEFAULT_SAMPLING_PRESET_ID)?,
     };
     Ok(preset.params.with_overrides(overrides))
 }
@@ -168,8 +119,14 @@ mod tests {
         let first = duplicate_as_copy(&db, DEFAULT_SAMPLING_PRESET_ID).unwrap();
         let second = duplicate_as_copy(&db, DEFAULT_SAMPLING_PRESET_ID).unwrap();
 
-        assert_eq!(get(&db, first).unwrap().name, "Default copy");
-        assert_eq!(get(&db, second).unwrap().name, "Default copy 2");
-        assert_eq!(get(&db, second).unwrap().params, SamplingParams::default());
+        assert_eq!(db.get_sampling_preset(first).unwrap().name, "Default copy");
+        assert_eq!(
+            db.get_sampling_preset(second).unwrap().name,
+            "Default copy 2"
+        );
+        assert_eq!(
+            db.get_sampling_preset(second).unwrap().params,
+            SamplingParams::default()
+        );
     }
 }

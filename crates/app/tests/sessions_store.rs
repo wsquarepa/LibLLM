@@ -28,6 +28,7 @@ use adamantine_core::preset::{
 };
 use adamantine_core::sampling::{
     DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
+    SamplingPreset,
 };
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_core::worldinfo::WorldBook;
@@ -337,7 +338,8 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
     db.insert_session("configured", &session, None).unwrap();
     rename_session(db, "configured", "Dragon plans").unwrap();
     let preset = sampling_presets::create(db, "Terse", &SamplingParams::default()).unwrap();
-    sampling_presets::set_for_session(db, "configured", preset).unwrap();
+    db.set_session_sampling_preset("configured", preset)
+        .unwrap();
     let prompt = system_prompts::create(db, "Terse prompt", "Be terse.").unwrap();
     session_prompt::set_for_session(db, "configured", prompt).unwrap();
     preset
@@ -380,10 +382,7 @@ fn a_fork_keeps_the_originals_character_persona_presets_and_settings() {
         settings_of(&open_session(&db, &fork).unwrap()),
         settings_of(&open_session(&db, "configured").unwrap()),
     );
-    assert_eq!(
-        sampling_presets::for_session(&db, &fork).unwrap().id,
-        preset
-    );
+    assert_eq!(db.session_sampling_preset(&fork).unwrap().id, preset);
     assert_eq!(
         db.session_system_prompt(&fork).unwrap().name,
         "Terse prompt"
@@ -448,7 +447,7 @@ fn whole_session(db: &Database, id: &str) -> (String, String, String) {
             session.tree.nodes(),
             session.tree.head()
         ),
-        sampling_presets::for_session(db, id).unwrap().name,
+        db.session_sampling_preset(id).unwrap().name,
     )
 }
 
@@ -525,7 +524,7 @@ fn opening_a_v12_directory_migrates_sampling_and_backfills_sessions() {
     let db = adamantine_app::data_dir::open_plaintext(dir.path())
         .unwrap()
         .database;
-    let preset = sampling_presets::for_session(&db, "legacy").unwrap();
+    let preset = db.session_sampling_preset("legacy").unwrap();
     assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
     assert_eq!(preset.name, "Default");
     assert_eq!(
@@ -568,7 +567,7 @@ fn migrating_an_encrypted_v12_directory_links_sessions_and_keeps_foreign_keys_en
     let (opened, _keys) = adamantine_app::data_dir::unlock_with_keys(dir.path(), keys).unwrap();
     let db = opened.database;
 
-    let preset = sampling_presets::for_session(&db, "legacy").unwrap();
+    let preset = db.session_sampling_preset("legacy").unwrap();
     assert_eq!(preset.id, DEFAULT_SAMPLING_PRESET_ID);
     assert_eq!(
         preset.params,
@@ -579,7 +578,7 @@ fn migrating_an_encrypted_v12_directory_links_sessions_and_keeps_foreign_keys_en
     );
     let missing = uuid::Uuid::new_v4();
     assert!(matches!(
-        sampling_presets::set_for_session(&db, "legacy", missing),
+        db.set_session_sampling_preset("legacy", missing),
         Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == missing,
     ));
 }
@@ -596,8 +595,7 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
         temperature: 0.63,
         ..SamplingParams::default()
     };
-    sampling_presets::save(
-        &db,
+    db.save_sampling_preset(
         DEFAULT_SAMPLING_PRESET_ID,
         DEFAULT_SAMPLING_PRESET_NAME,
         &edited,
@@ -616,7 +614,7 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
         .database;
 
     assert_eq!(
-        sampling_presets::get(&db, DEFAULT_SAMPLING_PRESET_ID)
+        db.get_sampling_preset(DEFAULT_SAMPLING_PRESET_ID)
             .unwrap()
             .params,
         edited,
@@ -628,7 +626,7 @@ fn a_stale_config_is_rewritten_without_reseeding_the_database() {
             alpaca_id()
         ),
     );
-    assert_eq!(sampling_presets::list(&db).unwrap().len(), 1);
+    assert_eq!(db.list_sampling_presets().unwrap().len(), 1);
 }
 
 fn write_preset_file(dir: &std::path::Path, folder: &str, stem: &str, json: &str) {
@@ -846,7 +844,9 @@ fn a_config_that_cannot_be_replaced_blocks_neither_the_migration_nor_later_opens
 
     let opened = [(); 2].map(|()| {
         adamantine_app::data_dir::open_plaintext(dir.path()).map(|opened| {
-            sampling_presets::for_session(&opened.database, "legacy")
+            opened
+                .database
+                .session_sampling_preset("legacy")
                 .unwrap()
                 .params
         })
@@ -875,28 +875,25 @@ fn deleting_a_preset_in_use_moves_its_sessions_to_default() {
         sampling_presets::create(&db, "Creative writing", &SamplingParams::default()).unwrap();
 
     assert_eq!(
-        sampling_presets::for_session(&db, &first).unwrap().id,
+        db.session_sampling_preset(&first).unwrap().id,
         DEFAULT_SAMPLING_PRESET_ID
     );
-    sampling_presets::set_for_session(&db, &first, preset).unwrap();
-    sampling_presets::set_for_session(&db, &second, preset).unwrap();
-    assert_eq!(
-        sampling_presets::for_session(&db, &first).unwrap().id,
-        preset
-    );
+    db.set_session_sampling_preset(&first, preset).unwrap();
+    db.set_session_sampling_preset(&second, preset).unwrap();
+    assert_eq!(db.session_sampling_preset(&first).unwrap().id, preset);
 
     assert!(matches!(
-        sampling_presets::delete(&mut db, DEFAULT_SAMPLING_PRESET_ID),
+        db.delete_sampling_preset(DEFAULT_SAMPLING_PRESET_ID),
         Err(DbError::DeleteDefaultSamplingPreset),
     ));
-    assert_eq!(sampling_presets::delete(&mut db, preset).unwrap(), 2);
+    assert_eq!(db.delete_sampling_preset(preset).unwrap(), 2);
     assert!(matches!(
-        sampling_presets::get(&db, preset),
+        db.get_sampling_preset(preset),
         Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == preset,
     ));
     for session in [first, second] {
         assert_eq!(
-            sampling_presets::for_session(&db, &session).unwrap().id,
+            db.session_sampling_preset(&session).unwrap().id,
             DEFAULT_SAMPLING_PRESET_ID
         );
     }
@@ -910,18 +907,19 @@ fn renaming_and_duplicating_sampling_presets_preserves_identity_and_values() {
         ..SamplingParams::default()
     };
     let original = sampling_presets::create(&db, "First name", &params).unwrap();
-    sampling_presets::rename(&db, original, "Second name").unwrap();
+    db.rename_preset::<SamplingPreset>(original, "Second name")
+        .unwrap();
     let copy = sampling_presets::duplicate(&db, original, "First name").unwrap();
 
     assert_ne!(copy, original);
-    assert_eq!(sampling_presets::get(&db, copy).unwrap().params, params);
+    assert_eq!(db.get_sampling_preset(copy).unwrap().params, params);
     assert_eq!(
-        sampling_presets::get(&db, original).unwrap().name,
+        db.get_sampling_preset(original).unwrap().name,
         "Second name"
     );
     for duplicate_name in [
         sampling_presets::create(&db, "Second name", &params).map(drop),
-        sampling_presets::rename(&db, copy, "Second name"),
+        db.rename_preset::<SamplingPreset>(copy, "Second name"),
         sampling_presets::duplicate(&db, original, "Second name").map(drop),
     ] {
         assert!(matches!(
@@ -941,7 +939,7 @@ fn sampling_resolution_uses_the_link_with_run_only_overrides() {
         ..SamplingParams::default()
     };
     let preset = sampling_presets::create(&db, "Linked", &params).unwrap();
-    sampling_presets::set_for_session(&db, &id, preset).unwrap();
+    db.set_session_sampling_preset(&id, preset).unwrap();
 
     let resolved = sampling_presets::resolve(
         &db,
@@ -955,17 +953,17 @@ fn sampling_resolution_uses_the_link_with_run_only_overrides() {
 
     assert_eq!(resolved.temperature, 0.12);
     assert_eq!(resolved.top_k, 19);
-    assert_eq!(sampling_presets::get(&db, preset).unwrap().params, params);
+    assert_eq!(db.get_sampling_preset(preset).unwrap().params, params);
     assert_eq!(
         sampling_presets::resolve(&db, None, &SamplingOverrides::default()).unwrap(),
         SamplingParams::default(),
     );
     let absent = uuid::Uuid::new_v4();
     assert!(matches!(
-        sampling_presets::set_for_session(&db, &id, absent),
+        db.set_session_sampling_preset(&id, absent),
         Err(DbError::NotFound { kind: ObjectKind::SamplingPreset, id }) if id == absent,
     ));
-    assert_eq!(sampling_presets::for_session(&db, &id).unwrap().id, preset);
+    assert_eq!(db.session_sampling_preset(&id).unwrap().id, preset);
 }
 
 #[test]

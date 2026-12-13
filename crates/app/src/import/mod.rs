@@ -979,7 +979,7 @@ pub fn replace(db: &mut Database, id: &StoredId, object: &ImportObject) -> Resul
             db.save_preset(*id, preset)
         }
         (StoredId::SamplingPreset(id), ImportObject::Sampling(preset)) => {
-            sampling_presets::save(db, *id, &preset.name, &preset.params)
+            db.save_sampling_preset(*id, &preset.name, &preset.params)
         }
         (StoredId::Macro(name), ImportObject::Macro(stored)) => db.update_macro(name, stored),
         (id, object) => {

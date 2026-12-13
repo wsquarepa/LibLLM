@@ -1,6 +1,5 @@
 //! The command drawer and the banner docked on the composer card.
 
-use adamantine_app::sampling_presets;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
@@ -606,7 +605,8 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     let (view, mut visual, first, _second) = open_chat_with_unreadable_persona(cx);
     click(&mut visual, BANNER_DISMISS_SELECTOR);
 
-    let precise = sampling_presets::list(&stored_database())
+    let precise = stored_database()
+        .list_sampling_presets()
         .expect("presets are listed")
         .into_iter()
         .find(|preset| preset.name == PRECISE_PRESET)

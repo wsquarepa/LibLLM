@@ -1074,9 +1074,8 @@ async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
         },
     )
     .unwrap();
-    sampling_presets::set_for_session(&db, "existing", preset).unwrap();
-    sampling_presets::save(
-        &db,
+    db.set_session_sampling_preset("existing", preset).unwrap();
+    db.save_sampling_preset(
         DEFAULT_SAMPLING_PRESET_ID,
         DEFAULT_SAMPLING_PRESET_NAME,
         &SamplingParams {
@@ -1141,7 +1140,7 @@ async fn continuing_a_session_uses_its_preset_with_per_run_flags() {
         .find(|session| session.id != "existing")
         .unwrap();
     assert_eq!(
-        sampling_presets::for_session(&db, &new.id).unwrap().id,
+        db.session_sampling_preset(&new.id).unwrap().id,
         DEFAULT_SAMPLING_PRESET_ID,
     );
 }
@@ -1202,13 +1201,14 @@ fn encrypted_directory_with_default(dir: &std::path::Path, params: &SamplingPara
         zeroize::Zeroizing::new("test-passkey".to_owned()),
     )
     .unwrap();
-    sampling_presets::save(
-        &opened.database,
-        DEFAULT_SAMPLING_PRESET_ID,
-        DEFAULT_SAMPLING_PRESET_NAME,
-        params,
-    )
-    .unwrap();
+    opened
+        .database
+        .save_sampling_preset(
+            DEFAULT_SAMPLING_PRESET_ID,
+            DEFAULT_SAMPLING_PRESET_NAME,
+            params,
+        )
+        .unwrap();
 }
 
 #[tokio::test]

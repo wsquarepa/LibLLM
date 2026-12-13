@@ -181,8 +181,8 @@ mod tests {
 
     use adamantine_app::data_dir::{set_up_passkey, set_up_plaintext};
     use adamantine_app::os_reauth::ScriptedAuthenticator;
+    use adamantine_app::regex_rules;
     use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
-    use adamantine_app::{regex_rules, sampling_presets};
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
@@ -209,13 +209,14 @@ mod tests {
         std::fs::write(instruct.join("Mine.json"), r#"{"name":"Mine"}"#).unwrap();
         let (opened, keys) =
             set_up_passkey(dir.path(), Zeroizing::new("test-passkey".to_owned())).unwrap();
-        sampling_presets::save(
-            &opened.database,
-            DEFAULT_SAMPLING_PRESET_ID,
-            DEFAULT_SAMPLING_PRESET_NAME,
-            &stored(),
-        )
-        .unwrap();
+        opened
+            .database
+            .save_sampling_preset(
+                DEFAULT_SAMPLING_PRESET_ID,
+                DEFAULT_SAMPLING_PRESET_NAME,
+                &stored(),
+            )
+            .unwrap();
         drop(opened);
         remembered_device::remember_directory(store, dir.path(), &keys, gate).unwrap();
         let mut config = Config::default();

@@ -327,8 +327,8 @@ fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> Stri
     )
 }
 
-/// Reads the stored `id` and its picture as an unsaved copy named by [`copy_name`] against the
-/// stored names. Nothing is stored: a save of the copy does that.
+/// Reads the stored `id` and its picture as an unsaved copy named "`name` (copy)", "`name` (copy 2)"
+/// and so on, the first that no stored one has in any case. Nothing is stored: a save of the copy does that.
 ///
 /// Errors as [`to_edit`] does.
 pub fn duplicate<Id: RoleId>(

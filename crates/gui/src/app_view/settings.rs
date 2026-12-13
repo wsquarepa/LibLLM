@@ -155,6 +155,8 @@ impl AppView {
         }
         if previous.reasoning_preset != saved.reasoning_preset {
             self.load_display(cx);
+            // The messages listed were split by the previous preset.
+            self.refresh_open_session(cx);
         }
         if previous.server_template_match != saved.server_template_match {
             self.template_match_mode_changed(previous.server_template_match, window, cx);

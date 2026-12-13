@@ -4,12 +4,15 @@
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+use adamantine_app::sessions_store;
 #[cfg(unix)]
 use adamantine_core::config::Config;
 use adamantine_core::config::ThemeChoice;
-use adamantine_gui::app_view::ForgetThisDevice;
+use adamantine_core::preset::{OFF_REASONING_PRESET_ID, PresetKind};
+use adamantine_core::session::{Message, Role, Session};
 #[cfg(unix)]
 use adamantine_gui::app_view::{AppView, Screen};
+use adamantine_gui::app_view::{ForgetThisDevice, OPEN_SETTINGS_KEYS};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
@@ -25,14 +28,71 @@ use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Section, restore_selector,
+    BACK_UP_NOW_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, restore_selector,
 };
+use adamantine_gui::settings_modal::{
+    Section, preset_option_selector, preset_select_selector, section_selector,
+};
+use adamantine_gui::sidebar::row_selector;
+use adamantine_storage::db::Database;
 #[cfg(unix)]
 use gpui::{Entity, px, size};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::support::*;
+
+const REPLY_WITH_REASONING: &str = "<think>plan the answer</think>The answer.";
+
+fn store_session(db: &mut Database, id: &str, name: &str) {
+    let mut session = Session::default();
+    let question = session
+        .tree
+        .push(None, Message::new(Role::User, "Why?".to_owned()));
+    session.tree.push(
+        Some(question),
+        Message::new(Role::Assistant, REPLY_WITH_REASONING.to_owned()),
+    );
+    db.insert_session(id, &session, None)
+        .expect("the session is stored");
+    sessions_store::rename_session(db, id, name).expect("the session is renamed");
+}
+
+/// Chooses `preset` as the default of `kind` in Settings, then closes it, all while the choice
+/// waits to be written.
+fn choose_default_and_close(visual: &mut VisualTestContext, kind: PresetKind, preset: Uuid) {
+    press_unsettled(visual, OPEN_SETTINGS_KEYS);
+    click_unsettled(visual, section_selector(Section::Generation));
+    click_unsettled(visual, preset_select_selector(kind));
+    click_unsettled(visual, leak(preset_option_selector(preset)));
+    press_unsettled(visual, "escape");
+}
+
+#[gpui::test]
+async fn a_session_opened_while_a_reasoning_default_is_being_saved_shows_with_the_new_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| {
+        store_session(db, "first", "First");
+        store_session(db, "second", "Second");
+    });
+    adamantine_config::save(&reasoning_config()).expect("the config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, reasoning_config(), startup);
+    click_row(&mut visual, "first");
+    let held = HeldConfigWrite::new();
+
+    choose_default_and_close(&mut visual, PresetKind::Reasoning, OFF_REASONING_PRESET_ID);
+    click_unsettled(&mut visual, leak(row_selector("second")));
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(open_id(&view, &visual).as_deref(), Some("second"));
+    let reply = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
+    assert_eq!(reply.reasoning, None);
+    assert_eq!(reply.text, REPLY_WITH_REASONING);
+}
 
 /// A change of `config.toml` from outside the Settings dialog.
 #[derive(Clone, Copy, Debug)]

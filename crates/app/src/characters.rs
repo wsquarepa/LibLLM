@@ -66,14 +66,6 @@ pub fn import_character(
     Ok((id, card))
 }
 
-/// Returns the card's About text if present. Errors for an unknown id or storage failure.
-pub fn character_about(
-    db: &Database,
-    id: &CharacterId,
-) -> Result<Option<String>, SessionStoreError> {
-    Ok(db.load_character(id)?.about().map(str::to_owned))
-}
-
 /// Returns the character's optional, uncropped PNG bytes.
 ///
 /// Errors for an unknown id or storage failure.

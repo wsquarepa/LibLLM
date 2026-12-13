@@ -2,7 +2,7 @@ use crate::common;
 
 use std::process::Command;
 
-use adamantine_app::characters::{character_about, character_picture};
+use adamantine_app::characters::character_picture;
 use adamantine_storage::db::Database;
 use common::client_bin;
 
@@ -82,10 +82,7 @@ fn import_character_from_json() {
         character_picture(&db, &common::character_named(&db, "testchar")).unwrap(),
         None
     );
-    assert_eq!(
-        character_about(&db, &common::character_named(&db, "testchar")).unwrap(),
-        None
-    );
+    assert_eq!(card.about(), None);
 }
 
 #[test]
@@ -114,18 +111,11 @@ fn import_character_from_png_keeps_the_original_picture_and_about_text() {
             .as_deref(),
         Some(original.as_slice())
     );
-    assert_eq!(
-        character_about(&db, &common::character_named(&db, "ada"))
-            .unwrap()
-            .as_deref(),
-        Some("About Ada")
-    );
-    assert_eq!(
-        db.load_character(&common::character_named(&db, "ada"))
-            .unwrap()
-            .description,
-        "Definition for the model"
-    );
+    let card = db
+        .load_character(&common::character_named(&db, "ada"))
+        .unwrap();
+    assert_eq!(card.about(), Some("About Ada"));
+    assert_eq!(card.description, "Definition for the model");
 }
 
 #[test]
@@ -503,14 +493,9 @@ fn import_reads_a_png_with_both_chunks_from_ccv3() {
     let db = Database::open(&data_dir.join("data.db"), None).unwrap();
     assert_eq!(db.list_characters().unwrap().len(), 1);
     let id = common::character_named(&db, "Ada V3");
-    assert_eq!(
-        db.load_character(&id).unwrap().description,
-        "Definition from ccv3"
-    );
-    assert_eq!(
-        character_about(&db, &id).unwrap().as_deref(),
-        Some("About Ada V3")
-    );
+    let card = db.load_character(&id).unwrap();
+    assert_eq!(card.description, "Definition from ccv3");
+    assert_eq!(card.about(), Some("About Ada V3"));
     assert_eq!(
         character_picture(&db, &id).unwrap().as_deref(),
         Some(original.as_slice())

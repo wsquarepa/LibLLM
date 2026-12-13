@@ -132,11 +132,12 @@ fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member(
         ],
         ..Session::default()
     };
-    let next = |session: &Session| sessions::predict_next_speaker(session, &db).unwrap();
+    let next = sessions::likely_next_speaker;
+    let carol = Some(ids[2].clone());
 
-    assert_eq!(next(&session).as_deref(), Some("Carol"), "action value");
+    assert_eq!(next(&session), carol, "action value");
     session.chat_mode = ChatMode::WeightedRandom;
-    assert_eq!(next(&session).as_deref(), Some("Carol"), "weighted random");
+    assert_eq!(next(&session), carol, "weighted random");
     session.chat_mode = ChatMode::RoundRobin;
     let asked = session
         .tree
@@ -148,7 +149,7 @@ fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member(
             ..Message::new(Role::Assistant, "Hello".to_owned())
         },
     );
-    assert_eq!(next(&session).as_deref(), Some("Carol"), "round robin");
+    assert_eq!(next(&session), carol, "round robin");
     session.chat_mode = ChatMode::Directed;
     assert_eq!(next(&session), None, "directed");
     session.chat_mode = ChatMode::ActionValue;

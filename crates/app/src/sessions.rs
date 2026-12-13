@@ -27,14 +27,6 @@ pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
     .map(|candidates| candidates.likely().clone())
 }
 
-/// The name of the member the speaker mode would most likely choose next, as
-/// [`likely_next_speaker`] gives it. Errors when the member's stored name cannot be read.
-pub fn predict_next_speaker(session: &Session, db: &Database) -> Result<Option<String>, DbError> {
-    likely_next_speaker(session)
-        .map(|speaker| db.load_character_name(&speaker))
-        .transpose()
-}
-
 /// The session's persona, or `None` when it has none, there is no database, or the persona no
 /// longer exists. A persona that exists but cannot be read is the error.
 pub fn load_active_persona(

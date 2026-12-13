@@ -9,6 +9,7 @@ pub mod export;
 pub mod format;
 pub mod hash;
 pub mod index;
+pub mod kill_point;
 pub mod migrations;
 pub mod rekey;
 pub mod restore;

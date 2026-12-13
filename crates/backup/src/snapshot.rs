@@ -114,6 +114,7 @@ fn snapshot(
             source,
         }
     })?;
+    crate::kill_point::reached("backup point file");
 
     let file_hash = crate::hash::hash_bytes(&stored);
 
@@ -139,6 +140,7 @@ fn snapshot(
 
     index.entries.push(entry);
     crate::retention::run_retention(index, config, &index_path)?;
+    crate::kill_point::reached("backup point index");
 
     Ok(Snapshot::Taken)
 }

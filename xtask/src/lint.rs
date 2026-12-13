@@ -103,6 +103,10 @@ const SANCTIONED_GLOBALS: &[(&str, &str)] = &[
          anything to",
     ),
     (
+        "crates/backup/src/kill_point.rs",
+        "a test-only recording of a directory's states, made on the test's thread",
+    ),
+    (
         "crates/gui/src/code_highlighter.rs",
         "a test-only count of highlighters built on the test's thread",
     ),

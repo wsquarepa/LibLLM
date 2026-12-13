@@ -269,7 +269,7 @@ fn consult_remembered(
     let path = data_dir.join("data.db");
     let database = match key_use {
         KeyUse::ReadDatabase => Database::open_for_reading(&path, Some(keys.db_key())).map(Some),
-        _ => match Database::open_read_only_at_any_version(&path, Some(keys.db_key())) {
+        _ => match Database::open_read_only_allowing_older(&path, Some(keys.db_key())) {
             // The keys read the version, so they are the right ones.
             Ok(_) | Err(DbError::SchemaNewer { .. }) => Ok(None),
             Err(error) => Err(error),

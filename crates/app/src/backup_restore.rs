@@ -148,7 +148,7 @@ fn refuse_newer_data_loss(
         source,
     };
     let (live, live_version) =
-        Database::open_read_only_at_any_version(live, key).map_err(unreadable)?;
+        Database::open_read_only_allowing_older(live, key).map_err(unreadable)?;
     let predated: Vec<&ContentTable> = newer
         .iter()
         .copied()
@@ -383,7 +383,7 @@ mod tests {
         restore_refusing(dir.path(), &id).unwrap();
 
         let (_, version) =
-            Database::open_read_only_at_any_version(&dir.path().join("data.db"), None).unwrap();
+            Database::open_read_only_allowing_older(&dir.path().join("data.db"), None).unwrap();
         assert_eq!(version, BEFORE_SAMPLING_PRESETS);
     }
 
@@ -401,7 +401,7 @@ mod tests {
         restore_backup(dir.path(), &id, Some(&keys), None, NewerDataLoss::Refuse).unwrap();
 
         let (_, version) =
-            Database::open_read_only_at_any_version(&path, Some(keys.db_key())).unwrap();
+            Database::open_read_only_allowing_older(&path, Some(keys.db_key())).unwrap();
         assert_eq!(version, BEFORE_THE_PRESET_IMPORT);
     }
 
@@ -440,7 +440,7 @@ mod tests {
         restore_backup(dir.path(), &id, None, None, NewerDataLoss::Accept).unwrap();
 
         let (_, version) =
-            Database::open_read_only_at_any_version(&dir.path().join("data.db"), None).unwrap();
+            Database::open_read_only_allowing_older(&dir.path().join("data.db"), None).unwrap();
         assert_eq!(version, BEFORE_REGEX_RULES);
     }
 

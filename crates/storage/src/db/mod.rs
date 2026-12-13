@@ -268,14 +268,14 @@ impl Database {
     /// the schema errors of [`Self::open_for_reading`], plus the errors of reading the database,
     /// which include a key that does not open it.
     pub fn open_read_only(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
-        let (database, version) = Self::open_read_only_at_any_version(path, key)?;
+        let (database, version) = Self::open_read_only_allowing_older(path, key)?;
         require_current_schema(version, path)?;
         Ok(database)
     }
 
     /// [`Self::open_read_only`] for a database of this build's schema or an older one, returning
     /// the schema version found. The caller may only read what a database of that version holds.
-    pub fn open_read_only_at_any_version(
+    pub fn open_read_only_allowing_older(
         path: &Path,
         key: Option<&DerivedKey>,
     ) -> Result<(Self, i64)> {
@@ -365,7 +365,7 @@ impl Database {
             self.conn
                 .execute_batch(&new_key.rekey_pragma())
                 .map_err(query_error("failed to rekey database"))?;
-            let Err(source) = Self::open_read_only_at_any_version(&self.path, Some(new_key)) else {
+            let Err(source) = Self::open_read_only_allowing_older(&self.path, Some(new_key)) else {
                 return Ok(());
             };
             // The old connection is closed first, so that a failure to reopen cannot leave it

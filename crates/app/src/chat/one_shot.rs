@@ -961,21 +961,12 @@ mod tests {
             db,
             sessionless_rules,
             CliOverrides::default(),
+            None,
         )
         .await
     }
 
     async fn run_with(
-        config: &Config,
-        save_mode: SaveMode,
-        db: Option<&mut Database>,
-        sessionless_rules: Vec<RegexRule>,
-        overrides: CliOverrides,
-    ) -> Result<SaveMode, OneShotError> {
-        send(config, save_mode, db, sessionless_rules, overrides, None).await
-    }
-
-    async fn send(
         config: &Config,
         save_mode: SaveMode,
         db: Option<&mut Database>,
@@ -1098,6 +1089,7 @@ mod tests {
             Some(&mut *db),
             Vec::new(),
             overrides,
+            None,
         )
         .await
         .unwrap();
@@ -1190,7 +1182,7 @@ mod tests {
             id: CONTINUED.to_owned(),
         };
         let (db, continued) = (Some(db), Some(CONTINUED));
-        send(&config, save_mode, db, Vec::new(), overrides, continued).await
+        run_with(&config, save_mode, db, Vec::new(), overrides, continued).await
     }
 
     /// Stores [`CONTINUED`]: a chat with Ada whose question has two answers, the first shown.

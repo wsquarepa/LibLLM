@@ -2349,11 +2349,16 @@ impl ChatView {
         }
     }
 
-    /// Drops what belonged to the Branch on screen once a jump has moved the stored path of the
-    /// shown session, as a Branch switch drops it.
-    pub(crate) fn jumped_away(&mut self, cx: &mut Context<Self>) {
-        self.leave_branch();
-        cx.notify();
+    /// Drops what belonged to the Branch on screen, as a Branch switch does, unless the jump that
+    /// stored `head` as the end of the shown session's path left it on that Branch.
+    pub(crate) fn jumped(&mut self, head: NodeId, cx: &mut Context<Self>) {
+        let stayed = self
+            .row_of(head)
+            .is_some_and(|row| row + 1 == self.messages().len());
+        if !stayed {
+            self.leave_branch();
+            cx.notify();
+        }
     }
 
     fn fork_message(&self, index: usize, cx: &mut Context<Self>) {
@@ -2813,6 +2818,18 @@ impl ChatView {
             .resize_with(row_count, || cx.focus_handle());
     }
 
+    /// The row of stored message `node`, or of the message that file snapshot `node` is attached
+    /// to, when the shown branch holds it.
+    fn row_of(&self, node: NodeId) -> Option<usize> {
+        self.messages().iter().position(|message| {
+            message.node_id == Some(node)
+                || message
+                    .attachments
+                    .iter()
+                    .any(|file| file.node_id == Some(node))
+        })
+    }
+
     /// Gives the row of stored message `node` the keyboard focus and scrolls it to the top of the
     /// transcript without following the end, as a jump to a search hit does. A file snapshot's
     /// row is the one it is attached to. When `first_match`, a byte offset in the message's
@@ -2825,13 +2842,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(index) = self.messages().iter().position(|message| {
-            message.node_id == Some(node)
-                || message
-                    .attachments
-                    .iter()
-                    .any(|file| file.node_id == Some(node))
-        }) else {
+        let Some(index) = self.row_of(node) else {
             return false;
         };
         let message = &self.messages()[index];

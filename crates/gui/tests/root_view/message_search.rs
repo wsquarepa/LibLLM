@@ -11,7 +11,8 @@ use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    MESSAGE_LIST_SELECTOR, STOP_SELECTOR, message_selector, reasoning_toggle_selector,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, message_selector,
+    reasoning_toggle_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
@@ -27,6 +28,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
+use wiremock::ResponseTemplate;
 
 use crate::support::*;
 
@@ -919,6 +921,50 @@ async fn a_jump_that_moves_the_open_sessions_branch_drops_an_open_edit(cx: &mut 
         !chat_value(&view, &visual, |chat, _| chat.is_editing()),
         "the edit of a message still on the new Branch is dropped, as a Branch switch drops it"
     );
+}
+
+#[gpui::test]
+async fn a_jump_drops_the_reason_a_reply_failed_only_when_it_moves_the_branch(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    let broken_off =
+        sse_line("Half a") + "data: {\"error\":{\"message\":\"Model disconnected\"}}\n\n";
+    mount_completions(
+        &runtime,
+        &server,
+        ResponseTemplate::new(200).set_body_string(broken_off),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[
+            (Role::User, "Where is the lighthouse?"),
+            (Role::Assistant, "Follow the coast."),
+        ],
+    );
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(texts(&shown_messages(&view, &visual))[1], "Half a");
+    let reason = chat_error(&view, &visual);
+    assert!(reason.is_some());
+
+    jump_to_first_hit(&mut visual, "lighthouse");
+
+    assert_eq!(chat_error(&view, &visual), reason);
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+
+    jump_to_first_hit(&mut visual, "coast");
+
+    assert_eq!(
+        texts(&shown_messages(&view, &visual))[1],
+        "Follow the coast."
+    );
+    assert_eq!(chat_error(&view, &visual), None);
 }
 
 #[gpui::test]

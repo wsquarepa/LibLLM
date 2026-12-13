@@ -96,7 +96,8 @@ impl AppView {
     /// expanded when `first_match`, a byte offset in its stored text, lies inside it. Into the
     /// open session the chat view decides first, as it does for a Branch switch: while a reply
     /// generates nothing is stored, and a hit off the Branch shown says so inline. An open edit of
-    /// that session is dropped only once the jump is stored, so a hit that was gone leaves it.
+    /// that session is dropped only once a jump to another Branch is stored, so a hit that was
+    /// gone or is on the Branch shown leaves it.
     /// Nothing is sent until the jump is stored or has failed.
     pub(super) fn open_message(
         &mut self,
@@ -162,9 +163,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match jumped {
-            Ok(_) => {
+            Ok(head) => {
                 if self.open_session_id() == Some(session_id.as_str()) {
-                    self.chat.update(cx, |chat, cx| chat.jumped_away(cx));
+                    self.chat.update(cx, |chat, cx| chat.jumped(head, cx));
                 }
                 self.message_to_reveal = Some(MessageToReveal {
                     session_id: session_id.clone(),

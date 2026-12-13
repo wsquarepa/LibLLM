@@ -60,7 +60,7 @@ use adamantine_app::settings::{EffectiveConnectionConfig, EffectiveSettings};
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
-use adamantine_core::commands::CommandInfo;
+use adamantine_core::commands::{Action, CommandInfo};
 use adamantine_core::config::{CliOverrides, Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::preset::RejectedPresetFile;
@@ -116,7 +116,6 @@ use crate::settings::Settings;
 use crate::settings_modal::{OsSignIn, Section, SettingsModal};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::single_instance::FocusAvailability;
-use crate::slash_commands::{self, Action};
 use crate::startup::ProcessInputs;
 use crate::theme::{self, CustomThemes, Fallback};
 
@@ -705,11 +704,7 @@ impl AppView {
         if !matches!(self.screen, Screen::Main) {
             return;
         }
-        let Some(action) = slash_commands::action_for(command) else {
-            tracing::error!(command = command.name, "a listed command has no operation");
-            return;
-        };
-        match action {
+        match command.action {
             Action::NewChat => self.create_session(cx),
             Action::Retry => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
             Action::Continue => self

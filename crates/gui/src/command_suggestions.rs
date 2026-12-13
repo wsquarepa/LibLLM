@@ -1,12 +1,9 @@
 //! What the command drawer lists while the composer holds a command name being typed, or the
 //! partial name of a Macro after `/macro `.
 
-use adamantine_core::commands::{self, CommandInfo};
+use adamantine_core::commands::{self, CommandInfo, MACRO};
 use adamantine_core::macros::Macro;
 use adamantine_core::text::folded_name;
-
-/// The command the Macro list is entered through.
-pub const MACRO_COMMAND: &str = "/macro";
 
 /// One row of the Macro list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,9 +54,8 @@ pub enum Acceptance {
 /// The partial Macro name in `text` when it is `/macro ` or one of its aliases followed by text
 /// with no whitespace in it, which may be empty. `None` for any other text.
 pub fn macro_name_prefix(text: &str) -> Option<&str> {
-    let command = commands::find(MACRO_COMMAND)?;
-    let partial = std::iter::once(command.name)
-        .chain(command.aliases.iter().copied())
+    let partial = std::iter::once(MACRO.name)
+        .chain(MACRO.aliases.iter().copied())
         .find_map(|name| text.strip_prefix(name)?.strip_prefix(' '))?;
     (!partial.contains(char::is_whitespace)).then_some(partial)
 }
@@ -204,7 +200,7 @@ impl Suggestions {
                     if typed_in_full && key == AcceptKey::Submit {
                         Acceptance::Run
                     } else {
-                        Acceptance::Fill(format!("{MACRO_COMMAND} {name} "))
+                        Acceptance::Fill(format!("{} {name} ", MACRO.name))
                     }
                 }
                 MacroEntry::New => Acceptance::NewMacro,

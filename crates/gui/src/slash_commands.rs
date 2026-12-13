@@ -1,45 +1,12 @@
-//! What each slash command does in the desktop app.
-//!
-//! The command list itself is `adamantine_core::commands::COMMANDS`; this maps a command to the
-//! app operation behind it.
-//!
-//! | command | what it does |
-//! |---------|--------------|
-//! | `/clear` | opens a new, empty chat |
-//! | `/retry` | asks again for the last reply |
-//! | `/continue` (`/cont`) | extends the last assistant reply as a new branch, in a group as the member it records |
-//! | `/macro` (`/m`) | expands a stored Macro and sends the result; bare, it fills `/macro ` and lists the Macros in the command drawer |
-//! | `/next` | in a group, starts a new round and runs the turn chain again from the head; listed only in a group |
+//! How the desktop command drawer presents each action.
 
-use adamantine_core::commands::CommandInfo;
+use adamantine_core::commands::{Action, CommandInfo};
 use gpui_kit_assets::IconName;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    NewChat,
-    Retry,
-    Continue,
-    Macro,
-    Next,
-}
-
-/// The operation behind `command`, or `None` for a command that is not in
-/// `adamantine_core::commands::COMMANDS`.
-pub fn action_for(command: &CommandInfo) -> Option<Action> {
-    match command.name {
-        "/clear" => Some(Action::NewChat),
-        "/retry" => Some(Action::Retry),
-        "/continue" => Some(Action::Continue),
-        "/macro" => Some(Action::Macro),
-        "/next" => Some(Action::Next),
-        _ => None,
-    }
-}
 
 /// Whether `command` only steers a group's turns, so that the command drawer lists it only in a
 /// group chat.
 pub fn group_only(command: &CommandInfo) -> bool {
-    action_for(command) == Some(Action::Next)
+    command.action == Action::Next
 }
 
 const SESSION: &str = "Session";
@@ -51,18 +18,15 @@ pub(crate) struct Listing {
     pub(crate) category: &'static str,
 }
 
-/// How the command drawer lists `command`, or `None` for a command it has no listing for,
-/// which no entry of `adamantine_core::commands::COMMANDS` is.
-pub(crate) fn listing_of(command: &CommandInfo) -> Option<Listing> {
-    let (icon, category) = match command.name {
-        "/clear" => (IconName::SquarePen, SESSION),
-        "/retry" => (IconName::RotateCcw, SESSION),
-        "/continue" => (IconName::StepForward, SESSION),
-        "/macro" => (IconName::SquareTerminal, "Macros"),
-        "/next" => (IconName::SkipForward, "Group"),
-        _ => return None,
+pub(crate) fn listing_of(action: Action) -> Listing {
+    let (icon, category) = match action {
+        Action::NewChat => (IconName::SquarePen, SESSION),
+        Action::Retry => (IconName::RotateCcw, SESSION),
+        Action::Continue => (IconName::StepForward, SESSION),
+        Action::Macro => (IconName::SquareTerminal, "Macros"),
+        Action::Next => (IconName::SkipForward, "Group"),
     };
-    Some(Listing { icon, category })
+    Listing { icon, category }
 }
 
 #[cfg(test)]
@@ -76,8 +40,7 @@ mod tests {
     #[test]
     fn every_command_is_listed_with_a_category_and_a_bundled_icon() {
         for command in COMMANDS {
-            let listing =
-                listing_of(command).unwrap_or_else(|| panic!("{} has no listing", command.name));
+            let listing = listing_of(command.action);
             assert!(!listing.category.is_empty(), "{}", command.name);
             let path = listing.icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");
@@ -86,9 +49,21 @@ mod tests {
     }
 
     #[test]
-    fn every_command_has_an_operation() {
-        for command in COMMANDS {
-            assert!(action_for(command).is_some(), "{}", command.name);
+    fn every_command_runs_its_intended_action() {
+        for (name, action) in [
+            ("/clear", Action::NewChat),
+            ("/retry", Action::Retry),
+            ("/continue", Action::Continue),
+            ("/cont", Action::Continue),
+            ("/macro", Action::Macro),
+            ("/m", Action::Macro),
+            ("/next", Action::Next),
+        ] {
+            assert_eq!(
+                find(name).map(|command| command.action),
+                Some(action),
+                "{name}"
+            );
         }
     }
 
@@ -100,13 +75,5 @@ mod tests {
             .map(|command| command.name)
             .collect();
         assert_eq!(group_only, ["/next"]);
-    }
-
-    #[test]
-    fn aliases_run_the_operation_of_their_command() {
-        for (alias, action) in [("/cont", Action::Continue), ("/m", Action::Macro)] {
-            let command = find(alias).expect("a listed alias");
-            assert_eq!(action_for(command), Some(action), "{alias}");
-        }
     }
 }

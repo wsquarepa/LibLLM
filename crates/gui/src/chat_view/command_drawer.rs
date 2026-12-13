@@ -15,7 +15,7 @@
 //! full runs the Macro. Enter pressed while the list is being read takes effect once it is read,
 //! and a read that fails is said in the drawer for as long as the composer stays in Macro mode.
 
-use adamantine_core::commands::CommandInfo;
+use adamantine_core::commands::{CommandInfo, MACRO};
 use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use gpui::prelude::FluentBuilder as _;
@@ -31,7 +31,7 @@ use gpui_kit_assets::IconName;
 use super::dock::docked_surface;
 use super::{ChatView, ChatViewEvent, DRAWER_TRIGGER};
 use crate::command_suggestions::{
-    AcceptKey, Acceptance, Entries, MACRO_COMMAND, MacroEntry, Suggestions, macro_name_prefix,
+    AcceptKey, Acceptance, Entries, MacroEntry, Suggestions, macro_name_prefix,
 };
 use crate::slash_commands;
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
@@ -125,7 +125,7 @@ pub(super) enum MacroListing {
 /// detail line that is cut short first when the drawer is narrow.
 pub(super) fn row_layout(
     selector: String,
-    icon: Option<IconName>,
+    icon: IconName,
     name: &str,
     detail: &str,
     cx: &App,
@@ -139,12 +139,12 @@ pub(super) fn row_layout(
         .items_center()
         .text_size(SECONDARY_SIZE)
         .line_height(ROW_LINE_HEIGHT)
-        .children(icon.map(|icon| {
+        .child(
             Icon::new(icon)
                 .with_size(ICON_SIZE)
                 .flex_shrink_0()
-                .text_color(theme.muted_foreground)
-        }))
+                .text_color(theme.muted_foreground),
+        )
         .child(
             div()
                 .flex_shrink_0()
@@ -183,32 +183,29 @@ pub(super) fn drawer_row(
 
 fn row_content(command: &'static CommandInfo, cx: &App) -> Div {
     let theme = cx.theme();
-    let listing = slash_commands::listing_of(command);
-    let icon = listing.as_ref().map(|listing| listing.icon);
-    let category = listing.map(|listing| {
-        div()
-            .debug_selector(|| drawer_category_selector(command.name))
-            // In a narrow chat the description gives way first, and then this.
-            .min_w_0()
-            .truncate()
-            .px(CATEGORY_PADDING_X)
-            .py(CATEGORY_PADDING_Y)
-            .rounded(CATEGORY_RADIUS)
-            .bg(theme.muted)
-            .text_size(BADGE_SIZE)
-            .line_height(CATEGORY_LINE_HEIGHT)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .child(listing.category)
-    });
+    let listing = slash_commands::listing_of(command.action);
+    let category = div()
+        .debug_selector(|| drawer_category_selector(command.name))
+        // In a narrow chat the description gives way first, and then this.
+        .min_w_0()
+        .truncate()
+        .px(CATEGORY_PADDING_X)
+        .py(CATEGORY_PADDING_Y)
+        .rounded(CATEGORY_RADIUS)
+        .bg(theme.muted)
+        .text_size(BADGE_SIZE)
+        .line_height(CATEGORY_LINE_HEIGHT)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(listing.category);
     row_layout(
         drawer_row_selector(command.name),
-        icon,
+        listing.icon,
         command.name,
         command.description,
         cx,
     )
-    .children(category)
+    .child(category)
 }
 
 /// The heading over the list, in line with the rows' own left edge.
@@ -227,14 +224,14 @@ fn macro_row_content(entry: &MacroEntry, cx: &App) -> Div {
     match entry {
         MacroEntry::Stored { name, first_line } => row_layout(
             drawer_macro_row_selector(name),
-            Some(IconName::SquareTerminal),
+            IconName::SquareTerminal,
             name,
             first_line,
             cx,
         ),
         MacroEntry::New => row_layout(
             NEW_MACRO_ROW_SELECTOR.to_owned(),
-            Some(IconName::Plus),
+            IconName::Plus,
             NEW_MACRO_LABEL,
             NEW_MACRO_HINT,
             cx,
@@ -348,7 +345,7 @@ impl ChatView {
     pub(crate) fn start_macro_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.composer_focus(cx), cx);
         self.composer.update(cx, |composer, cx| {
-            composer.set_value(format!("{MACRO_COMMAND} "), window, cx);
+            composer.set_value(format!("{} ", MACRO.name), window, cx);
             composer.set_cursor_position(Position::new(0, u32::MAX), window, cx);
         });
         self.draft_changed(cx);

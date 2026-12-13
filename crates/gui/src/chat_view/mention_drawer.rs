@@ -267,7 +267,7 @@ impl ChatView {
                     }))
                     .child(row_layout(
                         mention_row_selector(&mention.name),
-                        Some(IconName::UserRound),
+                        IconName::UserRound,
                         &mention.name,
                         detail_of(mention),
                         cx,

@@ -25,7 +25,7 @@ use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
-use adamantine_core::commands::{self, CommandInfo, Input};
+use adamantine_core::commands::{self, Action, CommandInfo, Input};
 use adamantine_core::config::{ChatWidth, FilesConfig};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -83,7 +83,7 @@ use crate::markdown::prepare;
 use crate::mention_suggestions::MentionSuggestions;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
-use crate::slash_commands::{self, Action};
+use crate::slash_commands;
 use crate::theme;
 use crate::theme::app_colours::speaker_colour;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -1625,8 +1625,7 @@ impl ChatView {
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
             }
             Input::Command { command, args }
-                if matches!(slash_commands::action_for(command), Some(Action::Macro))
-                    && !args.is_empty() =>
+                if command.action == Action::Macro && !args.is_empty() =>
             {
                 cx.emit(ChatViewEvent::RunMacro(text));
             }

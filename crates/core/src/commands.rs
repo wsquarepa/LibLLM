@@ -1,40 +1,56 @@
 //! The slash commands of the chat, in one list that slash completion, the command drawer and
-//! dispatch all read, so every frontend offers and runs the same set.
+//! dispatch all read.
 //!
 //! A command exists to keep the user at the keyboard: it may repeat a control (`/retry`), but only
 //! when it completes the whole action from the composer. A command that would only open a picker
 //! or editor the user must then finish with the mouse does not belong here.
 
-/// Static metadata for a slash command: canonical name, aliases, and help text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    NewChat,
+    Retry,
+    Continue,
+    Macro,
+    Next,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CommandInfo {
+    pub action: Action,
     pub name: &'static str,
     pub aliases: &'static [&'static str],
     pub description: &'static str,
 }
 
+pub const MACRO: CommandInfo = CommandInfo {
+    action: Action::Macro,
+    name: "/macro",
+    aliases: &["/m"],
+    description: "Run a user-defined macro",
+};
+
 pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
+        action: Action::NewChat,
         name: "/clear",
         aliases: &[],
         description: "Start a new, empty session",
     },
     CommandInfo {
+        action: Action::Retry,
         name: "/retry",
         aliases: &[],
         description: "Regenerate last response (new branch)",
     },
     CommandInfo {
+        action: Action::Continue,
         name: "/continue",
         aliases: &["/cont"],
         description: "Continue the last assistant response",
     },
+    MACRO,
     CommandInfo {
-        name: "/macro",
-        aliases: &["/m"],
-        description: "Run a user-defined macro",
-    },
-    CommandInfo {
+        action: Action::Next,
         name: "/next",
         aliases: &[],
         description: "Let the cast speak again in a new round",

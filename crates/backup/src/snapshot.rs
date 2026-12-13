@@ -12,9 +12,8 @@ use chrono::{DateTime, Utc};
 use crate::BackupConfig;
 use crate::error::{BackupError, Result};
 use crate::index::{
-    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, WrappedDek,
-    backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename, open_index,
-    parse_backup_filename,
+    BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
+    backup_id_time, generate_backup_id, is_safe_backup_filename, open_index, parse_backup_filename,
 };
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
@@ -49,7 +48,7 @@ pub fn create_snapshot_if_changed(
 
 #[expect(
     clippy::expect_used,
-    reason = "kek_fingerprint and existing_chain_dek are resolved above whenever backup_key is present"
+    reason = "an encrypted diff is built against a base whose key was unwrapped above"
 )]
 fn snapshot(
     data_dir: &Path,
@@ -65,8 +64,6 @@ fn snapshot(
     let backup_key = crate::crypto::resolve_backup_key(keys);
     let mut index = open_index(&index_path, backup_key)?;
     let db_key = keys.map(KeySet::db_key);
-
-    let kek_fingerprint = backup_key.map(crate::crypto::compute_kek_fingerprint);
 
     let existing_chain_dek: Option<[u8; 32]> = match (backup_key, index.latest_base()) {
         (Some(kek), Some(base)) => Some(unwrap_chain_dek(base, kek)?),
@@ -88,35 +85,25 @@ fn snapshot(
         config,
     )?;
 
-    let (dek_for_this_entry, wrapped_dek_for_base, fingerprint_for_base): (
-        Option<[u8; 32]>,
-        Option<WrappedDek>,
-        Option<FingerprintField>,
-    ) = match (backup_key, kind.backup_type()) {
+    let entry_type = kind.backup_type();
+    let (stored, wrapped_dek, kek_fingerprint) = match (backup_key, entry_type) {
         (Some(kek), BackupType::Base) => {
             let dek = crate::crypto::generate_dek();
             let wrapped = crate::crypto::wrap_dek(&dek, kek)?;
-            let fp = kek_fingerprint
-                .clone()
-                .expect("kek present => fingerprint present");
-            (Some(dek), Some(wrapped), Some(FingerprintField::Known(fp)))
+            let payload = crate::crypto::encrypt_payload(&compressed, &dek)?;
+            let stored = crate::format::encode_base_blob(&wrapped, &payload)?;
+            let fp = crate::crypto::compute_kek_fingerprint(kek);
+            (stored, Some(wrapped), Some(FingerprintField::Known(fp)))
         }
         (Some(_), BackupType::Diff) => {
-            let dek = existing_chain_dek.expect(
-                "existing_chain_dek resolved above whenever backup_key and latest_base are present",
-            );
-            (Some(dek), None, None)
+            let dek = existing_chain_dek.expect("encrypted diff requires a base key");
+            (
+                crate::crypto::encrypt_payload(&compressed, &dek)?,
+                None,
+                None,
+            )
         }
-        (None, _) => (None, None, None),
-    };
-
-    let stored = match (&dek_for_this_entry, &wrapped_dek_for_base) {
-        (Some(dek), Some(wrapped)) => {
-            let payload = crate::crypto::encrypt_payload(&compressed, dek)?;
-            crate::format::encode_base_blob(wrapped, &payload)?
-        }
-        (Some(dek), None) => crate::crypto::encrypt_payload(&compressed, dek)?,
-        (None, _) => compressed,
+        (None, _) => (compressed, None, None),
     };
 
     let (id, filename, file_path) = unique_backup_id(&backups_dir, &kind)?;
@@ -130,7 +117,6 @@ fn snapshot(
 
     let file_hash = crate::hash::hash_bytes(&stored);
 
-    let entry_type = kind.backup_type();
     let base_id = match kind {
         BackupFileKind::Diff { base_id } => Some(base_id),
         BackupFileKind::Base | BackupFileKind::UnnamedBaseDiff => None,
@@ -147,8 +133,8 @@ fn snapshot(
         stored_size: stored.len() as u64,
         encrypted: backup_key.is_some(),
         created_at: Utc::now(),
-        wrapped_dek: wrapped_dek_for_base,
-        kek_fingerprint: fingerprint_for_base,
+        wrapped_dek,
+        kek_fingerprint,
     };
 
     index.entries.push(entry);
@@ -612,7 +598,7 @@ pub fn rebuild_index_stepwise<B>(
                 index.entries.push(BackupEntry {
                     id,
                     entry_type: BackupType::Base,
-                    filename: filename.clone(),
+                    filename,
                     base_id: None,
                     plaintext_hash,
                     file_hash,
@@ -816,7 +802,7 @@ pub fn rebuild_index_stepwise<B>(
                 index.entries.push(BackupEntry {
                     id,
                     entry_type: BackupType::Diff,
-                    filename: filename.clone(),
+                    filename,
                     base_id: Some(base_id),
                     plaintext_hash,
                     file_hash,

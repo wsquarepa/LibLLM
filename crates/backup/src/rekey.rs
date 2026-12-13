@@ -303,8 +303,8 @@ pub fn recover_journal_if_present(data_dir: &Path, current_kek: Option<&[u8; 32]
             Err(BackupError::RekeyJournalUnresolvable(Box::new(
                 crate::error::RekeyJournalUnresolvable {
                     current: fp,
-                    old_fp: journal.old_fp.clone(),
-                    new_fp: journal.new_fp.clone(),
+                    old_fp: journal.old_fp,
+                    new_fp: journal.new_fp,
                     sidecar: sidecar_path(&backups_dir),
                     index: backups_dir.join("index.json"),
                     journal: journal_path(&backups_dir),

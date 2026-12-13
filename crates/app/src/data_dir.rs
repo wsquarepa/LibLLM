@@ -236,7 +236,7 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     if !has_database && has_legacy_data(path) {
         return Err(DataDirError::LegacyData {
             path: path.to_path_buf(),
-            command: migration_command(path, &adamantine_config::default_data_dir()),
+            command: cli_command(path),
         });
     }
     match (has_database, has_salt) {
@@ -249,25 +249,26 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     }
 }
 
-/// The CLI invocation that migrates `path`: plain `admc` only reaches the platform default.
-fn migration_command(path: &Path, default: &Path) -> String {
+/// How `admc` is called on `path`: plain `admc` only reaches the platform default.
+pub fn cli_command(path: &Path) -> String {
+    cli_command_unless_default(path, &adamantine_config::default_data_dir())
+}
+
+fn cli_command_unless_default(path: &Path, default: &Path) -> String {
     if path == default {
         "admc".to_owned()
     } else {
-        format!(
-            "admc --data {}",
-            quote_migration_path(&path.to_string_lossy())
-        )
+        format!("admc --data {}", quote_path(&path.to_string_lossy()))
     }
 }
 
 #[cfg(not(windows))]
-fn quote_migration_path(path: &str) -> String {
+fn quote_path(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
 #[cfg(windows)]
-fn quote_migration_path(path: &str) -> String {
+fn quote_path(path: &str) -> String {
     // Windows argv parsing doubles backslashes before a literal or closing quote.
     let mut quoted = String::from("\"");
     let mut backslashes = 0;
@@ -794,9 +795,10 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        DataDirError, DataDirState, DefaultPersonaMigration, UnlockError, classify,
-        dev_build_refuses_default_data_dir, discard_partial_setup, migrated_default_persona,
-        migration_command, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext, unlock,
+        DataDirError, DataDirState, DefaultPersonaMigration, UnlockError, classify, cli_command,
+        cli_command_unless_default, dev_build_refuses_default_data_dir, discard_partial_setup,
+        migrated_default_persona, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext,
+        unlock,
     };
     use crate::regex_rules;
     use crate::unimported_regex::UnimportedRegexRules;
@@ -838,9 +840,9 @@ mod tests {
     }
 
     #[test]
-    fn the_migration_command_names_the_directory_unless_it_is_the_default() {
+    fn the_cli_command_names_the_directory_unless_it_is_the_default() {
         let default = Path::new("/data/adamantine");
-        assert_eq!(migration_command(default, default), "admc");
+        assert_eq!(cli_command_unless_default(default, default), "admc");
 
         #[cfg(not(windows))]
         let examples = [
@@ -859,7 +861,10 @@ mod tests {
             (r#"C:\ada"chat"#, r#"admc --data "C:\ada\"chat""#),
         ];
         for (path, command) in examples {
-            assert_eq!(migration_command(Path::new(path), default), command);
+            assert_eq!(
+                cli_command_unless_default(Path::new(path), default),
+                command
+            );
         }
     }
 
@@ -876,13 +881,7 @@ mod tests {
             message.contains(&dir.path().display().to_string()),
             "{message}"
         );
-        assert!(
-            message.contains(&migration_command(
-                dir.path(),
-                &adamantine_config::default_data_dir()
-            )),
-            "{message}"
-        );
+        assert!(message.contains(&cli_command(dir.path())), "{message}");
     }
 
     #[test]

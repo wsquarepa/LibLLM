@@ -8,7 +8,8 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
 use super::row_edit::RowEdit;
-use super::{ChatView, Failure, turn};
+use super::{ChatView, Failure};
+use crate::app_view::feedback;
 
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
@@ -26,14 +27,6 @@ impl Unsaved {
         match self {
             Self::Edit(_) => "The edit is not saved",
             Self::Reply(_) => "The reply is not saved",
-        }
-    }
-
-    /// How to keep it, for a window that did not close because of it.
-    pub(crate) fn kept_by(&self) -> &'static str {
-        match self {
-            Self::Edit(_) => "To keep it, save or send it in the chat.",
-            Self::Reply(_) => "To keep it, choose Save under it in the chat.",
         }
     }
 }
@@ -82,15 +75,10 @@ impl ChatView {
     }
 
     /// What is not stored of the session shown: the edit, then the reply.
-    fn all_unsaved(&self, cx: &App) -> impl Iterator<Item = Unsaved> + use<> {
+    pub(crate) fn all_unsaved(&self, cx: &App) -> impl Iterator<Item = Unsaved> + use<> {
         let edit = self.unsaved_edit(cx).map(Unsaved::Edit);
         let reply = self.unsaved_reply.clone().map(Unsaved::Reply);
         edit.into_iter().chain(reply)
-    }
-
-    /// The first thing of the session shown that is not stored, if any.
-    pub(crate) fn unsaved(&self, cx: &App) -> Option<Unsaved> {
-        self.all_unsaved(cx).next()
     }
 
     pub(crate) fn discard(
@@ -117,20 +105,21 @@ impl ChatView {
     /// Ends the open edit, whose message is no longer shown. Text that is not stored is reported.
     pub(super) fn drop_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.unsaved_edit(cx) {
-            let reason = "Its message is no longer shown.";
-            turn::report_lost("An edit is not saved", reason, &text, window, cx);
+            let report = format!("Its message is no longer shown.\n\n{text}");
+            feedback::failure("An edit is not saved", report, window, cx);
         }
         self.end_edit(window, cx);
     }
 
-    /// The first thing that is not stored and that no close of the window was refused for yet.
-    pub(crate) fn refuses_close(&self, cx: &App) -> Option<Unsaved> {
-        self.all_unsaved(cx)
-            .find(|unsaved| !self.refused_close.contains(unsaved))
-    }
-
-    pub(crate) fn close_was_refused(&mut self, unsaved: Unsaved) {
+    /// Refuses a close of the window once for each thing that is not stored. Returns the title of
+    /// the one it is refused for now.
+    pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<&'static str> {
+        let unsaved = self
+            .all_unsaved(cx)
+            .find(|unsaved| !self.refused_close.contains(unsaved))?;
+        let title = unsaved.title();
         self.refused_close.push(unsaved);
+        Some(title)
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

@@ -79,8 +79,9 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
-pub(crate) use self::unsaved::Unsaved;
+use self::unsaved::Unsaved;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
+use crate::app_view::feedback;
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChainTurn, ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
@@ -1296,7 +1297,13 @@ impl ChatView {
         if !same_session {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
-            self.abandon_generation(window, cx);
+            // What the generation left behind cannot store is still reported.
+            if let Some(mut generation) = self.generation.take() {
+                generation.left.set(true);
+                std::mem::replace(&mut generation.events, Task::ready(())).detach();
+            }
+            self.queued = None;
+            self.forget_draft(window, cx);
             self.show_chain_turn(ChainTurn::Idle, cx);
             self.forget_condensing();
             self.failure = None;
@@ -1370,22 +1377,11 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Ends the generation for another session to be shown. What it cannot store is still
-    /// reported.
-    fn abandon_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut generation) = self.generation.take() {
-            generation.left.set(true);
-            std::mem::replace(&mut generation.events, Task::ready(())).detach();
-        }
-        self.queued = None;
-        self.forget_draft(window, cx);
-    }
-
     /// Clears the reply on screen. One that is not stored is reported with its text.
     fn forget_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reply) = self.unsaved_reply.take() {
-            let reason = "The chat went on before it was saved.";
-            turn::report_lost(turn::REPLY_NOT_SAVED, reason, reply.text(), window, cx);
+            let report = format!("The chat went on before it was saved.\n\n{}", reply.text());
+            feedback::failure(turn::REPLY_NOT_SAVED, report, window, cx);
         }
         self.draft = None;
         self.draft_speaker = None;
@@ -1605,13 +1601,10 @@ impl ChatView {
 
     /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
     fn saving_reason(&self) -> Option<&'static str> {
-        if self.saving_reply {
-            Some(composer::SAVING_REPLY_REASON)
-        } else if self.editing.as_ref().is_some_and(Editing::is_saving) {
-            Some(composer::SAVING_EDIT_REASON)
-        } else {
-            None
-        }
+        let edit = self.editing.as_ref().is_some_and(Editing::is_saving);
+        self.saving_reply
+            .then_some(composer::SAVING_REPLY_REASON)
+            .or(edit.then_some(composer::SAVING_EDIT_REASON))
     }
 
     /// Whether what the user asks for has to wait for a Save to end, which a note then says. It is

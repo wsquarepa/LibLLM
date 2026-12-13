@@ -22,23 +22,13 @@ const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole
 
 pub(super) const REPLY_NOT_SAVED: &str = "A reply is not saved";
 
-/// Reports that `text` is no longer on screen and not stored, because of `reason`.
-pub(super) fn report_lost(
-    title: &'static str,
-    reason: &str,
-    text: &str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    feedback::failure(title, format!("{reason}\n\n{text}"), window, cx);
-}
-
 /// Reports what the user loses by `event` of a turn whose session is no longer shown: the reply
 /// that arrived, or the message that `ask` posts.
 pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, cx: &mut App) {
     match event {
         TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. }) => {
-            report_lost(REPLY_NOT_SAVED, message, reply.text(), window, cx);
+            let report = format!("{message}\n\n{}", reply.text());
+            feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
         TurnEvent::Ended(TurnEnd::Refused(error)) => {
             report_not_sent(ask, &error_chain(error), window, cx);
@@ -59,12 +49,12 @@ pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: 
     else {
         return;
     };
-    let files: String = attachments
-        .iter()
-        .map(|file| format!("\n\nFile: {}", file.basename()))
-        .collect();
-    let message = format!("{text}{files}");
-    report_lost("A message was not sent", reason, &message, window, cx);
+    let mut report = format!("{reason}\n\n{text}");
+    for file in attachments {
+        report.push_str("\n\nFile: ");
+        report.push_str(file.basename());
+    }
+    feedback::failure("A message was not sent", report, window, cx);
 }
 
 impl ChatView {

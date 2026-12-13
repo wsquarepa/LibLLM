@@ -429,7 +429,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(unsaved) = self.chat.read(cx).unsaved(cx) else {
+        let Some(unsaved) = self.chat.read(cx).all_unsaved(cx).next() else {
             leave(self, window, cx);
             return;
         };

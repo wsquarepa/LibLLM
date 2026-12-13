@@ -269,95 +269,78 @@ impl Place {
     }
 }
 
-/// A way to another session: what opens first, and the step that leaves the session.
-struct Way {
-    name: &'static str,
-    prepare: fn(&Entity<AppView>, &mut VisualTestContext),
-    leave: fn(&mut VisualTestContext, other: &str),
-}
-
-const WAYS: [Way; 6] = [
-    Way {
-        name: "its row in the sidebar",
-        prepare: |_, _| {},
-        leave: |visual, other| click_row(visual, other),
-    },
-    Way {
-        name: "a hit in it",
-        prepare: |_, _| {},
-        leave: |visual, _| jump_to_first_hit(visual, "elsewhere"),
-    },
-    Way {
-        name: "Fork",
-        prepare: |_, _| {},
-        leave: |visual, _| {
+/// Takes the step `way` names to another session than the one open, which a wizard asks for only
+/// once it is open and filled in.
+fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
+    match way {
+        "its row" => click_row(visual, other),
+        "a hit in it" => jump_to_first_hit(visual, "elsewhere"),
+        "Fork" => {
             focus_message(visual, 0);
             press(visual, "f");
-        },
-    },
-    Way {
-        name: "/clear",
-        prepare: |_, _| {},
-        leave: |visual, _| submit(visual, "/clear"),
-    },
-    Way {
-        name: "Start without a character",
-        prepare: open_wizard,
-        leave: |visual, _| click(visual, WIZARD_WITHOUT_CHARACTER_SELECTOR),
-    },
-    Way {
-        name: "the new-chat wizard",
-        prepare: |view, visual| {
-            import_card(&stored_database(), BOB_CARD);
-            open_wizard(view, visual);
-            click(visual, leak(new_chat_card(BOB_NAME)));
-            press(visual, primary_enter());
-            press(visual, primary_enter());
-        },
-        leave: |visual, _| click(visual, WIZARD_NEXT_SELECTOR),
-    },
-];
+        }
+        "Start without a character" => click(visual, WIZARD_WITHOUT_CHARACTER_SELECTOR),
+        "Create" => click(visual, WIZARD_NEXT_SELECTOR),
+        command => submit(visual, command),
+    }
+}
 
 #[gpui::test]
 async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
-    for place in [Place::Row, Place::Composer] {
-        // No command runs while the composer holds an edit.
-        let ways = WAYS
-            .iter()
-            .filter(|way| matches!(place, Place::Row) || way.name != "/clear");
-        for way in ways {
-            let case = format!("{place:?}, {}", way.name);
-            let _data_dir = isolated_data_dir();
-            let (startup, ids) = two_chats();
-            let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-            let text = place.edit(&mut visual);
-            (way.prepare)(&view, &mut visual);
-            let stored = || {
-                let heads: Vec<_> = ids
-                    .iter()
-                    .map(|id| stored_session(id).tree.head())
-                    .collect();
-                (stored_sessions().len(), heads)
-            };
-            let before = stored();
-
-            (way.leave)(&mut visual, &ids[0]);
-            click(&mut visual, CONFIRM_CANCEL_SELECTOR);
-
-            assert_eq!(stored(), before, "{case}");
-            assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
-            assert_eq!(place.text(&view, &visual).as_deref(), Some(text), "{case}");
-
-            (way.leave)(&mut visual, &ids[0]);
-            click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-
-            assert_ne!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
-            assert_eq!(place.text(&view, &visual), None, "{case}");
-            assert_eq!(stored_messages(&ids[1]).len(), 5, "{case}");
+    let both = [
+        "its row",
+        "a hit in it",
+        "Fork",
+        "Start without a character",
+        "Create",
+    ];
+    let in_composer = both.map(|way| (Place::Composer, way));
+    // No command runs while the composer holds an edit.
+    let in_row = both.map(|way| (Place::Row, way));
+    for (place, way) in in_row
+        .into_iter()
+        .chain([(Place::Row, "/clear")])
+        .chain(in_composer)
+    {
+        let case = format!("{place:?}, {way}");
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+        if way == "Create" {
+            import_card(&stored_database(), BOB_CARD);
+            open_wizard(&view, &mut visual);
+            click(&mut visual, leak(new_chat_card(BOB_NAME)));
+            press(&mut visual, primary_enter());
+            press(&mut visual, primary_enter());
+        } else if way == "Start without a character" {
+            open_wizard(&view, &mut visual);
         }
+        let stored = || {
+            let heads: Vec<_> = ids
+                .iter()
+                .map(|id| stored_session(id).tree.head())
+                .collect();
+            (stored_sessions().len(), heads)
+        };
+        let before = stored();
+
+        leave(way, &mut visual, &ids[0]);
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+
+        assert_eq!(stored(), before, "{case}");
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
+        assert_eq!(place.text(&view, &visual).as_deref(), Some(text), "{case}");
+
+        leave(way, &mut visual, &ids[0]);
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+        assert_ne!(open_id(&view, &visual).as_ref(), Some(&ids[1]), "{case}");
+        assert_eq!(place.text(&view, &visual), None, "{case}");
+        assert_eq!(stored_messages(&ids[1]).len(), 5, "{case}");
     }
 }
 

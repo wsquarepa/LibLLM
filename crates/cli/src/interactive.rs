@@ -48,6 +48,7 @@ pub fn confirm(prompt: &str, default: bool) -> Result<Option<bool>> {
 
 /// Asks `message` followed by `[y/N]` on stderr and reads one line from stdin. True on `y` or
 /// `yes` in any case; false on anything else, including end of input and an empty line.
+/// Errors when the question cannot be shown or the answer cannot be read.
 pub fn confirm_yes(message: &str) -> Result<bool> {
     eprint!("{message} [y/N] ");
     io::stderr().flush().context("failed to flush stderr")?;

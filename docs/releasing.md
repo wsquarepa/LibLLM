@@ -27,7 +27,7 @@ Every target builds both binaries (`admc`, the CLI, and `adamantine`, the deskto
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | `Adamantine_Chat-<version>-<target>.dmg` |
 | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | `adamantine-<version>-<target>.zip` |
 
-The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/install.rs`) and the repository-root `install.sh` download them. Never rename them.
+The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/asset.rs`) and the repository-root `install.sh` download them. Never rename them.
 
 - The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font), `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
 - The AppImage holds the desktop app, the desktop entry, the icons and `usr/share/licenses/adamantine-chat/NotoSans-OFL.txt`. It is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.

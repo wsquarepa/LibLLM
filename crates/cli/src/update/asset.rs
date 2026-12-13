@@ -59,7 +59,8 @@ pub(crate) async fn download_asset(client: &Client, asset: &Asset, what: &str) -
 }
 
 /// Writes `bytes` to `path` and makes the file executable where the platform has such a mode.
-/// `what` names the file in error messages.
+/// `what` names the file in error messages. Errors when the file cannot be written or its mode
+/// cannot be set, which can leave a part of it at `path`.
 pub(crate) fn write_executable(path: &Path, bytes: &[u8], what: &str) -> Result<()> {
     std::fs::write(path, bytes).with_context(|| format!("failed to write {what}"))?;
     #[cfg(unix)]
@@ -129,7 +130,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_written_executable_can_be_run() {
+    fn a_written_file_replaces_the_old_one_and_is_executable() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("temp dir");

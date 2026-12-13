@@ -151,7 +151,8 @@ async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Release> {
     release
 }
 
-/// Fetches the release published for `tag` from the API at `api_base`.
+/// Fetches the release published for `tag` from the API at `api_base`. Errors when the request
+/// fails, no release has the tag, or the answer is not a release.
 pub async fn fetch_release_by_tag(
     client: &reqwest::Client,
     api_base: &str,

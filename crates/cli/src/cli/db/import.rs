@@ -7,7 +7,7 @@ use std::path::Path;
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use anyhow::{Context, Result};
 
-use super::{DbContext, confirm_yes};
+use super::DbContext;
 use crate::exit;
 
 pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
@@ -32,7 +32,7 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
             ctx.db_path.display(),
             path.display()
         );
-        if !confirm_yes(&prompt)? {
+        if !crate::interactive::confirm_yes(&prompt)? {
             std::process::exit(exit::USER_DECLINED);
         }
     }

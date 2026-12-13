@@ -8,7 +8,6 @@ pub mod parser;
 pub mod shell;
 pub mod sql;
 
-use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use adamantine_core::crypto::KeySet;
@@ -111,18 +110,4 @@ impl DbContext {
             Ok(Database::open_for_reading(&self.db_path, key)?)
         }
     }
-}
-
-/// Prompt the user for `y/N` confirmation. Returns true on `y`/`Y`/`yes`,
-/// false otherwise (including EOF and empty input).
-pub fn confirm_yes(message: &str) -> Result<bool> {
-    eprint!("{message} [y/N] ");
-    io::stderr().flush().ok();
-    let mut line = String::new();
-    let read = io::stdin().lock().read_line(&mut line)?;
-    if read == 0 {
-        return Ok(false);
-    }
-    let trimmed = line.trim();
-    Ok(trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes"))
 }

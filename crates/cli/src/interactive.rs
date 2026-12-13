@@ -5,7 +5,7 @@
 //! each subcommand does not re-implement it.
 
 use std::fmt::Write as _;
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use anyhow::{Context, Result};
 use dialoguer::console::{Key, Style, Term, style};
@@ -44,6 +44,20 @@ pub fn confirm(prompt: &str, default: bool) -> Result<Option<bool>> {
         .default(default)
         .interact_opt()
         .context("failed to show confirm prompt")
+}
+
+/// Asks `message` followed by `[y/N]` on stderr and reads one line from stdin. True on `y` or
+/// `yes` in any case; false on anything else, including end of input and an empty line.
+pub fn confirm_yes(message: &str) -> Result<bool> {
+    eprint!("{message} [y/N] ");
+    io::stderr().flush().context("failed to flush stderr")?;
+    let mut line = String::new();
+    let read = io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .context("failed to read the answer")?;
+    let answer = line.trim();
+    Ok(read > 0 && (answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")))
 }
 
 /// First index shown in the [`arrow_select`] viewport, given the current selection.

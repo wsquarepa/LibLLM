@@ -40,7 +40,7 @@ pub fn talkativeness_notches(character_count: usize) -> u8 {
     (character_count.saturating_mul(2)).min(u8::MAX as usize) as u8
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CharacterAttachment {
     pub id: CharacterId,
     pub talkativeness: f32,

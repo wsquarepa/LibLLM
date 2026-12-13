@@ -23,7 +23,7 @@ use adamantine_core::group_chat::{
 use adamantine_core::preset::ReasoningPreset;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, NodeId, Role, Session};
-use adamantine_storage::db::{Database, SessionChanges, Under};
+use adamantine_storage::db::{Database, Under};
 use futures_util::TryStreamExt as _;
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
@@ -33,8 +33,8 @@ use crate::characters::deleted_cast;
 use crate::chat::failure::ReplyFailure;
 use crate::chat::{
     ChatContext, ChatError, GroupReply, NextPrompt, Outcome, ReplyStorage, ReplyStream,
-    SessionLane, StopHandle, TurnOverrides, UnsavedReply, load_turn_prompt, open_session,
-    sent_messages,
+    ReplyTarget, SessionLane, StopHandle, StoreError, TurnOverrides, UnsavedReply,
+    load_turn_prompt, sent_messages,
 };
 use crate::condensing::{self, CondenseError, Condensed};
 use crate::prompt::{Activation, TurnPrompt};
@@ -88,13 +88,43 @@ impl Ask {
     }
 }
 
-/// An [`Ask`] of a stored session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An [`Ask`] of a session.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
     pub session_id: String,
     pub ask: Ask,
     /// Applied to the prompt of every reply of the turn.
     pub overrides: TurnOverrides,
+    pub storing: Storing,
+}
+
+impl Turn {
+    /// The id the session is stored under, or `None` while it is the new one the turn starts.
+    pub(crate) fn stored_session(&self) -> Option<&str> {
+        match self.storing {
+            Storing::WithReply {
+                new_session: Some(_),
+            } => None,
+            Storing::MessageFirst | Storing::WithReply { new_session: None } => {
+                Some(&self.session_id)
+            }
+        }
+    }
+}
+
+/// When a turn stores what it posts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Storing {
+    /// Before anything else happens, so that nothing that happens to the turn later loses it. What
+    /// arrived of a reply is stored too, however it ended.
+    MessageFirst,
+    /// Together with the reply, once that is whole and the receiver has handled every event before
+    /// [`TurnEvent::ReplyWhole`]. A turn that ends in any other way stores nothing but a Summary.
+    /// A turn chain, whose replies are stored one by one, stores its message first all the same.
+    WithReply {
+        /// The session the turn starts, stored with them. `None` when it is stored already.
+        new_session: Option<Box<Session>>,
+    },
 }
 
 /// What a turn reports, in order.
@@ -113,12 +143,19 @@ pub enum TurnEvent {
     /// entries, in injection order. Comes once per reply, before its first fragment, and never
     /// for a request the server did not accept.
     PromptSent { activations: Vec<Activation> },
+    /// A fragment of what the server sent, as it was sent. What it adds to the thinking and to the
+    /// reply follows.
+    Received(String),
     /// A fragment of the reply.
     Token(String),
     /// A fragment of the model's thinking, split from the reply by the reasoning preset.
     ReasoningToken(String),
     /// The closing marker arrived. Subsecond thinking has no recorded duration.
     ReasoningFinished { seconds: Option<u32> },
+    /// The request for a reply that is stored with its message ([`Storing::WithReply`]) completed,
+    /// and both are stored once the receiver asks for the next event. Dropping the events instead
+    /// stores nothing.
+    ReplyWhole,
     /// The reply is complete and stored as this node.
     ReplyStored { node_id: NodeId },
     /// The turn is over, for this reason. Always the last event.
@@ -156,14 +193,15 @@ pub enum TurnEnd {
     ReplyRemovedByRules,
     /// What was asked cannot be done, or could not be read or posted. Nothing is stored or sent.
     Refused(ChatError),
-    /// What was asked is posted, and then the session could not be read to choose the next speaker
+    /// What was asked can be done, and then the session could not be read to choose the next speaker
     /// of the chain, or to have the one asked for reply. What the turn stored before stays stored.
     Unreadable(ChatError),
-    /// The reply could not be stored. What had streamed so far is not saved, and `reply` can
-    /// store it later (see [`super::store_unsaved_reply`]). `message` also says why the request
-    /// failed when it did.
+    /// The reply could not be stored, because of `error`. What had streamed so far is not saved,
+    /// and `reply` can store it later (see [`super::store_unsaved_reply`]). `message` says why,
+    /// and also why the request failed when it did.
     StorageFailed {
         message: String,
+        error: StoreError,
         reply: Box<UnsavedReply>,
     },
 }
@@ -180,24 +218,41 @@ pub enum TurnEnd {
 /// retry of a group reply whose action values cannot be decoded, and [`ChatError::Storage`] when
 /// the database, or a card, persona or world book the prompt names, cannot be read.
 pub fn read_prompt(ctx: &ChatContext, turn: &Turn) -> Result<NextPrompt, ChatError> {
-    let (db, session) = open_session(ctx, &turn.session_id)?;
+    let (db, session) = open_turn(ctx, turn)?;
     let prompt = asked(session, &turn.ask)?.prompt(ctx, &db, turn)?;
     Ok(NextPrompt::new(ctx, prompt))
+}
+
+/// The session of `turn` as the turn sees it: the stored one or the one it starts, with the
+/// persona and scenario the turn gives it.
+pub(crate) fn open_turn(ctx: &ChatContext, turn: &Turn) -> Result<(Database, Session), ChatError> {
+    let db = Database::open_current(&ctx.database_path, ctx.database_key.as_ref())?;
+    let mut session = match &turn.storing {
+        Storing::WithReply {
+            new_session: Some(session),
+        } => (**session).clone(),
+        Storing::MessageFirst | Storing::WithReply { new_session: None } => {
+            db.load_session(&turn.session_id)?
+        }
+    };
+    turn.overrides.apply(&mut session);
+    Ok((db, session))
 }
 
 /// Runs `turn`: returns the work, to be spawned on a tokio runtime, and what it reports. The work
 /// is over once nothing is left to store. The prompt of a chain of one is read before its message
 /// is posted, and posting is all or nothing.
 ///
-/// Posting comes first, so that nothing that happens to the turn later loses the message. The turn
-/// then waits for `lane`, which condensing may hold, and holds it to its end. It condenses the
-/// branch above what it posted when that is due, counting the prompt of the reply it is about to
+/// What is posted is stored when [`Turn::storing`] says, and first unless it says otherwise. The
+/// turn then waits for `lane`, which condensing may hold, and holds it to its end. It condenses the
+/// branch above what it posts when that is due, counting the prompt of the reply it is about to
 /// ask for. Condensing that fails or is cancelled holds nothing back: the oldest messages are left
 /// out of the prompt instead. Each reply goes under the message it answers, wherever another writer
 /// has moved the session's head meanwhile.
 ///
 /// [`StopHandle::stop`] ends the turn: what arrived of the reply that streams is kept and no other
-/// starts, and a turn that has not asked for a reply yet still posts its message.
+/// starts, and a turn that stores its message first and has not asked for a reply yet still posts
+/// it.
 /// [`StopHandle::cancel_summary`] has it go on without a Summary. Dropping the events ends it at the
 /// next event.
 pub fn run_turn(
@@ -229,13 +284,13 @@ pub fn run_turn(
     (work, events)
 }
 
-/// A stored session with an [`Ask`] applied to it, in memory only.
+/// A session with an [`Ask`] applied to it, in memory only.
 pub(crate) struct Asked {
     /// Its branch is the history the reply is written after.
     pub(crate) session: Session,
     /// The messages the ask posts, pushed to `session` and not yet stored.
     posted: Vec<Message>,
-    /// Where they go.
+    /// Where the first of them goes, or the reply when there are none.
     under: Under,
     /// The group member who replies: the one the ask names, or who the reply it writes again
     /// records. `None` leaves it to the chat.
@@ -251,39 +306,39 @@ impl Asked {
         db: &Database,
         turn: &Turn,
     ) -> Result<TurnPrompt, ChatError> {
-        let speaker = self.speaker.as_ref();
-        reply_prompt(ctx, db, turn, &self.session, speaker, &self.placement)
+        let prompt = load_turn_prompt(ctx, db, turn, &self.session, self.speaker.as_ref())?;
+        Ok(match self.placement {
+            Placement::Next(_) | Placement::Retry(_) => prompt,
+            Placement::Continue(_) => prompt.continuing(),
+        })
     }
 }
 
-/// Where a reply goes and what it is stored with.
+/// Which version of which reply is written.
 pub(crate) enum Placement {
-    /// A new reply under the session's head. A group's records the action values as they stand
+    /// A new reply at the end of the branch. A group's records the action values as they stand
     /// and is stored with this change.
     Next(Option<ActionValueChange>),
-    /// Another version of a reply, under the session's head. A group's records this snapshot of
-    /// the action values from before the reply it replaces and restores them as it is stored;
-    /// with no snapshot, it records none and changes no action value.
+    /// Another version of a reply. A group's records this snapshot of the action values from
+    /// before the reply it replaces and restores them as it is stored; with no snapshot, it
+    /// records none and changes no action value.
     Retry(Option<ActionValueSnapshot>),
-    /// The head reply `original`, with what arrives added to it, stored as a new sibling of it
-    /// under `parent` that keeps the speaker and snapshot it records, changing no action value.
-    Continue {
-        parent: Option<NodeId>,
-        original: Message,
-    },
+    /// This reply, which ends the branch, with what arrives added to it. It is stored as a new
+    /// sibling of it that keeps the speaker and snapshot it records, changing no action value.
+    Continue(Message),
 }
 
 /// Applies `ask` to `session`. Errors as [`read_prompt`] does for an ask that does not fit the
 /// session.
 pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError> {
-    let mut under = Under::Head;
-    let (parent, posted, speaker, placement) = match ask {
+    let (head, under, posted, speaker, placement) = match ask {
         Ask::Send {
             text,
             attachments,
             speaker,
         } => (
             session.tree.head(),
+            Under::Head,
             sent_messages(text, attachments),
             speaker.clone(),
             Placement::Next(None),
@@ -296,11 +351,12 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
             let UserEdit { replaced, messages } =
                 branches::user_edit(&session, *node_id, text, attachments)?;
             let parent = session.tree.node(replaced).and_then(|node| node.parent);
-            under = Under::Beside(replaced);
-            (parent, messages, None, Placement::Next(None))
+            let under = Under::Beside(replaced);
+            (parent, under, messages, None, Placement::Next(None))
         }
         Ask::Answer { speaker } => (
             session.tree.head(),
+            Under::Message(session.tree.head()),
             Vec::new(),
             speaker.clone(),
             Placement::Next(None),
@@ -327,8 +383,9 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
                 .map(ActionValueSnapshot::decode)
                 .transpose()
                 .map_err(|source| ChatError::UnreadableSnapshot { node_id, source })?;
+            let under = Under::Message(node.parent);
             let placement = Placement::Retry(snapshot);
-            (node.parent, Vec::new(), speaker, placement)
+            (node.parent, under, Vec::new(), speaker, placement)
         }
         Ask::Continue => {
             let head = session.tree.head();
@@ -336,15 +393,13 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
                 .and_then(|head| session.tree.node(head))
                 .filter(|node| node.message.role == Role::Assistant)
                 .ok_or(ChatError::NothingToContinue)?;
-            let placement = Placement::Continue {
-                parent: reply.parent,
-                original: reply.message.clone(),
-            };
+            let under = Under::Message(reply.parent);
+            let placement = Placement::Continue(reply.message.clone());
             let speaker = recorded_speaker(&session, &reply.message);
-            (head, Vec::new(), speaker, placement)
+            (head, under, Vec::new(), speaker, placement)
         }
     };
-    session.tree.set_head(parent);
+    session.tree.set_head(head);
     for message in &posted {
         session.tree.push(session.tree.head(), message.clone());
     }
@@ -388,7 +443,7 @@ fn refuse_unavailable(
             id: session_id.to_owned(),
         });
     }
-    if let Placement::Retry(_) | Placement::Continue { .. } = placement {
+    if let Placement::Retry(_) | Placement::Continue(_) = placement {
         let resolved = db.resolve_character(speaker)?;
         if resolved.deleted {
             return Err(ChatError::SpeakerDeleted {
@@ -402,22 +457,6 @@ fn refuse_unavailable(
         });
     }
     Ok(())
-}
-
-/// The prompt of a reply of `turn` in `session`, by `speaker` as [`load_turn_prompt`] reads it.
-fn reply_prompt(
-    ctx: &ChatContext,
-    db: &Database,
-    turn: &Turn,
-    session: &Session,
-    speaker: Option<&CharacterId>,
-    placement: &Placement,
-) -> Result<TurnPrompt, ChatError> {
-    let prompt = load_turn_prompt(ctx, db, &turn.session_id, session, speaker, &turn.overrides)?;
-    Ok(match placement {
-        Placement::Next(_) | Placement::Retry(_) => prompt,
-        Placement::Continue { .. } => prompt.continuing(),
-    })
 }
 
 /// One reply, read and ready to stream.
@@ -502,28 +541,29 @@ fn next_speaker(
     })
 }
 
-/// A turn whose message is posted. Every method blocks on the database.
+/// A turn that can be answered, and whose message is stored when it is stored first. Every method
+/// blocks on the database.
 struct TurnSource {
     ctx: ChatContext,
     /// What is left to ask.
     turn: Turn,
-    /// The end of the turn's branch: what it posted last, or else the session's head.
+    /// The stored end of the turn's branch: what it posted last, or else the session's head.
     head: Option<NodeId>,
     /// Whether the speaker mode chooses who replies, until it ends the chain.
     is_chain: bool,
 }
 
 impl TurnSource {
-    /// Checks what is asked and stores what it posts, all or nothing: an error stores nothing.
-    /// The message a chain answers starts a new round, so the action values are renormalised
-    /// with it and the lowest is zero.
+    /// Checks what is asked and, unless that waits for the reply, stores what it posts, all or
+    /// nothing: an error stores nothing. The message a chain answers starts a new round, so the
+    /// action values are renormalised with it and the lowest is zero.
     fn post(ctx: ChatContext, turn: Turn) -> Result<Self, ChatError> {
         if let Ask::Send { text, .. } | Ask::Edit { text, .. } = &turn.ask
             && text.trim().is_empty()
         {
             return Err(ChatError::EmptyMessage);
         }
-        let (mut db, session) = open_session(&ctx, &turn.session_id)?;
+        let (mut db, session) = open_turn(&ctx, &turn)?;
         let mut source = Self {
             head: session.tree.head(),
             is_chain: false,
@@ -532,18 +572,28 @@ impl TurnSource {
         };
         let asked = asked(session, &source.turn.ask)?;
         let (posted, under) = (asked.posted.clone(), asked.under);
-        let mut changes = SessionChanges::default();
+        let mut renormalise = None;
         if let (true, None, Placement::Next(_)) =
             (asked.session.is_group(), &asked.speaker, &asked.placement)
         {
             source.is_chain = true;
-            changes.action_values = Some(ActionValueChange::Renormalise);
+            source.turn.storing = Storing::MessageFirst;
+            renormalise = Some(ActionValueChange::Renormalise);
         } else {
             db = source.answer(db, asked)?.storage.db;
         }
+        if let Storing::WithReply { .. } = source.turn.storing {
+            return Ok(source);
+        }
         if let Some((message, files)) = posted.split_last() {
-            let session_id = &source.turn.session_id;
+            let Turn {
+                session_id,
+                overrides,
+                ..
+            } = &mut source.turn;
+            let changes = overrides.changes(renormalise);
             source.head = Some(db.append_message(session_id, under, files, message, &changes)?);
+            (overrides.persona, overrides.scenario) = (None, None);
         }
         source.turn.ask = source.turn.ask.after_failure(None);
         Ok(source)
@@ -551,7 +601,7 @@ impl TurnSource {
 
     /// Reads the session as it is stored now, on the branch that ends at `head`.
     fn open(&self, head: Option<NodeId>) -> Result<(Database, Session), ChatError> {
-        let (db, mut session) = open_session(&self.ctx, &self.turn.session_id)?;
+        let (db, mut session) = open_turn(&self.ctx, &self.turn)?;
         session.tree.set_head(head);
         Ok((db, session))
     }
@@ -563,18 +613,23 @@ impl TurnSource {
             speaker,
             placement,
             ..
-        } = asked;
-        let session_id = &self.turn.session_id;
-        refuse_unavailable(&db, session_id, &session, speaker.as_ref(), &placement)?;
+        } = &asked;
+        refuse_unavailable(
+            &db,
+            &self.turn.session_id,
+            session,
+            speaker.as_ref(),
+            placement,
+        )?;
         let answers_user = session
             .tree
             .head()
             .and_then(|head| session.tree.node(head))
             .is_some_and(|node| node.message.role == Role::User);
-        if let (None, Placement::Next(_), false) = (&speaker, &placement, answers_user) {
+        if let (None, Placement::Next(_), false) = (speaker, placement, answers_user) {
             return Err(ChatError::NothingToRetry);
         }
-        self.reply(db, &session, speaker, placement)
+        self.reply(db, asked)
     }
 
     /// Reads the session as it is stored now and the turn of the member its speaker mode chooses
@@ -583,45 +638,40 @@ impl TurnSource {
         let cap = self.ctx.group_chat.effective_max_consecutive_turns();
         let (db, session) = self.open(progress.head).map_err(TurnEnd::Unreadable)?;
         let choice = next_speaker(&session, progress, cap, &mut rand::rng())?;
-        let placement = Placement::Next(Some(choice.change));
-        let reply = self
-            .reply(db, &session, Some(choice.speaker), placement)
-            .map_err(TurnEnd::Unreadable)?;
+        let asked = Asked {
+            session,
+            posted: Vec::new(),
+            under: Under::Message(progress.head),
+            speaker: Some(choice.speaker),
+            placement: Placement::Next(Some(choice.change)),
+        };
+        let reply = self.reply(db, asked).map_err(TurnEnd::Unreadable)?;
         Ok((reply, choice.charged))
     }
 
-    /// Reads the reply that `speaker` gives in `session`, which goes where `placement` says.
-    fn reply(
-        &self,
-        db: Database,
-        session: &Session,
-        speaker: Option<CharacterId>,
-        placement: Placement,
-    ) -> Result<PreparedReply, ChatError> {
+    /// Reads the reply that `asked` asks for, stored with what `asked` posts.
+    fn reply(&self, db: Database, asked: Asked) -> Result<PreparedReply, ChatError> {
         let Self { ctx, turn, .. } = self;
-        let prompt = reply_prompt(ctx, &db, turn, session, speaker.as_ref(), &placement)?;
+        let prompt = asked.prompt(ctx, &db, turn)?;
         let sampling =
-            sampling_presets::resolve(&db, Some(&turn.session_id), &ctx.sampling_overrides)?;
-        let new_reply = |snapshot, change| {
-            speaker.clone().map(|speaker| GroupReply {
-                speaker,
-                snapshot,
-                change,
-            })
-        };
-        let reasoning = ctx.reasoning_preset.clone();
-        let (parent, original, group, reasoning) = match placement {
+            sampling_presets::resolve(&db, turn.stored_session(), &ctx.sampling_overrides)?;
+        let Asked {
+            session,
+            posted,
+            under,
+            speaker,
+            placement,
+        } = asked;
+        let (original, snapshot, change) = match placement {
             Placement::Next(change) => {
                 let snapshot = ActionValueSnapshot::of(&session.characters);
-                let group = new_reply(Some(snapshot), change);
-                (session.tree.head(), None, group, reasoning)
+                (None, Some(snapshot), change)
             }
             Placement::Retry(snapshot) => {
                 let restore = snapshot.clone().map(ActionValueChange::Restore);
-                let group = new_reply(snapshot, restore);
-                (session.tree.head(), None, group, reasoning)
+                (None, snapshot, restore)
             }
-            Placement::Continue { parent, original } => (parent, Some(original), None, None),
+            Placement::Continue(original) => (Some(original), None, None),
         };
         let speaker = match speaker {
             Some(speaker) => {
@@ -630,17 +680,33 @@ impl TurnSource {
             }
             None => None,
         };
+        let group = speaker.as_ref().map(|(speaker, _)| GroupReply {
+            speaker: speaker.clone(),
+            snapshot,
+        });
+        let target = match turn.stored_session() {
+            Some(_) => ReplyTarget::Stored {
+                // A message that waits for its reply goes on the branch the prompt was built from.
+                under: match under {
+                    Under::Head => Under::Message(self.head),
+                    Under::Message(_) | Under::Beside(_) => under,
+                },
+                above: posted,
+                changes: turn.overrides.changes(change),
+            },
+            None => ReplyTarget::New(Box::new(session)),
+        };
         Ok(PreparedReply {
             speaker,
+            reasoning: ctx.reasoning_preset.clone().filter(|_| original.is_none()),
             storage: ReplyStorage {
                 db,
                 session_id: turn.session_id.clone(),
-                parent,
+                target,
                 original,
                 group,
             },
             prompt,
-            reasoning,
             sampling,
         })
     }
@@ -749,9 +815,12 @@ impl Runner {
             }
         }
         let mut reply = ReplyStream::new(prepared.reasoning);
-        let outcome = self
+        let mut outcome = self
             .stream(&prepared.prompt, &prepared.sampling, &mut reply)
             .await;
+        if let Storing::WithReply { .. } = self.source.turn.storing {
+            outcome = self.only_whole(outcome).await?;
+        }
         let node_id = prepared
             .storage
             .finish(&reply, &prepared.prompt, outcome)
@@ -761,6 +830,33 @@ impl Runner {
             .await
             .ok();
         Ok(node_id)
+    }
+
+    /// Lets a reply that is stored with its message through once it is whole and the receiver has
+    /// handled all that came before, and otherwise returns the end of the turn, which stores
+    /// nothing.
+    async fn only_whole(&self, outcome: Outcome) -> Result<Outcome, TurnEnd> {
+        let stopped = || TurnEnd::Stopped { node_id: None };
+        match outcome {
+            Outcome::Completed => {}
+            Outcome::Stopped => return Err(stopped()),
+            Outcome::Failed(failure) => {
+                return Err(TurnEnd::Failed {
+                    failure,
+                    node_id: None,
+                });
+            }
+        }
+        let handled = async {
+            self.events.send(TurnEvent::ReplyWhole).await.ok()?;
+            // The whole buffer is free only once the receiver has taken that event too.
+            self.events.reserve_many(EVENT_BUFFER).await.ok().map(drop)
+        };
+        tokio::select! {
+            biased;
+            () = self.stop.stopped() => Err(stopped()),
+            handled = handled => handled.map(|()| Outcome::Completed).ok_or_else(stopped),
+        }
     }
 
     /// Reads the answer to `prompt` into `reply` until the request ends, the turn is stopped, or
@@ -805,7 +901,8 @@ impl Runner {
                 Ok(None) => return Outcome::Completed,
                 Err(error) => return Outcome::Failed(ReplyFailure::new(&ctx.client, &error)),
             };
-            for event in reply.push(&text, (ctx.clock)()) {
+            let shown = reply.push(&text, (ctx.clock)());
+            for event in [TurnEvent::Received(text)].into_iter().chain(shown) {
                 if self.events.send(event).await.is_err() {
                     return Outcome::Stopped;
                 }
@@ -832,7 +929,7 @@ mod tests {
     use adamantine_core::sampling::SamplingOverrides;
     use adamantine_core::session::{Message, Role, Session};
     use adamantine_protocol::client::ApiClient;
-    use adamantine_storage::db::Database;
+    use adamantine_storage::db::{Database, SessionChanges};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

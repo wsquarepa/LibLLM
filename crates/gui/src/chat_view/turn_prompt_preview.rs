@@ -12,7 +12,8 @@ impl ChatView {
     /// The current chat as a preview source: the turn that submitting what is composed would
     /// run, as the composer counts it. `None` without a shown session.
     pub(crate) fn preview_source(&self, cx: &App) -> Option<PreviewSource> {
-        self.composed_turn(cx).map(PreviewSource::CurrentChat)
+        self.composed_turn(cx)
+            .map(|turn| PreviewSource::CurrentChat(Box::new(turn)))
     }
 
     /// Reads, off the foreground, the turn prompt preview of `source` with `draft`. `None`

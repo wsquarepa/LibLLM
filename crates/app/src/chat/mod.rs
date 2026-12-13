@@ -1,8 +1,8 @@
 //! Asking the model for replies: what a turn reads ([`ChatContext`]), the prompt it sends
 //! ([`NextPrompt`]), and how a reply is split as it arrives and stored once it ends.
 //!
-//! [`turn`] runs the turns of the desktop app and of `admc` in a group; [`one_shot`] is the rest
-//! of `admc`.
+//! [`turn`] runs the turns of the desktop app and of `admc`; [`one_shot`] makes one of what `admc`
+//! is asked on its command line.
 
 pub mod failure;
 mod group_turn;
@@ -23,12 +23,14 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::{
     ActionValueChange, ActionValueSnapshot, ActionValueSnapshotError,
 };
+use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingOverrides;
 use adamantine_core::segmented_text::SegmentedText;
 use adamantine_core::session::{Message, NodeId, Role, Session};
 use adamantine_core::system_block::SystemBlockInputs;
+use adamantine_core::system_prompt::built_in_for;
 use adamantine_core::text::error_chain;
 use adamantine_core::thought::{
     measured_thought_seconds, normalize_assistant_content, split_first_think_block,
@@ -45,7 +47,7 @@ use crate::attachments::Attachment;
 use crate::characters::DeletedCast;
 use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::{GroupTurnSettings, group_reply, load_group_turn};
-use crate::chat::turn::{TurnEnd, TurnEvent};
+use crate::chat::turn::{Turn, TurnEnd, TurnEvent};
 use crate::presets::PresetLibrary;
 use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
 use crate::regex_rules;
@@ -198,14 +200,13 @@ pub(crate) fn estimating_token_counter() -> TokenCounter {
     TokenCounter::new_with_backend(TokenizerBackend::Heuristic(HeuristicTokenizer::standard()))
 }
 
-/// A reply that arrived but could not be stored: the message as it would have been stored, where
-/// in its session, and the change to the action values a group reply is stored with.
+/// A reply that arrived but could not be stored: the message as it would have been stored, and
+/// where and with what.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnsavedReply {
     session_id: String,
-    parent: Option<NodeId>,
+    target: ReplyTarget,
     message: Message,
-    changes: SessionChanges,
 }
 
 /// Which neighbour of a message to move to.
@@ -450,19 +451,42 @@ impl NextPrompt {
     }
 }
 
-/// What one run sets for its own turns alone, as `admc`'s `-r` and `--note` give it. The desktop
-/// app sets none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What one run sets for its turn, as `admc`'s flags give it. The desktop app sets none.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TurnOverrides {
-    /// Replaces the system slot, winning over the card's own.
+    /// Replaces the system slot for the turn alone, winning over the card's own.
     pub system_prompt: Option<String>,
-    /// Replaces the session's author's note: `Some(None)` sends none.
+    /// Replaces the session's author's note for the turn alone: `Some(None)` sends none.
     pub author_note: Option<Option<AuthorNote>>,
+    /// Becomes the session's persona, stored with the first message the turn stores.
+    pub persona: Option<PersonaId>,
+    /// Becomes the session's scenario, stored as `persona` is.
+    pub scenario: Option<String>,
 }
 
-/// The one way a turn's prompt is read, for sending it and for counting it. `session` is the
-/// stored session `session_id` as the turn sees it, possibly with unsent messages added or its
-/// head moved.
+impl TurnOverrides {
+    /// Gives `session` the persona and scenario.
+    pub(crate) fn apply(&self, session: &mut Session) {
+        if let Some(persona) = &self.persona {
+            session.persona = Some(persona.clone());
+        }
+        if let Some(scenario) = &self.scenario {
+            session.scenario = Some(scenario.clone());
+        }
+    }
+
+    /// What is stored of them with a message, together with `action_values`.
+    pub(crate) fn changes(&self, action_values: Option<ActionValueChange>) -> SessionChanges {
+        SessionChanges {
+            persona: self.persona.clone(),
+            scenario: self.scenario.clone(),
+            action_values,
+        }
+    }
+}
+
+/// The one way the prompt of `turn` is read, for sending it and for counting it. `session` is its
+/// session as the turn sees it, possibly with unsent messages added or its head moved.
 ///
 /// In a group the prompt is the turn prompt of `speaker` (see [`load_group_turn`]). Without a
 /// speaker it is that of the member the speaker mode would most likely choose
@@ -472,12 +496,15 @@ pub struct TurnOverrides {
 pub(crate) fn load_turn_prompt(
     ctx: &ChatContext,
     db: &Database,
-    session_id: &str,
+    turn: &Turn,
     session: &Session,
     speaker: Option<&CharacterId>,
-    overrides: &TurnOverrides,
 ) -> Result<TurnPrompt, DbError> {
-    let linked = db.session_system_prompt(session_id)?;
+    let overrides = &turn.overrides;
+    let linked = match turn.stored_session() {
+        Some(id) => db.session_system_prompt(id)?,
+        None => db.load_system_prompt(built_in_for(session.character_presence()))?,
+    };
     let global_worldbooks = global_worldbook_ids(&ctx.worldbooks, db)?;
     let context = ContextManager::new(ctx.context_limit);
     let presets = TurnPresets {
@@ -549,8 +576,9 @@ enum Outcome {
 }
 
 /// Stores `reply` where it would have been stored, under the message it answers, and makes it the
-/// session's head; a group reply's change to the action values is applied with it, to the values
-/// as stored then. Blocks on the database, so call it off the UI thread.
+/// session's head, with all that would have been stored with it. A group reply's change to the
+/// action values is applied to the values as stored then. Blocks on the database, so call it off
+/// the UI thread.
 ///
 /// Errors with [`ChatError::SessionNotFound`] when its session is gone,
 /// [`ChatError::NodeNotFound`] when the message it answers is gone, and [`ChatError::Storage`]
@@ -564,13 +592,19 @@ impl UnsavedReply {
     /// Stores it under the message it answers, wherever the session's head is by then: condensing
     /// may have added a Summary meanwhile, and another turn a message.
     fn store(&self, db: &mut Database) -> Result<NodeId, DbError> {
-        db.append_message(
-            &self.session_id,
-            Under::Message(self.parent),
-            &[],
-            &self.message,
-            &self.changes,
-        )
+        match &self.target {
+            ReplyTarget::Stored {
+                under,
+                above,
+                changes,
+            } => db.append_message(&self.session_id, *under, above, &self.message, changes),
+            ReplyTarget::New(session) => {
+                let mut session = session.clone();
+                let node_id = session.tree.push(session.tree.head(), self.message.clone());
+                db.insert_session(&self.session_id, &session, None)?;
+                Ok(node_id)
+            }
+        }
     }
 }
 
@@ -578,20 +612,33 @@ impl UnsavedReply {
 pub(crate) struct ReplyStorage {
     pub(crate) db: Database,
     pub(crate) session_id: String,
-    pub(crate) parent: Option<NodeId>,
+    pub(crate) target: ReplyTarget,
+    /// The reply that is continued, which the stored one starts with.
     pub(crate) original: Option<Message>,
-    /// Who gives a group reply, which the stored reply records, and how it changes the action
-    /// values; `None` for a reply in a chat that is not a group.
+    /// Who gives a group reply, which the stored reply records; `None` for a reply in a chat that
+    /// is not a group.
     pub(crate) group: Option<GroupReply>,
 }
 
+/// Where a reply goes, and what is stored with it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ReplyTarget {
+    /// Into its stored session, below the messages `above` it, which are what it answers when the
+    /// turn has not stored that yet.
+    Stored {
+        under: Under,
+        above: Vec<Message>,
+        changes: SessionChanges,
+    },
+    /// At the end of the branch of this session, which is stored with it.
+    New(Box<Session>),
+}
+
 /// A group reply as it is stored: by `speaker`, recording `snapshot`, the action values from
-/// before its turn (none for the retry of a reply that recorded none), and stored together with
-/// `change`, which a forced turn does not make.
+/// before its turn, or none for the retry of a reply that recorded none.
 pub(crate) struct GroupReply {
     pub(crate) speaker: CharacterId,
     pub(crate) snapshot: Option<ActionValueSnapshot>,
-    pub(crate) change: Option<ActionValueChange>,
 }
 
 impl ReplyStorage {
@@ -617,7 +664,7 @@ impl ReplyStorage {
             (Ok(None), Outcome::Completed) => TurnEnd::ReplyRemovedByRules,
             (Ok(node_id), Outcome::Stopped) => TurnEnd::Stopped { node_id },
             (Ok(node_id), Outcome::Failed(failure)) => TurnEnd::Failed { failure, node_id },
-            (Err((error, reply)), outcome) => storage_failed(&error, reply, &outcome),
+            (Err((error, reply)), outcome) => storage_failed(error, reply, &outcome),
         })
     }
 
@@ -645,8 +692,9 @@ impl ReplyStorage {
     }
 }
 
+/// Why a reply could not be stored.
 #[derive(Debug, Error)]
-enum StoreError {
+pub enum StoreError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error("the task storing the reply did not finish")]
@@ -662,12 +710,8 @@ async fn store_reply(
     let mut db = storage.db;
     let reply = Box::new(UnsavedReply {
         session_id: storage.session_id,
-        parent: storage.parent,
+        target: storage.target,
         message,
-        changes: SessionChanges {
-            action_values: storage.group.and_then(|group| group.change),
-            ..SessionChanges::default()
-        },
     });
     let storing = reply.clone();
     match tokio::task::spawn_blocking(move || storing.store(&mut db)).await {
@@ -677,14 +721,18 @@ async fn store_reply(
     }
 }
 
-fn storage_failed(error: &StoreError, reply: Box<UnsavedReply>, outcome: &Outcome) -> TurnEnd {
-    let error = error_chain(error);
-    tracing::error!(error, "chat.store_reply");
+fn storage_failed(error: StoreError, reply: Box<UnsavedReply>, outcome: &Outcome) -> TurnEnd {
+    let reason = error_chain(&error);
+    tracing::error!(error = reason, "chat.store_reply");
     let message = match outcome {
-        Outcome::Failed(failure) => format!("{error}. {failure}"),
-        Outcome::Completed | Outcome::Stopped => error,
+        Outcome::Failed(failure) => format!("{reason}. {failure}"),
+        Outcome::Completed | Outcome::Stopped => reason,
     };
-    TurnEnd::StorageFailed { message, reply }
+    TurnEnd::StorageFailed {
+        message,
+        error,
+        reply,
+    }
 }
 
 /// Accumulates the raw reply and turns each new fragment into events, splitting the model's
@@ -817,7 +865,7 @@ pub(crate) mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::chat::turn::{Ask, Turn, read_prompt, run_turn};
+    use crate::chat::turn::{Ask, Storing, read_prompt, run_turn};
     use crate::prompt::Activation;
     use crate::sessions_store::{self, NewChat};
 
@@ -918,6 +966,7 @@ pub(crate) mod tests {
             session_id: session_id.to_owned(),
             ask,
             overrides: TurnOverrides::default(),
+            storing: Storing::MessageFirst,
         }
     }
 
@@ -934,13 +983,17 @@ pub(crate) mod tests {
         events
     }
 
-    /// The next event about the reply, past the report that the prompt was sent.
+    /// The next event about the reply, past the report that the prompt was sent and the fragments
+    /// as they were received.
     pub(crate) async fn next_event(events: &mut mpsc::Receiver<TurnEvent>) -> Option<TurnEvent> {
         loop {
             let event = timeout(WAIT, events.recv())
                 .await
                 .expect("an event arrives in time");
-            if !matches!(event, Some(TurnEvent::PromptSent { .. })) {
+            if !matches!(
+                event,
+                Some(TurnEvent::PromptSent { .. } | TurnEvent::Received(_))
+            ) {
                 return event;
             }
         }
@@ -2324,7 +2377,8 @@ pub(crate) mod tests {
 
         let mut events = all_events(&mut running).await;
 
-        let Some(TurnEvent::Ended(TurnEnd::StorageFailed { message, reply })) = events.pop() else {
+        let Some(TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. })) = events.pop()
+        else {
             panic!("the reply is not stored: {events:?}");
         };
         assert!(message.contains("injected reply failure"), "{message}");
@@ -2924,10 +2978,9 @@ pub(crate) mod tests {
         let whole = load_turn_prompt(
             &ctx,
             &store.reader,
-            &store.session_id,
+            &turn(&store.session_id, ANSWER),
             &stored(&store),
             None,
-            &TurnOverrides::default(),
         )
         .expect("the prompt loads")
         .render(0)

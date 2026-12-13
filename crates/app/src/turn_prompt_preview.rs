@@ -74,10 +74,10 @@ impl PresetDraft {
 }
 
 /// What a preview renders.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PreviewSource {
     /// The prompt this turn of a stored session would send.
-    CurrentChat(Turn),
+    CurrentChat(Box<Turn>),
     /// The fixed sample conversation, which nothing stored changes but the regex rules.
     Sample,
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
-use adamantine_app::chat::turn::{Ask, Turn, TurnEvent, read_prompt, run_turn};
+use adamantine_app::chat::turn::{Ask, Storing, Turn, TurnEvent, read_prompt, run_turn};
 use adamantine_app::chat::{
     self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, SessionLane, StopHandle,
     TokenizerState, TurnOverrides, UnsavedReply,
@@ -627,6 +627,7 @@ impl Request {
                     session_id,
                     ask,
                     overrides: TurnOverrides::default(),
+                    storing: Storing::MessageFirst,
                 };
                 let (work, events) = run_turn(ctx, turn, lane, stop);
                 tokio::spawn(async move {
@@ -1654,6 +1655,7 @@ impl ChatView {
             session_id: self.shown.as_ref()?.id.clone(),
             ask: self.composed_ask(text.to_owned(), mention.as_ref()),
             overrides: TurnOverrides::default(),
+            storing: Storing::MessageFirst,
         })
     }
 

@@ -8,7 +8,7 @@ use super::message::Message;
 pub type NodeId = usize;
 
 /// An arena-allocated node in the message tree, holding one message and its parent/child links.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub id: NodeId,
     pub parent: Option<NodeId>,
@@ -21,7 +21,7 @@ pub struct Node {
 /// Nodes are stored in a flat `Vec<Node>` indexed by `NodeId`. The `head` points to the
 /// currently active leaf. `preferred_child` tracks which branch was last visited at each
 /// fork so that `switch_to` can restore the user's previous path.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MessageTree {
     nodes: Vec<Node>,
     head: Option<NodeId>,

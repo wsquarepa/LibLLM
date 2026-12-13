@@ -1962,6 +1962,160 @@ async fn a_reply_that_breaks_off_fails_the_command_without_saving_what_arrived()
     check_unsaved_reply(PARTIAL, b"partial", "was lost before the reply ended").await
 }
 
+/// What `data` holds: every file below it, by path, with its bytes.
+#[cfg(target_os = "linux")]
+fn files_below(
+    data: &std::path::Path,
+) -> std::io::Result<std::collections::BTreeMap<String, Vec<u8>>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut folders = vec![data.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.insert(path.display().to_string(), std::fs::read(&path)?);
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_without_a_database_writes_no_file_and_leaves_out_what_only_a_database_holds()
+-> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data)?;
+    encrypted_directory_with_default(&data, &SamplingParams::default());
+    let not_readable = uuid::Uuid::new_v4();
+    std::fs::write(
+        data.join("config.toml"),
+        format!("worldbooks = [\"{not_readable}\"]\ndefault_persona = \"{not_readable}\"\n"),
+    )?;
+    let before = files_below(home.path())?;
+    let mut command = default_directory_run(home.path());
+    command
+        .env("HOME", home.path())
+        .env("TMPDIR", home.path())
+        .current_dir(home.path());
+
+    let (stderr, body) = send_one_message(command).await;
+
+    assert!(!stderr.contains("Session:"), "{stderr}");
+    let prompt = body["prompt"].as_str().unwrap_or_default();
+    assert!(prompt.contains("hello"), "{prompt}");
+    let after = files_below(home.path())?;
+    assert!(after == before, "{:?}", after.keys());
+    Ok(())
+}
+
+/// A server on a port of its own that answers a completion request with `fragments`, each after
+/// that many milliseconds, and every other request with 404.
+async fn pacing(fragments: &'static [(u64, &str)]) -> std::io::Result<String> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0; 1 << 16];
+                let read = socket.read(&mut request).await?;
+                if !request[..read].starts_with(b"POST /completions") {
+                    let missing =
+                        b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    return socket.write_all(missing).await;
+                }
+                let accepted = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                socket.write_all(accepted).await?;
+                for (pause, text) in fragments {
+                    tokio::time::sleep(std::time::Duration::from_millis(*pause)).await;
+                    let event = serde_json::json!({ "choices": [{ "text": text }] });
+                    socket
+                        .write_all(format!("data: {event}\n\n").as_bytes())
+                        .await?;
+                }
+                socket.write_all(b"data: [DONE]\n\n").await
+            });
+        }
+    });
+    Ok(url)
+}
+
+#[tokio::test]
+async fn thinking_with_only_a_closing_tag_is_printed_as_it_arrives_and_stored_apart_and_timed()
+-> anyhow::Result<()> {
+    let data = tempfile::tempdir()?;
+    let deepseek = adamantine_core::preset::DEEPSEEK_REASONING_PRESET_ID;
+    let config = format!("reasoning_preset = \"{deepseek}\"\n");
+    std::fs::write(data.path().join("config.toml"), config)?;
+    drop(Database::open(&data.path().join("data.db"), None)?);
+    let url = pacing(&[
+        (0, "\nA song"),
+        (1100, " it is.\n</think>\n\n"),
+        (0, "La la."),
+    ])
+    .await?;
+    let mut command = plaintext_run(data.path());
+    command
+        .args(["--api-url", &url, "-m", "Sing"])
+        .stdin(std::process::Stdio::null());
+
+    let output = tokio::task::spawn_blocking(move || command.output()).await??;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\nA song it is.\n</think>\n\nLa la.\n"
+    );
+    let db = Database::open_for_reading(&data.path().join("data.db"), None)?;
+    let session = db.load_session(&db.list_sessions()?[0].id)?;
+    let reply = session.tree.branch_path()[1].clone();
+    assert_eq!(
+        reply.content,
+        "<think>\n\nA song it is.\n</think>\n\nLa la."
+    );
+    assert_eq!(reply.thought_seconds, Some(1));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reply_that_cannot_be_written_out_is_not_saved() -> anyhow::Result<()> {
+    let data = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"choices\":[{\"text\":\"reply-marker\"}]}\n\ndata: [DONE]\n\n",
+        ))
+        .mount(&server)
+        .await;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let mut command = plaintext_run(data.path());
+    command
+        .args(["--api-url", &server.uri(), "-m", "hello"])
+        .stdin(std::process::Stdio::null())
+        .stdout(writer);
+
+    let output = tokio::task::spawn_blocking(move || command.output()).await??;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("the reply could not be written"),
+        "{stderr}"
+    );
+    let db = Database::open_for_reading(&data.path().join("data.db"), None)?;
+    assert!(db.list_sessions()?.is_empty());
+    Ok(())
+}
+
 async fn check_unsaved_reply(body: &str, stdout: &[u8], error: &str) -> anyhow::Result<()> {
     let data = tempfile::tempdir()?;
     let server = MockServer::start().await;

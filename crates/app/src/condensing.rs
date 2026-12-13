@@ -1,9 +1,8 @@
 //! Condensing (ADR-0031): replacing the older part of a branch path with a Summary once the next
 //! turn prompt nears the context limit, keeping the newest messages verbatim.
 //!
-//! [`plan`] decides whether a Summary is due before a turn, and [`CondensePlan::run`] splices it
-//! in. A turn does both itself (see [`crate::chat::turn::run_turn`]); [`run_condensing`] does them
-//! on their own, and makes the text of a stored Summary again.
+//! A turn makes the Summary it needs itself (see [`crate::chat::turn::run_turn`]);
+//! [`run_condensing`] makes one on its own, and makes the text of a stored Summary again.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -17,7 +16,7 @@ use adamantine_storage::{DbError, db::Database};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use crate::chat::turn::{Ask, Turn, TurnEvent, asked};
+use crate::chat::turn::{Ask, Storing, Turn, TurnEvent, asked, open_turn};
 use crate::chat::{ChatContext, ChatError, StopHandle, TurnOverrides, open_session};
 use crate::file_summarizer::{FileSummarizer, FileSummaryError};
 use crate::prompt::{RoleNames, TurnPrompt};
@@ -130,7 +129,7 @@ enum SummaryDestination {
 
 /// What a Summary of a branch is to stand in for, and where it goes.
 #[derive(Debug)]
-pub struct CondensePlan {
+pub(crate) struct CondensePlan {
     session_id: String,
     destination: SummaryDestination,
     scenario: Option<String>,
@@ -151,8 +150,8 @@ pub enum Wanted {
 /// Makes the Summary `wanted` in `session_id`, outside a turn, with the context `read_context`
 /// reads, which may block. Returns the work, to be spawned on a tokio runtime, and what it reports:
 /// [`TurnEvent::Condensing`] once the Summary is asked for, if it is, and then
-/// [`TurnEvent::Condensed`], with the errors of [`plan`] and [`CondensePlan::run`] or why the Summary
-/// to make again or its range cannot be read. A stop before the Summary arrives stores nothing.
+/// [`TurnEvent::Condensed`], with why the Summary could not be planned, made or stored. A stop
+/// before the Summary arrives stores nothing.
 pub fn run_condensing(
     read_context: impl FnOnce() -> Result<ChatContext, ChatError> + Send + 'static,
     session_id: String,
@@ -189,6 +188,7 @@ async fn condense(
                     session_id,
                     ask: Ask::Answer { speaker: None },
                     overrides: TurnOverrides::default(),
+                    storing: Storing::MessageFirst,
                 };
                 plan(&ctx, &next).await?
             }
@@ -225,9 +225,9 @@ async fn condense(
 /// Errors with [`CondenseError::Read`] when the session or what the prompt names cannot be read,
 /// or the ask does not fit the session, [`CondenseError::Count`] when the prompt cannot be
 /// counted, and [`CondenseError::Interrupted`] when the blocking read does not finish.
-pub async fn plan(ctx: &ChatContext, turn: &Turn) -> Result<Option<CondensePlan>, CondenseError> {
-    let (read_ctx, session_id) = (ctx.clone(), turn.session_id.clone());
-    plan_read(ctx, turn, move || open_session(&read_ctx, &session_id)).await
+async fn plan(ctx: &ChatContext, turn: &Turn) -> Result<Option<CondensePlan>, CondenseError> {
+    let (read_ctx, read_turn) = (ctx.clone(), turn.clone());
+    plan_read(ctx, turn, move || open_turn(&read_ctx, &read_turn)).await
 }
 
 /// [`plan`] for the session that `open` reads, on the branch the turn goes on from.

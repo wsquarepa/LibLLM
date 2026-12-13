@@ -460,6 +460,41 @@ async fn continuing_a_round_robin_group_runs_the_chain_from_the_next_member() {
 }
 
 #[tokio::test]
+async fn continuing_an_empty_group_uses_and_stores_the_default_persona() {
+    let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
+    let persona = {
+        let mut db =
+            adamantine_storage::db::Database::open(&ws.path().join("data.db"), None).unwrap();
+        let cast = ["Alice", "Bob"].map(|name| common::character_named(&db, name));
+        let session = Session {
+            characters: cast.into_iter().map(CharacterAttachment::new).collect(),
+            chat_mode: ChatMode::RoundRobin,
+            ..Session::default()
+        };
+        db.insert_session("empty", &session, None).unwrap();
+        common::persona_named(&db, "me")
+    };
+    std::fs::write(
+        ws.path().join("config.toml"),
+        format!("default_persona = \"{persona}\"\n"),
+    )
+    .unwrap();
+    let server = replying("Grr.").await;
+
+    let output = run(
+        ws.path(),
+        &server,
+        &["--continue", "empty", "-m", "I am {{user}}."],
+    )
+    .await;
+
+    assert_eq!(started_session(&output), "empty");
+    let sent = &prompts(&server).await[0];
+    assert!(sent.contains("I am me."), "{sent}");
+    assert_eq!(stored(ws.path(), "empty").persona, Some(persona));
+}
+
+#[tokio::test]
 async fn speaker_on_a_newly_launched_group_forces_that_member() {
     let ws = workspace_with(&[("alice", "Alice"), ("bob", "Bob")], Some("me"));
     let server = replying("Me first.").await;
@@ -524,7 +559,13 @@ async fn directed_mode_without_a_speaker_posts_the_message_prints_no_reply_and_h
         .map(|m| m.content.as_str())
         .collect();
     assert_eq!(contents, ["hello"]);
-    assert!(server.received_requests().await.unwrap().is_empty());
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url.path() != "/v1/completions"),
+        "no reply is asked for"
+    );
 }
 
 #[tokio::test]

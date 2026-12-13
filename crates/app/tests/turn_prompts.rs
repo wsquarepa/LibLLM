@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use adamantine_app::attachments::{Attachment, stored_attachment};
-use adamantine_app::chat::turn::{Ask, Turn, read_prompt, run_turn};
+use adamantine_app::chat::turn::{Ask, Storing, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{
     ChatContext, SessionLane, StopHandle, TokenizerState, TurnOverrides, system_clock,
 };
@@ -252,7 +252,7 @@ async fn counted_and_previewed(ctx: &ChatContext, ask: Ask) -> (String, usize) {
     let tokens = prompt.token_count(TokenizerState::Answering, 0).await;
     let previewed = read_preview(
         ctx,
-        &PreviewSource::CurrentChat(turn),
+        &PreviewSource::CurrentChat(Box::new(turn)),
         &PresetDraft::Context(ctx.context_preset.clone()),
     )
     .unwrap()
@@ -271,6 +271,7 @@ fn turn(ask: Ask) -> Turn {
         session_id: SESSION.to_owned(),
         ask,
         overrides: TurnOverrides::default(),
+        storing: Storing::MessageFirst,
     }
 }
 

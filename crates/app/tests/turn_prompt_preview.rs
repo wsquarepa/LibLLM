@@ -8,7 +8,7 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use adamantine_app::chat::turn::{Ask, Turn};
+use adamantine_app::chat::turn::{Ask, Storing, Turn};
 use adamantine_app::chat::{ChatContext, TokenizerState, TurnOverrides, system_clock};
 use adamantine_app::turn_prompt_preview::{
     PresetDraft, PreviewSource, TurnPromptPreview, read_preview,
@@ -134,11 +134,12 @@ fn current_chat(composed: &str) -> PreviewSource {
 }
 
 fn asking(ask: Ask) -> PreviewSource {
-    PreviewSource::CurrentChat(Turn {
+    PreviewSource::CurrentChat(Box::new(Turn {
         session_id: SESSION_ID.to_owned(),
         ask,
         overrides: TurnOverrides::default(),
-    })
+        storing: Storing::MessageFirst,
+    }))
 }
 
 #[test]

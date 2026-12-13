@@ -266,8 +266,6 @@ mod tests {
             ),
             overrides: CliOverrides::default(),
             presets: &PresetLibrary::builtin(),
-            sessionless_sampling: None,
-            sessionless_rules: Vec::new(),
             continue_session: Some(continued),
             speaker: Some(speaker),
             save_mode: SaveMode::Database {
@@ -276,7 +274,7 @@ mod tests {
             database_key: None,
         };
         let mut stdout = Vec::new();
-        send_one_shot(request, Some(db), &mut stdout, &mut Vec::new()).await?;
+        send_one_shot(request, db, &mut stdout, &mut Vec::new()).await?;
         Ok(String::from_utf8(stdout).unwrap())
     }
 

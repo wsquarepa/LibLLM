@@ -13,7 +13,7 @@ use crate::persona::PersonaId;
 use crate::system_prompt::CharacterPresence;
 
 /// A conversation session: a message tree plus metadata (model, character, worldbooks, etc.).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub tree: MessageTree,
     pub model: Option<String>,

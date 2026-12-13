@@ -86,6 +86,7 @@ impl ChatView {
                     self.show_active_entries(cx);
                 }
             }
+            TurnEvent::Received(_) | TurnEvent::ReplyWhole => {}
             TurnEvent::Token(text) => {
                 self.draft.get_or_insert_with(String::new).push_str(&text);
                 cx.notify();
@@ -198,7 +199,9 @@ impl ChatView {
                 let message = format!("The chat could not be read: {}", error_chain(&error));
                 self.generation_failed(message, cx);
             }
-            TurnEnd::StorageFailed { message, reply } => self.reply_not_saved(&message, *reply, cx),
+            TurnEnd::StorageFailed { message, reply, .. } => {
+                self.reply_not_saved(&message, *reply, cx);
+            }
         }
     }
 

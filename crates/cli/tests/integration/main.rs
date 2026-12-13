@@ -22,5 +22,6 @@ mod preset_subcommand;
 #[cfg(unix)]
 mod recover_messages;
 mod recover_subcommand;
+mod same_turn;
 mod tokenization;
 mod world_books;

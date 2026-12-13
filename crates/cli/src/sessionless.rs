@@ -1,15 +1,19 @@
-//! Presets for a run that opens no session database, such as `admc -m` without `--data`.
+//! The database and presets of a run that opens no session database, such as `admc -m` without
+//! `--data`.
 
 use std::path::Path;
 
 use adamantine_app::data_dir::read_salt;
 use adamantine_app::presets::{self, PresetLibrary, StoredPresets, StoredRead};
+use adamantine_app::regex_rules;
 use adamantine_app::remembered_device;
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::regex_rules::RegexRule;
-use adamantine_core::sampling::{SamplingOverrides, SamplingParams};
+use adamantine_core::sampling::{
+    DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME, SamplingOverrides, SamplingParams,
+};
 use adamantine_core::text::error_chain;
+use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
 
 use crate::validation::{self, UnlockSources};
@@ -29,14 +33,14 @@ enum Lookup {
 
 /// What a run without a session renders and samples with, before its command-line flags.
 pub(crate) struct Sessionless {
-    /// The Default sampling preset of the database when it could be read, else the `[sampling]`
-    /// settings still awaiting import in the config, else the built-in values.
-    pub(crate) sampling: SamplingParams,
-    /// The preset library of the database when it could be read, else the built-ins.
+    /// A database in memory (see [`Database::open_in_memory`]) that holds only what the turn
+    /// reads. Its Default sampling preset is that of the stored database when that could be read,
+    /// else the `[sampling]` settings still awaiting import in the config, else the built-in
+    /// values. Its regex rules are those of the stored database when that could be read, else
+    /// none: the config's `[[regex]]` table is only a migration input.
+    pub(crate) database: Database,
+    /// The preset library of the stored database when it could be read, else the built-ins.
     pub(crate) presets: PresetLibrary,
-    /// The regex rules of the database when it could be read, else none: the config's `[[regex]]`
-    /// table is only a migration input.
-    pub(crate) regex_rules: Vec<RegexRule>,
     /// Whether the directory is known not to be upgraded yet, so the config may still name its
     /// presets as a 3.x config did.
     pub(crate) not_upgraded: bool,
@@ -47,12 +51,14 @@ pub(crate) struct Sessionless {
 ///
 /// Pass `None` for `default_directory` when the run's directory has already been found locked.
 /// Reading never migrates or writes the database. The lookup never fails the run: whatever stops
-/// it, the askpass program included, is warned about on stderr and the next source applies.
+/// it, the askpass program included, is warned about on stderr and the next source applies. Errors
+/// when the database in memory cannot be created, or cannot hold a sampling parameter because it
+/// is not finite.
 pub(crate) fn resolve(
     sources: UnlockSources<'_>,
     default_directory: Option<&Path>,
     config: &Config,
-) -> Sessionless {
+) -> Result<Sessionless> {
     let lookup = match default_directory {
         Some(data_dir) => {
             look_up(sources, data_dir, config.unlock.remember_device).unwrap_or_else(|error| {
@@ -62,42 +68,44 @@ pub(crate) fn resolve(
         }
         None => Lookup::Locked,
     };
-    let (sessionless, locked_out) = choose(lookup, &config.sampling);
-    if locked_out {
+    if config.sampling.is_empty() && matches!(lookup, Lookup::Locked) {
         eprintln!(
             "Warning: using built-in sampling because the Default preset is in the encrypted database."
         );
     }
-    sessionless
+    sessionless(lookup, &config.sampling)
 }
 
 fn warn_lookup_failed(error: &anyhow::Error) {
     eprintln!("Warning: the stored presets and regex rules were not read: {error:#}");
 }
 
-/// What to run with, and whether its sampling is the built-in values only because Default is
-/// locked.
-fn choose(lookup: Lookup, unimported: &SamplingOverrides) -> (Sessionless, bool) {
-    match lookup {
-        Lookup::Read(stored) => (
-            Sessionless {
-                sampling: stored.sampling,
-                presets: stored.library,
-                regex_rules: stored.regex_rules,
-                not_upgraded: false,
-            },
-            false,
-        ),
-        other => (
-            Sessionless {
-                sampling: SamplingParams::default().with_overrides(unimported),
-                presets: PresetLibrary::builtin(),
-                regex_rules: Vec::new(),
-                not_upgraded: matches!(other, Lookup::NotUpgraded),
-            },
-            unimported.is_empty() && matches!(other, Lookup::Locked),
-        ),
+fn sessionless(lookup: Lookup, unimported: &SamplingOverrides) -> Result<Sessionless> {
+    let not_upgraded = matches!(lookup, Lookup::NotUpgraded);
+    let stored = match lookup {
+        Lookup::Read(stored) => *stored,
+        Lookup::NotUpgraded | Lookup::Unavailable | Lookup::Locked => StoredPresets {
+            sampling: SamplingParams::default().with_overrides(unimported),
+            library: PresetLibrary::builtin(),
+            regex_rules: Vec::new(),
+        },
+    };
+    let database = Database::open_in_memory()?;
+    database
+        .save_sampling_preset(
+            DEFAULT_SAMPLING_PRESET_ID,
+            DEFAULT_SAMPLING_PRESET_NAME,
+            &stored.sampling,
+        )
+        .context("the [sampling] settings in config.toml cannot be used")?;
+    for rule in &stored.regex_rules {
+        regex_rules::create(&database, rule)?;
     }
+    Ok(Sessionless {
+        database,
+        presets: stored.library,
+        not_upgraded,
+    })
 }
 
 fn look_up(sources: UnlockSources<'_>, data_dir: &Path, remember_device: bool) -> Result<Lookup> {
@@ -181,10 +189,8 @@ mod tests {
 
     use adamantine_app::data_dir::{set_up_passkey, set_up_plaintext};
     use adamantine_app::os_reauth::ScriptedAuthenticator;
-    use adamantine_app::regex_rules;
     use adamantine_app::remembered_device::{Gate, InMemoryCredentialStore};
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
-    use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, DEFAULT_SAMPLING_PRESET_NAME};
     use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
     use zeroize::Zeroizing;
 
@@ -195,6 +201,14 @@ mod tests {
             temperature: 0.31,
             ..SamplingParams::default()
         }
+    }
+
+    fn sampling(resolved: &Sessionless) -> SamplingParams {
+        resolved
+            .database
+            .get_sampling_preset(DEFAULT_SAMPLING_PRESET_ID)
+            .unwrap()
+            .params
     }
 
     /// An encrypted directory remembered in `store` with `gate`, holding a Default preset of
@@ -248,9 +262,10 @@ mod tests {
             sources(&store, &authenticator, true),
             Some(dir.path()),
             &config,
-        );
+        )
+        .unwrap();
 
-        assert_eq!(resolved.sampling, stored());
+        assert_eq!(sampling(&resolved), stored());
         assert!(resolved.presets.instruct_named("Mine").is_ok());
     }
 
@@ -264,9 +279,10 @@ mod tests {
             sources(&store, &authenticator, true),
             Some(dir.path()),
             &config,
-        );
+        )
+        .unwrap();
 
-        assert_eq!(resolved.sampling, stored());
+        assert_eq!(sampling(&resolved), stored());
         assert_eq!(authenticator.checks(), 1);
     }
 
@@ -280,9 +296,10 @@ mod tests {
             sources(&store, &authenticator, false),
             Some(dir.path()),
             &config,
-        );
+        )
+        .unwrap();
 
-        assert_eq!(resolved.sampling, SamplingParams::default());
+        assert_eq!(sampling(&resolved), SamplingParams::default());
         assert!(resolved.presets.instruct_named("Mine").is_err());
         assert_eq!(authenticator.checks(), 0);
     }
@@ -301,9 +318,10 @@ mod tests {
             sources(&store, &authenticator, true),
             Some(dir.path()),
             &Config::default(),
-        );
+        )
+        .unwrap();
 
-        assert_eq!(resolved.sampling, SamplingParams::default());
+        assert_eq!(sampling(&resolved), SamplingParams::default());
         assert!(!resolved.not_upgraded);
     }
 
@@ -335,9 +353,13 @@ mod tests {
             sources(&store, &authenticator, true),
             Some(dir.path()),
             &config,
-        );
+        )
+        .unwrap();
 
-        assert_eq!(resolved.regex_rules, [rule("stored")]);
+        assert_eq!(
+            regex_rules::rules(&resolved.database).unwrap(),
+            [rule("stored")]
+        );
     }
 
     #[test]
@@ -349,8 +371,8 @@ mod tests {
         let store = InMemoryCredentialStore::new();
         let authenticator = ScriptedAuthenticator::passing();
 
-        let resolved = resolve(sources(&store, &authenticator, true), None, &config);
+        let resolved = resolve(sources(&store, &authenticator, true), None, &config).unwrap();
 
-        assert!(resolved.regex_rules.is_empty());
+        assert_eq!(regex_rules::rules(&resolved.database).unwrap(), []);
     }
 }

@@ -12,8 +12,6 @@ use adamantine_app::remembered_device::OsCredentialStore;
 use adamantine_app::settings::{Environment, resolve_connection};
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_backup::index::backup_file_ids;
-use adamantine_core::regex_rules::RegexRule;
-use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session;
 use adamantine_core::text::error_chain;
 use adamantine_diagnostics as diagnostics;
@@ -26,7 +24,7 @@ use crate::import;
 use crate::legacy_migration;
 use crate::os_reauth;
 use crate::recover;
-use crate::sessionless;
+use crate::sessionless::{self, Sessionless};
 use crate::update;
 use crate::validation::{self, KeyUse, ResolvedKeys, UnlockSources};
 
@@ -288,7 +286,7 @@ pub async fn run() -> anyhow::Result<()> {
             ResetColor,
         )?;
     }
-    let (save_mode, mut db, keys) = adamantine_core::timed_result!(describe = crate::anyhow_chain;
+    let (save_mode, db, keys) = adamantine_core::timed_result!(describe = crate::anyhow_chain;
         tracing::Level::INFO,
         "startup.phase",
         phase = "open_turn_database" ;
@@ -301,22 +299,20 @@ pub async fn run() -> anyhow::Result<()> {
         adamantine_config::load()?
     };
 
-    let TurnLibrary {
-        presets,
-        sessionless_sampling,
-        sessionless_rules,
-        not_upgraded,
-    } = match db.as_ref() {
-        Some(db) => TurnLibrary {
-            presets: PresetLibrary::load(db)?,
-            sessionless_sampling: None,
-            sessionless_rules: Vec::new(),
-            not_upgraded: false,
-        },
+    let (mut db, presets, not_upgraded) = match db {
+        Some(db) => {
+            let presets = PresetLibrary::load(&db)?;
+            (db, presets, false)
+        }
         None => {
             // With --data, opening the database has already tried every key source.
             let default_directory = args.data.is_none().then_some(data_dir.as_path());
-            sessionless::resolve(sources, default_directory, &cfg).into()
+            let Sessionless {
+                database,
+                presets,
+                not_upgraded,
+            } = sessionless::resolve(sources, default_directory, &cfg)?;
+            (database, presets, not_upgraded)
         }
     };
     // The upgrade rewrites the preset names a 3.x config holds. Until a directory has been
@@ -347,16 +343,13 @@ pub async fn run() -> anyhow::Result<()> {
         connection: &resolve_connection(&cfg, &environment, &flags),
         overrides,
         presets: &presets,
-        sessionless_sampling,
-        sessionless_rules,
         continue_session: args.continue_session.as_deref(),
         speaker: args.speaker.as_deref(),
         save_mode,
         database_key: keys.as_ref().map(KeySet::db_key),
     };
     let mut stdout = io::stdout().lock();
-    let save_mode = match send_one_shot(request, db.as_mut(), &mut stdout, &mut io::stderr()).await
-    {
+    let save_mode = match send_one_shot(request, &mut db, &mut stdout, &mut io::stderr()).await {
         Ok(mode) => mode,
         Err(OneShotError::Cast(error)) if error.is_refusal() => {
             eprintln!("error: {}", error_chain(&error));
@@ -377,7 +370,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     match &save_mode {
         SaveMode::Database { id } => eprintln!("Session: {id}"),
-        SaveMode::PendingPasskey { .. } => eprintln!(
+        SaveMode::PendingPasskey => eprintln!(
             "Warning: the session was not saved because no passkey for the encrypted database was \
              given."
         ),
@@ -529,27 +522,6 @@ fn infer_run_mode(args: &Args) -> &'static str {
 
 type TurnDatabase = (SaveMode, Option<Database>, Option<KeySet>);
 
-/// The presets a one-shot turn resolves its config against, and what it reads in place of a
-/// session database when it runs without one.
-struct TurnLibrary {
-    presets: PresetLibrary,
-    sessionless_sampling: Option<SamplingParams>,
-    sessionless_rules: Vec<RegexRule>,
-    /// Whether the config may still name its presets as a 3.x config did.
-    not_upgraded: bool,
-}
-
-impl From<sessionless::Sessionless> for TurnLibrary {
-    fn from(sessionless: sessionless::Sessionless) -> Self {
-        Self {
-            presets: sessionless.presets,
-            sessionless_sampling: Some(sessionless.sampling),
-            sessionless_rules: sessionless.regex_rules,
-            not_upgraded: sessionless.not_upgraded,
-        }
-    }
-}
-
 fn open_turn_database(
     args: &Args,
     passkey: Option<Zeroizing<String>>,
@@ -584,8 +556,7 @@ fn open_turn_database(
             .unwrap_or_else(session::generate_session_id);
         return Ok((SaveMode::Database { id }, Some(db), keys));
     }
-    let id = session::generate_session_id();
-    Ok((SaveMode::PendingPasskey { id }, None, None))
+    Ok((SaveMode::PendingPasskey, None, None))
 }
 
 /// Resolves recovery keys without creating a missing salt for an existing database.

@@ -1,4 +1,4 @@
-//! A single turn whose messages are saved together after a successful reply.
+//! One `admc -m`: the session its flags name or start, and the turn it runs there.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -7,46 +7,38 @@ use std::path::{Path, PathBuf};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::{CliOverrides, Config, SummarizationConfig};
-use adamantine_core::context::ContextManager;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::files::{STDIN_NAME, check_message_total, expand_path, file_reference_ranges};
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::persona::PersonaId;
-use adamantine_core::regex_rules::RegexRule;
-use adamantine_core::sampling::SamplingParams;
-use adamantine_core::session::{Message, NodeId, Role, Session, generate_session_id};
-use adamantine_core::system_prompt::built_in_for;
+use adamantine_core::session::{NodeId, Session, generate_session_id};
 use adamantine_core::text::folded_name;
 use adamantine_protocol::error::user_text;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, SessionChanges, Under};
+use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
-use futures_util::TryStreamExt as _;
 use thiserror::Error;
 
 use crate::attachments::{
     Attachment, AttachmentError, AttachmentLimits, read_attachment, read_stdin_attachment,
 };
 use crate::characters::{
-    CharacterImportError, DeletedCast, deleted_cast, import_character, read_character_card,
-    start_with_greetings,
+    CharacterImportError, DeletedCast, deleted_cast, import_character, start_with_greetings,
 };
 use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::cast_member;
-use crate::chat::turn::{Ask, Turn, TurnEnd, TurnEvent, run_turn};
+use crate::chat::turn::{Ask, Storing, Turn, TurnEnd, TurnEvent, run_turn};
 use crate::chat::{
-    ChatContext, ChatError, SessionLane, StopHandle, TurnOverrides, estimating_token_counter,
+    ChatContext, ChatError, SessionLane, StopHandle, StoreError, TurnOverrides, context_limit,
     system_clock,
 };
-use crate::condensing::{self, CONDENSING_STATUS, CondenseError, Condensed};
+use crate::condensing::{CONDENSING_STATUS, CondenseError, Condensed};
 use crate::group_cast::{CastError, validate_cast};
 use crate::presets::{PresetLibrary, UnknownInstructPreset};
-use crate::prompt::{TurnPresets, TurnPrompt, global_worldbook_ids, session_card};
+use crate::regex_rules;
 use crate::sessions_store::ChatRole;
 use crate::settings::Connection;
-use crate::{regex_rules, sampling_presets};
-use adamantine_core::system_block::SystemBlockInputs;
 
 /// Whether a turn is stored, and as which session.
 pub enum SaveMode {
@@ -55,23 +47,7 @@ pub enum SaveMode {
     /// The turn is stored in the session with this id.
     Database { id: String },
     /// The turn is not stored, because the database is encrypted and no passkey was given.
-    PendingPasskey { id: String },
-}
-
-impl SaveMode {
-    pub fn id(&self) -> Option<&str> {
-        match self {
-            Self::None => None,
-            Self::Database { id } | Self::PendingPasskey { id } => Some(id),
-        }
-    }
-
-    fn set_id(&mut self, new_id: String) {
-        match self {
-            Self::None => {}
-            Self::Database { id } | Self::PendingPasskey { id } => *id = new_id,
-        }
-    }
+    PendingPasskey,
 }
 
 pub struct OneShotRequest<'a> {
@@ -84,18 +60,12 @@ pub struct OneShotRequest<'a> {
     pub connection: &'a Connection,
     pub overrides: CliOverrides,
     pub presets: &'a PresetLibrary,
-    /// The sampling defaults read without opening a writable session database.
-    pub sessionless_sampling: Option<SamplingParams>,
-    /// The regex rules read without opening a writable session database, applied when the turn
-    /// has no database of its own. Empty when none could be read: the config's rules never
-    /// apply.
-    pub sessionless_rules: Vec<RegexRule>,
     pub continue_session: Option<&'a str>,
     /// The cast member, by name in any case, who gives the reply: a forced turn, which only a
     /// group has. `None` runs a group's turn chain, or sends a solo turn.
     pub speaker: Option<&'a str>,
     pub save_mode: SaveMode,
-    /// The key `db` was opened with, which condensing opens its own connection with.
+    /// The key `db` was opened with, which the turn opens its own connections with.
     pub database_key: Option<&'a DerivedKey>,
 }
 
@@ -113,7 +83,7 @@ pub enum OneShotError {
     ReplyNotSaved {
         id: String,
         #[source]
-        source: DbError,
+        source: StoreError,
     },
     #[error(
         "cannot continue session {id} without opening its database; supply a passkey or use \
@@ -170,13 +140,6 @@ pub enum OneShotError {
     },
     #[error(transparent)]
     Import(#[from] CharacterImportError),
-    /// The run's `-c` names more than one character, and the database they would be a group in
-    /// is not open.
-    #[error(
-        "a group chat is stored in the database; supply a passkey or use --no-encrypt for a \
-         plaintext directory"
-    )]
-    GroupWithoutDatabase,
     #[error(transparent)]
     Cast(#[from] CastError),
     #[error(transparent)]
@@ -232,53 +195,48 @@ pub enum OneShotError {
     },
 }
 
-/// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
-/// The turn is saved in one transaction. A continued session whose every character is a deleted
-/// character is refused with [`OneShotError::CharacterDeleted`] unless the run attaches
-/// characters of its own, which then start a new session.
+/// Runs the turn `request` asks for (see [`run_turn`]) and writes its replies to `writer`. Returns
+/// the save mode, with the id of the session the turn is stored in. `db` is the open database, or
+/// with a save mode that stores nothing, one in memory that holds the sampling preset and regex
+/// rules to use.
 ///
-/// A continued session keeps the character and persona it was created with. `-c` and `-p` are
-/// accepted when they name those (by name, in any case, and they change nothing), and refused
-/// with [`OneShotError::RoleLocked`] when they name anything else, or a session that has none.
-/// The one exception is the characters of a session whose characters were all deleted. In a solo
-/// turn, invalid inputs, a refused attachment, request and writer failures, empty replies, and
-/// database errors store none of the turn's messages; a Summary that condensing stored before
-/// such a failure stays stored. A group keeps what it stored, as below.
-///
-/// A continued solo turn adds its messages, its `--scenario` and a first persona to the session as
-/// it is stored by then, below the branch the reply was written for, and writes nothing else of it:
-/// a message another writer added while the reply arrived stays on a branch beside them. When the
-/// session was deleted meanwhile, the turn fails with [`DbError::SessionNotFound`].
+/// A continued session whose every character is a deleted character is refused with
+/// [`OneShotError::CharacterDeleted`] unless the run attaches characters of its own, which then
+/// start a new session. It keeps the character and persona it was created with: `-c` and `-p` are
+/// accepted when they name those (by name, in any case, and they change nothing), and refused with
+/// [`OneShotError::RoleLocked`] when they name anything else, or a session that has none. The one
+/// exception is the characters of a session whose characters were all deleted. A session that is
+/// empty and has no persona takes the config's default one.
 ///
 /// While `[files] enabled` is on, piped stdin and every `@<path>` token in the message are read
 /// as attachments, in that order, and stored as file snapshots above the message; the first
 /// refusal fails the turn with [`OneShotError::Attachment`].
 ///
-/// In a group the message is posted and the turn chain runs once (see [`run_turn`]), and
-/// each finished reply is written as a line of the speaker's name, `: ` and the stored reply. A
-/// new group is stored before the chain starts, and what the chain stores stays stored when a
-/// later reply fails; the error of a failed reply names the session. In Directed mode no member
-/// replies, and a hint goes to `diagnostics`, as it does when no member is eligible. A continued
-/// group's scenario is not changed: `--scenario` is refused with
-/// [`OneShotError::ScenarioLocked`]. A solo reply is streamed into `writer` as it arrives, then a
-/// line break.
+/// The turn of a one-character chat is stored with its reply, all or nothing
+/// ([`Storing::WithReply`]): invalid inputs, request and writer failures, empty replies and
+/// database errors store none of it, not even the session it starts. Only a Summary that
+/// condensing stored before such a failure stays. The reply is written as it arrives, thinking
+/// included, then a line break.
+///
+/// In a group the message is stored first and the turn chain runs once, and each finished reply is
+/// written as a line of the speaker's name, `: ` and the stored reply. A new group is stored before
+/// the chain starts, and what the chain stores stays stored when a later reply fails; the error of
+/// a failed reply names the session. In Directed mode no member replies, and a hint goes to
+/// `diagnostics`, as it does when no member is eligible. A continued group's scenario is not
+/// changed: `--scenario` is refused with [`OneShotError::ScenarioLocked`].
 ///
 /// With `request.speaker` the turn is a forced group turn: that cast member replies once, with
 /// no action value changed. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the
 /// chat is not a group and [`OneShotError::SpeakerNotInCast`] when no member has that name,
 /// before anything is stored or sent.
 ///
-/// A continued session is condensed first, as the desktop app does (see [`condensing::plan`]),
-/// counting the file snapshots and text this turn adds and the system prompt and author's note it
-/// overrides, but not the persona and scenario. Its progress and outcome are written to
-/// `diagnostics`, and a condensing that fails is a warning there, after which the turn is sent
-/// with the oldest messages left out. Condensing is skipped when `[summarization] enabled` is
-/// off, when `overrides.no_summarize` is set, and when the run attaches characters, which saves
-/// the turn as a new session.
-/// Errors with [`OneShotError::Diagnostics`] when `diagnostics` cannot be written.
+/// What condensing does before the turn is written to `diagnostics`, and one that fails is a
+/// warning there. It is skipped when `[summarization] enabled` is off, when
+/// `overrides.no_summarize` is set, and when the run attaches characters, which saves the turn as a
+/// new session. Errors with [`OneShotError::Diagnostics`] when `diagnostics` cannot be written.
 pub async fn send_one_shot(
     request: OneShotRequest<'_>,
-    db: Option<&mut Database>,
+    db: &mut Database,
     writer: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> Result<SaveMode, OneShotError> {
@@ -288,16 +246,13 @@ pub async fn send_one_shot(
         working_dir,
         config,
         connection,
-        overrides,
+        mut overrides,
         presets,
-        sessionless_sampling,
-        sessionless_rules,
         continue_session,
         speaker,
         mut save_mode,
         database_key,
     } = request;
-    let mut overrides = overrides;
     let stdin = stdin.filter(|_| config.files.enabled);
     let text = match stdin {
         Some(_) => format!("{text} @{STDIN_NAME}"),
@@ -306,20 +261,19 @@ pub async fn send_one_shot(
     if text.trim().is_empty() {
         return Err(OneShotError::EmptyMessage);
     }
-    let mut session = match continue_session {
-        Some(id) => db
-            .as_deref()
-            .ok_or_else(|| OneShotError::ContinueWithoutDatabase { id: id.to_owned() })?
-            .load_session(id)?,
-        None => Session::default(),
+    let mut session = match (continue_session, &save_mode) {
+        (Some(id), SaveMode::Database { .. }) => db.load_session(id)?,
+        (Some(id), SaveMode::None | SaveMode::PendingPasskey) => {
+            return Err(OneShotError::ContinueWithoutDatabase { id: id.to_owned() });
+        }
+        (None, _) => Session::default(),
     };
     if overrides.characters.is_empty()
-        && let Some(db) = db.as_deref()
         && let Some(cast) = deleted_cast(&session, db)?
     {
         return Err(OneShotError::CharacterDeleted(cast));
     }
-    if let (Some(id), Some(db)) = (continue_session, db.as_deref()) {
+    if let Some(id) = continue_session {
         keep_continued_roles(id, &session, db, &mut overrides)?;
         if session.is_group() && overrides.scenario.is_some() {
             return Err(OneShotError::ScenarioLocked { id: id.to_owned() });
@@ -329,40 +283,29 @@ pub async fn send_one_shot(
         Some(name) => presets.instruct_named(name)?,
         None => presets.instruct(config),
     };
-    let instruct = &instruct.preset;
-    let reasoning = &presets.reasoning(config).preset;
-    let changes = session_changes(&session, db.as_deref(), config, &overrides)?;
-    if let Some(persona) = &changes.persona {
-        session.persona = Some(persona.clone());
-    }
-    if let Some(scenario) = &changes.scenario {
-        session.scenario = Some(scenario.clone());
-    }
-    let mut file_card = None;
+    let persona = new_persona(&session, db, &save_mode, config, &overrides)?;
+    let is_new = continue_session.is_none() || !overrides.characters.is_empty();
     if !overrides.characters.is_empty() {
-        file_card = apply_characters(&mut session, db.as_deref(), &overrides)?;
-        save_mode.set_id(generate_session_id());
+        apply_characters(&mut session, db, &overrides)?;
+        if let SaveMode::Database { id } = &mut save_mode {
+            *id = generate_session_id();
+        }
     }
     let speaker = match speaker {
-        Some(name) => Some(resolve_speaker(&session, db.as_deref(), name)?),
+        Some(name) => Some(resolve_speaker(&session, db, name)?),
         None => None,
     };
-    let stored_id = continue_session.filter(|id| save_mode.id() == Some(*id));
 
     let client = connection.build_client();
-    let context_limit = config.summarization.context_size;
+    let (token_counter, server_context_size) = tokio::join!(
+        TokenCounter::new(client.clone()),
+        client.fetch_server_context_size()
+    );
+    let context_limit = context_limit(config.summarization.context_size, server_context_size);
     let paths = if config.files.enabled {
         named_paths(&text, working_dir)
     } else {
         Vec::new()
-    };
-    let condenses =
-        config.summarization.enabled && !overrides.no_summarize && overrides.characters.is_empty();
-    let condensable = continue_session.filter(|_| condenses && db.is_some());
-    let counter = if stdin.is_some() || !paths.is_empty() || condensable.is_some() {
-        TokenCounter::new(client.clone()).await
-    } else {
-        estimating_token_counter()
     };
     let limits = AttachmentLimits {
         per_file_bytes: config.files.per_file_bytes,
@@ -373,181 +316,79 @@ pub async fn send_one_shot(
         &paths,
         limits,
         config.files.per_message_bytes,
-        &counter,
+        &token_counter,
     )
     .await?;
-    let sent = super::sent_messages(&text, &attachments);
-    let rules = match db.as_deref() {
-        Some(db) => regex_rules::rules(db)?,
-        None => sessionless_rules,
-    };
-    let ctx = db.as_deref().map(|db| ChatContext {
+    let condenses =
+        config.summarization.enabled && !overrides.no_summarize && overrides.characters.is_empty();
+    let ctx = ChatContext {
         database_path: db.path().to_owned(),
         database_key: database_key.cloned(),
-        client: client.clone(),
-        instruct_preset: instruct.clone(),
-        reasoning_preset: Some(reasoning.clone()),
+        client,
+        instruct_preset: instruct.preset.clone(),
+        reasoning_preset: Some(presets.reasoning(config).preset.clone()),
         context_preset: presets.context(config).preset.clone(),
-        sampling_overrides: overrides.sampling.clone(),
+        sampling_overrides: overrides.sampling,
         worldbooks: config.worldbooks.clone(),
-        regex: rules.clone(),
+        regex: regex_rules::rules(db)?,
         files: config.files.clone(),
         context_limit,
-        token_counter: counter.clone(),
+        token_counter,
         clock: system_clock(),
         summarization: SummarizationConfig {
             enabled: condenses,
             ..config.summarization.clone()
         },
         group_chat: config.group_chat.clone(),
-    });
-    let note = overrides.author_note.map(|note| {
-        AuthorNote::from_row_parts(
-            Some(note),
-            overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
-            overrides.author_note_at_top.unwrap_or_default(),
-        )
-    });
-    let turn_of = |id: &str| Turn {
-        session_id: id.to_owned(),
+    };
+    let overrides = TurnOverrides {
+        system_prompt: overrides.system_prompt,
+        author_note: overrides.author_note.map(|note| {
+            AuthorNote::from_row_parts(
+                Some(note),
+                overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
+                overrides.author_note_at_top.unwrap_or_default(),
+            )
+        }),
+        persona,
+        scenario: overrides.scenario,
+    };
+    let session_id = match &save_mode {
+        SaveMode::Database { id } => id.clone(),
+        SaveMode::None | SaveMode::PendingPasskey => generate_session_id(),
+    };
+    let storing = if session.is_group() {
+        if is_new {
+            overrides.apply(&mut session);
+            db.insert_session(&session_id, &session, None)?;
+        }
+        Storing::MessageFirst
+    } else {
+        Storing::WithReply {
+            new_session: is_new.then(|| Box::new(session)),
+        }
+    };
+    let turn = Turn {
+        session_id,
         ask: Ask::Send {
-            text: text.clone(),
-            attachments: attachments.clone(),
-            speaker: speaker.clone(),
+            text,
+            attachments,
+            speaker,
         },
-        overrides: TurnOverrides {
-            system_prompt: overrides.system_prompt.clone(),
-            author_note: note.clone(),
-        },
+        overrides,
+        storing,
     };
-    if session.is_group() {
-        let (Some(db), Some(ctx), SaveMode::Database { id }) = (db, ctx, &save_mode) else {
-            return Err(OneShotError::GroupWithoutDatabase);
-        };
-        if stored_id.is_none() {
-            db.insert_session(id, &session, None)?;
-        }
-        run_group_turn(ctx, turn_of(id), db, writer, diagnostics).await?;
-        return Ok(save_mode);
-    }
-    // Deliberately simplified: this run's persona and scenario are not in the count, so a run that
-    // grows the prompt with them can send without condensing first. The upgrade path is to give
-    // `TurnOverrides` both.
-    if let (Some(id), Some(db), Some(ctx)) = (condensable, db.as_deref(), &ctx)
-        && condense_before_send(ctx, &turn_of(id), diagnostics).await?
-    {
-        session.tree = db.load_session(id)?.tree;
-    }
-    let sampling = match db.as_deref() {
-        Some(db) => sampling_presets::resolve(db, stored_id, &overrides.sampling)?,
-        None => sessionless_sampling
-            .unwrap_or_default()
-            .with_overrides(&overrides.sampling),
-    };
-    let continued = Under::Message(session.tree.head());
-    for message in &sent {
-        session.tree.push(session.tree.head(), message.clone());
-    }
-
-    let linked_prompt = match db.as_deref() {
-        Some(db) => match stored_id {
-            Some(id) => db.session_system_prompt(id)?.content,
-            None => {
-                db.load_system_prompt(built_in_for(session.character_presence()))?
-                    .content
-            }
-        },
-        None => String::new(),
-    };
-    let global_worldbooks = match db.as_deref() {
-        Some(db) => global_worldbook_ids(&config.worldbooks, db)?,
-        None => Vec::new(),
-    };
-    let context = ContextManager::new(context_limit);
-    let turn_presets = TurnPresets {
-        instruct,
-        reasoning: Some(reasoning),
-        context: &presets.context(config).preset,
-    };
-    let card = match db.as_deref() {
-        Some(db) => session_card(&session, Some(db))?,
-        None => file_card,
-    };
-    let prompt = TurnPrompt::load(
-        &session,
-        db.as_deref(),
-        &context,
-        &global_worldbooks,
-        &rules,
-        &turn_presets,
-        &SystemBlockInputs {
-            linked_prompt: &linked_prompt,
-            card: card.as_ref(),
-            group: None,
-            persona: None,
-            run_override: overrides.system_prompt.as_deref(),
-        },
-    )?;
-    let mut prompt = prompt.with_files(&config.files);
-    if let Some(note) = note {
-        prompt = prompt.with_session_note(note);
-    }
-
-    let fitted = prompt.fitted(&counter, context_limit).await;
-    let stops = prompt.stop_sequences();
-    let stops: Vec<_> = stops.iter().map(String::as_str).collect();
-    let failed = |error| OneShotError::Completion(ReplyFailure::new(&client, &error));
-    let tokens = client
-        .stream_completion_tokens(&fitted.text, &stops, &sampling)
-        .await
-        .map_err(failed)?;
-    tokio::pin!(tokens);
-    let mut reply = String::new();
-    while let Some(text) = tokens.try_next().await.map_err(failed)? {
-        writer
-            .write_all(text.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(OneShotError::Output)?;
-        reply.push_str(&text);
-    }
-    let received = prompt.received_reply(&reply);
-    if reply.trim().is_empty() {
-        return Err(OneShotError::EmptyReply);
-    }
-    if received.trim().is_empty() {
-        return Err(OneShotError::ReplyRemovedByRules);
-    }
-    let reply = Message::new(Role::Assistant, received.into_owned());
-    if let SaveMode::Database { id } = &save_mode {
-        let db = db.ok_or(DbError::DatabaseNotAvailable {
-            operation: "saving a session",
-        })?;
-        let saved = match stored_id {
-            Some(id) => db
-                .append_message(id, continued, &sent, &reply, &changes)
-                .map(drop),
-            None => {
-                session.tree.push(session.tree.head(), reply);
-                db.insert_session(id, &session, None)
-            }
-        };
-        if let Err(source) = saved {
-            writeln!(writer).map_err(OneShotError::Output)?;
-            return Err(OneShotError::ReplyNotSaved {
-                id: id.clone(),
-                source,
-            });
-        }
-    }
-    writeln!(writer).map_err(OneShotError::Output)?;
+    run_and_write(ctx, turn, db, writer, diagnostics).await?;
     Ok(save_mode)
 }
 
-/// Runs `turn` of a stored group to its end, writing each finished reply to `writer` as
-/// `Name: text` on a line of its own, read from `db`. What condensing did goes to `diagnostics`,
-/// and so does a hint in Directed mode and when no member is eligible. Errors when the turn is
-/// refused, a reply fails, or `writer` or `diagnostics` cannot be written.
-async fn run_group_turn(
+/// Runs `turn` to its end. In a one-character chat what the server sends goes to `writer` as it
+/// arrives, then a line break. In a group each reply goes there once it is stored, read from `db`,
+/// as `Name: text` on a line of its own. What condensing did goes to `diagnostics`, and so does a
+/// hint when a group gives no reply because it is in Directed mode or no member is eligible.
+/// Errors when the turn is refused, a reply fails or cannot be stored, or `writer` or
+/// `diagnostics` cannot be written.
+async fn run_and_write(
     ctx: ChatContext,
     turn: Turn,
     db: &Database,
@@ -555,18 +396,21 @@ async fn run_group_turn(
     diagnostics: &mut impl Write,
 ) -> Result<(), OneShotError> {
     let id = turn.session_id.clone();
+    let is_group = matches!(turn.storing, Storing::MessageFirst);
     let (work, mut events) = run_turn(ctx, turn, SessionLane::default(), StopHandle::default());
-    tokio::spawn(work);
+    let work = tokio::spawn(work);
     let mut speaking = String::new();
     let mut replies = 0;
     while let Some(event) = events.recv().await {
         match event {
             TurnEvent::Condensing => report_condensing(diagnostics)?,
-            TurnEvent::Condensed(outcome) => {
-                report_condensed(&outcome, diagnostics)?;
-            }
+            TurnEvent::Condensed(outcome) => report_condensed(&outcome, diagnostics)?,
             TurnEvent::SpeakerStarted { name, .. } => speaking = name,
-            TurnEvent::ReplyStored { node_id } => {
+            TurnEvent::Received(text) if !is_group => writer
+                .write_all(text.as_bytes())
+                .and_then(|()| writer.flush())
+                .map_err(OneShotError::Output)?,
+            TurnEvent::ReplyStored { node_id } if is_group => {
                 let session = db.load_session(&id)?;
                 let reply = session
                     .tree
@@ -580,13 +424,46 @@ async fn run_group_turn(
                 replies += 1;
             }
             TurnEvent::PromptSent { .. }
+            | TurnEvent::Received(_)
             | TurnEvent::Token(_)
             | TurnEvent::ReasoningToken(_)
-            | TurnEvent::ReasoningFinished { .. } => {}
-            TurnEvent::Ended(end) => return group_turn_ended(id, end, replies, diagnostics),
+            | TurnEvent::ReasoningFinished { .. }
+            | TurnEvent::ReplyWhole
+            | TurnEvent::ReplyStored { .. } => {}
+            TurnEvent::Ended(end) if is_group => {
+                return group_turn_ended(id, end, replies, diagnostics);
+            }
+            TurnEvent::Ended(end) => {
+                let ended = solo_turn_ended(id, end);
+                if let Ok(()) | Err(OneShotError::ReplyNotSaved { .. }) = ended {
+                    writeln!(writer).map_err(OneShotError::Output)?;
+                }
+                return ended;
+            }
         }
     }
-    Ok(())
+    work.await
+        .map_err(|error| OneShotError::Chain(ChatError::Interrupted(error)))
+}
+
+/// What `admc` makes of the turn of a one-character chat, in session `id`, that ended with `end`.
+fn solo_turn_ended(id: String, end: TurnEnd) -> Result<(), OneShotError> {
+    match end {
+        TurnEnd::HandedBack
+        | TurnEnd::NoMemberEligible
+        | TurnEnd::TurnCap
+        | TurnEnd::TimeBudgetSpent
+        | TurnEnd::Stopped { .. } => Ok(()),
+        TurnEnd::Failed { failure, .. } => Err(OneShotError::Completion(failure)),
+        TurnEnd::EmptyReply => Err(OneShotError::EmptyReply),
+        TurnEnd::ReplyRemovedByRules => Err(OneShotError::ReplyRemovedByRules),
+        TurnEnd::Refused(ChatError::Storage(error))
+        | TurnEnd::Unreadable(ChatError::Storage(error)) => Err(OneShotError::Storage(error)),
+        TurnEnd::Refused(error) | TurnEnd::Unreadable(error) => Err(OneShotError::Chain(error)),
+        TurnEnd::StorageFailed { error, .. } => {
+            Err(OneShotError::ReplyNotSaved { id, source: error })
+        }
+    }
 }
 
 /// What `admc` makes of a turn of group `id` that ended with `end` after `replies` replies.
@@ -629,27 +506,6 @@ fn group_turn_ended(
         }
     };
     writeln!(diagnostics, "{hint}").map_err(OneShotError::Diagnostics)
-}
-
-/// Condenses the session of `turn`, whose message is not stored, if answering it would cross the
-/// trigger, telling `diagnostics` what happens. Whether a Summary was stored. A failure is a
-/// warning, not an error, so the send goes on with the oldest messages left out. Errors only when
-/// `diagnostics` cannot be written.
-async fn condense_before_send(
-    ctx: &ChatContext,
-    turn: &Turn,
-    diagnostics: &mut impl Write,
-) -> Result<bool, OneShotError> {
-    let outcome = match condensing::plan(ctx, turn).await {
-        Ok(None) => return Ok(false),
-        Ok(Some(plan)) => {
-            report_condensing(diagnostics)?;
-            plan.run(ctx, &StopHandle::default()).await
-        }
-        Err(error) => Err(error),
-    };
-    report_condensed(&outcome, diagnostics)?;
-    Ok(matches!(outcome, Ok(Condensed::Stored { .. })))
 }
 
 fn report_condensing(diagnostics: &mut impl Write) -> Result<(), OneShotError> {
@@ -760,17 +616,18 @@ fn keep_continued_roles(
 }
 
 /// The member of the group `session`'s cast named `name`. Errors with
-/// [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, which it never is without
-/// a database, and [`OneShotError::SpeakerNotInCast`] when no member is named `name`.
+/// [`OneShotError::SpeakerOutsideGroup`] when `session` is not a group, and
+/// [`OneShotError::SpeakerNotInCast`] when no member is named `name`.
 fn resolve_speaker(
     session: &Session,
-    db: Option<&Database>,
+    db: &Database,
     name: &str,
 ) -> Result<CharacterId, OneShotError> {
-    let outside = || OneShotError::SpeakerOutsideGroup {
-        name: name.to_owned(),
-    };
-    let db = db.filter(|_| session.is_group()).ok_or_else(outside)?;
+    if !session.is_group() {
+        return Err(OneShotError::SpeakerOutsideGroup {
+            name: name.to_owned(),
+        });
+    }
     match cast_member(session, db, name)? {
         Some(member) => Ok(member),
         None => Err(OneShotError::SpeakerNotInCast {
@@ -803,82 +660,71 @@ fn quoted_or_none(names: &[String]) -> String {
     quoted.join(", ")
 }
 
-/// What the run changes on `session`: the scenario `overrides` gives, and the persona they name,
-/// matched by name in any case, or else the config's default persona when the session has no
-/// persona and no messages yet. Without a database no default persona applies, since none could
-/// be read. Errors when the named persona is not stored or there is no database to look it up in,
-/// and when the default persona is not stored.
-fn session_changes(
+/// The persona the run gives `session`: the one `overrides` names, matched by name in any case, or
+/// else the config's default persona when the session has no persona and no messages yet. A run
+/// that stores nothing has no stored personas to choose from: naming one is an error, and no
+/// default applies. Errors when the named persona, or the default one, is not stored.
+fn new_persona(
     session: &Session,
-    db: Option<&Database>,
+    db: &Database,
+    save_mode: &SaveMode,
     config: &Config,
     overrides: &CliOverrides,
-) -> Result<SessionChanges, OneShotError> {
-    let persona = if let Some(name) = &overrides.persona {
-        let db = db.ok_or_else(|| OneShotError::PersonaWithoutDatabase { name: name.clone() })?;
+) -> Result<Option<PersonaId>, OneShotError> {
+    let is_stored = matches!(save_mode, SaveMode::Database { .. });
+    if let Some(name) = &overrides.persona {
+        if !is_stored {
+            return Err(OneShotError::PersonaWithoutDatabase { name: name.clone() });
+        }
         let (id, _) = db
             .find_persona(name)?
             .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
-        Some(id)
-    } else if let (Some(db), Some(default)) = (db, &config.default_persona)
-        && session.persona.is_none()
-        && session.tree.head().is_none()
-    {
-        if optional(db.load_persona(default))?.is_none() {
-            return Err(OneShotError::MissingDefaultPersona {
-                id: default.clone(),
-            });
-        }
-        Some(default.clone())
-    } else {
-        None
+        return Ok(Some(id));
+    }
+    let takes_default = is_stored && session.persona.is_none() && session.tree.head().is_none();
+    let Some(default) = config.default_persona.as_ref().filter(|_| takes_default) else {
+        return Ok(None);
     };
-    Ok(SessionChanges {
-        persona,
-        scenario: overrides.scenario.clone(),
-        action_values: None,
-    })
+    if optional(db.load_persona(default))?.is_none() {
+        return Err(OneShotError::MissingDefaultPersona {
+            id: default.clone(),
+        });
+    }
+    Ok(Some(default.clone()))
 }
 
-/// Attaches the characters `overrides` names to `session` and returns the card of a single
-/// character, whose greetings start the session when it has no messages yet. Two or more make a
-/// group, in the speaker mode `overrides` gives, whose cast [`validate_cast`] checks; a group
-/// starts with no greetings. Without a database a card can only come from a file, and the
-/// returned card is the only place it is kept. Errors with [`OneShotError::GroupWithoutDatabase`]
-/// for a group without a database.
+/// Attaches the characters `overrides` names to `session`. The greetings of a single one start the
+/// session when it has no messages yet. Two or more make a group, in the speaker mode `overrides`
+/// gives, whose cast [`validate_cast`] checks; a group starts with no greetings.
 fn apply_characters(
     session: &mut Session,
-    db: Option<&Database>,
+    db: &Database,
     overrides: &CliOverrides,
-) -> Result<Option<CharacterCard>, OneShotError> {
-    let mut cards = overrides
+) -> Result<(), OneShotError> {
+    let cards = overrides
         .characters
         .iter()
         .map(|name| resolve_character(name, db))
         .collect::<Result<Vec<_>, _>>()?;
-    if cards.len() > 1 {
-        let db = db.ok_or(OneShotError::GroupWithoutDatabase)?;
-        let members: Vec<CharacterId> = cards.into_iter().map(|(id, _)| id).collect();
-        session.characters = validate_cast(db, &members, &overrides.talkativeness)?;
-        session.chat_mode = overrides.chat_mode.unwrap_or_default();
-        return Ok(None);
+    if let [(id, card)] = cards.as_slice() {
+        session.characters = vec![CharacterAttachment::new(id.clone())];
+        if session.tree.head().is_none() {
+            start_with_greetings(&mut session.tree, card);
+        }
+        return Ok(());
     }
-    let Some((id, card)) = cards.pop() else {
-        return Ok(None);
-    };
-    session.characters = vec![CharacterAttachment::new(id)];
-    if session.tree.head().is_none() {
-        start_with_greetings(&mut session.tree, &card);
-    }
-    Ok(Some(card))
+    let members: Vec<CharacterId> = cards.into_iter().map(|(id, _)| id).collect();
+    session.characters = validate_cast(db, &members, &overrides.talkativeness)?;
+    session.chat_mode = overrides.chat_mode.unwrap_or_default();
+    Ok(())
 }
 
-/// The card `name` gives: the card file at that path, imported when there is a database, or else
-/// the live card whose name matches it in any case. Errors with
-/// [`OneShotError::CharacterNotFound`] when neither exists.
+/// The card `name` gives: the card file at that path, which is imported, or else the live card
+/// whose name matches it in any case. Errors with [`OneShotError::CharacterNotFound`] when neither
+/// exists.
 fn resolve_character(
     name: &str,
-    db: Option<&Database>,
+    db: &Database,
 ) -> Result<(CharacterId, CharacterCard), OneShotError> {
     let path = Path::new(name);
     if path
@@ -888,32 +734,24 @@ fn resolve_character(
             source,
         })?
     {
-        return match db {
-            Some(db) => Ok(import_character(db, path)?),
-            None => {
-                let (card, _) = read_character_card(path).map_err(CharacterImportError::from)?;
-                // Without a database the card is stored nowhere, so this run alone refers to it,
-                // by an id of its own; the chat names it by the card.
-                Ok((CharacterId::generate(), card))
-            }
-        };
+        return Ok(import_character(db, path)?);
     }
-    if let Some(db) = db
-        && let Some((id, _)) = db.find_character(name)?
-    {
-        let card = db.load_character(&id)?;
-        return Ok((id, card));
-    }
-    Err(OneShotError::CharacterNotFound {
-        name: name.to_owned(),
-    })
+    let Some((id, _)) = db.find_character(name)? else {
+        return Err(OneShotError::CharacterNotFound {
+            name: name.to_owned(),
+        });
+    };
+    let card = db.load_character(&id)?;
+    Ok((id, card))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use adamantine_core::regex_rules::{Scope, Target};
+    use adamantine_core::regex_rules::{RegexRule, Scope, Target};
+    use adamantine_core::session::{Message, Role};
+    use adamantine_storage::db::{SessionChanges, Under};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -944,32 +782,18 @@ mod tests {
 
     async fn prompt_sent(server: &MockServer) -> String {
         let requests = server.received_requests().await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let completion = requests
+            .iter()
+            .find(|request| request.url.path() == "/v1/completions")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&completion.body).unwrap();
         body["prompt"].as_str().unwrap().to_owned()
     }
 
     async fn run(
         config: &Config,
         save_mode: SaveMode,
-        db: Option<&mut Database>,
-        sessionless_rules: Vec<RegexRule>,
-    ) -> Result<SaveMode, OneShotError> {
-        run_with(
-            config,
-            save_mode,
-            db,
-            sessionless_rules,
-            CliOverrides::default(),
-            None,
-        )
-        .await
-    }
-
-    async fn run_with(
-        config: &Config,
-        save_mode: SaveMode,
-        db: Option<&mut Database>,
-        sessionless_rules: Vec<RegexRule>,
+        db: &mut Database,
         overrides: CliOverrides,
         continue_session: Option<&str>,
     ) -> Result<SaveMode, OneShotError> {
@@ -986,14 +810,24 @@ mod tests {
             ),
             overrides,
             presets: &PresetLibrary::builtin(),
-            sessionless_sampling: None,
-            sessionless_rules,
             continue_session,
             speaker: None,
             save_mode,
             database_key: None,
         };
         send_one_shot(request, db, &mut Vec::new(), &mut Vec::new()).await
+    }
+
+    /// Runs a turn that starts a stored chat, and returns the stored session.
+    async fn run_stored(config: &Config, db: &mut Database, overrides: CliOverrides) -> Session {
+        let save_mode = SaveMode::Database {
+            id: generate_session_id(),
+        };
+        let saved = run(config, save_mode, db, overrides, None).await.unwrap();
+        let SaveMode::Database { id } = saved else {
+            panic!("the turn is stored");
+        };
+        db.load_session(&id).unwrap()
     }
 
     #[tokio::test]
@@ -1016,31 +850,27 @@ mod tests {
             ..Config::default()
         };
 
-        let saved = run(
-            &config,
-            SaveMode::Database {
-                id: generate_session_id(),
-            },
-            Some(&mut db),
-            Vec::new(),
-        )
-        .await
-        .unwrap();
+        let session = run_stored(&config, &mut db, CliOverrides::default()).await;
 
         assert!(
             prompt_sent(&server).await.contains("the [redacted] colour"),
             "{}",
             prompt_sent(&server).await
         );
-        let session = db.load_session(saved.id().unwrap()).unwrap();
         let reply = session.tree.node(session.tree.head().unwrap()).unwrap();
         assert_eq!(reply.message.content, "the color red");
     }
 
     #[tokio::test]
-    async fn without_a_database_a_one_shot_turn_applies_the_sessionless_rules_and_never_the_configs()
-     {
+    async fn a_one_shot_turn_that_is_not_stored_applies_the_databases_rules_and_never_the_configs()
+    {
         let server = replying(&["ok"]).await;
+        let mut db = Database::open_in_memory().unwrap();
+        regex_rules::create(
+            &db,
+            &rule("secret", "[redacted]", Scope::PromptSend, Target::User),
+        )
+        .unwrap();
         let config = Config {
             api_url: Some(api_url(&server)),
             regex: vec![rule("colour", "color", Scope::PromptSend, Target::User)],
@@ -1050,13 +880,9 @@ mod tests {
         run(
             &config,
             SaveMode::None,
+            &mut db,
+            CliOverrides::default(),
             None,
-            vec![rule(
-                "secret",
-                "[redacted]",
-                Scope::PromptSend,
-                Target::User,
-            )],
         )
         .await
         .unwrap();
@@ -1080,19 +906,7 @@ mod tests {
             characters: names.iter().map(|name| (*name).to_owned()).collect(),
             ..CliOverrides::default()
         };
-        let saved = run_with(
-            &config,
-            SaveMode::Database {
-                id: generate_session_id(),
-            },
-            Some(&mut *db),
-            Vec::new(),
-            overrides,
-            None,
-        )
-        .await
-        .unwrap();
-        db.load_session(saved.id().unwrap()).unwrap()
+        run_stored(&config, db, overrides).await
     }
 
     fn store_card(db: &Database, name: &str, first_message: &str, alternates: &[&str]) {
@@ -1180,8 +994,7 @@ mod tests {
         let save_mode = SaveMode::Database {
             id: CONTINUED.to_owned(),
         };
-        let (db, continued) = (Some(db), Some(CONTINUED));
-        run_with(&config, save_mode, db, Vec::new(), overrides, continued).await
+        run(&config, save_mode, db, overrides, Some(CONTINUED)).await
     }
 
     /// Stores [`CONTINUED`]: a chat with Ada whose question has two answers, the first shown.
@@ -1309,8 +1122,10 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                Some(OneShotError::ReplyNotSaved { source: DbError::SessionNotFound { id }, .. })
-                    if id == CONTINUED
+                Some(OneShotError::ReplyNotSaved {
+                    source: StoreError::Database(DbError::SessionNotFound { id }),
+                    ..
+                }) if id == CONTINUED
             ),
             "{error:?}"
         );

@@ -105,6 +105,14 @@ pub enum OneShotError {
     EmptyReply,
     #[error("The prompt receive rules removed the whole reply")]
     ReplyRemovedByRules,
+    /// The reply is already written out, but storing it with its question failed, such as when
+    /// the chat gained a message or was deleted while the reply arrived.
+    #[error("the reply above and its question were not saved in session {id}")]
+    ReplyNotSaved {
+        id: String,
+        #[source]
+        source: DbError,
+    },
     #[error(
         "cannot continue session {id} without opening its database; supply a passkey or use \
          --no-encrypt for a plaintext directory"
@@ -514,9 +522,16 @@ pub async fn send_one_shot(
         let db = db.ok_or(DbError::DatabaseNotAvailable {
             operation: "saving a session",
         })?;
-        match stored_id {
-            Some(id) => db.append_turn(id, &changes, &session.tree.nodes()[stored_messages..])?,
-            None => db.insert_session(id, &session, None)?,
+        let saved = match stored_id {
+            Some(id) => db.append_turn(id, &changes, &session.tree.nodes()[stored_messages..]),
+            None => db.insert_session(id, &session, None),
+        };
+        if let Err(source) = saved {
+            writeln!(writer).map_err(OneShotError::Output)?;
+            return Err(OneShotError::ReplyNotSaved {
+                id: id.clone(),
+                source,
+            });
         }
     }
     writeln!(writer).map_err(OneShotError::Output)?;
@@ -1301,10 +1316,10 @@ mod tests {
         assert!(
             matches!(
                 error,
-                Some(OneShotError::Storage(DbError::MessageIdTaken {
-                    node_id: 3,
+                Some(OneShotError::ReplyNotSaved {
+                    source: DbError::MessageIdTaken { node_id: 3, .. },
                     ..
-                }))
+                })
             ),
             "{error:?}"
         );
@@ -1326,7 +1341,8 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                Some(OneShotError::Storage(DbError::SessionNotFound { id })) if id == CONTINUED
+                Some(OneShotError::ReplyNotSaved { source: DbError::SessionNotFound { id }, .. })
+                    if id == CONTINUED
             ),
             "{error:?}"
         );

@@ -49,6 +49,17 @@ pub fn parse_version_tag(tag: &str) -> Option<semver::Version> {
         .and_then(|rest| semver::Version::parse(rest).ok())
 }
 
+/// The stable releases (not pre-releases, tagged `vMAJOR.MINOR.PATCH`), newest first.
+pub fn stable_releases(releases: &[Release]) -> Vec<(semver::Version, &Release)> {
+    let mut stable: Vec<_> = releases
+        .iter()
+        .filter(|release| !release.prerelease)
+        .filter_map(|release| parse_version_tag(&release.tag_name).map(|v| (v, release)))
+        .collect();
+    stable.sort_by(|a, b| b.0.cmp_precedence(&a.0));
+    stable
+}
+
 /// The commit a release was built from: the first bulleted `[hash](url)` link of its body.
 pub fn parse_release_hash(body: &str) -> Option<&str> {
     let start = body.find("- [")?;
@@ -116,7 +127,7 @@ pub fn build_client(token: Option<&str>) -> Result<reqwest::Client> {
 }
 
 /// Fetches one release from a GitHub API URL.
-pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Release> {
+async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Release> {
     let start = Instant::now();
     let release = fetch_json::<Release>(client, url).await;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -138,6 +149,19 @@ pub async fn fetch_release(client: &reqwest::Client, url: &str) -> Result<Releas
         ),
     }
     release
+}
+
+/// Fetches the release published for `tag` from the API at `api_base`.
+pub async fn fetch_release_by_tag(
+    client: &reqwest::Client,
+    api_base: &str,
+    tag: &str,
+) -> Result<Release> {
+    fetch_release(
+        client,
+        &format!("{api_base}/repos/{REPO}/releases/tags/{tag}"),
+    )
+    .await
 }
 
 /// Lists the repository's releases from the API at `api_base` (production: [`DEFAULT_API_BASE`]).
@@ -323,11 +347,7 @@ fn newer_stable(releases: &[Release], running_version: &str) -> Result<Option<Ne
             source,
         }
     })?;
-    let latest = releases
-        .iter()
-        .filter(|release| !release.prerelease)
-        .filter_map(|release| parse_version_tag(&release.tag_name).map(|v| (v, release)))
-        .max_by(|a, b| a.0.cmp_precedence(&b.0));
+    let latest = stable_releases(releases).into_iter().next();
     Ok(latest
         .filter(|(version, _)| version.cmp_precedence(&running).is_gt())
         .map(|(version, release)| NewerRelease {

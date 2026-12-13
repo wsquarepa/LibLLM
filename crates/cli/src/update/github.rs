@@ -1,6 +1,8 @@
 //! The interactive release picker: which tags and channels the `update` command offers.
 
-use adamantine_app::update_check::{DEFAULT_API_BASE, Release, fetch_releases, parse_version_tag};
+use adamantine_app::update_check::{
+    DEFAULT_API_BASE, Release, fetch_releases, parse_version_tag, stable_releases,
+};
 use anyhow::Result;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -15,12 +17,7 @@ pub fn build_branch_list(
     channel: &str,
     current_version: &str,
 ) -> Vec<BranchEntry> {
-    let mut stable: Vec<(semver::Version, &Release)> = releases
-        .iter()
-        .filter(|r| !r.prerelease)
-        .filter_map(|r| parse_version_tag(&r.tag_name).map(|v| (v, r)))
-        .collect();
-    stable.sort_by(|a, b| b.0.cmp_precedence(&a.0));
+    let stable = stable_releases(releases);
 
     let running: Option<semver::Version> = if channel == "stable" {
         semver::Version::parse(current_version).ok()

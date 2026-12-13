@@ -2,6 +2,7 @@
 //!
 //! Entry point is [`run`].
 
+pub(crate) mod asset;
 mod github;
 mod install;
 mod version;
@@ -11,7 +12,7 @@ pub use github::{BranchEntry, build_branch_list};
 use adamantine_app::update_check::{UpdateCheckError, build_client};
 use anyhow::Result;
 
-use install::{confirm_channel_switch, confirm_downgrade, update_stable, update_to_tag};
+use install::{Risk, confirm, update_stable, update_to_tag};
 use version::{is_stable_target, normalize_tag, should_warn_downgrade};
 
 pub const CHANNEL: &str = adamantine_app::build_info::CHANNEL;
@@ -115,26 +116,21 @@ async fn perform_update(
     let switching_channels = source_is_stable != target_is_stable
         || (!source_is_stable && !target_is_stable && CHANNEL != target);
 
-    if switching_channels && !confirm_channel_switch(&target, yes)? {
-        tracing::info!(
-            phase = "cancel",
-            reason = "channel_switch_declined",
-            "update.run"
-        );
-        println!("Cancelled.");
-        return Ok(());
-    }
-
-    if should_warn_downgrade(CHANNEL, &target, env!("CARGO_PKG_VERSION"))
-        && !confirm_downgrade(&target, yes)?
-    {
-        tracing::info!(
-            phase = "cancel",
-            reason = "downgrade_declined",
-            "update.run"
-        );
-        println!("Cancelled.");
-        return Ok(());
+    let risks = [
+        switching_channels.then(|| Risk::channel_switch(&target)),
+        should_warn_downgrade(CHANNEL, &target, env!("CARGO_PKG_VERSION"))
+            .then(|| Risk::downgrade(&target)),
+    ];
+    for risk in risks.into_iter().flatten() {
+        if !confirm(&risk, yes)? {
+            tracing::info!(
+                phase = "cancel",
+                reason = risk.declined_reason(),
+                "update.run"
+            );
+            println!("Cancelled.");
+            return Ok(());
+        }
     }
 
     if target == "stable" {

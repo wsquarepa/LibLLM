@@ -1,9 +1,10 @@
 //! Legacy file-based storage detection and migration utility download.
 
 use crate::update;
+use crate::update::asset::{download_asset, release_asset, write_executable};
 use crate::validation::{self, PasskeyKind};
 use adamantine_app::data_dir_validation::legacy_dir_count;
-use adamantine_app::update_check::{REPO, build_client, fetch_release};
+use adamantine_app::update_check::{DEFAULT_API_BASE, REPO, build_client, fetch_release_by_tag};
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -76,11 +77,7 @@ pub async fn check_and_run_migration(
 
     eprintln!("Legacy file-based data detected. Migration to SQLite is required.");
 
-    let migrate_name = if cfg!(target_os = "windows") {
-        "migrate.exe"
-    } else {
-        "migrate"
-    };
+    let migrate_name = format!("migrate{}", std::env::consts::EXE_SUFFIX);
 
     let exe_dir = std::env::current_exe()
         .context("read current executable path")?
@@ -89,7 +86,7 @@ pub async fn check_and_run_migration(
         .to_owned();
 
     let migrate_path = {
-        let candidate = exe_dir.join(migrate_name);
+        let candidate = exe_dir.join(&migrate_name);
         candidate.exists().then_some(candidate)
     };
 
@@ -138,7 +135,7 @@ pub async fn check_and_run_migration(
             anyhow::bail!("Migration required. Cannot continue without migrating data.");
         }
 
-        let dest = exe_dir.join(migrate_name);
+        let dest = exe_dir.join(&migrate_name);
 
         download_migrate_binary(&dest, github_token).await?;
         (dest, true)
@@ -197,65 +194,17 @@ pub async fn check_and_run_migration(
     Ok(())
 }
 
-async fn download_migrate_binary(dest: &std::path::Path, github_token: Option<&str>) -> Result<()> {
-    let start = std::time::Instant::now();
+async fn download_migrate_binary(dest: &Path, github_token: Option<&str>) -> Result<()> {
     let client = build_client(github_token)?;
-
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/tags/legacy-migrate",
-        REPO,
-    );
-    let release = fetch_release(&client, &url).await?;
-
-    let expected_name = if cfg!(target_os = "windows") {
-        format!("migrate-{}.exe", update::TARGET)
-    } else {
-        format!("migrate-{}", update::TARGET)
-    };
-
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == expected_name)
-        .context(format!(
-            "no migration utility found for this platform ({}) in the legacy-migrate release",
-            update::TARGET,
-        ))?;
+    let release = fetch_release_by_tag(&client, DEFAULT_API_BASE, "legacy-migrate").await?;
+    let asset = release_asset(&release, "migrate").context(format!(
+        "no migration utility found for this platform ({}) in the legacy-migrate release",
+        update::TARGET,
+    ))?;
 
     eprintln!("Downloading {}...", asset.name);
-
-    let resp = client
-        .get(&asset.url)
-        .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .send()
-        .await
-        .context("failed to download migration utility")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::warn!(
-            asset = asset.name.as_str(),
-            result = "error",
-            status = status.as_u16(),
-            elapsed_ms = elapsed_ms,
-            "legacy.migration.download"
-        );
-        anyhow::bail!("download failed with status {status}");
-    }
-
-    let bytes = resp.bytes().await.context("failed to read download")?;
-    std::fs::write(dest, &bytes).context("failed to write migration utility")?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755))
-            .context("failed to set executable permissions")?;
-    }
-
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    tracing::info!(asset = asset.name.as_str(), result = "ok", bytes = bytes.len(), dest = %dest.display(), elapsed_ms = elapsed_ms, "legacy.migration.download");
+    let bytes = download_asset(&client, asset, "migration utility").await?;
+    write_executable(dest, &bytes, "migration utility")?;
 
     eprintln!("Saved to {}", dest.display());
     Ok(())

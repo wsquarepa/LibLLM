@@ -252,7 +252,7 @@ pub fn edit_reply(
         return Err(ChatError::NotEditable { node_id, role });
     }
     let edited = edited(&original.message, new_text);
-    let under = Under::Message(original.parent);
+    let under = Under::Beside(node_id);
     Ok(db.append_message(session_id, under, &[], &edited, None)?)
 }
 

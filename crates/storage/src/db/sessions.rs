@@ -614,6 +614,9 @@ pub enum Under {
     Head,
     /// This message, or with none, nothing: the appended message is the first of its branch.
     Message(Option<NodeId>),
+    /// What this message goes on from as it is stored then, such as a Summary spliced above it
+    /// meanwhile: the appended message is another version of it.
+    Beside(NodeId),
 }
 
 /// Applies `change` to the group's action values as stored, so a cast edit made since the change
@@ -709,6 +712,7 @@ fn write_appended(
     let mut parent = match under {
         Under::Head => head,
         Under::Message(parent) => parent,
+        Under::Beside(sibling) => stored_links(tx, session_id, sibling)?.0,
     };
     for message in above {
         parent = Some(write_message(tx, session_id, parent, message)?);
@@ -753,6 +757,26 @@ fn next_message_id(tx: &Transaction<'_>, session_id: &str) -> Result<NodeId> {
         )
         .map_err(query_error("failed to choose the id of a new message"))?;
     Ok(stored as NodeId)
+}
+
+/// The parent of message `id`, and the child it follows as its branch.
+fn stored_links(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    id: NodeId,
+) -> Result<(Option<NodeId>, Option<NodeId>)> {
+    let node_id = |link: Option<i64>| link.map(|id| id as NodeId);
+    tx.query_row(
+        "SELECT parent_id, preferred_child_id FROM messages WHERE session_id = ?1 AND id = ?2",
+        params![session_id, id as i64],
+        |row| Ok((node_id(row.get(0)?), node_id(row.get(1)?))),
+    )
+    .optional()
+    .map_err(query_error("failed to read where a message is stored"))?
+    .ok_or_else(|| DbError::MessageNotFound {
+        session_id: session_id.to_owned(),
+        node_id: id,
+    })
 }
 
 fn stored_head(tx: &Transaction<'_>, session_id: &str) -> Result<Option<NodeId>> {
@@ -1332,15 +1356,7 @@ impl Database {
         message: &Message,
     ) -> Result<NodeId> {
         let tx = begin_write(&mut self.conn)?;
-        let followed: Option<i64> = tx
-            .query_row(
-                "SELECT preferred_child_id FROM messages WHERE session_id = ?1 AND id = ?2",
-                params![session_id, parent as i64],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(query_error("failed to read the branch to splice into"))?
-            .flatten();
+        let (_, followed) = stored_links(&tx, session_id, parent)?;
         let id = write_message(&tx, session_id, Some(parent), message)?;
         tx.execute(
             "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
@@ -1348,7 +1364,7 @@ impl Database {
         )
         .map_err(query_error("failed to move children under the spliced message"))?;
         if let Some(followed) = followed {
-            update_preferred_child(&tx, session_id, id, followed as NodeId)?;
+            update_preferred_child(&tx, session_id, id, followed)?;
         }
         tx.commit()
             .map_err(query_error("failed to commit splice_message"))?;
@@ -1798,6 +1814,28 @@ mod tests {
         assert_eq!(tree.node(0).unwrap().children, [1, 4]);
         assert_eq!(tree.node(4).unwrap().message.content, "Second answer");
         assert_eq!(tree.current_branch_ids(), [0, 4]);
+    }
+
+    #[test]
+    fn an_edit_goes_beside_its_message_also_below_a_summary_spliced_above_it_meanwhile() {
+        let mut db = setup_db();
+        db.insert_session("sess-edit", &make_session_with_messages(), None)
+            .unwrap();
+        let summary = db
+            .splice_message("sess-edit", 0, &summary_message())
+            .unwrap();
+
+        for (beside, branch) in [(1, vec![0, summary, 3]), (0, vec![4])] {
+            db.append_message("sess-edit", Under::Beside(beside), &[], &reply(), None)
+                .unwrap();
+
+            let tree = db.load_session("sess-edit").unwrap().tree;
+            assert_eq!(tree.current_branch_ids(), branch, "beside {beside}");
+        }
+        assert!(matches!(
+            db.append_message("sess-edit", Under::Beside(9), &[], &reply(), None),
+            Err(DbError::MessageNotFound { node_id: 9, .. })
+        ));
     }
 
     #[test]

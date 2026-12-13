@@ -296,7 +296,7 @@ pub(crate) fn asked(mut session: Session, ask: &Ask) -> Result<Asked, ChatError>
             let UserEdit { replaced, messages } =
                 branches::user_edit(&session, *node_id, text, attachments)?;
             let parent = session.tree.node(replaced).and_then(|node| node.parent);
-            under = Under::Message(parent);
+            under = Under::Beside(replaced);
             (parent, messages, None, Placement::Next(None))
         }
         Ask::Answer { speaker } => (

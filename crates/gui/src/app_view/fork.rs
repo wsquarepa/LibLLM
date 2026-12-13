@@ -24,7 +24,8 @@ impl AppView {
             asked,
             move |db| sessions_store::fork_session(db, &id, node_id),
             |view, fork, window, cx| view.open_fork(fork, window, cx),
-            |view, message, _, cx| {
+            |view, reason, _, cx| {
+                let message = format!("The chat could not be forked: {reason}");
                 view.chat
                     .update(cx, |chat, cx| chat.show_error(message, cx));
             },

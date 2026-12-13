@@ -48,9 +48,12 @@ impl AppView {
         let work = self.read_backup_points(directory, operation, cx);
         self.backup_points_reading = Some(cx.spawn(async move |this, cx| {
             let (points, operation) = work.await;
-            this.update(cx, |view, cx| view.finish_backup_points_read(points, cx))
-                .ok();
-            drop(operation);
+            // Dropped before the update ends, so that the Settings it redraws sees the slot free.
+            this.update(cx, |view, cx| {
+                view.finish_backup_points_read(points, cx);
+                drop(operation);
+            })
+            .ok();
         }));
     }
 

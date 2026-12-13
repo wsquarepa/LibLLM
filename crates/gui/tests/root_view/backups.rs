@@ -203,14 +203,15 @@ fn wait_for_listed_points(view: &Entity<AppView>, visual: &mut VisualTestContext
     });
 }
 
-/// Where the rows that report an operation and the list a restore reports above are laid out.
-fn reporting_rows(visual: &mut VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+/// Where the rows that report an operation and the top of the point list start. The list grows
+/// with its points, so only where it starts says that nothing above it moved.
+fn reporting_rows(visual: &mut VisualTestContext) -> Vec<gpui::Point<gpui::Pixels>> {
     let mut rows = operation_row_bounds(visual).to_vec();
     rows.push(bounds_of(
         visual,
         leak(settings_row_selector(Row::BackupPoints)),
     ));
-    rows
+    rows.into_iter().map(|bounds| bounds.origin).collect()
 }
 
 /// Takes a point, then fails to, and checks that what the row says of each moves no row.
@@ -227,14 +228,13 @@ fn back_up_now_succeeds_then_fails_and_moves_no_row(
         Some("A backup point was taken.")
     );
     wait_for_listed_points(view, visual, 2);
-    let taken = reporting_rows(visual);
-    assert_eq!(taken.len(), idle.len());
+    assert_eq!(reporting_rows(visual), idle);
     std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
     start_back_up_now(view, visual);
     visual.run_until_parked();
     let failure = backup_note(view, visual).expect("the failure is shown");
     assert!(failure.starts_with("Back up now failed\n"), "{failure}");
-    assert_eq!(reporting_rows(visual), taken);
+    assert_eq!(reporting_rows(visual), idle);
     std::fs::remove_file(adamantine_config::config_path()).expect("config is repaired");
 }
 
@@ -263,10 +263,6 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
     open_settings_at(&mut visual, Section::DataSecurity);
     back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
     show_listed_points(&view, &mut visual, 2);
-    // The buttons were last drawn while the point list was being read, which disabled them.
-    let modal = settings_modal(&view, &visual);
-    visual.update(|_, cx| modal.update(cx, |_, cx| cx.notify()));
-    visual.run_until_parked();
     let before = reporting_rows(&mut visual);
 
     click_unsettled(&mut visual, leak(restore_selector(&point)));

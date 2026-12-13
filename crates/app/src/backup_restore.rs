@@ -86,6 +86,13 @@ pub enum RestoreError {
     Backup(#[from] BackupError),
 }
 
+impl RestoreError {
+    /// Whether the backup is the live database all the same, and only flushing it to disk failed.
+    pub fn is_restored(&self) -> bool {
+        matches!(self, Self::Backup(BackupError::FlushReplacedDatabase(_)))
+    }
+}
+
 /// Restores the database of `data_dir` to the backup point `target_id`, as
 /// [`adamantine_backup::restore::ReplayedPoint::restore`] writes it, keeping one safety copy of
 /// the replaced database. The caller must hold the writer lock. `keys` and `archived_keys` are

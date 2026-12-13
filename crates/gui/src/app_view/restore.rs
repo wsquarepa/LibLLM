@@ -26,6 +26,7 @@ const RESTORE_PROGRESS: &str =
     "Restoring the backup point… The window takes input again when it is done.";
 const STREAMING_NOTE: &str = "Wait for the reply to finish before restoring a backup point.";
 const RESTORED: &str = "The backup point is restored. The replaced data is kept as a safety copy.";
+const NOT_RUN: &str = "The restore did not run";
 const DISCARD_TITLE: &str = "Discard newer data";
 const DISCARD_VERB: &str = "Restore and discard";
 const SAFETY_COPY_NOTE: &str = "Your current data is kept as a safety copy until the next restore.";
@@ -45,6 +46,19 @@ type CheckedPasskey = (DataOperationGuard, Result<KeySet, ChainPasskeyError>);
 /// What a restore's worker hands back: the point, the archived keys it was given, and how the
 /// restore went.
 type Restored = (String, Option<KeySet>, Result<(), RestoreError>);
+
+/// The failure toast's title and the text for a restore that ended in `error`.
+fn failure_notice(error: &RestoreError) -> (&'static str, String) {
+    let reason = error_chain(error);
+    if error.is_restored() {
+        (
+            "The backup was restored",
+            format!("Restored with a warning: {reason}"),
+        )
+    } else {
+        (NOT_RUN, format!("The restore failed: {reason}"))
+    }
+}
 
 /// The second confirmation's text for the tables the guard counted rows in.
 fn discarded_rows(predated: &[PredatedRows]) -> String {
@@ -83,7 +97,7 @@ impl AppView {
     /// Says why a restore did not start or failed: in Settings while it is open, else as a
     /// failure toast.
     fn report_restore_problem(&self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.report_loan_problem("The restore did not run", message, window, cx);
+        self.report_loan_problem(NOT_RUN, message, window, cx);
     }
 
     /// Asks whether to restore `point`, in a dialog over Settings, or says inline why it
@@ -273,8 +287,8 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(point_id = %point_id, error = %error_chain(&error), "app_view.restore");
-                let message = format!("The restore failed: {}", error_chain(&error));
-                self.report_restore_problem(message, window, cx);
+                let (title, message) = failure_notice(&error);
+                self.report_loan_problem(title, message, window, cx);
                 return;
             }
         };
@@ -328,6 +342,26 @@ impl AppView {
             NewerDataLoss::Accept,
             window,
             cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adamantine_backup::error::BackupError;
+
+    use super::*;
+
+    #[test]
+    fn a_restore_that_is_not_yet_on_disk_is_not_said_to_have_failed() {
+        let unflushed = BackupError::FlushReplacedDatabase(std::io::Error::other("no space"));
+
+        let (title, message) = failure_notice(&unflushed.into());
+
+        assert_eq!(title, "The backup was restored");
+        assert!(
+            message.starts_with("Restored with a warning: the backup was restored"),
+            "{message}"
         );
     }
 }

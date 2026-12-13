@@ -10,6 +10,7 @@ use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
 
 use crate::BackupConfig;
+use crate::crypto::compute_kek_fingerprint;
 use crate::error::{BackupError, Result};
 use crate::index::{
     BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
@@ -66,10 +67,18 @@ fn snapshot(
     let mut index = open_index(&index_path, keys)?;
     let db_key = keys.map(KeySet::db_key);
 
-    // A newest chain under another passkey cannot be continued, so a new one starts.
-    let chain = index
-        .latest_base()
-        .and_then(|base| Some((base, open_chain(base, backup_key)?)));
+    // Only a chain the index has under this passkey is continued. After any other, such as one
+    // whose key a rebuild could not name, a new one starts.
+    let current = backup_key.map(|kek| FingerprintField::Known(compute_kek_fingerprint(kek)));
+    let chain = match (index.latest_base(), backup_key) {
+        (Some(base), Some(kek)) if base.kek_fingerprint == current => {
+            let dek =
+                unwrap_chain_dek(base, kek).map_err(|error| newest_unreadable(base, error))?;
+            Some((base, Some(dek)))
+        }
+        (Some(base), None) if !base.encrypted => Some((base, None)),
+        _ => None,
+    };
 
     let plaintext = crate::export::export_plaintext_db(&db_path, db_key)?;
     let plaintext_hash = crate::hash::hash_bytes(&plaintext);
@@ -223,12 +232,8 @@ fn build_payload(
                 Some((_, payload)) => payload,
                 None => &base_file_bytes,
             };
-            crate::crypto::decrypt_payload(payload, &dek).map_err(|source| {
-                BackupError::NewestBaseUnreadable {
-                    id: latest_base.id.clone(),
-                    source: Box::new(source),
-                }
-            })?
+            crate::crypto::decrypt_payload(payload, &dek)
+                .map_err(|error| newest_unreadable(latest_base, error))?
         }
         None => base_file_bytes,
     };
@@ -909,17 +914,10 @@ fn rebuilt_diff_base<'a>(
     }
 }
 
-/// The DEK of the chain based on `base`, or `None` inside when the chain is not encrypted.
-/// `None` when `kek`, the backup key of the directory, is not the one the chain is under.
-fn open_chain(base: &BackupEntry, kek: Option<&[u8; 32]>) -> Option<Option<[u8; 32]>> {
-    match kek {
-        Some(kek) => unwrap_chain_dek(base, kek)
-            .inspect_err(|error| {
-                tracing::warn!(id = %base.id, error = %error_chain(error), "backup.snapshot.newest_chain_closed");
-            })
-            .ok()
-            .map(Some),
-        None => (!base.encrypted).then_some(None),
+fn newest_unreadable(base: &BackupEntry, source: BackupError) -> BackupError {
+    BackupError::NewestBaseUnreadable {
+        id: base.id.clone(),
+        source: Box::new(source),
     }
 }
 

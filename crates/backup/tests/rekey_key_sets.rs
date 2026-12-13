@@ -201,8 +201,13 @@ fn rekey_database(dir: &Path, old: &KeySet, new: &KeySet) {
 /// Checks that `opening`, the keys of the passkey that opens the database of `dir`, can take a
 /// backup, restore it and change the passkey, after which the next passkey can do so too.
 fn assert_not_locked_out(dir: &Path, opening: &KeySet, state: &str) {
+    // Continues the newest chain however small the database is, unless the chain is not usable.
+    let continuing = BackupConfig {
+        rebase_threshold_percent: u32::MAX,
+        ..BackupConfig::default()
+    };
     let back_up_and_restore = |keys: &KeySet| {
-        create_snapshot(dir, Some(keys), &BackupConfig::default())
+        create_snapshot(dir, Some(keys), &continuing)
             .unwrap_or_else(|error| panic!("{state}: no backup: {error:?}"));
         let index = load_index(&dir.join("backups/index.json")).unwrap();
         restore_to_point(dir, &index.entries.last().unwrap().id, Some(keys), None)

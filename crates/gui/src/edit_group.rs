@@ -150,6 +150,9 @@ pub struct EditGroupDialog {
     filter: Entity<InputState>,
     /// Why the last Save failed.
     failure: Option<SharedString>,
+    /// What had the focus when Save was asked for, while what it asked for is being stored. The
+    /// dialog then takes no input, as its answer drops what it shows.
+    saving: Option<FocusHandle>,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -209,6 +212,7 @@ impl EditGroupDialog {
             settings,
             filter,
             failure: None,
+            saving: None,
             focus: cx.focus_handle(),
             _subscriptions: [settings_changed, filtering],
         }
@@ -237,8 +241,14 @@ impl EditGroupDialog {
         self.failure.as_deref()
     }
 
-    pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Says why what Save asked for could not be stored, and takes input again.
+    pub(crate) fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = Some(message.into());
+        if let Some(focus) = self.saving.take()
+            && self.focus.is_focused(window)
+        {
+            window.focus(&focus, cx);
+        }
         cx.notify();
     }
 
@@ -257,16 +267,20 @@ impl EditGroupDialog {
     }
 
     /// Escape or the close button: closes a dialog with nothing changed, and otherwise asks
-    /// whether to save the changes first. Returns whether the dialog may close now.
+    /// whether to save the changes first. Returns whether the dialog may close now, which it may
+    /// not while a Save runs.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.saving.is_some() {
+            return false;
+        }
         if !self.is_dirty(cx) {
             return true;
         }
         let dialog = cx.entity().downgrade();
-        confirm::unsaved_changes(TITLE, window, cx, move |choice, _, cx| {
+        confirm::unsaved_changes(TITLE, window, cx, move |choice, window, cx| {
             dialog
                 .update(cx, |dialog, cx| match choice {
-                    UnsavedChoice::Save => dialog.save(cx),
+                    UnsavedChoice::Save => dialog.save(window, cx),
                     UnsavedChoice::Discard => cx.emit(EditGroupEvent::Cancel),
                     UnsavedChoice::Cancel => {}
                 })
@@ -275,9 +289,12 @@ impl EditGroupDialog {
         false
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = None;
+        self.saving = Some(window.focused(cx).unwrap_or_else(|| self.initial_focus(cx)));
+        window.focus(&self.focus, cx);
         cx.emit(EditGroupEvent::Save(self.choices(cx)));
+        cx.notify();
     }
 
     fn add(&mut self, member: Listed, cx: &mut Context<Self>) {
@@ -480,12 +497,15 @@ impl EditGroupDialog {
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let saving = self.saving.is_some();
         let cancel = labelled_button(EDIT_GROUP_CANCEL_SELECTOR, None, "Cancel", None)
             .ghost()
+            .disabled(saving)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Cancel)));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
-            .on_click(cx.listener(|dialog, _, _, cx| dialog.save(cx)));
+            .disabled(saving)
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
         h_flex()
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
             .flex_shrink_0()
@@ -543,5 +563,11 @@ impl Render for EditGroupDialog {
             .when(!expanded, |dialog| dialog.child(self.tabs(cx)))
             .child(self.body(cx))
             .child(self.footer(cx))
+            .when(self.saving.is_some(), |dialog| {
+                dialog
+                    // Tab would take the focus from the dialog itself into what it shows.
+                    .capture_key_down(|_, _, cx| cx.stop_propagation())
+                    .child(div().absolute().inset_0().occlude())
+            })
     }
 }

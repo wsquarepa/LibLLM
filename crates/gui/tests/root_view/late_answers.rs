@@ -10,9 +10,14 @@ use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
-use adamantine_gui::edit_group::{EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR};
-use adamantine_gui::group_settings::speaker_mode_selector;
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
+};
+use adamantine_gui::edit_group::{
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR,
+    EDIT_GROUP_SETTINGS_TAB_SELECTOR,
+};
+use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::library::{Kind, global_preset_row_selector, rail_selector};
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
@@ -23,6 +28,8 @@ use uuid::Uuid;
 use crate::support::*;
 
 const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
+const REFUSE_SESSION_CHANGES: &str =
+    "CREATE TRIGGER refuse BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no'); END";
 const MACRO_ROW: &str = "library-macro-row-greet";
 
 /// Lets go of the write lock and waits until everything that waited for it is shown.
@@ -179,13 +186,86 @@ async fn an_edited_group_that_is_not_stored_after_its_dialog_closed_says_so_in_a
     let shown = capture_feedback(cx);
     let (view, mut visual, key) = open_app_with_settings_toast(cx, store_group);
     change_the_group(&view, &mut visual);
-    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON sessions \
-                  BEGIN SELECT RAISE(ABORT, 'no'); END";
-    let held = hold_write_lock_of(Some(key), refuse.to_owned());
+    let held = hold_write_lock_of(Some(key), REFUSE_SESSION_CHANGES.to_owned());
     click_unsettled(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
 
     click_unsettled(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     store_what_waits(held, &mut visual);
 
     assert_toast_text(&shown, "Could not save the group");
+}
+
+#[gpui::test]
+async fn edit_group_takes_no_input_while_its_save_runs(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(store_group));
+    change_the_group(&view, &mut visual);
+    click(&mut visual, SCENARIO_SELECTOR);
+    type_into_focus(&mut visual, "A workshop.");
+    let dialog = view
+        .read_with(&visual, |view, _| view.edit_group_dialog().cloned())
+        .expect("Edit group\u{2026} is open");
+    let shown = |visual: &mut VisualTestContext| {
+        dialog.read_with(visual, |dialog, cx| {
+            let settings = dialog.settings().read(cx);
+            (
+                dialog.members(),
+                settings.chat_mode(),
+                settings.scenario(cx),
+            )
+        })
+    };
+    let places = |visual: &mut VisualTestContext| {
+        [
+            EDIT_GROUP_SAVE_SELECTOR,
+            EDIT_GROUP_CANCEL_SELECTOR,
+            EDIT_GROUP_PANEL_SELECTOR,
+            SCENARIO_SELECTOR,
+        ]
+        .map(|selector| bounds_of(visual, selector))
+    };
+    let (asked, before) = (shown(&mut visual), places(&mut visual));
+    let held = hold_write_lock();
+    click_unsettled(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+
+    assert_eq!(places(&mut visual), before);
+    type_into_focus(&mut visual, " At night.");
+    click_unsettled(&mut visual, SCENARIO_SELECTOR);
+    type_into_focus(&mut visual, " At night.");
+    press_unsettled(&mut visual, "tab enter tab space");
+    click_unsettled(&mut visual, speaker_mode_selector(ChatMode::RoundRobin));
+    click_unsettled(&mut visual, EDIT_GROUP_CANCEL_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    assert_eq!(shown(&mut visual), asked);
+    assert_eq!(rendered(&mut visual, UNSAVED_DISCARD_SELECTOR), None);
+    store_what_waits(held, &mut visual);
+
+    assert!(!dialog_open(&mut visual));
+    assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn edit_group_takes_input_again_once_its_save_has_failed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(store_group));
+    change_the_group(&view, &mut visual);
+    click(&mut visual, SCENARIO_SELECTOR);
+    type_into_focus(&mut visual, "A workshop.");
+    press(&mut visual, "escape");
+    stored_database()
+        .execute_batch(REFUSE_SESSION_CHANGES)
+        .expect("the trigger is created");
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+
+    type_into_focus(&mut visual, " At night.");
+
+    let scenario = view.read_with(&visual, |view, cx| {
+        let dialog = view
+            .edit_group_dialog()
+            .expect("the dialog is open")
+            .read(cx);
+        assert!(dialog.error().is_some());
+        dialog.settings().read(cx).scenario(cx)
+    });
+    assert_eq!(scenario, "A workshop. At night.");
 }

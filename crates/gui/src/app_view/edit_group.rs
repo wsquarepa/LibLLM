@@ -156,8 +156,9 @@ impl AppView {
 
     /// Stores what `dialog` asks for as the cast and settings of the group `id`, then closes it
     /// and shows the group again. A change that cannot be stored leaves the dialog open with the
-    /// reason, which a toast gives when the dialog was closed meanwhile. The write is a session write, so a request the chat starts meanwhile waits for it,
-    /// and a running turn chain picks it up at its next speaker choice.
+    /// reason, which a toast gives when the dialog was closed meanwhile. The write is a session
+    /// write, so a request the chat starts meanwhile waits for it, and a running turn chain picks
+    /// it up at its next speaker choice.
     fn store_group_edit(
         &mut self,
         dialog: &Entity<EditGroupDialog>,
@@ -190,7 +191,7 @@ impl AppView {
             },
             move |view, message, window, cx| {
                 if view.edit_group.as_ref() == Some(&failed) {
-                    failed.update(cx, |dialog, cx| dialog.fail(message, cx));
+                    failed.update(cx, |dialog, cx| dialog.fail(message, window, cx));
                 } else {
                     feedback::failure("Could not save the group", message, window, cx);
                 }

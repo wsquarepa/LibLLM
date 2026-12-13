@@ -16,13 +16,14 @@ use adamantine_core::files::{FileSummary, FileSummaryStatus, FileToSummarize};
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
-use adamantine_protocol::error::{ApiError, user_text};
+use adamantine_protocol::error::ApiError;
 use adamantine_protocol::summarize::SAFETY_PAD;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, FileSummaryRow};
 
 use crate::chat::ChatContext;
+use crate::chat::failure::ReplyFailure;
 
 /// The reason a file whose summary request would not fit the context is failed with.
 const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
@@ -43,21 +44,6 @@ const PENDING_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub enum FileSummaryError {
     #[error("the file summaries could not be read or stored")]
     Storage(#[source] DbError),
-    #[error("summary request to {url} failed on attempt {attempt}")]
-    Request {
-        url: String,
-        attempt: u32,
-        #[source]
-        source: ApiError,
-    },
-    #[error("summary request to {url} timed out after {timeout:?} on attempt {attempt}")]
-    Timeout {
-        url: String,
-        attempt: u32,
-        timeout: Duration,
-        #[source]
-        source: tokio::time::error::Elapsed,
-    },
     #[error("the file summary row changed at {updated_at}, which is not a timestamp")]
     Timestamp {
         updated_at: String,
@@ -457,14 +443,9 @@ impl FileSummarizer {
             );
             return Ok(Err(TOO_LARGE_TO_SUMMARIZE.to_owned()));
         }
-        Ok(
-            run_summary_task(&self.client, &prompt, self.per_file_timeout)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(error = %error_chain(&error), "files.summary.api");
-                    user_text(&error)
-                }),
-        )
+        Ok(complete(&self.client, &prompt)
+            .await
+            .map_err(|error| ReplyFailure::new(&self.client, &error).to_string()))
     }
 
     /// Fails the row with `reason` only while it is still `pending`: a waiter giving up on a
@@ -530,41 +511,34 @@ fn summary_prompt(instruction: &str, body: &str) -> String {
     format!("--- FILE ---\n{body}\n--- END FILE ---\n\n{instruction}\n\nSummary:")
 }
 
-/// The trimmed text the server completes `prompt` with, retried twice, each attempt given
-/// `per_call_timeout`. Errors with the last attempt's [`FileSummaryError::Request`] or
-/// [`FileSummaryError::Timeout`].
-async fn run_summary_task(
-    client: &ApiClient,
-    prompt: &str,
-    per_call_timeout: Duration,
-) -> Result<String> {
+/// The trimmed text the server completes `prompt` with, asked for again at most twice. Errors with
+/// the last attempt's error.
+async fn complete(client: &ApiClient, prompt: &str) -> std::result::Result<String, ApiError> {
     let sampling = SamplingParams {
         temperature: SUMMARY_TEMPERATURE,
         max_tokens: MAX_FILE_SUMMARY_TOKENS as i64,
         ..SamplingParams::default()
     };
-
     let mut attempt = 1;
     loop {
-        let call = client.complete(prompt, SUMMARY_STOP_TOKENS, &sampling);
-        let error = match tokio::time::timeout(per_call_timeout, call).await {
-            Ok(Ok(text)) => return Ok(text.trim().to_owned()),
-            Ok(Err(source)) => FileSummaryError::Request {
-                url: client.shown_completions_url(),
-                attempt,
-                source,
-            },
-            Err(source) => FileSummaryError::Timeout {
-                url: client.shown_completions_url(),
-                attempt,
-                timeout: per_call_timeout,
-                source,
-            },
+        let error = match client
+            .complete(prompt, SUMMARY_STOP_TOKENS, &sampling)
+            .await
+        {
+            Ok(text) => return Ok(text.trim().to_owned()),
+            Err(error) => error,
         };
-        if attempt > SUMMARY_API_RETRIES {
+        let retries = attempt <= SUMMARY_API_RETRIES;
+        tracing::warn!(
+            url = client.shown_completions_url(),
+            attempt,
+            retries,
+            error = %error_chain(&error),
+            "files.summary.api"
+        );
+        if !retries {
             return Err(error);
         }
-        tracing::warn!(result = "retry", attempt, error = %error_chain(&error), "files.summary.api");
         attempt += 1;
     }
 }
@@ -630,27 +604,12 @@ mod tests {
             .await;
         let client = ApiClient::new(&server.uri(), false, Auth::None);
 
-        let error = run_summary_task(&client, "a file", Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let error = complete(&client, "a file").await.unwrap_err();
 
-        assert_eq!(
-            error_chain(&error),
-            format!(
-                "summary request to {}/completions failed on attempt 3: API returned 429",
-                server.uri()
-            )
+        assert!(
+            matches!(&error, ApiError::HttpStatus { status: 429, body } if body == "rate limit"),
+            "{error:?}"
         );
-        let FileSummaryError::Request {
-            url,
-            attempt: 3,
-            source: ApiError::HttpStatus { status: 429, body },
-        } = error
-        else {
-            panic!("expected the third request's HTTP error, got {error:?}");
-        };
-        assert_eq!(url, format!("{}/completions", server.uri()));
-        assert_eq!(body, "rate limit");
     }
 
     #[tokio::test]
@@ -1227,6 +1186,34 @@ mod tests {
             Some((
                 FileSummaryStatus::Failed,
                 "No summary after 200ms".to_owned()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_stored_as_a_plain_sentence() {
+        let store = store();
+        let server = MockServer::start().await;
+        completing(
+            &server,
+            ResponseTemplate::new(500).set_body_string("model crashed"),
+        )
+        .await;
+
+        summarizer(&store, &server)
+            .ensure_ready(&store.session_id, &[notes()])
+            .await
+            .expect("the summaries are read");
+
+        assert_eq!(
+            stored(&store),
+            Some((
+                FileSummaryStatus::Failed,
+                format!(
+                    "The server answered with HTTP status 500: model crashed \
+                     ({}/completions). Try again, or look in the server's log.",
+                    api_url(&server)
+                )
             ))
         );
     }

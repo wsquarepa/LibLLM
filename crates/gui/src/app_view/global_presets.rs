@@ -28,6 +28,8 @@ use crate::library::{
 use crate::settings_modal::Section;
 
 const PRESET_EXPORT_FAILED: &str = "Could not export the preset";
+const PRESET_NOT_RESTORED: &str = "Could not restore the preset";
+const BUILT_INS_NOT_RESTORED: &str = "Could not restore the built-in presets";
 const EDITOR_NOT_OPENED: &str = "Could not open the preset editor";
 const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";
 
@@ -509,17 +511,15 @@ impl AppView {
                     let Changed { listed, presets, .. } = *changed;
                     tracing::info!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore");
                     view.global_presets_changed(listed, presets, window, cx);
-                    library.update(cx, |library, cx| library.show_global_note::<T>(None, cx));
+                    view.note_restore::<T>(&library, PRESET_NOT_RESTORED, None, window, cx);
                 }
                 Ok(Restore::Refused(refusal)) => {
                     tracing::warn!(kind = T::KIND.as_str(), preset = %id, "app_view.preset_restore_refused");
-                    library.update(cx, |library, cx| {
-                        library.show_global_note::<T>(Some(refusal), cx);
-                    });
+                    view.note_restore::<T>(&library, PRESET_NOT_RESTORED, Some(refusal), window, cx);
                 }
                 Err(error) => report_failure::<T>(
                     "restore",
-                    "Could not restore the preset",
+                    PRESET_NOT_RESTORED,
                     &error,
                     window,
                     cx,
@@ -527,6 +527,26 @@ impl AppView {
             },
             cx,
         );
+    }
+
+    /// Shows in the list of `library`, which asked, why a restore was refused, or that nothing was,
+    /// or says why in a toast titled `title` once that Library has closed.
+    fn note_restore<T: LibraryPreset>(
+        &self,
+        library: &Entity<Library>,
+        title: &'static str,
+        refused: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match refused {
+            Some(reason) if !self.shows_library(library) => {
+                feedback::failure(title, reason, window, cx);
+            }
+            refused => library.update(cx, |library, cx| {
+                library.show_global_note::<T>(refused, cx);
+            }),
+        }
     }
 
     fn restore_deleted_global_presets<T: LibraryPreset>(
@@ -555,17 +575,13 @@ impl AppView {
                     view.global_presets_changed(listed, presets, window, cx);
                     let refusals: Vec<String> =
                         outcome.refused.iter().map(ToString::to_string).collect();
-                    library.update(cx, |library, cx| {
-                        library.show_global_note::<T>(
-                            (!refusals.is_empty()).then(|| refusals.join(" ")),
-                            cx,
-                        );
-                    });
+                    let refused = (!refusals.is_empty()).then(|| refusals.join(" "));
+                    view.note_restore::<T>(&library, BUILT_INS_NOT_RESTORED, refused, window, cx);
                 }
                 Err(error) => {
                     report_failure::<T>(
                         "restore_deleted",
-                        "Could not restore the built-in presets",
+                        BUILT_INS_NOT_RESTORED,
                         &error,
                         window,
                         cx,

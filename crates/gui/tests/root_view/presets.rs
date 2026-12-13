@@ -1867,6 +1867,54 @@ async fn restore_built_in_is_refused_in_the_list_while_another_preset_holds_the_
 }
 
 #[gpui::test]
+async fn a_restore_refused_after_the_library_closed_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        let renamed = InstructPreset {
+            name: "ChatML (mine)".to_owned(),
+            ..edited_chatml()
+        };
+        preset_store::save(db, chatml_id(), &renamed).unwrap();
+        db.delete_preset::<InstructPreset, adamantine_storage::DbError>(alpaca_id(), || Ok(()))
+            .unwrap();
+        for name in ["chatml", "alpaca"] {
+            let taken = InstructPreset {
+                name: name.to_owned(),
+                ..InstructPreset::default()
+            };
+            preset_store::create(db, &taken).unwrap();
+        }
+    });
+    click(&mut visual, instruct_row(chatml_id()));
+
+    for (restore, says) in [
+        (
+            GLOBAL_PRESET_RESTORE_SELECTOR,
+            "Could not restore the preset",
+        ),
+        (
+            GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+            "Could not restore the built-in presets",
+        ),
+    ] {
+        let held = hold_write_lock();
+        click_unsettled(&mut visual, restore);
+        if rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some() {
+            click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        }
+        click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+        store_what_waits(held, &mut visual);
+
+        assert!(library_closed(&view, &visual));
+        assert_toast_text(&shown, says);
+        press_library_button(&mut visual);
+        settle_stored_work(&mut visual);
+        click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    }
+}
+
+#[gpui::test]
 async fn restore_deleted_built_ins_shows_only_while_one_is_missing_and_brings_it_back(
     cx: &mut TestAppContext,
 ) {

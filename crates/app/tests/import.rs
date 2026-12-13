@@ -488,44 +488,129 @@ fn only_item(path: &Path, forced: Option<ImportKind>) -> ImportItem {
     items.remove(0)
 }
 
-#[test]
-fn an_inserted_item_is_found_by_name_case_insensitively_and_listed() {
-    let (dir, db) = database();
-    let path = write(&dir, "ada.json", br#"{"name": "Ada", "description": "d"}"#);
+/// Every kind stored in the database, with the extension and contents of a file of it, in which
+/// `NAME` and `TEXT` stand for the item's name and the one field the test reads back. A kind
+/// whose file holds no name takes the file's.
+const STORED_KINDS: [(ImportKind, &str, &str); 9] = [
+    (
+        ImportKind::CharacterCard,
+        "json",
+        r#"{"name": "NAME", "description": "TEXT"}"#,
+    ),
+    (ImportKind::Persona, "txt", "TEXT"),
+    (
+        ImportKind::WorldBook,
+        "json",
+        r#"{"name": "NAME", "entries": {"0": {"key": ["k"], "content": "TEXT"}}}"#,
+    ),
+    (ImportKind::SystemPrompt, "txt", "TEXT"),
+    (
+        ImportKind::Instruct,
+        "json",
+        r#"{"name": "NAME", "input_sequence": "TEXT"}"#,
+    ),
+    (
+        ImportKind::Context,
+        "json",
+        r#"{"name": "NAME", "story_string": "TEXT"}"#,
+    ),
+    (
+        ImportKind::Reasoning,
+        "json",
+        r#"{"name": "NAME", "prefix": "TEXT", "suffix": ""}"#,
+    ),
+    (
+        ImportKind::Sampling,
+        "json",
+        r#"{"name": "NAME", "temperature": TEXT}"#,
+    ),
+    (
+        ImportKind::Macro,
+        "json",
+        r#"{"kind": "macro", "name": "NAME", "template": "TEXT"}"#,
+    ),
+];
 
-    let stored = insert(&db, &only_item(&path, None)).unwrap();
-
-    let found = find_by_name(&db, ImportKind::CharacterCard, "ADA")
-        .unwrap()
-        .expect("found by name");
-    assert_eq!(found, stored);
-    assert_eq!(found.name(), "Ada");
-    assert_eq!(
-        find_by_name(&db, ImportKind::WorldBook, "Ada").unwrap(),
-        None
-    );
-    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
+/// The field of `stored` that the files of [`STORED_KINDS`] hold `TEXT` in.
+fn stored_text(db: &Database, stored: &StoredItem) -> String {
+    let id = || stored.key().parse::<Uuid>().unwrap();
+    match stored.kind() {
+        ImportKind::CharacterCard => {
+            db.load_character(&character_of(stored))
+                .unwrap()
+                .description
+        }
+        ImportKind::Persona => db.load_persona(&persona_of(stored)).unwrap().persona,
+        ImportKind::WorldBook => {
+            let book = db.get_worldbook(id()).unwrap();
+            book.entries[0].content.clone()
+        }
+        ImportKind::SystemPrompt => db.load_system_prompt(id()).unwrap().content,
+        ImportKind::Instruct => {
+            let row = db.get_preset::<InstructPreset>(id()).unwrap();
+            row.preset.input_sequence
+        }
+        ImportKind::Context => {
+            let row = db.get_preset::<ContextPreset>(id()).unwrap();
+            row.preset.story_string
+        }
+        ImportKind::Reasoning => {
+            let row = db.get_preset::<ReasoningPreset>(id()).unwrap();
+            row.preset.prefix
+        }
+        ImportKind::Sampling => {
+            let preset = sampling_presets::get(db, id()).unwrap();
+            preset.params.temperature.to_string()
+        }
+        ImportKind::Macro => db.find_macro(stored.key()).unwrap().unwrap().template,
+        ImportKind::Theme => panic!("a theme is not stored in the database"),
+    }
 }
 
 #[test]
-fn every_kind_lists_the_names_it_stores() {
-    let (dir, db) = database();
-    let card = write(&dir, "card.json", br#"{"name": "Ada", "description": "d"}"#);
-    let book = write(&dir, "Lore.json", br#"{"entries": {}}"#);
-    let text = write(&dir, "Muse.txt", b"text");
-    insert(&db, &only_item(&card, None)).unwrap();
-    insert(&db, &only_item(&book, None)).unwrap();
-    insert(&db, &only_item(&text, Some(ImportKind::Persona))).unwrap();
-    insert(&db, &only_item(&text, Some(ImportKind::SystemPrompt))).unwrap();
+fn an_item_of_every_kind_is_found_and_listed_by_name_and_replaced_under_its_id() {
+    let (dir, mut db) = database();
+    let item = |(kind, extension, contents): (ImportKind, &str, &str), name, text| {
+        let contents = contents.replace("NAME", name).replace("TEXT", text);
+        let path = write(&dir, &format!("{name}.{extension}"), contents.as_bytes());
+        only_item(&path, Some(kind))
+    };
+    let stored = STORED_KINDS.map(|file| {
+        let stored = insert(&db, &item(file, "Ada", "0.5")).unwrap();
+        let found = find_by_name(&db, file.0, " aDA ").unwrap();
+        assert_eq!(found.as_ref(), Some(&stored), "{}", file.0);
+        assert_eq!(stored_text(&db, &stored), "0.5", "{}", file.0);
+        stored
+    });
 
-    assert_eq!(list_names(&db, ImportKind::CharacterCard).unwrap(), ["Ada"]);
-    assert_eq!(list_names(&db, ImportKind::WorldBook).unwrap(), ["Lore"]);
-    assert_eq!(list_names(&db, ImportKind::Persona).unwrap(), ["Muse"]);
-    assert!(
-        list_names(&db, ImportKind::SystemPrompt)
-            .unwrap()
-            .contains(&"Muse".to_owned())
+    let (committed, outcomes) = commit_rows(
+        &dir,
+        &mut db,
+        STORED_KINDS
+            .map(|file| CommitRow {
+                item: item(file, "ADA", "1.5"),
+                replaces: true,
+            })
+            .into(),
     );
+
+    committed.unwrap();
+    assert_eq!(outcomes, [const { Ok(()) }; 9]);
+    for before in stored {
+        let kind = before.kind();
+        let after = find_by_name(&db, kind, "ada").unwrap().unwrap();
+        assert_eq!(after.name(), "ADA", "{kind}");
+        // A Macro has no id beside its name, which the replacing one gives it.
+        let key = match kind {
+            ImportKind::Macro => "ADA",
+            _ => before.key(),
+        };
+        assert_eq!(after.key(), key, "{kind}");
+        assert_eq!(stored_text(&db, &after), "1.5", "{kind}");
+        let names = list_names(&db, kind).unwrap();
+        let held = names.iter().filter(|name| name.eq_ignore_ascii_case("ada"));
+        assert_eq!(held.collect::<Vec<_>>(), ["ADA"], "{kind}");
+    }
 }
 
 #[test]
@@ -567,54 +652,6 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
     assert_eq!(
         open_session(&db, &session).unwrap().character().cloned(),
         Some(character_of(&stored))
-    );
-}
-
-#[test]
-fn every_other_kind_replaces_a_stored_item_in_place() {
-    let (dir, mut db) = database();
-    let old_book = write(&dir, "Lore.json", br#"{"entries": {}}"#);
-    let new_book = write(
-        &dir,
-        "new.json",
-        br#"{"name": "LORE", "entries": {"0": {"key": ["k"], "content": "c"}}}"#,
-    );
-    let old_text = write(&dir, "Muse.txt", b"old");
-    let new_text = write(&dir, "muse .txt", b"new");
-
-    let book = insert(&db, &only_item(&old_book, None)).unwrap();
-    replace(&mut db, &book, &only_item(&new_book, None)).unwrap();
-    let stored = db
-        .get_worldbook(uuid::Uuid::parse_str(book.key()).unwrap())
-        .unwrap();
-    assert_eq!((stored.name.as_str(), stored.entries.len()), ("LORE", 1));
-
-    let persona = insert(&db, &only_item(&old_text, Some(ImportKind::Persona))).unwrap();
-    replace(
-        &mut db,
-        &persona,
-        &only_item(&new_text, Some(ImportKind::Persona)),
-    )
-    .unwrap();
-    let stored = db.load_persona(&persona_of(&persona)).unwrap();
-    assert_eq!(
-        (stored.name.as_str(), stored.persona.as_str()),
-        ("muse", "new")
-    );
-
-    let prompt = insert(&db, &only_item(&old_text, Some(ImportKind::SystemPrompt))).unwrap();
-    replace(
-        &mut db,
-        &prompt,
-        &only_item(&new_text, Some(ImportKind::SystemPrompt)),
-    )
-    .unwrap();
-    let stored = db
-        .load_system_prompt(prompt.key().parse().unwrap())
-        .unwrap();
-    assert_eq!(
-        (stored.name.as_str(), stored.content.as_str()),
-        ("muse", "new")
     );
 }
 
@@ -1761,43 +1798,6 @@ fn macro_names_collide_ignoring_case_and_rename_with_a_hyphen_number() {
 fn session_count_of(db: &Database, kind: ImportKind, name: &str) -> usize {
     let found = find_by_name(db, kind, name).unwrap().unwrap();
     session_count(db, &found).unwrap()
-}
-
-#[test]
-fn a_commit_stores_a_macro_and_replaces_one_in_place() {
-    let (dir, mut db) = database();
-    insert(&db, &macro_item(&dir, "Greet", "old")).unwrap();
-
-    let (committed, outcomes) = commit_rows(
-        &dir,
-        &mut db,
-        vec![
-            CommitRow {
-                item: macro_item(&dir, "GREET", "new {{1}}"),
-                replaces: true,
-            },
-            CommitRow {
-                item: macro_item(&dir, "Bye", "bye"),
-                replaces: false,
-            },
-        ],
-    );
-
-    committed.unwrap();
-    assert_eq!(outcomes, [Ok(()), Ok(())]);
-    assert_eq!(list_backup_points(dir.path(), None).unwrap().len(), 1);
-    let stored: Vec<_> = adamantine_app::macros::list(&db)
-        .unwrap()
-        .into_iter()
-        .map(|stored| (stored.name, stored.template))
-        .collect();
-    assert_eq!(
-        stored,
-        [
-            ("Bye".to_owned(), "bye".to_owned()),
-            ("GREET".to_owned(), "new {{1}}".to_owned())
-        ]
-    );
 }
 
 #[test]

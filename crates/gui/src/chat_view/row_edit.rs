@@ -9,7 +9,7 @@ use adamantine_storage::db::Database;
 use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use gpui_component::input::{InputEvent, Position, TextareaState};
 
-use super::{ChatView, ChatViewEvent};
+use super::{ChatView, ChatViewEvent, Save};
 
 /// Why an edit is not saved yet: a reply or condensing that stores messages runs, and the edit
 /// would end it.
@@ -51,7 +51,7 @@ impl Editing {
 /// A new text for a stored reply or Summary, as its row's editor held it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowEdit {
-    pub(crate) session_id: String,
+    session_id: String,
     node_id: NodeId,
     role: Role,
     /// The stored text the edit started from.
@@ -61,7 +61,7 @@ pub struct RowEdit {
 
 impl RowEdit {
     /// Replaces a Summary's text in place, and stores that of a reply as another version of it.
-    pub(crate) fn store(&self, db: &mut Database) -> anyhow::Result<()> {
+    pub(super) fn store(&self, db: &mut Database) -> anyhow::Result<()> {
         let (session_id, text) = (&self.session_id, &self.text);
         if self.role == Role::Summary {
             condensing::edit_summary(db, session_id, self.node_id, &self.original, text)?;
@@ -170,34 +170,37 @@ impl ChatView {
         if self.unsaved_reply.is_none() {
             self.failure = None;
         }
-        cx.emit(ChatViewEvent::SaveEdit(edit));
+        cx.emit(ChatViewEvent::Save(Save::Edit(edit)));
         cx.notify();
     }
 
-    /// Keeps the editor that asked for `edit` open until the session is shown with it.
-    pub(crate) fn edit_stored(&mut self, edit: &RowEdit) {
-        if let Some(editing) = self.editor_saving(edit) {
-            editing.progress = Progress::Stored;
-            // The user's own text stands in place of the one whose regeneration failed.
-            self.summary_failures.remove(&edit.node_id);
-        }
-    }
-
-    /// Gives `edit` back to the editor that asked for it and says why it was not stored.
-    pub(crate) fn edit_refused(&mut self, edit: &RowEdit, reason: &str, cx: &mut Context<Self>) {
-        if let Some(editing) = self.editor_saving(edit) {
-            editing.progress = Progress::Typing;
-            self.show_error(format!("The edit could not be saved: {reason}"), cx);
-        }
-    }
-
-    fn editor_saving(&mut self, edit: &RowEdit) -> Option<&mut Editing> {
-        let shown = self.shown.as_ref()?;
-        self.editing.as_mut().filter(|editing| {
-            shown.id == edit.session_id
+    /// Keeps the editor that asked for `edit` open: once it is stored until the session is shown
+    /// with it, and otherwise to go on in, with the reason said.
+    pub(super) fn edit_save_ended(
+        &mut self,
+        edit: &RowEdit,
+        saved: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.shown.as_ref().map(|shown| &shown.id);
+        let Some(editing) = self.editing.as_mut().filter(|editing| {
+            shown == Some(&edit.session_id)
                 && editing.node_id == edit.node_id
                 && editing.progress == Progress::Saving
-        })
+        }) else {
+            return;
+        };
+        match saved {
+            Ok(()) => {
+                editing.progress = Progress::Stored;
+                // The user's own text stands in place of the one whose regeneration failed.
+                self.summary_failures.remove(&edit.node_id);
+            }
+            Err(reason) => {
+                editing.progress = Progress::Typing;
+                self.show_error(format!("The edit could not be saved: {reason}"), cx);
+            }
+        }
     }
 
     /// Closes the editor whose text is stored, now that the owner has read the session again. The

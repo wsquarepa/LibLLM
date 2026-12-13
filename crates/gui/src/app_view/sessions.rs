@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use adamantine_app::chat::{self, Direction, UnsavedReply};
+use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
 use adamantine_app::sessions::likely_next_speaker;
@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::AppView;
 use super::roles::ReadPicture;
 use super::work::{Asked, Read};
-use crate::chat_view::{ChatMessage, RowEdit, ShownSession, visible_messages};
+use crate::chat_view::{ChatMessage, Save, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::confirm;
 use crate::edit_group::GroupChoices;
@@ -243,8 +243,7 @@ pub(super) enum SessionWrite {
         name: String,
     },
     Delete(String),
-    EditMessage(RowEdit),
-    SaveReply(UnsavedReply),
+    Save(Save),
     SwitchBranch {
         session: String,
         at: NodeId,
@@ -340,42 +339,21 @@ impl AppView {
         );
     }
 
-    /// Stores `edit`, then shows its session with it. An edit that cannot be stored goes on in its
-    /// editor.
-    pub(super) fn save_edit(&mut self, edit: RowEdit, cx: &mut Context<Self>) {
-        let (stored, refused) = (edit.clone(), edit.clone());
+    /// Stores what `save` holds, tells the chat what came of it, and shows its session with it.
+    pub(super) fn save(&mut self, save: Save, cx: &mut Context<Self>) {
+        let (stored, refused) = (save.clone(), save.clone());
         self.write_sessions(
-            "edit_message",
-            SessionWrite::EditMessage(edit.clone()),
-            move |db| edit.store(db),
+            "save",
+            SessionWrite::Save(save.clone()),
+            move |db| save.store(db),
             move |view, (), _, cx| {
-                view.chat.update(cx, |chat, _| chat.edit_stored(&stored));
+                view.chat
+                    .update(cx, |chat, cx| chat.save_ended(&stored, Ok(()), cx));
                 view.refresh_open_session(cx);
             },
             move |view, reason, _, cx| {
                 view.chat
-                    .update(cx, |chat, cx| chat.edit_refused(&refused, &reason, cx));
-            },
-            cx,
-        );
-    }
-
-    /// Stores a `reply` that could not be stored when it arrived, then shows its session with it.
-    pub(super) fn save_reply(&mut self, reply: UnsavedReply, cx: &mut Context<Self>) {
-        let (stored, refused) = (reply.clone(), reply.clone());
-        self.write_sessions(
-            "save_unsaved_reply",
-            SessionWrite::SaveReply(reply.clone()),
-            move |db| chat::store_unsaved_reply(db, &reply),
-            move |view, _, _, cx| {
-                view.chat
-                    .update(cx, |chat, cx| chat.reply_save_ended(&stored, Ok(()), cx));
-                view.refresh_open_session(cx);
-            },
-            move |view, reason, _, cx| {
-                view.chat.update(cx, |chat, cx| {
-                    chat.reply_save_ended(&refused, Err(reason), cx);
-                });
+                    .update(cx, |chat, cx| chat.save_ended(&refused, Err(reason), cx));
             },
             cx,
         );

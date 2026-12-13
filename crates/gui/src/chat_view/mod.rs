@@ -79,8 +79,8 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
-pub use self::unsaved::EDIT_IS_OPEN;
 pub(crate) use self::unsaved::Unsaved;
+pub use self::unsaved::{EDIT_IS_OPEN, Save};
 use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChainTurn, ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
@@ -437,12 +437,9 @@ pub enum ChatViewEvent {
     StartSession,
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
-    /// A reply or Summary was edited in its row. The owner stores the edit, tells the chat what
-    /// came of it, and shows the session again.
-    SaveEdit(RowEdit),
-    /// A reply that could not be stored is to be stored now. The owner stores it, tells the chat
-    /// what came of it, and shows the session again.
-    SaveReply(UnsavedReply),
+    /// The user saved an edit made in its row, or a reply that could not be stored. The owner
+    /// stores it, tells the chat what came of it, and shows the session again.
+    Save(Save),
     /// A slash command was submitted from the composer. The owner runs it.
     Command(&'static CommandInfo),
     /// The composer submitted a Macro invocation for the owner to expand.
@@ -721,7 +718,7 @@ pub struct ChatView {
     draft_speaker: Option<DraftSpeaker>,
     /// The reply `draft` shows when it arrived but could not be stored. It stays on screen, so
     /// the user keeps what they read, until it is saved, or the next request or session.
-    unsaved_reply: Option<UnsavedReply>,
+    unsaved_reply: Option<Box<UnsavedReply>>,
     /// What closing the window was refused for, each once.
     refused_close: Vec<Unsaved>,
     /// Whether `unsaved_reply` is being saved, until the owner has shown it stored or it has
@@ -1036,35 +1033,9 @@ impl ChatView {
         }
         if let Some(reply) = self.unsaved_reply.clone() {
             self.saving_reply = true;
-            cx.emit(ChatViewEvent::SaveReply(reply));
+            cx.emit(ChatViewEvent::Save(Save::Reply(reply)));
             cx.notify();
         }
-    }
-
-    /// Takes in that `reply` was stored, or why it was not, unless it is no longer on screen.
-    pub(crate) fn reply_save_ended(
-        &mut self,
-        reply: &UnsavedReply,
-        saved: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.unsaved_reply.as_ref() != Some(reply) {
-            return;
-        }
-        match saved {
-            Ok(()) => {
-                self.unsaved_reply = None;
-                self.failure = None;
-                self.awaiting_reload = true;
-            }
-            Err(reason) => {
-                self.saving_reply = false;
-                let retry = self.failure.take().and_then(|failure| failure.retry);
-                let reason = format!("The reply could not be saved: {reason}");
-                self.failure = Some(Failure::plain(reason, retry));
-            }
-        }
-        cx.notify();
     }
 
     /// The model's thinking received so far in the current reply, shown collapsed above it.

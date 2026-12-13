@@ -3,11 +3,12 @@
 //! leaves the session or closes the window over either. What goes all the same is reported with
 //! its text: a reply with the next request or a Branch switch, and an edit whose message is gone.
 
-use adamantine_app::chat::UnsavedReply;
+use adamantine_app::chat::{self, UnsavedReply};
+use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
-use super::ChatView;
-use super::turn;
+use super::row_edit::RowEdit;
+use super::{ChatView, Failure, turn};
 
 /// Why the chat does not do what would take the place of the open edit.
 pub const EDIT_IS_OPEN: &str = "Save or cancel the open edit first.";
@@ -37,11 +38,53 @@ impl Unsaved {
     }
 }
 
+/// What a Save stores.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Save {
+    Edit(RowEdit),
+    Reply(Box<UnsavedReply>),
+}
+
+impl Save {
+    pub(crate) fn store(&self, db: &mut Database) -> anyhow::Result<()> {
+        match self {
+            Self::Edit(edit) => edit.store(db),
+            Self::Reply(reply) => Ok(chat::store_unsaved_reply(db, reply).map(drop)?),
+        }
+    }
+}
+
 impl ChatView {
+    /// Takes in that `save` was stored, or why it was not, unless what it stores is no longer on
+    /// screen.
+    pub(crate) fn save_ended(
+        &mut self,
+        save: &Save,
+        saved: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match (save, saved) {
+            (Save::Edit(edit), saved) => self.edit_save_ended(edit, saved, cx),
+            (Save::Reply(reply), _) if self.unsaved_reply.as_ref() != Some(reply) => {}
+            (Save::Reply(_), Ok(())) => {
+                self.unsaved_reply = None;
+                self.failure = None;
+                self.awaiting_reload = true;
+            }
+            (Save::Reply(_), Err(reason)) => {
+                self.saving_reply = false;
+                let retry = self.failure.take().and_then(|failure| failure.retry);
+                let reason = format!("The reply could not be saved: {reason}");
+                self.failure = Some(Failure::plain(reason, retry));
+            }
+        }
+        cx.notify();
+    }
+
     /// What is not stored of the session shown: the edit, then the reply.
     fn all_unsaved(&self, cx: &App) -> impl Iterator<Item = Unsaved> + use<> {
         let edit = self.unsaved_edit(cx).map(Unsaved::Edit);
-        let reply = self.unsaved_reply.clone().map(Box::new).map(Unsaved::Reply);
+        let reply = self.unsaved_reply.clone().map(Unsaved::Reply);
         edit.into_iter().chain(reply)
     }
 

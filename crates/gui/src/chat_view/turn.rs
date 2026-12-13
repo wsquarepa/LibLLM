@@ -254,7 +254,7 @@ impl ChatView {
                 self.generation_failed(message, cx);
             }
             TurnEnd::StorageFailed { message, reply, .. } => {
-                self.reply_not_saved(&message, *reply, cx);
+                self.reply_not_saved(&message, reply, cx);
             }
         }
     }
@@ -284,7 +284,7 @@ impl ChatView {
 
     /// Storage failed with `message`. The `reply` that arrived stays on screen, marked unsaved,
     /// with a Save that stores it.
-    fn reply_not_saved(&mut self, message: &str, reply: UnsavedReply, cx: &mut Context<Self>) {
+    fn reply_not_saved(&mut self, message: &str, reply: Box<UnsavedReply>, cx: &mut Context<Self>) {
         self.unsaved_reply = Some(reply);
         self.generation_failed(format!("The reply could not be saved: {message}"), cx);
     }

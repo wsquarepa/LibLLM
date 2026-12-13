@@ -85,7 +85,7 @@ fn kind(error: &ApiError) -> FailureKind {
         ApiError::Completion { message } => FailureKind::ServerError {
             said: quoted(message),
         },
-        // Only `InvalidCompletion` comes from a completion request.
+        // The last four come only from other requests.
         ApiError::InvalidCompletion
         | ApiError::MissingField { .. }
         | ApiError::PropsTooLarge { .. }
@@ -161,12 +161,12 @@ impl fmt::Display for ReplyFailure {
             ),
             FailureKind::NotAnAddress => write!(
                 f,
-                "Could not reach {url}: it is not a whole http or https address. Correct it \
-                 in the connection settings."
+                "The server's address is not valid: {url} is not a whole http or https address. \
+                 Correct it in the connection settings."
             ),
             FailureKind::NothingListening => write!(
                 f,
-                "Could not reach {url}: no server is running there. Start the server, or \
+                "Could not reach the server: nothing is running at {url}. Start the server, or \
                  correct the address in the connection settings."
             ),
             FailureKind::NotSecure => write!(
@@ -176,7 +176,7 @@ impl fmt::Display for ReplyFailure {
             ),
             FailureKind::NoAnswer => write!(
                 f,
-                "Could not reach {url}: there was no answer. Check the address and your \
+                "Could not reach the server: no answer from {url}. Check the address and your \
                  network connection."
             ),
             FailureKind::Refused { status, said } => write!(
@@ -197,8 +197,8 @@ impl fmt::Display for ReplyFailure {
             ),
             FailureKind::Unreadable => write!(
                 f,
-                "The server's answer could not be read as a reply. Check that {url} is the \
-                 address of a completions API."
+                "The server's answer could not be read. Check the address in the connection \
+                 settings: {url} must be that of a completions API."
             ),
         }
     }
@@ -313,13 +313,13 @@ mod tests {
             ),
             (
                 format!("{OK}<html>\n<body>Sign in</body>\n</html>"),
-                "The server's answer could not be read as a reply. Check that \
-                 http://ADDRESS/v1/completions is the address of a completions API.",
+                "The server's answer could not be read. Check the address in the connection \
+                 settings: http://ADDRESS/v1/completions must be that of a completions API.",
             ),
             (
                 format!("{OK}data: not json\n\n"),
-                "The server's answer could not be read as a reply. Check that \
-                 http://ADDRESS/v1/completions is the address of a completions API.",
+                "The server's answer could not be read. Check the address in the connection \
+                 settings: http://ADDRESS/v1/completions must be that of a completions API.",
             ),
         ] {
             let address = answering(answer).await;
@@ -342,8 +342,8 @@ mod tests {
             &format!("http://ann:hunter2@{closed}/v1"),
             Auth::None,
             &closed,
-            "Could not reach http://ADDRESS/v1/completions: no server is running there. Start \
-             the server, or correct the address in the connection settings.",
+            "Could not reach the server: nothing is running at http://ADDRESS/v1/completions. \
+             Start the server, or correct the address in the connection settings.",
         )
         .await;
         let plain = answering(refusal(400, "")).await;
@@ -359,8 +359,8 @@ mod tests {
             "ann:hunter2@h:1/v1",
             Auth::None,
             "h:1",
-            "Could not reach the configured URL: it is not a whole http or https address. \
-             Correct it in the connection settings.",
+            "The server's address is not valid: the configured URL is not a whole http or https \
+             address. Correct it in the connection settings.",
         )
         .await;
     }

@@ -215,7 +215,10 @@ async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) 
     send_message(&view, &mut visual, "Anyone home?");
 
     let shown = shown_failure(&view, &visual);
-    assert!(shown.starts_with("Could not reach http://"), "{shown}");
+    assert!(
+        shown.starts_with("Could not reach the server: nothing is running at http://"),
+        "{shown}"
+    );
     assert_eq!(shown.matches(&address).count(), 1, "{shown}");
     for raw in ["os error", "tcp", "client error", "hunter2"] {
         assert!(!shown.contains(raw), "{raw:?} is in {shown:?}");

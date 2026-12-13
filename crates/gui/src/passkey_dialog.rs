@@ -22,6 +22,7 @@ pub const CHANGE_PASSKEY_SELECTOR: &str = "passkey-dialog-change";
 pub const CANCEL_PASSKEY_SELECTOR: &str = "passkey-dialog-cancel";
 
 const CURRENT_PROMPT: &str = "Enter your current passkey";
+const CHANGING: &str = "Changing the passkey…";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasskeyDialogEvent {
@@ -145,12 +146,17 @@ impl PasskeyDialog {
 
 impl Render for PasskeyDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = kept_line(self.error.clone().map(|message| {
+        let (said, tone) = if self.busy {
+            (Some(CHANGING.into()), Tone::Quiet)
+        } else {
+            (self.error.clone(), Tone::Failed)
+        };
+        let line = kept_line(said.map(|said| {
             feedback_line(
                 format!("{PASSKEY_DIALOG_ERROR_SELECTOR}-line"),
                 "Change passkey",
-                message,
-                Tone::Failed,
+                said,
+                tone,
                 cx,
             )
         }))
@@ -162,7 +168,7 @@ impl Render for PasskeyDialog {
             .child(Input::new(&self.current).disabled(self.busy))
             .child(Input::new(&self.new).disabled(self.busy))
             .child(Input::new(&self.confirmation).disabled(self.busy))
-            .child(error)
+            .child(line)
             .child(
                 h_flex()
                     .gap_2()
@@ -182,7 +188,6 @@ impl Render for PasskeyDialog {
                             Button::new("passkey-dialog-change")
                                 .primary()
                                 .label("Change passkey")
-                                .loading(self.busy)
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|dialog, _, window, cx| {
                                     dialog.submit(window, cx);

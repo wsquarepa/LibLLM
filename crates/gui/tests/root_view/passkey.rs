@@ -155,9 +155,12 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     let form = passkey_form(&view, &visual);
+    let buttons = [CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR];
+    let idle = buttons.map(|button| bounds_of(&mut visual, button));
 
     click(&mut visual, CHANGE_PASSKEY_SELECTOR);
-    keys(&mut visual, "escape");
+    assert_eq!(buttons.map(|button| bounds_of(&mut visual, button)), idle);
+    keys(&mut visual, "enter escape");
     click(&mut visual, SETTINGS_BACK_SELECTOR);
     click(&mut visual, CLOSE_SELECTOR);
     assert!(form.read_with(&visual, |form, _| form.is_busy()));

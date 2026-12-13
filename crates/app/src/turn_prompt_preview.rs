@@ -6,10 +6,11 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, St
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sample_conversation::{SAMPLE_THOUGHT_SECONDS, sample_reply};
 use adamantine_core::segmented_text::SegmentedText;
-use adamantine_core::session::{NodeId, Role};
+use adamantine_core::session::Role;
 use adamantine_core::thought::resolve_thought_seconds;
 
-use crate::chat::{self, ChatContext, ChatError, NextPrompt, PromptTokens, TokenizerState};
+use crate::chat::turn::{Turn, read_prompt};
+use crate::chat::{ChatContext, ChatError, NextPrompt, PromptTokens, TokenizerState};
 use crate::display::{DisplaySettings, ShownMessage};
 use crate::prompt::{RoleNames, TurnPresets, TurnPrompt};
 
@@ -75,13 +76,8 @@ impl PresetDraft {
 /// What a preview renders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewSource {
-    /// The stored session `session_id` as sending `composed` would extend it, or as editing the
-    /// user message `editing` to `composed` would: the arguments of [`chat::next_prompt`].
-    CurrentChat {
-        session_id: String,
-        composed: String,
-        editing: Option<NodeId>,
-    },
+    /// The prompt this turn of a stored session would send.
+    CurrentChat(Turn),
     /// The fixed sample conversation, which nothing stored changes but the regex rules.
     Sample,
 }
@@ -118,7 +114,7 @@ pub struct PreviewRead {
 /// stored.
 ///
 /// This blocks on the database for [`PreviewSource::CurrentChat`], so call it off the UI thread.
-/// Errors as [`chat::next_prompt`] does; the sample conversation cannot fail.
+/// Errors as [`read_prompt`] does; the sample conversation cannot fail.
 pub fn read_preview(
     ctx: &ChatContext,
     source: &PreviewSource,
@@ -126,11 +122,7 @@ pub fn read_preview(
 ) -> Result<PreviewRead, ChatError> {
     let ctx = draft.substituted(ctx);
     let prompt = match source {
-        PreviewSource::CurrentChat {
-            session_id,
-            composed,
-            editing,
-        } => chat::next_prompt(&ctx, session_id, composed, *editing)?,
+        PreviewSource::CurrentChat(turn) => read_prompt(&ctx, turn)?,
         PreviewSource::Sample => {
             let presets = TurnPresets {
                 instruct: &ctx.instruct_preset,

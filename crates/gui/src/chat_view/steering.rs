@@ -2,10 +2,7 @@
 //! floats over the messages when a turn chain ends with the choice of the next speaker left to
 //! the user.
 
-use std::ops::Range;
-
-use adamantine_app::attachments::Attachment;
-use adamantine_app::chat::turn_chain::ChainEnd;
+use adamantine_app::chat::turn::{Ask, TurnEnd};
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use gpui::prelude::FluentBuilder as _;
@@ -17,8 +14,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
+use super::ChatView;
 use super::dock::{BANNER_GAP, banner_button, banner_with_icon, floating_banner};
-use super::{ChatView, Request};
 
 /// Names the live region that holds the "Who speaks next?" banner, which announces it.
 pub const WHO_SPEAKS_NEXT_STATUS_SELECTOR: &str = "who-speaks-next-status";
@@ -36,15 +33,6 @@ const NOT_CONNECTED: &str = "The app is not connected, so nobody can speak.";
 /// Names the banner's button of the cast member at `index` in the cast.
 pub fn speaker_choice_selector(index: usize) -> String {
     format!("who-speaks-next-{index}")
-}
-
-/// The message a forced turn posts before its speaker replies.
-#[derive(Clone)]
-pub(super) struct ForcedMessage {
-    pub(super) text: String,
-    pub(super) attachments: Vec<Attachment>,
-    /// Where the speaker's name is in `text`, which was typed as a mention chip.
-    pub(super) mention: Range<usize>,
 }
 
 /// Whether the "Who speaks next?" banner is shown.
@@ -70,10 +58,10 @@ pub struct SpeakerChoices {
 /// chain any reply, or Directed mode handed the turn back without anyone replying. A chain that
 /// handed back after its round, reached the turn cap or spent its time budget ended normally and
 /// asks nothing.
-fn asks_who_speaks(end: &ChainEnd, mode: ChatMode, replies: usize) -> bool {
+fn asks_who_speaks(end: &TurnEnd, mode: ChatMode, replies: usize) -> bool {
     match end {
-        ChainEnd::NoMemberEligible => true,
-        ChainEnd::HandedBack => mode == ChatMode::Directed && replies == 0,
+        TurnEnd::NoMemberEligible => true,
+        TurnEnd::HandedBack => mode == ChatMode::Directed && replies == 0,
         _ => false,
     }
 }
@@ -104,12 +92,12 @@ impl ChatView {
 
     /// Shows the banner when the turn chain that ended with `end` leaves the choice of the next
     /// speaker to the user.
-    pub(super) fn ask_who_speaks_after(&mut self, end: &ChainEnd) {
+    pub(super) fn ask_who_speaks_after(&mut self, end: &TurnEnd) {
         let mode = self.shown.as_ref().and_then(|shown| shown.speaker_mode);
         let replies = self
             .generation
             .as_ref()
-            .map_or(0, |generation| generation.chain_replies);
+            .map_or(0, |generation| generation.replies);
         if mode.is_some_and(|mode| asks_who_speaks(end, mode, replies)) {
             self.who_speaks_next = WhoSpeaksNext::Shown;
         }
@@ -136,21 +124,19 @@ impl ChatView {
             None => self.show_note(NEXT_OUTSIDE_A_GROUP, cx),
             Some(ChatMode::Directed) => self.show_note(DIRECTED_NEXT, cx),
             Some(_) if self.connection.is_none() => self.show_note(NOT_CONNECTED, cx),
-            Some(_) => self.begin(Request::Next, window, cx),
+            Some(_) => {
+                self.begin(Ask::Answer { speaker: None }.into(), window, cx);
+            }
         }
     }
 
     /// Has `speaker` reply once, posting nothing.
     fn force_turn(&mut self, speaker: CharacterId, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.composer_focus(cx), cx);
-        self.begin(
-            Request::Forced {
-                speaker,
-                message: None,
-            },
-            window,
-            cx,
-        );
+        let ask = Ask::Answer {
+            speaker: Some(speaker),
+        };
+        self.begin(ask.into(), window, cx);
     }
 
     /// The banner in a live region, so that its appearing is announced. Without a connection it
@@ -221,7 +207,7 @@ mod tests {
             ChatMode::Directed,
         ] {
             assert!(
-                asks_who_speaks(&ChainEnd::NoMemberEligible, mode, 0),
+                asks_who_speaks(&TurnEnd::NoMemberEligible, mode, 0),
                 "{mode:?}"
             );
         }
@@ -229,28 +215,24 @@ mod tests {
 
     #[test]
     fn a_hand_back_asks_only_in_directed_mode_and_only_without_a_reply() {
-        assert!(asks_who_speaks(
-            &ChainEnd::HandedBack,
-            ChatMode::Directed,
-            0
-        ));
+        assert!(asks_who_speaks(&TurnEnd::HandedBack, ChatMode::Directed, 0));
         assert!(!asks_who_speaks(
-            &ChainEnd::HandedBack,
+            &TurnEnd::HandedBack,
             ChatMode::Directed,
             1
         ));
         assert!(!asks_who_speaks(
-            &ChainEnd::HandedBack,
+            &TurnEnd::HandedBack,
             ChatMode::RoundRobin,
             0
         ));
         assert!(!asks_who_speaks(
-            &ChainEnd::HandedBack,
+            &TurnEnd::HandedBack,
             ChatMode::WeightedRandom,
             1
         ));
         assert!(!asks_who_speaks(
-            &ChainEnd::HandedBack,
+            &TurnEnd::HandedBack,
             ChatMode::ActionValue,
             2
         ));
@@ -259,10 +241,10 @@ mod tests {
     #[test]
     fn the_turn_cap_the_time_budget_and_failures_never_ask() {
         for end in [
-            ChainEnd::TurnCap,
-            ChainEnd::TimeBudgetSpent,
-            ChainEnd::Stopped { node_id: None },
-            ChainEnd::EmptyReply,
+            TurnEnd::TurnCap,
+            TurnEnd::TimeBudgetSpent,
+            TurnEnd::Stopped { node_id: None },
+            TurnEnd::EmptyReply,
         ] {
             assert!(!asks_who_speaks(&end, ChatMode::Directed, 0), "{end:?}");
         }

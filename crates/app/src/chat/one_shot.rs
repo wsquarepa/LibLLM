@@ -34,7 +34,7 @@ use crate::characters::{
 };
 use crate::chat::failure::ReplyFailure;
 use crate::chat::group_turn::cast_member;
-use crate::chat::turn_chain::{ChainEnd, ChainEvent, ChainStart, UserMessage, start_chain};
+use crate::chat::turn::{Ask, Turn, TurnEnd, TurnEvent, run_turn};
 use crate::chat::{
     ChatContext, ChatError, StopHandle, TurnOverrides, estimating_token_counter, system_clock,
 };
@@ -223,8 +223,12 @@ pub enum OneShotError {
     #[error("the prompt receive rules removed the whole of a reply in session {id}")]
     GroupReplyRemovedByRules { id: String },
     /// A group's session, or the turn of the member chosen to reply, could not be read.
-    #[error("session {id} could not be read for its next reply: {message}")]
-    GroupTurnUnreadable { id: String, message: String },
+    #[error("session {id} could not be read for its next reply")]
+    GroupTurnUnreadable {
+        id: String,
+        #[source]
+        source: ChatError,
+    },
 }
 
 /// Streams the reply into `writer`, returning the session ID if a save mode assigned one.
@@ -249,7 +253,7 @@ pub enum OneShotError {
 /// as attachments, in that order, and stored as file snapshots above the message; the first
 /// refusal fails the turn with [`OneShotError::Attachment`].
 ///
-/// In a group the message is posted and the turn chain runs once (see [`start_chain`]), and
+/// In a group the message is posted and the turn chain runs once (see [`run_turn`]), and
 /// each finished reply is written as a line of the speaker's name, `: ` and the stored reply. A
 /// new group is stored before the chain starts, and what the chain stores stays stored when a
 /// later reply fails; the error of a failed reply names the session. In Directed mode no member
@@ -419,20 +423,19 @@ pub async fn send_one_shot(
                 overrides.author_note_at_top.unwrap_or_default(),
             )
         });
-        let run = GroupRun {
-            ctx: &ctx,
-            id,
-            message: UserMessage {
-                text: &text,
-                attachments: &attachments,
+        let turn = Turn {
+            session_id: id.clone(),
+            ask: Ask::Send {
+                text,
+                attachments,
+                speaker,
             },
-            speaker,
             overrides: TurnOverrides {
                 system_prompt: overrides.system_prompt,
                 author_note: note,
             },
         };
-        run_group_turns(run, db, writer, diagnostics).await?;
+        run_group_turn(ctx, turn, db, writer, diagnostics).await?;
         return Ok(save_mode);
     }
     let sampling = match db.as_deref() {
@@ -540,107 +543,88 @@ pub async fn send_one_shot(
     Ok(save_mode)
 }
 
-/// A group turn as `admc -m` runs it in the stored group `id`.
-struct GroupRun<'a> {
-    ctx: &'a ChatContext,
-    id: &'a str,
-    message: UserMessage<'a>,
-    /// The member a forced turn asks for; `None` runs the turn chain.
-    speaker: Option<CharacterId>,
-    overrides: TurnOverrides,
-}
-
-/// Posts `run`'s message and runs its chain or forced turn to its end, writing each finished
-/// reply to `writer` as `Name: text` on a line of its own, read from `db`. In Directed mode, and
-/// when no member is eligible, a hint goes to `diagnostics`. Errors when the chain cannot start,
-/// a reply fails, or `writer` or `diagnostics` cannot be written.
-async fn run_group_turns(
-    run: GroupRun<'_>,
+/// Runs `turn` of a stored group to its end, writing each finished reply to `writer` as
+/// `Name: text` on a line of its own, read from `db`. In Directed mode, and when no member is
+/// eligible, a hint goes to `diagnostics`. Errors when the turn is refused, a reply fails, or
+/// `writer` or `diagnostics` cannot be written.
+async fn run_group_turn(
+    ctx: ChatContext,
+    turn: Turn,
     db: &Database,
     writer: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> Result<(), OneShotError> {
-    let start = match run.speaker {
-        Some(speaker) => ChainStart::Forced {
-            speaker,
-            message: Some(run.message),
-        },
-        None => ChainStart::AfterMessage(run.message),
-    };
-    let mut chain = start_chain(run.ctx, run.id, start, run.overrides, StopHandle::default())?;
+    let id = turn.session_id.clone();
+    let (work, mut events) = run_turn(ctx, turn, StopHandle::default());
+    tokio::spawn(work);
     let mut speaking = String::new();
     let mut replies = 0;
-    while let Some(event) = chain.events.recv().await {
+    while let Some(event) = events.recv().await {
         match event {
-            ChainEvent::SpeakerStarted { name, .. } => speaking = name,
-            ChainEvent::ReplyFinished { node_id } => {
-                let session = db.load_session(run.id)?;
+            TurnEvent::SpeakerStarted { name, .. } => speaking = name,
+            TurnEvent::ReplyStored { node_id } => {
+                let session = db.load_session(&id)?;
                 let reply = session
                     .tree
                     .node(node_id)
                     .ok_or_else(|| DbError::MessageNotFound {
-                        session_id: run.id.to_owned(),
+                        session_id: id.clone(),
                         node_id,
                     })?;
                 writeln!(writer, "{speaking}: {}", reply.message.content)
                     .map_err(OneShotError::Output)?;
                 replies += 1;
             }
-            ChainEvent::Reply(_) => {}
-            ChainEvent::Ended(end) => return chain_ended(run.id, end, replies, diagnostics),
+            TurnEvent::PromptSent { .. }
+            | TurnEvent::Token(_)
+            | TurnEvent::ReasoningToken(_)
+            | TurnEvent::ReasoningFinished { .. } => {}
+            TurnEvent::Ended(end) => return group_turn_ended(id, end, replies, diagnostics),
         }
     }
     Ok(())
 }
 
-/// What `admc` makes of a chain in session `id` that ended with `end` after `replies` replies.
-fn chain_ended(
-    id: &str,
-    end: ChainEnd,
+/// What `admc` makes of a turn of group `id` that ended with `end` after `replies` replies.
+fn group_turn_ended(
+    id: String,
+    end: TurnEnd,
     replies: usize,
     diagnostics: &mut impl Write,
 ) -> Result<(), OneShotError> {
     let hint = match end {
-        ChainEnd::HandedBack if replies == 0 => Some(
+        TurnEnd::HandedBack if replies == 0 => {
             "This group is in Directed mode, so no member replies on their own; name one with \
-             --speaker.",
-        ),
-        ChainEnd::NoMemberEligible => Some(
+             --speaker."
+        }
+        TurnEnd::NoMemberEligible => {
             "No member of this group can reply on their own, since every member is muted; name \
-             one with --speaker.",
-        ),
-        ChainEnd::HandedBack
-        | ChainEnd::TurnCap
-        | ChainEnd::TimeBudgetSpent
-        | ChainEnd::Stopped { .. } => None,
-        ChainEnd::Failed { failure, node_id } => {
+             one with --speaker."
+        }
+        TurnEnd::HandedBack
+        | TurnEnd::TurnCap
+        | TurnEnd::TimeBudgetSpent
+        | TurnEnd::Stopped { .. } => return Ok(()),
+        TurnEnd::Failed { failure, node_id } => {
             return Err(OneShotError::GroupReply {
-                id: id.to_owned(),
+                id,
                 failure,
                 stored: node_id,
             });
         }
-        ChainEnd::EmptyReply => return Err(OneShotError::GroupReplyEmpty { id: id.to_owned() }),
-        ChainEnd::ReplyRemovedByRules => {
-            return Err(OneShotError::GroupReplyRemovedByRules { id: id.to_owned() });
+        TurnEnd::EmptyReply => return Err(OneShotError::GroupReplyEmpty { id }),
+        TurnEnd::ReplyRemovedByRules => {
+            return Err(OneShotError::GroupReplyRemovedByRules { id });
         }
-        ChainEnd::Unreadable { message } => {
-            return Err(OneShotError::GroupTurnUnreadable {
-                id: id.to_owned(),
-                message,
-            });
+        TurnEnd::Refused(error) => return Err(OneShotError::Chain(error)),
+        TurnEnd::Unreadable(source) => {
+            return Err(OneShotError::GroupTurnUnreadable { id, source });
         }
-        ChainEnd::StorageFailed { message, .. } => {
-            return Err(OneShotError::GroupReplyNotStored {
-                id: id.to_owned(),
-                message,
-            });
+        TurnEnd::StorageFailed { message, .. } => {
+            return Err(OneShotError::GroupReplyNotStored { id, message });
         }
     };
-    if let Some(hint) = hint {
-        writeln!(diagnostics, "{hint}").map_err(OneShotError::Diagnostics)?;
-    }
-    Ok(())
+    writeln!(diagnostics, "{hint}").map_err(OneShotError::Diagnostics)
 }
 
 /// Condenses stored session `session_id` if sending `sent` after it would cross the trigger,

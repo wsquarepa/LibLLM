@@ -18,9 +18,10 @@ use gpui_kit_assets::IconName;
 
 use super::dock::{CHARACTER_DELETED, floating_layer, note_element};
 use super::{
-    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    Answerer, CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
+    COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
+    WRITING_STATUS_SELECTOR,
 };
 use crate::dialog_controls::ErrorLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
@@ -172,7 +173,7 @@ impl ChatView {
         let generation = self
             .generation
             .as_ref()
-            .filter(|generation| generation.request.generates())?;
+            .filter(|generation| generation.request.ask().is_some())?;
         if self.waits_for_summary() {
             return Some(CONDENSING_STATUS.to_owned());
         }
@@ -181,15 +182,15 @@ impl ChatView {
             .now()
             .saturating_duration_since(generation.started_at)
             .as_secs();
-        let writer = match (&self.draft_speaker, &self.draft, &self.shown) {
-            (Some(speaker), _, _) => speaker.name.clone(),
-            (None, None, _) => return Some(choosing_label(seconds)),
-            (None, Some(_), Some(shown)) => {
-                shown.authors.author(Role::Assistant, None).name.to_owned()
+        let writer = match (&self.draft_speaker, &self.shown) {
+            (Some(speaker), _) => &speaker.name,
+            (None, _) if self.draft.is_none() && self.answerer() == Answerer::Cast => {
+                return Some(choosing_label(seconds));
             }
-            (None, Some(_), None) => String::new(),
+            (None, Some(shown)) => shown.authors.author(Role::Assistant, None).name,
+            (None, None) => "",
         };
-        Some(writing_label(&writer, seconds))
+        Some(writing_label(writer, seconds))
     }
 
     /// What a screen reader is told as each reply of a group's turn chain starts: "Name is

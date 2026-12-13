@@ -8,7 +8,8 @@
     reason = "test helpers: a failed setup step should panic at its call site"
 )]
 
-use adamantine_app::chat::{ChatContext, TokenizerState, system_clock};
+use adamantine_app::chat::turn::{Ask, Turn};
+use adamantine_app::chat::{ChatContext, TokenizerState, TurnOverrides, system_clock};
 use adamantine_app::turn_prompt_preview::{
     PresetDraft, PreviewSource, TurnPromptPreview, read_preview,
 };
@@ -125,11 +126,19 @@ fn segment(contributor: Contributor, text: &str) -> Segment {
 }
 
 fn current_chat(composed: &str) -> PreviewSource {
-    PreviewSource::CurrentChat {
+    asking(Ask::Send {
+        text: composed.to_owned(),
+        attachments: Vec::new(),
+        speaker: None,
+    })
+}
+
+fn asking(ask: Ask) -> PreviewSource {
+    PreviewSource::CurrentChat(Turn {
         session_id: SESSION_ID.to_owned(),
-        composed: composed.to_owned(),
-        editing: None,
-    }
+        ask,
+        overrides: TurnOverrides::default(),
+    })
 }
 
 #[test]
@@ -352,11 +361,11 @@ fn the_current_chat_while_a_message_is_edited_ends_above_it_with_the_edit() {
 
     let shown = preview(
         &data,
-        &PreviewSource::CurrentChat {
-            session_id: SESSION_ID.to_owned(),
-            composed: "Still there?".to_owned(),
-            editing: Some(edited),
-        },
+        &asking(Ask::Edit {
+            node_id: edited,
+            text: "Still there?".to_owned(),
+            attachments: Vec::new(),
+        }),
         PresetDraft::Instruct(Box::new(tagged_instruct())),
     );
 

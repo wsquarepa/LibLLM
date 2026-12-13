@@ -5,7 +5,8 @@
 //! messages left out instead (ADR-0031).
 
 use adamantine_app::attachments::Attachment;
-use adamantine_app::chat::StopHandle;
+use adamantine_app::chat::turn::Ask;
+use adamantine_app::chat::{StopHandle, sent_messages};
 use adamantine_app::condensing::{self, CondenseError, Condensed};
 use adamantine_core::session::{Message, NodeId, Role};
 use adamantine_core::text::error_chain;
@@ -35,6 +36,32 @@ pub(super) enum CondensingRequest {
         attachments: Vec<Attachment>,
     },
     Regenerate(NodeId),
+}
+
+impl CondensingRequest {
+    /// What condensing before `ask` reads: the branch the reply is asked from and what the ask
+    /// stores after it.
+    pub(super) fn before(ask: &Ask) -> Self {
+        let (replaced, sent) = match ask {
+            Ask::Send {
+                text, attachments, ..
+            } => (None, sent_messages(text, attachments)),
+            Ask::Edit {
+                node_id,
+                text,
+                attachments,
+            } => {
+                return Self::Edit {
+                    node_id: *node_id,
+                    text: text.clone(),
+                    attachments: attachments.clone(),
+                };
+            }
+            Ask::Answer { .. } | Ask::Continue => (None, Vec::new()),
+            Ask::RetryReply(node_id) => (Some(*node_id), Vec::new()),
+        };
+        Self::Automatic { replaced, sent }
+    }
 }
 
 /// Condensing under way. Dropping it, as showing another session does, cancels it, and its end
@@ -262,14 +289,15 @@ impl ChatView {
                 .is_some_and(|condensing| condensing.summarizing)
     }
 
-    /// Forgets why the last regeneration of a Summary failed once `stored`, an edit of that
-    /// Summary, has stored the user's own text in its place.
-    pub(super) fn forget_fixed_summary_failure(&mut self, stored: &Request) {
-        if let Request::Edit {
-            node_id,
-            role: Role::Summary,
-            ..
-        } = stored
+    /// Forgets why the last regeneration of a Summary failed once the edit of it that the
+    /// generation in progress made has stored the user's own text in its place.
+    pub(super) fn forget_fixed_summary_failure(&mut self) {
+        if let Some(generation) = &self.generation
+            && let Request::Edit {
+                node_id,
+                role: Role::Summary,
+                ..
+            } = &generation.request
         {
             self.summary_failures.remove(node_id);
         }

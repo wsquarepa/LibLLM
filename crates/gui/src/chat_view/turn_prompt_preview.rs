@@ -5,18 +5,14 @@ use adamantine_app::chat::{ChatError, TokenizerState};
 use adamantine_app::turn_prompt_preview::{PresetDraft, PreviewRead, PreviewSource, read_preview};
 use gpui::App;
 
-use super::{ChatView, message_text};
+use super::ChatView;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 impl ChatView {
-    /// The current chat as a preview source: the shown session as sending what is composed
-    /// would extend it, as the composer counts it. `None` without a shown session.
+    /// The current chat as a preview source: the turn that submitting what is composed would
+    /// run, as the composer counts it. `None` without a shown session.
     pub(crate) fn preview_source(&self, cx: &App) -> Option<PreviewSource> {
-        Some(PreviewSource::CurrentChat {
-            session_id: self.shown.as_ref()?.id.clone(),
-            composed: message_text(&self.composer.read(cx).value()).to_owned(),
-            editing: self.composer_edit_node(),
-        })
+        self.composed_turn(cx).map(PreviewSource::CurrentChat)
     }
 
     /// Reads, off the foreground, the turn prompt preview of `source` with `draft`. `None`

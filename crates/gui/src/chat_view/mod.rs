@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -14,11 +15,10 @@ use std::time::{Duration, Instant};
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
-use adamantine_app::chat::failure::ReplyFailure;
-use adamantine_app::chat::turn_chain::{self, Chain, Regeneration, start_chain};
+use adamantine_app::chat::turn::{Ask, Turn, TurnEvent, read_prompt, run_turn};
 use adamantine_app::chat::{
-    self, ChatConnection, ChatContext, ChatError, ChatEvent, Direction, Generation, NextPrompt,
-    StopHandle, TokenizerState, TurnOverrides, UnsavedReply,
+    self, ChatConnection, ChatContext, ChatError, Direction, NextPrompt, StopHandle,
+    TokenizerState, TurnOverrides, UnsavedReply,
 };
 use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::display::{DisplaySettings, ShownMessage};
@@ -40,7 +40,7 @@ use gpui::{
 use gpui_component::input::{Enter, Escape, InputContent, InputEvent, Position, TextareaState};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, v_flex};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 pub use self::attach::thumbnail_selector;
 use self::attachment_viewer::AttachmentViewer;
@@ -67,7 +67,7 @@ pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 pub(crate) use self::prompt_reads::PromptReads;
-use self::steering::{ForcedMessage, WhoSpeaksNext};
+use self::steering::WhoSpeaksNext;
 pub use self::steering::{
     NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
 };
@@ -91,7 +91,6 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 mod attach;
 mod attachment_viewer;
-mod chain;
 mod code_blocks;
 mod command_drawer;
 mod composer;
@@ -111,6 +110,7 @@ mod prompt_reads;
 mod steering;
 mod summary_row;
 mod template_banner;
+mod turn;
 mod turn_prompt_preview;
 mod viewer_summary;
 
@@ -285,8 +285,6 @@ const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
-const EMPTY_REPLY: &str = "The model returned an empty reply";
-const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -560,12 +558,12 @@ struct Failure {
     /// What its Details shows.
     report: SharedString,
     /// What answers again the message left without a whole reply.
-    retry: Option<Request>,
+    retry: Option<Ask>,
 }
 
 impl Failure {
     /// A failure that `reason` says everything about.
-    fn plain(reason: impl Into<SharedString>, retry: Option<Request>) -> Self {
+    fn plain(reason: impl Into<SharedString>, retry: Option<Ask>) -> Self {
         let reason = reason.into();
         Self {
             report: reason.clone(),
@@ -578,32 +576,13 @@ impl Failure {
 /// What the user asked of the model or the stored branch.
 #[derive(Clone)]
 enum Request {
-    /// A new message, stored as typed after a file snapshot of each of its attachments, to be
-    /// answered.
-    Send {
-        text: String,
-        attachments: Vec<Attachment>,
+    /// Asks the model for replies.
+    Ask {
+        ask: Ask,
+        /// Where the name of the speaker an [`Ask::Send`] names is in its text, which was typed
+        /// as a mention chip.
+        mention: Option<Range<usize>>,
     },
-    /// Another try at the answer to the last stored message, which is the user's.
-    Retry,
-    /// More text in the assistant reply at the head of the branch.
-    Continue,
-    /// Another reply to the user message that this reply answers.
-    RetryReply(NodeId),
-    /// A user message edited in the composer, stored as a new version of it with `attachments`
-    /// and answered.
-    EditUser {
-        node_id: NodeId,
-        text: String,
-        attachments: Vec<Attachment>,
-    },
-    /// A forced turn in a group: `speaker` replies once, after `message` when there is one.
-    Forced {
-        speaker: CharacterId,
-        message: Option<ForcedMessage>,
-    },
-    /// The turn chain of a group again from the head, in a new round, posting nothing.
-    Next,
     /// Edits a Summary in place or stores an edited reply as a sibling, from the message's row.
     /// Neither asks for a reply, and `role` is never [`Role::User`].
     Edit {
@@ -615,157 +594,65 @@ enum Request {
     },
 }
 
-impl Request {
-    fn generates(&self) -> bool {
-        !matches!(self, Self::Edit { .. })
+impl From<Ask> for Request {
+    fn from(ask: Ask) -> Self {
+        Self::Ask { ask, mention: None }
     }
+}
 
-    /// What condensing before this request reads: the branch the reply is asked from and what
-    /// the request stores after it. `None` for a request that asks for no reply, which only
-    /// waits for condensing under way.
-    fn condensing_target(&self) -> Option<CondensingRequest> {
-        let automatic = |replaced, sent| Some(CondensingRequest::Automatic { replaced, sent });
+impl Request {
+    /// What it asks the model for, or `None` for an edit that asks for no reply.
+    fn ask(&self) -> Option<&Ask> {
         match self {
-            Self::Send { text, attachments } => {
-                automatic(None, chat::sent_messages(text, attachments))
-            }
-            Self::Forced {
-                message: Some(message),
-                ..
-            } => automatic(
-                None,
-                chat::sent_messages(&message.text, &message.attachments),
-            ),
-            Self::Retry | Self::Continue | Self::Next | Self::Forced { message: None, .. } => {
-                automatic(None, Vec::new())
-            }
-            Self::RetryReply(node_id) => automatic(Some(*node_id), Vec::new()),
-            Self::EditUser {
-                node_id,
-                text,
-                attachments,
-            } => Some(CondensingRequest::Edit {
-                node_id: *node_id,
-                text: text.clone(),
-                attachments: attachments.clone(),
-            }),
+            Self::Ask { ask, .. } => Some(ask),
             Self::Edit { .. } => None,
         }
     }
 
-    /// What asks again for what this one did not give in full, when what arrived of the reply is
-    /// stored as `partial`.
-    fn after_failure(&self, partial: Option<NodeId>) -> Self {
-        match (self, partial) {
-            (Self::Continue, _) => Self::Continue,
-            (_, Some(node_id)) => Self::RetryReply(node_id),
-            (Self::RetryReply(node_id), None) => Self::RetryReply(*node_id),
-            (Self::Next, None) => Self::Next,
-            (Self::Forced { speaker, .. }, None) => Self::Forced {
-                speaker: speaker.clone(),
-                message: None,
-            },
-            (Self::Send { .. } | Self::Retry | Self::EditUser { .. } | Self::Edit { .. }, None) => {
-                Self::Retry
+    /// Starts it in the session `session_id`.
+    fn run(
+        self,
+        ctx: ChatContext,
+        session_id: String,
+        stop: StopHandle,
+    ) -> anyhow::Result<Started> {
+        match self {
+            Self::Ask { ask, .. } => {
+                let turn = Turn {
+                    session_id,
+                    ask,
+                    overrides: TurnOverrides::default(),
+                };
+                let (work, events) = run_turn(ctx, turn, stop);
+                tokio::spawn(work);
+                return Ok(Started::Turn(events));
+            }
+            Self::Edit {
+                node_id,
+                role: Role::Summary,
+                original,
+                text,
+            } => {
+                adamantine_app::condensing::edit_summary(
+                    &ctx,
+                    &session_id,
+                    node_id,
+                    &original,
+                    &text,
+                )?;
+            }
+            Self::Edit { node_id, text, .. } => {
+                branches::edit_reply(&ctx, &session_id, node_id, &text)?;
             }
         }
+        Ok(Started::Stored)
     }
 }
 
 /// What a request left running.
 enum Started {
-    Generating(Generation),
-    /// A group's turn chain.
-    Chain(Chain),
+    Turn(mpsc::Receiver<TurnEvent>),
     Stored,
-}
-
-impl From<Regeneration> for Started {
-    fn from(regeneration: Regeneration) -> Self {
-        match regeneration {
-            Regeneration::Chain(chain) => Self::Chain(chain),
-            Regeneration::Solo(generation) => Self::Generating(generation),
-        }
-    }
-}
-
-/// Starts `request` in the session `session_id`, answered by `answerer`. In a group a message,
-/// an edited one, and another try at the answer to the user's last one run the turn chain, and
-/// a reply is retried or continued by the member it records.
-fn run_request(
-    ctx: &ChatContext,
-    session_id: &str,
-    request: &Request,
-    answerer: Answerer,
-    stop: StopHandle,
-) -> anyhow::Result<Started> {
-    Ok(match (request, answerer) {
-        (Request::RetryReply(node_id), Answerer::Cast) => {
-            turn_chain::retry_group_reply(ctx, session_id, *node_id, stop)?.into()
-        }
-        (Request::Continue, Answerer::Cast) => {
-            turn_chain::continue_group_reply(ctx, session_id, stop)?.into()
-        }
-        _ => match request.chain_start(answerer) {
-            Some(start) => Started::Chain(start_chain(
-                ctx,
-                session_id,
-                start,
-                TurnOverrides::default(),
-                stop,
-            )?),
-            None => run_solo_request(ctx, session_id, request, stop)?,
-        },
-    })
-}
-
-fn run_solo_request(
-    ctx: &ChatContext,
-    session_id: &str,
-    request: &Request,
-    stop: StopHandle,
-) -> anyhow::Result<Started> {
-    Ok(match request {
-        Request::Send { text, attachments } => {
-            Started::Generating(chat::send(ctx, session_id, text, attachments, stop)?)
-        }
-        Request::Retry => Started::Generating(chat::retry(ctx, session_id, stop)?),
-        Request::Continue => Started::Generating(chat::continue_reply(ctx, session_id, stop)?),
-        Request::RetryReply(node_id) => {
-            Started::Generating(branches::retry_reply(ctx, session_id, *node_id, stop)?)
-        }
-        Request::Edit {
-            node_id,
-            role: Role::Summary,
-            original,
-            text,
-        } => {
-            adamantine_app::condensing::edit_summary(ctx, session_id, *node_id, original, text)?;
-            Started::Stored
-        }
-        Request::EditUser {
-            node_id,
-            text,
-            attachments,
-        } => Started::Generating(branches::edit_user_message(
-            ctx,
-            session_id,
-            *node_id,
-            text,
-            attachments,
-            stop,
-        )?),
-        Request::Edit { node_id, text, .. } => {
-            branches::edit_reply(ctx, session_id, *node_id, text)?;
-            Started::Stored
-        }
-        Request::Forced { .. } | Request::Next => {
-            return Err(ChatError::NotAGroup {
-                id: session_id.to_owned(),
-            }
-            .into());
-        }
-    })
 }
 
 /// A generation the view is following. Dropping it, whether the view moved to another session or
@@ -779,8 +666,8 @@ struct ActiveGeneration {
     started_at: Instant,
     /// Whether the request still waits for condensing, which Stop then cancels instead.
     awaits_condensing: bool,
-    /// How many replies a group's turn chain has stored so far.
-    chain_replies: usize,
+    /// How many replies it has stored so far.
+    replies: usize,
     /// The condensing the request asks for once the condensing it waits for has ended, unless
     /// Stop cancels the wait first.
     condense_after_wait: Option<CondensingRequest>,
@@ -1703,51 +1590,80 @@ impl ChatView {
             cx.emit(ChatViewEvent::StartSession);
             return;
         }
-        let request = match (self.composer_edit_node(), mention) {
-            (Some(node_id), _) => {
-                let attachments = self.attachments.take();
-                self.end_composer_edit(window, cx);
-                Request::EditUser {
-                    node_id,
-                    text,
-                    attachments,
-                }
+        let ask = self.composed_ask(text, mention.as_ref());
+        if !self.end_composer_edit(window, cx) {
+            if let Ask::Send { .. } = ask {
+                self.attachments.clear();
             }
-            (None, Some(mention)) => {
-                let message = mention.posts.then(|| ForcedMessage {
-                    text,
-                    attachments: self.attachments.take(),
-                    mention: mention.range,
-                });
-                self.clear_composer(window, cx);
-                Request::Forced {
-                    speaker: mention.speaker,
-                    message,
-                }
-            }
-            (None, None) => {
-                let attachments = self.attachments.take();
-                self.clear_composer(window, cx);
-                Request::Send { text, attachments }
-            }
+            self.clear_composer(window, cx);
+        }
+        let request = Request::Ask {
+            ask,
+            mention: mention.map(|mention| mention.range),
         };
         window.focus(&self.composer.read(cx).focus_handle(cx), cx);
         self.start(request, window, cx);
         self.reopen_held_composer_edit(window, cx);
     }
 
+    /// What submitting the composer asks for when `text` is the message it holds, with the files
+    /// read so far: the edit open in it, a turn of the member its `mention` names, which posts
+    /// nothing when the mention is all the text there is, or a message for the chat to answer.
+    fn composed_ask(&self, text: String, mention: Option<&mention_drawer::DraftMention>) -> Ask {
+        let speaker = mention.map(|mention| mention.speaker.clone());
+        match self.composer_edit_node() {
+            Some(node_id) => Ask::Edit {
+                node_id,
+                text,
+                attachments: self.attachments.attachments(),
+            },
+            None if mention.is_some_and(|mention| !mention.posts) => Ask::Answer { speaker },
+            None => Ask::Send {
+                text,
+                attachments: self.attachments.attachments(),
+                speaker,
+            },
+        }
+    }
+
+    /// The turn that is counted and previewed for what is composed, without its mention and its
+    /// files: one that posts nothing while the composer holds no text or a command. `None`
+    /// without a shown session.
+    fn composed_turn(&self, cx: &App) -> Option<Turn> {
+        let composed = self.composer.read(cx).value();
+        let text = message_text(&composed);
+        let text = text.to_owned();
+        let ask = match self.composer_edit_node() {
+            Some(node_id) => Ask::Edit {
+                node_id,
+                text,
+                attachments: Vec::new(),
+            },
+            None => Ask::Send {
+                text,
+                attachments: Vec::new(),
+                speaker: None,
+            },
+        };
+        Some(Turn {
+            session_id: self.shown.as_ref()?.id.clone(),
+            ask,
+            overrides: TurnOverrides::default(),
+        })
+    }
+
     /// Asks again for the last reply, or for the answer to the last message when it has none
     /// (the /retry command).
     pub fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let request = match self.messages().last() {
+        let ask = match self.messages().last() {
             Some(ChatMessage {
                 role: Role::Assistant,
                 node_id: Some(node_id),
                 ..
-            }) => Request::RetryReply(*node_id),
+            }) => Ask::RetryReply(*node_id),
             Some(ChatMessage {
                 role: Role::User, ..
-            }) => Request::Retry,
+            }) => Ask::Answer { speaker: None },
             _ => {
                 self.show_note("There is no reply to retry.", cx);
                 return;
@@ -1757,7 +1673,7 @@ impl ChatView {
             self.show_note("The app is not connected, so nothing can be retried.", cx);
             return;
         }
-        self.begin(request, window, cx);
+        self.begin(ask.into(), window, cx);
     }
 
     /// Who answers in the open session: its group's cast, or one reply.
@@ -1796,13 +1712,13 @@ impl ChatView {
                 cx,
             );
         } else {
-            self.begin(Request::Continue, window, cx);
+            self.begin(Ask::Continue.into(), window, cx);
         }
     }
 
     /// Asks again for the reply that failed, without sending its message twice.
     pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self
+        let Some(ask) = self
             .failure
             .as_ref()
             .and_then(|failure| failure.retry.clone())
@@ -1810,7 +1726,7 @@ impl ChatView {
         else {
             return;
         };
-        self.start(request, window, cx);
+        self.start(ask.into(), window, cx);
     }
 
     /// Runs `request`, after stopping the generation in progress, which keeps what it had
@@ -1826,23 +1742,34 @@ impl ChatView {
         }
     }
 
-    /// Shows what the request will leave on screen before it is stored: the messages it replaces
-    /// are gone, and a message that was sent or edited is shown as it will be once stored.
-    fn show_pending(&mut self, request: &Request) {
+    /// Shows what `ask` will leave on screen before it is stored: the messages it replaces are
+    /// gone, and a message that was sent or edited is shown as it will be once stored.
+    fn show_pending(&mut self, ask: &Ask) {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        let display = &self.display;
-        let cut_before = |messages: &mut Vec<ChatMessage>, node_id: NodeId| {
-            if let Some(position) = messages
+        if let Ask::RetryReply(node_id) | Ask::Edit { node_id, .. } = ask
+            && let Some(position) = shown
+                .messages
                 .iter()
-                .position(|message| message.node_id == Some(node_id))
-            {
-                messages.truncate(position);
+                .position(|message| message.node_id == Some(*node_id))
+        {
+            shown.messages.truncate(position);
+        }
+        match ask {
+            Ask::Send {
+                text, attachments, ..
             }
-        };
-        match request {
-            Request::Continue => {
+            | Ask::Edit {
+                text, attachments, ..
+            } => {
+                let names = shown.authors.role_names(Role::User, None);
+                let mut pending =
+                    ChatMessage::pending(Role::User, text, &self.display, names.as_ref());
+                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
+                shown.messages.push(pending);
+            }
+            Ask::Continue => {
                 if shown
                     .messages
                     .last()
@@ -1852,40 +1779,12 @@ impl ChatView {
                     self.draft = Some(original.stored_text);
                 }
             }
-            Request::Send { text, attachments }
-            | Request::Forced {
-                message:
-                    Some(ForcedMessage {
-                        text, attachments, ..
-                    }),
-                ..
-            } => {
-                let names = shown.authors.role_names(Role::User, None);
-                let mut pending = ChatMessage::pending(Role::User, text, display, names.as_ref());
-                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
-                shown.messages.push(pending);
-            }
-            Request::RetryReply(node_id) => cut_before(&mut shown.messages, *node_id),
-            Request::EditUser {
-                node_id,
-                text,
-                attachments,
-            } => {
-                cut_before(&mut shown.messages, *node_id);
-                let names = shown.authors.role_names(Role::User, None);
-                let mut pending = ChatMessage::pending(Role::User, text, display, names.as_ref());
-                pending.attachments = attachments.iter().map(AttachedFile::of).collect();
-                shown.messages.push(pending);
-            }
-            Request::Retry
-            | Request::Next
-            | Request::Forced { message: None, .. }
-            | Request::Edit { .. } => {}
+            Ask::RetryReply(_) | Ask::Answer { .. } => {}
         }
     }
 
     fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if request.generates() && self.character_deleted(cx) {
+        if request.ask().is_some() && self.character_deleted(cx) {
             self.show_note(dock::CHARACTER_DELETED, cx);
             return;
         }
@@ -1894,24 +1793,21 @@ impl ChatView {
         };
         let session_id = shown.id.clone();
         let before = shown.messages.clone();
-        let answerer = self.answerer();
         self.failure = None;
         self.note = None;
         self.who_speaks_next = WhoSpeaksNext::Hidden;
         self.forget_draft();
-        // A chain's reply row appears once its speaker is known.
-        self.draft =
-            (request.generates() && request.chain_start(answerer).is_none()).then(String::new);
-        self.draft_speaker = self.regenerated_speaker(&request, answerer);
-        if answerer == Answerer::Cast && request.generates() {
-            self.show_chain_turn(ChainTurn::Running { speaking: None }, cx);
+        if let Some(ask) = request.ask() {
+            self.show_who_answers(ask, cx);
         }
         self.draft_reasoning_choice = None;
         self.follow.resume();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
-        self.show_pending(&request);
+        if let Some(ask) = request.ask() {
+            self.show_pending(ask);
+        }
 
         let stop = StopHandle::default();
         let sent = request.clone();
@@ -1923,15 +1819,15 @@ impl ChatView {
             }
             let context = connection.read_context()?;
             let display = Arc::new(DisplaySettings::of_turn(&context));
-            run_request(&context, &session_id, &sent, answerer, blocking_stop)
-                .map(|started| (display, started))
+            let started = sent.run(context, session_id, blocking_stop)?;
+            anyhow::Ok((display, started))
         };
         // Every request waits for condensing: both store messages, so they never run side by
         // side, and a reply then carries the summary. A request that asks for a reply condenses
         // first when it finds condensing due. One that finds condensing already running waits
         // for it and then checks again, since that run did not count what the request stores.
         let mut condense_after_wait = None;
-        if let Some(target) = request.condensing_target() {
+        if let Some(target) = request.ask().map(CondensingRequest::before) {
             if self.condensing.is_some() {
                 condense_after_wait = Some(target);
             } else {
@@ -1940,7 +1836,6 @@ impl ChatView {
         }
         let released = self.condensing_released();
         let awaits_condensing = released.is_some();
-        let made = request.clone();
         let events = cx.spawn_in(window, async move |this, cx| {
             if let Some(mut released) = released {
                 // Nothing is ever sent: this ends with an error once condensing has ended.
@@ -1961,42 +1856,28 @@ impl ChatView {
                 return;
             };
             let started = started.await.map_err(anyhow::Error::from).flatten();
-            let started = started.map(|(display, started)| {
-                this.update(cx, |view, cx| view.adopt_turn_display(display, cx))
-                    .ok();
-                started
-            });
-            let mut generation = match started {
-                Ok(Started::Generating(generation)) => generation,
-                Ok(Started::Chain(mut chain)) => {
-                    while let Some(event) = chain.events.recv().await {
-                        let applied = this.update(cx, |view, cx| view.apply_chain(event, cx));
-                        if applied.is_err() {
-                            return;
+            let events = this.update_in(cx, |view, window, cx| match started {
+                Ok((display, started)) => {
+                    view.adopt_turn_display(display, cx);
+                    match started {
+                        Started::Turn(events) => Some(events),
+                        Started::Stored => {
+                            view.forget_fixed_summary_failure();
+                            view.finish_generation(cx);
+                            None
                         }
                     }
-                    this.update(cx, |view, cx| view.ended_without_result(cx))
-                        .ok();
-                    return;
-                }
-                Ok(Started::Stored) => {
-                    this.update(cx, |view, cx| {
-                        view.forget_fixed_summary_failure(&made);
-                        view.finish_generation(cx);
-                    })
-                    .ok();
-                    return;
                 }
                 Err(error) => {
-                    this.update_in(cx, |view, window, cx| {
-                        view.request_refused(&made, format!("{error:#}"), window, cx);
-                    })
-                    .ok();
-                    return;
+                    view.request_refused(format!("{error:#}"), window, cx);
+                    None
                 }
+            });
+            let Ok(Some(mut events)) = events else {
+                return;
             };
-            while let Some(event) = generation.events.recv().await {
-                let applied = this.update(cx, |view, cx| view.apply(event, cx));
+            while let Some(event) = events.recv().await {
+                let applied = this.update_in(cx, |view, window, cx| view.apply(event, window, cx));
                 if applied.is_err() {
                     return;
                 }
@@ -2004,14 +1885,14 @@ impl ChatView {
             this.update(cx, |view, cx| view.ended_without_result(cx))
                 .ok();
         });
-        let tick = request.generates().then(|| Self::tick_status(cx));
+        let tick = request.ask().map(|_| Self::tick_status(cx));
         self.generation = Some(ActiveGeneration {
             stop,
             request,
             before,
             started_at: cx.background_executor().now(),
             awaits_condensing,
-            chain_replies: 0,
+            replies: 0,
             condense_after_wait,
             _events: events,
             _tick: tick,
@@ -2054,39 +1935,47 @@ impl ChatView {
     /// user message back to the composer as an edit, and an edited reply or Summary back to its
     /// row's editor, instead of being lost. While another edit is open where it would go back to,
     /// it waits for that one to be closed.
-    fn request_refused(
-        &mut self,
-        request: &Request,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let (Some(shown), Some(generation)) = (self.shown.as_mut(), self.generation.as_mut()) {
+    fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(generation) = self.generation.as_mut() else {
+            return;
+        };
+        let request = generation.request.clone();
+        if let Some(shown) = self.shown.as_mut() {
             shown.messages = std::mem::take(&mut generation.before);
         }
         match request {
-            Request::Send { text, attachments } => {
-                self.return_refused_send(text, attachments, None, window, cx);
-            }
-            Request::Forced {
-                speaker,
-                message: Some(message),
+            Request::Ask {
+                ask:
+                    Ask::Send {
+                        text,
+                        attachments,
+                        speaker,
+                    },
+                mention,
             } => {
-                let chip = Some((speaker, message.mention.clone()));
-                self.return_refused_send(&message.text, &message.attachments, chip, window, cx);
+                let chip = speaker.as_ref().zip(mention);
+                self.return_refused_send(&text, attachments, chip, window, cx);
             }
-            Request::EditUser {
-                node_id,
-                text,
-                attachments,
+            Request::Ask {
+                ask:
+                    Ask::Edit {
+                        node_id,
+                        text,
+                        attachments,
+                    },
+                ..
             } => {
                 let held = HeldComposerEdit {
-                    node_id: *node_id,
-                    text: text.clone(),
-                    attachments: attachments.clone(),
+                    node_id,
+                    text,
+                    attachments,
                 };
                 self.return_refused_composer_edit(held, window, cx);
             }
+            Request::Ask {
+                ask: Ask::Answer { .. } | Ask::RetryReply(_) | Ask::Continue,
+                ..
+            } => {}
             Request::Edit {
                 node_id,
                 role,
@@ -2094,18 +1983,13 @@ impl ChatView {
                 text,
             } => {
                 let held = HeldEdit {
-                    node_id: *node_id,
-                    role: *role,
-                    original: original.clone(),
-                    text: text.clone(),
+                    node_id,
+                    role,
+                    original,
+                    text,
                 };
                 self.return_refused_row_edit(held, window, cx);
             }
-            Request::Retry
-            | Request::Continue
-            | Request::RetryReply(_)
-            | Request::Next
-            | Request::Forced { message: None, .. } => {}
         }
         self.failure = Some(Failure::plain(message, None));
         self.finish_generation(cx);
@@ -2119,8 +2003,8 @@ impl ChatView {
     fn return_refused_send(
         &mut self,
         text: &str,
-        attachments: &[Attachment],
-        chip: Option<(&CharacterId, std::ops::Range<usize>)>,
+        attachments: Vec<Attachment>,
+        chip: Option<(&CharacterId, Range<usize>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2128,7 +2012,7 @@ impl ChatView {
         if let Some(edit) = self.composer_edit.as_mut() {
             edit.take_back_send(
                 text,
-                attachments.to_vec(),
+                attachments,
                 || cx.focus_handle().tab_stop(true),
                 per_message_bytes,
             );
@@ -2148,10 +2032,11 @@ impl ChatView {
             self.draft_changed(cx);
         }
         self.attachments.restore(
-            attachments.to_vec(),
+            attachments,
             || cx.focus_handle().tab_stop(true),
             per_message_bytes,
         );
+        self.recount_prompt(cx);
     }
 
     /// Opens a refused user-message edit in the composer again, or holds it until the edit open
@@ -2191,63 +2076,6 @@ impl ChatView {
         }
     }
 
-    /// What asks again for the reply of the generation in progress, for when it fails with what
-    /// arrived stored as `partial`.
-    fn retry_of_current(&self, partial: Option<NodeId>) -> Option<Request> {
-        self.generation
-            .as_ref()
-            .map(|generation| generation.request.after_failure(partial))
-    }
-
-    fn apply(&mut self, event: ChatEvent, cx: &mut Context<Self>) {
-        match event {
-            ChatEvent::PromptSent { activations } => {
-                if let Some(shown) = &self.shown {
-                    self.active_entries.insert(shown.id.clone(), activations);
-                    self.show_active_entries(cx);
-                }
-            }
-            ChatEvent::Token(text) => {
-                self.draft.get_or_insert_with(String::new).push_str(&text);
-                cx.notify();
-            }
-            ChatEvent::ReasoningToken(text) => {
-                self.reasoning.push_str(&text);
-                cx.notify();
-            }
-            ChatEvent::ReasoningFinished { seconds } => {
-                self.draft_reasoning = DraftReasoning::Finished { seconds };
-                cx.notify();
-            }
-            ChatEvent::Finished { .. } => self.replies_complete(cx),
-            ChatEvent::Stopped { .. } => self.finish_generation(cx),
-            ChatEvent::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
-            ChatEvent::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
-            ChatEvent::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
-            ChatEvent::StorageFailed { message, reply } => {
-                self.reply_not_saved(&message, Some(reply), cx);
-            }
-        }
-    }
-
-    /// Every reply asked for is stored: condensing runs if it is due.
-    fn replies_complete(&mut self, cx: &mut Context<Self>) {
-        self.finish_generation(cx);
-        self.start_condensing(None, Vec::new(), cx);
-    }
-
-    /// Storage failed with `message`. A `reply` that arrived stays on screen, marked unsaved,
-    /// with a Save that stores it.
-    fn reply_not_saved(
-        &mut self,
-        message: &str,
-        reply: Option<UnsavedReply>,
-        cx: &mut Context<Self>,
-    ) {
-        self.unsaved_reply = reply.filter(|_| self.draft.is_some());
-        self.generation_failed(format!("The reply could not be saved: {message}"), cx);
-    }
-
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.
     fn show_active_entries(&mut self, cx: &mut Context<Self>) {
         let active = self
@@ -2265,33 +2093,6 @@ impl ChatView {
     pub(crate) fn forget_active_entries_except(&mut self, listed: &[&str]) {
         self.active_entries
             .retain(|session, _| listed.contains(&session.as_str()));
-    }
-
-    fn ended_without_result(&mut self, cx: &mut Context<Self>) {
-        self.show_chain_turn(ChainTurn::Idle, cx);
-        if self.generation.is_some() {
-            self.generation_failed("The reply ended without a result.", cx);
-        }
-    }
-
-    fn generation_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.failure = Some(Failure::plain(message, self.retry_of_current(None)));
-        self.finish_generation(cx);
-    }
-
-    /// The reply's request failed, with what arrived of the reply stored as `partial`.
-    fn reply_failed(
-        &mut self,
-        failure: &ReplyFailure,
-        partial: Option<NodeId>,
-        cx: &mut Context<Self>,
-    ) {
-        self.failure = Some(Failure {
-            reason: failure.to_string().into(),
-            report: format!("{failure}\n\n{}", failure.details).into(),
-            retry: self.retry_of_current(partial),
-        });
-        self.finish_generation(cx);
     }
 
     /// Ends the generation and asks the owner to show what it stored, keeping the reply on
@@ -2370,7 +2171,7 @@ impl ChatView {
 
     fn retry_message(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(node_id) = self.message_node(index) {
-            self.begin(Request::RetryReply(node_id), window, cx);
+            self.begin(Ask::RetryReply(node_id).into(), window, cx);
         }
     }
 
@@ -2694,14 +2495,12 @@ impl ChatView {
     ) -> Option<impl Future<Output = Result<Result<NextPrompt, ChatError>, TokioBridgeError>> + use<>>
     {
         let connection = self.connection.clone()?;
-        let session_id = self.shown.as_ref()?.id.clone();
-        let draft = message_text(&self.composer.read(cx).value()).to_owned();
-        let editing = self.composer_edit_node();
+        let turn = self.composed_turn(cx)?;
         let reading = self.prompt_reads.guard();
         Some(tokio_bridge::spawn_blocking(cx, move || {
             let _reading = reading;
             let context = connection.read_context()?;
-            chat::next_prompt(&context, &session_id, &draft, editing)
+            read_prompt(&context, &turn)
         }))
     }
 
@@ -3109,7 +2908,7 @@ mod tests {
             ],
             cx,
         );
-        let refused = Request::Edit {
+        let refused = HeldEdit {
             node_id: 3,
             role: Role::Assistant,
             original: "Second answer".to_owned(),
@@ -3121,7 +2920,7 @@ mod tests {
 
         chat.update_in(visual, |chat, window, cx| {
             chat.open_editor(1, window, cx);
-            chat.request_refused(&refused, "refused".to_owned(), window, cx);
+            chat.return_refused_row_edit(refused, window, cx);
         });
 
         assert_eq!(
@@ -3141,11 +2940,12 @@ mod tests {
     #[gpui::test]
     fn only_the_active_entries_of_sessions_still_listed_are_kept(cx: &mut TestAppContext) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
-        chat.update_in(visual, |chat, _, cx| {
+        chat.update_in(visual, |chat, window, cx| {
             chat.apply(
-                ChatEvent::PromptSent {
+                TurnEvent::PromptSent {
                     activations: Vec::new(),
                 },
+                window,
                 cx,
             );
             chat.active_entries.insert("deleted".to_owned(), Vec::new());

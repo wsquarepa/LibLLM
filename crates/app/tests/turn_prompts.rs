@@ -1,5 +1,6 @@
-//! The prompt of every request a chat can make, for one fixed session with one character and one
-//! with a group, against a wide and a tight context limit, as `golden/turn_prompts.txt` holds it.
+//! The prompt of every [`Ask`] of a chat, for one fixed session with one character and one with a
+//! group, against a wide and a tight context limit: sent as `golden/turn_prompts.txt` holds it,
+//! and the same text counted and previewed.
 
 #![expect(
     clippy::unwrap_used,
@@ -10,9 +11,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use adamantine_app::attachments::{Attachment, stored_attachment};
-use adamantine_app::branches;
-use adamantine_app::chat::turn_chain::{self, ChainStart, Regeneration, UserMessage, start_chain};
-use adamantine_app::chat::{self, ChatContext, StopHandle, TurnOverrides, system_clock};
+use adamantine_app::chat::turn::{Ask, Turn, read_prompt, run_turn};
+use adamantine_app::chat::{ChatContext, StopHandle, TokenizerState, TurnOverrides, system_clock};
+use adamantine_app::turn_prompt_preview::{PresetDraft, PreviewSource, read_preview};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::config::{Auth, FilesConfig, GroupChatConfig, SummarizationConfig};
@@ -237,67 +238,33 @@ async fn requests(server: &MockServer) -> Vec<(String, String)> {
         .collect()
 }
 
-#[derive(Clone, Debug)]
-enum Ask {
-    Send(String, Vec<Attachment>, Option<CharacterId>),
-    Edit(NodeId, String, Vec<Attachment>),
-    Answer(Option<CharacterId>),
-    RetryReply(NodeId),
-    Continue,
+/// The text of the prompt `ask` would send, as the composer counts it and as the preview shows it
+/// with the presets in use, and its token count.
+async fn counted_and_previewed(ctx: &ChatContext, ask: Ask) -> (String, usize) {
+    let turn = turn(ask);
+    let prompt = read_prompt(ctx, &turn).unwrap();
+    let tokens = prompt.token_count(TokenizerState::Answering, 0).await;
+    let previewed = read_preview(
+        ctx,
+        &PreviewSource::CurrentChat(turn),
+        &PresetDraft::Context(ctx.context_preset.clone()),
+    )
+    .unwrap()
+    .render(TokenizerState::Answering)
+    .await;
+    let counted = prompt.segments(tokens.dropped);
+    assert_eq!(
+        (previewed.segments, previewed.tokens),
+        (counted.clone(), tokens)
+    );
+    (counted.to_string(), tokens.count)
 }
 
-async fn run(stage: &Stage, chat: Chat, ask: Ask) {
-    let (ctx, stop) = (&stage.ctx, StopHandle::default());
-    let solo = matches!(chat, Chat::Solo);
-    let chain = |start| {
-        start_chain(
-            ctx,
-            SESSION,
-            start,
-            TurnOverrides::default(),
-            StopHandle::default(),
-        )
-        .unwrap()
-    };
-    let started = match &ask {
-        Ask::Send(text, files, None) if solo => {
-            Regeneration::Solo(chat::send(ctx, SESSION, text, files, stop).unwrap())
-        }
-        Ask::Edit(node, text, files) if solo => Regeneration::Solo(
-            branches::edit_user_message(ctx, SESSION, *node, text, files, stop).unwrap(),
-        ),
-        Ask::Answer(_) if solo => Regeneration::Solo(chat::retry(ctx, SESSION, stop).unwrap()),
-        Ask::RetryReply(node) if solo => {
-            Regeneration::Solo(branches::retry_reply(ctx, SESSION, *node, stop).unwrap())
-        }
-        Ask::Continue if solo => {
-            Regeneration::Solo(chat::continue_reply(ctx, SESSION, stop).unwrap())
-        }
-        Ask::RetryReply(node) => turn_chain::retry_group_reply(ctx, SESSION, *node, stop).unwrap(),
-        Ask::Continue => turn_chain::continue_group_reply(ctx, SESSION, stop).unwrap(),
-        Ask::Send(text, attachments, speaker) => {
-            let message = UserMessage { text, attachments };
-            Regeneration::Chain(chain(match speaker {
-                None => ChainStart::AfterMessage(message),
-                Some(speaker) => ChainStart::Forced {
-                    speaker: speaker.clone(),
-                    message: Some(message),
-                },
-            }))
-        }
-        Ask::Edit(node, text, attachments) => Regeneration::Chain(chain(ChainStart::AfterEdit {
-            node_id: *node,
-            message: UserMessage { text, attachments },
-        })),
-        Ask::Answer(None) => Regeneration::Chain(chain(ChainStart::Rerun)),
-        Ask::Answer(Some(speaker)) => Regeneration::Chain(chain(ChainStart::Forced {
-            speaker: speaker.clone(),
-            message: None,
-        })),
-    };
-    match started {
-        Regeneration::Solo(mut generation) => while generation.events.recv().await.is_some() {},
-        Regeneration::Chain(mut chain) => while chain.events.recv().await.is_some() {},
+fn turn(ask: Ask) -> Turn {
+    Turn {
+        session_id: SESSION.to_owned(),
+        ask,
+        overrides: TurnOverrides::default(),
     }
 }
 
@@ -308,32 +275,44 @@ async fn asks(chat: Chat, stage: &Stage) -> Vec<(&'static str, NodeId, Ask)> {
         (
             "send",
             LAST_REPLY,
-            Ask::Send(text("Sing of the moon."), Vec::new(), None),
+            Ask::Send {
+                text: text("Sing of the moon."),
+                attachments: Vec::new(),
+                speaker: None,
+            },
         ),
         (
             "send with a file",
             LAST_REPLY,
-            Ask::Send(
-                text("And @song.txt?"),
-                attached("song.txt", "La la.").await,
-                None,
-            ),
+            Ask::Send {
+                text: text("And @song.txt?"),
+                attachments: attached("song.txt", "La la.").await,
+                speaker: None,
+            },
         ),
         (
             "edit keeping the file",
             LAST_REPLY,
-            Ask::Edit(
-                ASKED_WITH_FILE,
-                text("Read @notes.txt again."),
-                attached("notes.txt", "The bridge is out.").await,
-            ),
+            Ask::Edit {
+                node_id: ASKED_WITH_FILE,
+                text: text("Read @notes.txt again."),
+                attachments: attached("notes.txt", "The bridge is out.").await,
+            },
         ),
         (
             "edit without the file",
             LAST_REPLY,
-            Ask::Edit(ASKED_WITH_FILE, text("Never mind @notes.txt."), Vec::new()),
+            Ask::Edit {
+                node_id: ASKED_WITH_FILE,
+                text: text("Never mind @notes.txt."),
+                attachments: Vec::new(),
+            },
         ),
-        ("answer the last message", LAST_ASKED, Ask::Answer(None)),
+        (
+            "answer the last message",
+            LAST_ASKED,
+            Ask::Answer { speaker: None },
+        ),
         (
             "retry the last reply",
             LAST_REPLY,
@@ -351,13 +330,19 @@ async fn asks(chat: Chat, stage: &Stage) -> Vec<(&'static str, NodeId, Ask)> {
             (
                 "send to a member",
                 LAST_REPLY,
-                Ask::Send(text("Bob, the moon?"), Vec::new(), Some(stage.bob.clone())),
+                Ask::Send {
+                    text: text("Bob, the moon?"),
+                    attachments: Vec::new(),
+                    speaker: Some(stage.bob.clone()),
+                },
             ),
-            ("next round", LAST_REPLY, Ask::Answer(None)),
+            ("next round", LAST_REPLY, Ask::Answer { speaker: None }),
             (
                 "ask a member",
                 LAST_REPLY,
-                Ask::Answer(Some(stage.bob.clone())),
+                Ask::Answer {
+                    speaker: Some(stage.bob.clone()),
+                },
             ),
         ]);
     }
@@ -365,7 +350,7 @@ async fn asks(chat: Chat, stage: &Stage) -> Vec<(&'static str, NodeId, Ask)> {
 }
 
 #[tokio::test]
-async fn every_request_sends_the_prompt_it_always_has() {
+async fn every_ask_sends_the_prompt_it_always_has_and_that_is_the_one_counted_and_previewed() {
     let mut sent = String::new();
     for chat in [Chat::Solo, Chat::Group] {
         for context_limit in CONTEXT_LIMITS {
@@ -378,8 +363,16 @@ async fn every_request_sends_the_prompt_it_always_has() {
                 let head = asks(chat, &probe).await[index].1;
                 let stage = stage(chat, head, context_limit).await;
                 let (name, _, ask) = asks(chat, &stage).await.swap_remove(index);
-                run(&stage, chat, ask).await;
-                for (at, (stops, prompt)) in requests(&stage.server).await.iter().enumerate() {
+                let (shown, count) = counted_and_previewed(&stage.ctx, ask.clone()).await;
+                let stop = StopHandle::default();
+                let (work, mut events) = run_turn(stage.ctx.clone(), turn(ask), stop);
+                tokio::spawn(work);
+                while events.recv().await.is_some() {}
+                let requests = requests(&stage.server).await;
+                let first = &requests[0].1;
+                assert_eq!(&shown, first, "{chat:?}, {name}, {context_limit} tokens");
+                assert_eq!(count, HeuristicTokenizer::standard().count(first, 1));
+                for (at, (stops, prompt)) in requests.iter().enumerate() {
                     writeln!(
                         sent,
                         "=== {chat:?}, {name}, {context_limit} tokens, request {}\n\

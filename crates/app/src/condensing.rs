@@ -176,7 +176,7 @@ pub async fn plan(
 }
 
 /// [`plan`] for the edit of user message `node_id` to `text` with `attachments`, as
-/// [`crate::branches::edit_user_message`] would store it: the branch ends above the message, or
+/// [`crate::chat::turn::Ask::Edit`] stores it: the branch ends above the message, or
 /// above its first file snapshot when the edit changes its attachments, and `sent` is the fresh
 /// file snapshots, if any, then the edited message. Errors as [`plan`] does, with
 /// [`CondenseError::Read`] also for a message that is not the user's.
@@ -188,12 +188,8 @@ pub async fn plan_edit(
     attachments: Vec<Attachment>,
 ) -> Result<Option<CondensePlan>, CondenseError> {
     plan_turn(ctx, session_id, None, move |session| {
-        let UserEdit {
-            replaced,
-            mut snapshots,
-        } = user_edit(session, node_id, &attachments)?;
-        snapshots.push(Message::new(Role::User, text));
-        Ok((Some(replaced), snapshots))
+        let UserEdit { replaced, messages } = user_edit(session, node_id, &text, &attachments)?;
+        Ok((Some(replaced), messages))
     })
     .await
 }
@@ -549,7 +545,10 @@ mod tests {
     use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
     use super::*;
-    use crate::chat::tests::{Store, all_events, api_url, context, sse_body, store, stored};
+    use crate::chat::tests::{
+        Store, all_events, api_url, context, request_received, say, sse_body, start, store, stored,
+    };
+    use crate::chat::turn::TurnEvent;
 
     /// Condenses the branch the next request of `session_id` is answered from when it is due,
     /// as a front end does: [`plan`], then [`CondensePlan::run`].
@@ -1156,25 +1155,29 @@ mod tests {
         let summarizing = summarizing_server("They traded fruit.").await;
         let mut ctx = condensing_context(&store, &chat_server);
         ctx.summarization.api_url = Some(api_url(&summarizing));
-        let mut generation = crate::chat::send(
+        let mut running = start(
             &ctx,
             &store.session_id,
-            "And then?",
-            &[],
+            say("And then?"),
             StopHandle::default(),
-        )
-        .expect("the send starts");
+        );
+        request_received(&chat_server).await;
 
         let condensed = condensed(&store, &ctx).await;
-        let events = all_events(&mut generation).await;
+        let events = all_events(&mut running).await;
 
         let Condensed::Stored { summary, .. } = condensed else {
             panic!("a summary is stored, got {condensed:?}");
         };
-        let Some(crate::chat::ChatEvent::Finished { node_id: reply }) = events.last().cloned()
+        let [
+            ..,
+            TurnEvent::ReplyStored { node_id: reply },
+            TurnEvent::Ended(_),
+        ] = events.as_slice()
         else {
             panic!("the reply is stored, got {events:?}");
         };
+        let reply = *reply;
         let session = stored(&store);
         let mut ancestors = Vec::new();
         let mut current = Some(reply);

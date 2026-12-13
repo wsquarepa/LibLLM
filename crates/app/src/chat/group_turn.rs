@@ -124,9 +124,9 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use crate::chat::next_prompt;
     use crate::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, send_one_shot};
-    use crate::chat::tests::{api_url, context_at, sse_body};
+    use crate::chat::tests::{api_url, context_at, say, sse_body, turn};
+    use crate::chat::turn::read_prompt;
     use crate::presets::PresetLibrary;
     use crate::settings::{ConnectionFlags, Environment, resolve_connection};
 
@@ -285,7 +285,7 @@ mod tests {
         let Group { _dir, db, .. } = group();
         let ctx = context_at(db.path(), "http://127.0.0.1:9/v1");
 
-        let next = next_prompt(&ctx, SESSION, "And you, {{char}}?", None).unwrap();
+        let next = read_prompt(&ctx, &turn(SESSION, say("And you, {{char}}?"))).unwrap();
 
         let prompt = next.prompt.render(0).text;
         position(&prompt, "[Description for Bob]\nA grumpy dwarf.");

@@ -247,33 +247,35 @@ impl PendingAttachments {
     /// The tokens of the files read so far that have a count, which the composer's estimate
     /// adds.
     pub(super) fn tokens(&self) -> usize {
-        self.read().filter_map(Attachment::tokens).sum()
+        self.attachments()
+            .iter()
+            .filter_map(Attachment::tokens)
+            .sum()
     }
 
     /// How many files read so far have no count, which the composer's estimate names.
     pub(super) fn uncounted(&self) -> usize {
-        self.read()
+        self.attachments()
+            .iter()
             .filter(|attachment| attachment.tokens().is_none())
             .count()
     }
 
-    /// Takes every entry and the refusals away, returning the attachments read, in order.
-    pub(super) fn take(&mut self) -> Vec<Attachment> {
-        self.refusals.clear();
-        std::mem::take(&mut self.entries)
-            .into_iter()
-            .filter_map(|entry| match entry.state {
-                EntryState::Read(attachment) => Some(attachment),
+    /// The files read so far, in order, whose snapshots a send of the draft stores.
+    pub(super) fn attachments(&self) -> Vec<Attachment> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.state {
+                EntryState::Read(attachment) => Some(attachment.clone()),
                 EntryState::Reading { .. } | EntryState::Waiting(_) => None,
             })
             .collect()
     }
 
-    fn read(&self) -> impl Iterator<Item = &Attachment> {
-        self.entries.iter().filter_map(|entry| match &entry.state {
-            EntryState::Read(attachment) => Some(attachment),
-            EntryState::Reading { .. } | EntryState::Waiting(_) => None,
-        })
+    /// Drops every entry and the refusals, once they are sent.
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.refusals.clear();
     }
 }
 

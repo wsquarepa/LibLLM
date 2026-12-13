@@ -1,20 +1,17 @@
-//! Moving between the branches of a conversation: regenerating a reply, editing a message and
-//! switching to another version of a message.
+//! Moving between the branches of a conversation: editing a message and switching to another
+//! version of a message.
 //!
 //! Every operation keeps the branches it leaves behind and stores its change before it returns.
-//! Retrying and editing add a sibling next to the message they act on, or, for an edit that
-//! changes a user message's attachments, next to its first file snapshot; switching only moves
-//! the session's head and the branch choices along the way.
+//! Editing adds a sibling next to the message it acts on, or, for an edit that changes a user
+//! message's attachments, next to its first file snapshot; switching only moves the session's
+//! head and the branch choices along the way.
 
 use adamantine_core::files::{snapshot_basename, snapshot_inner_text};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
 use adamantine_storage::db::Database;
 
 use crate::attachments::Attachment;
-use crate::chat::{
-    ChatContext, ChatError, Direction, Generation, ReplyTarget, StopHandle, append_message,
-    open_session, push_nodes, snapshot_messages, start_generation, store_and_answer,
-};
+use crate::chat::{ChatContext, ChatError, Direction, open_session, push_node, snapshot_messages};
 use crate::condensing::is_file_snapshot;
 
 /// Where `node_id` stands among the versions of its message as (zero-based index, how many there
@@ -166,56 +163,15 @@ fn select_path_through(
     Ok(head)
 }
 
-/// Asks for another reply to the user message that the reply `assistant_node` answers and
-/// stores it as a sibling of that reply.
-///
-/// The prompt is the branch from the first message down to that user message, wherever the
-/// session's head is, and the head moves to the new reply once it is stored. Events and storage
-/// order are those of [`crate::chat::send`]. Errors with [`ChatError::NotRetryable`] when the
-/// message is not an assistant reply to a user message, plus the errors of
-/// [`crate::chat::retry`].
-pub fn retry_reply(
-    ctx: &ChatContext,
-    session_id: &str,
-    assistant_node: NodeId,
-    stop: StopHandle,
-) -> Result<Generation, ChatError> {
-    let (db, mut session) = open_session(ctx, session_id)?;
-    let node = session
-        .tree
-        .node(assistant_node)
-        .ok_or(ChatError::NodeNotFound { id: assistant_node })?;
-    let user_node = node
-        .parent
-        .filter(|&parent| {
-            node.message.role == Role::Assistant
-                && session
-                    .tree
-                    .node(parent)
-                    .is_some_and(|parent| parent.message.role == Role::User)
-        })
-        .ok_or(ChatError::NotRetryable {
-            node_id: assistant_node,
-        })?;
-    session.tree.set_head(Some(user_node));
-    start_generation(
-        ctx,
-        db,
-        session,
-        session_id,
-        ReplyTarget::Answer(user_node),
-        stop,
-    )
-}
-
 /// Where an edit of a user message goes: the stored message `replaced` gets a sibling, which is
-/// `snapshots` (each under the one before) and then the edited message.
+/// the first of `messages`, each of them under the one before.
 pub(crate) struct UserEdit {
     pub(crate) replaced: NodeId,
-    pub(crate) snapshots: Vec<Message>,
+    pub(crate) messages: Vec<Message>,
 }
 
-/// Where an edit of user message `node_id` in `session` that attaches `attachments` goes.
+/// Where the edit of user message `node_id` in `session` to `text` with `attachments` goes. Blank
+/// `text`, which cannot be stored, gives no message.
 ///
 /// When `attachments` are the message's own, by name and stored text in order, the edit is a
 /// sibling of the message under its last file snapshot and stores no new one. Otherwise it is a
@@ -227,6 +183,7 @@ pub(crate) struct UserEdit {
 pub(crate) fn user_edit(
     session: &Session,
     node_id: NodeId,
+    text: &str,
     attachments: &[Attachment],
 ) -> Result<UserEdit, ChatError> {
     let node = session
@@ -248,21 +205,20 @@ pub(crate) fn user_edit(
                     && snapshot_inner_text(content) == attachment.text()
             })
         });
-    Ok(if kept {
-        UserEdit {
-            replaced: node_id,
-            snapshots: Vec::new(),
-        }
+    let (replaced, mut messages) = if kept {
+        (node_id, Vec::new())
     } else {
-        UserEdit {
-            replaced: run.first().copied().unwrap_or(node_id),
-            snapshots: snapshot_messages(attachments),
-        }
-    })
+        let first = run.first().copied().unwrap_or(node_id);
+        (first, snapshot_messages(attachments))
+    };
+    if !text.trim().is_empty() {
+        messages.push(edited(&node.message, text));
+    }
+    Ok(UserEdit { replaced, messages })
 }
 
 /// `original` with `text` in place of its text, written now.
-pub(crate) fn edited(original: &Message, text: &str) -> Message {
+fn edited(original: &Message, text: &str) -> Message {
     Message {
         timestamp: now_iso8601(),
         content: text.to_owned(),
@@ -271,46 +227,12 @@ pub(crate) fn edited(original: &Message, text: &str) -> Message {
     }
 }
 
-/// Stores user message `node_id` again with `new_text` and `attachments`, and answers it as
-/// [`crate::chat::send`] does. When `attachments` are the message's own, by name and stored text
-/// in order, the new version is a sibling of the message under its last file snapshot; otherwise
-/// it is a sibling of the message's first file snapshot, with a fresh file snapshot of each of
-/// `attachments`. The old message and its file snapshots stay as they were, and the edited
-/// message becomes the head. No file is read: each new file snapshot stores the text its
-/// attachment holds.
-///
-/// The prompt is built before anything is stored, and storing is all or nothing. Errors with
-/// [`ChatError::EmptyMessage`] for a blank text, [`ChatError::NotEditable`] for a message that is
-/// not the user's, plus the errors of [`retry_reply`].
-pub fn edit_user_message(
-    ctx: &ChatContext,
-    session_id: &str,
-    node_id: NodeId,
-    new_text: &str,
-    attachments: &[Attachment],
-    stop: StopHandle,
-) -> Result<Generation, ChatError> {
-    if new_text.trim().is_empty() {
-        return Err(ChatError::EmptyMessage);
-    }
-    let (db, mut session) = open_session(ctx, session_id)?;
-    let UserEdit {
-        replaced,
-        snapshots,
-    } = user_edit(&session, node_id, attachments)?;
-    let (parent, original) = match (session.tree.node(replaced), session.tree.node(node_id)) {
-        (Some(replaced), Some(original)) => (replaced.parent, original.message.clone()),
-        _ => return Err(ChatError::NodeNotFound { id: node_id }),
-    };
-    let (user_node, nodes) =
-        push_nodes(&mut session, parent, snapshots, edited(&original, new_text));
-    store_and_answer(ctx, db, &session, session_id, user_node, &nodes, stop)
-}
-
 /// Stores `new_text` as a sibling of the assistant reply `node_id`, which stays as it was, and
 /// makes it the head. Nothing is generated. Returns the new reply. Errors with
 /// [`ChatError::EmptyMessage`] for a blank text, [`ChatError::NotEditable`] for a message that is
-/// not the assistant's, plus the errors of [`retry_reply`].
+/// not the assistant's, [`ChatError::NodeNotFound`] for an unknown message,
+/// [`ChatError::SessionNotFound`] for an unknown session, and [`ChatError::Storage`] when the
+/// database cannot be read or written.
 pub fn edit_reply(
     ctx: &ChatContext,
     session_id: &str,
@@ -330,13 +252,10 @@ pub fn edit_reply(
         return Err(ChatError::NotEditable { node_id, role });
     }
     let (parent, message) = (original.parent, edited(&original.message, new_text));
-    Ok(append_message(
-        &mut db,
-        session_id,
-        &mut session,
-        parent,
-        message,
-    )?)
+    let node = push_node(&mut session, parent, message);
+    let id = node.id;
+    db.append_nodes(session_id, &[node])?;
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -349,10 +268,12 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::chat::StopHandle;
     use crate::chat::tests::{
-        Store, all_events, api_url, contents, context, sse_body, store, stored,
+        self, Store, all_events, api_url, contents, context, refusal, sse_body, start, store,
+        stored,
     };
-    use crate::chat::{self, ChatEvent};
+    use crate::chat::turn::{Ask, TurnEvent};
 
     /// Serves one reply per request, in the order given.
     async fn replies(texts: &[&str]) -> MockServer {
@@ -368,19 +289,29 @@ mod tests {
         server
     }
 
-    async fn say(ctx: &ChatContext, store: &Store, text: &str) -> NodeId {
-        let mut generation = chat::send(ctx, &store.session_id, text, &[], StopHandle::default())
-            .expect("send starts");
-        match all_events(&mut generation).await.last() {
-            Some(ChatEvent::Finished { node_id }) => *node_id,
-            other => panic!("the reply did not finish: {other:?}"),
-        }
+    /// Runs the turn `ask` asks and returns the reply it stored.
+    async fn reply_to(ctx: &ChatContext, store: &Store, ask: Ask) -> NodeId {
+        let mut running = start(ctx, &store.session_id, ask, StopHandle::default());
+        let events = all_events(&mut running).await;
+        events
+            .iter()
+            .find_map(|event| match event {
+                TurnEvent::ReplyStored { node_id } => Some(*node_id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the reply did not finish: {events:?}"))
     }
 
-    async fn finished(mut generation: Generation) -> NodeId {
-        match all_events(&mut generation).await.last() {
-            Some(ChatEvent::Finished { node_id }) => *node_id,
-            other => panic!("the reply did not finish: {other:?}"),
+    async fn say(ctx: &ChatContext, store: &Store, text: &str) -> NodeId {
+        reply_to(ctx, store, tests::say(text)).await
+    }
+
+    /// An edit of user message `node_id` to `text`, without attachments.
+    fn edit(node_id: NodeId, text: &str) -> Ask {
+        Ask::Edit {
+            node_id,
+            text: text.to_owned(),
+            attachments: Vec::new(),
         }
     }
 
@@ -411,9 +342,7 @@ mod tests {
         let ctx = context(&store, &api_url(&server));
         let reply = say(&ctx, &store, "Hello").await;
 
-        let retried = retry_reply(&ctx, &store.session_id, reply, StopHandle::default())
-            .expect("retry starts");
-        let second = finished(retried).await;
+        let second = reply_to(&ctx, &store, Ask::RetryReply(reply)).await;
 
         let session = reload(&store.path, &store.session_id);
         assert_eq!(
@@ -439,9 +368,7 @@ mod tests {
         let first_reply = say(&ctx, &store, "Opening question").await;
         say(&ctx, &store, "Follow-up question").await;
 
-        let generation = retry_reply(&ctx, &store.session_id, first_reply, StopHandle::default())
-            .expect("retry starts");
-        let regenerated = finished(generation).await;
+        let regenerated = reply_to(&ctx, &store, Ask::RetryReply(first_reply)).await;
 
         let prompts = prompts(&server).await;
         assert!(prompts[2].contains("Opening question"), "{}", prompts[2]);
@@ -465,16 +392,16 @@ mod tests {
         let user = 0;
 
         assert!(matches!(
-            retry_reply(&ctx, &store.session_id, user, StopHandle::default()),
-            Err(ChatError::NotRetryable { node_id: 0 })
+            refusal(&ctx, &store.session_id, Ask::RetryReply(user)).await,
+            ChatError::NotRetryable { node_id: 0 }
         ));
         assert!(matches!(
-            retry_reply(&ctx, &store.session_id, 99, StopHandle::default()),
-            Err(ChatError::NodeNotFound { id: 99 })
+            refusal(&ctx, &store.session_id, Ask::RetryReply(99)).await,
+            ChatError::NodeNotFound { id: 99 }
         ));
         assert!(matches!(
-            retry_reply(&ctx, "no-such-session", reply, StopHandle::default()),
-            Err(ChatError::SessionNotFound { .. })
+            refusal(&ctx, "no-such-session", Ask::RetryReply(reply)).await,
+            ChatError::SessionNotFound { .. }
         ));
         assert_eq!(stored(&store).tree.node_count(), 2);
     }
@@ -487,17 +414,8 @@ mod tests {
         say(&ctx, &store, "Opening question").await;
         say(&ctx, &store, "Tell me more").await;
 
-        let generation = edit_user_message(
-            &ctx,
-            &store.session_id,
-            2,
-            "Change the subject",
-            &[],
-            StopHandle::default(),
-        )
-        .expect("edit starts");
-        let new_user = generation.prompt_head;
-        let reply = finished(generation).await;
+        let reply = reply_to(&ctx, &store, edit(2, "Change the subject")).await;
+        let new_user = 4;
 
         let prompts = prompts(&server).await;
         assert!(prompts[2].contains("Opening question"), "{}", prompts[2]);
@@ -529,17 +447,8 @@ mod tests {
         let ctx = context(&store, &api_url(&server));
         say(&ctx, &store, "Opening question").await;
 
-        let generation = edit_user_message(
-            &ctx,
-            &store.session_id,
-            0,
-            "Better opening",
-            &[],
-            StopHandle::default(),
-        )
-        .expect("edit starts");
-        let new_root = generation.prompt_head;
-        finished(generation).await;
+        reply_to(&ctx, &store, edit(0, "Better opening")).await;
+        let new_root = 2;
 
         let session = reload(&store.path, &store.session_id);
         assert_eq!(siblings(&session, 0).expect("node exists"), (0, 2));
@@ -589,16 +498,7 @@ mod tests {
             )
             .expect("summary is spliced");
 
-        let generation = edit_user_message(
-            &ctx,
-            &store.session_id,
-            0,
-            "Reopening",
-            &[],
-            StopHandle::default(),
-        )
-        .expect("the edit above the summary is allowed");
-        finished(generation).await;
+        reply_to(&ctx, &store, edit(0, "Reopening")).await;
 
         let session = stored(&store);
         assert_eq!(
@@ -642,29 +542,19 @@ mod tests {
                 }],
             )
             .expect("summary is stored");
-        let edit = |node_id: NodeId, text: &str| {
-            edit_user_message(
-                &ctx,
-                &store.session_id,
-                node_id,
-                text,
-                &[],
-                StopHandle::default(),
-            )
-            .map(|_| ())
-        };
 
-        assert!(matches!(edit(0, " \n"), Err(ChatError::EmptyMessage)));
+        let blank = refusal(&ctx, &store.session_id, edit(0, " \n")).await;
+        let unknown = refusal(&ctx, &store.session_id, edit(99, "text")).await;
+        let summary = refusal(&ctx, &store.session_id, edit(2, "text")).await;
+
+        assert!(matches!(blank, ChatError::EmptyMessage));
+        assert!(matches!(unknown, ChatError::NodeNotFound { id: 99 }));
         assert!(matches!(
-            edit(99, "text"),
-            Err(ChatError::NodeNotFound { id: 99 })
-        ));
-        assert!(matches!(
-            edit(2, "text"),
-            Err(ChatError::NotEditable {
+            summary,
+            ChatError::NotEditable {
                 node_id: 2,
                 role: Role::Summary
-            })
+            }
         ));
         assert!(matches!(
             edit_reply(&ctx, &store.session_id, 0, "text"),
@@ -688,11 +578,7 @@ mod tests {
         let ctx = context(&store, &api_url(&server));
         let first_reply = say(&ctx, &store, "Opening question").await;
         let deep_reply = say(&ctx, &store, "Tell me more").await;
-        let regenerated = finished(
-            retry_reply(&ctx, &store.session_id, first_reply, StopHandle::default())
-                .expect("retry starts"),
-        )
-        .await;
+        let regenerated = reply_to(&ctx, &store, Ask::RetryReply(first_reply)).await;
         let session_id = store.session_id.clone();
 
         let previous = switch_branch(
@@ -731,17 +617,8 @@ mod tests {
         let ctx = context(&store, &api_url(&server));
         say(&ctx, &store, "Opening question").await;
         say(&ctx, &store, "Tell me more").await;
-        let generation = edit_user_message(
-            &ctx,
-            &store.session_id,
-            2,
-            "Change the subject",
-            &[],
-            StopHandle::default(),
-        )
-        .expect("edit starts");
-        let edited_user = generation.prompt_head;
-        let edited_reply = finished(generation).await;
+        let edited_reply = reply_to(&ctx, &store, edit(2, "Change the subject")).await;
+        let edited_user = 4;
         let session_id = store.session_id.clone();
 
         let old_head = switch_branch(
@@ -788,11 +665,7 @@ mod tests {
         let ctx = context(&store, &api_url(&server));
         let first_reply = say(&ctx, &store, "Opening question").await;
         say(&ctx, &store, "Tell me more").await;
-        let regenerated = finished(
-            retry_reply(&ctx, &store.session_id, first_reply, StopHandle::default())
-                .expect("retry starts"),
-        )
-        .await;
+        let regenerated = reply_to(&ctx, &store, Ask::RetryReply(first_reply)).await;
         let session_id = store.session_id.clone();
         switch_branch(
             &mut store.reader,

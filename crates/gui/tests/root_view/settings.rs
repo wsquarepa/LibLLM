@@ -1554,7 +1554,8 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
-    let before = format!("{:?}", saved_config());
+    let config_file = || std::fs::read(adamantine_config::config_path()).ok();
+    let before = config_file();
 
     let refused = [
         (
@@ -1618,11 +1619,7 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
 
         let error = settings_error(&view, &visual).expect("the refusal is shown");
         assert!(error.contains(field), "{text:?}: {error}");
-        assert_eq!(
-            format!("{:?}", saved_config()),
-            before,
-            "{text:?} was saved"
-        );
+        assert_eq!(config_file(), before, "{text:?} was saved");
     }
 }
 

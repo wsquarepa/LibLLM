@@ -807,7 +807,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
 
-            let error = load_at(&path).unwrap_err();
+            let error = load_at(&path).map(drop).unwrap_err();
             let ConfigError::Parse {
                 path: error_path,
                 line,
@@ -842,7 +842,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "tls_skip_verify = \"hunter2\"\n").unwrap();
 
-        let error = load_at(&path).unwrap_err();
+        let error = load_at(&path).map(drop).unwrap_err();
 
         let chain = error_chain(&error);
         assert!(
@@ -877,7 +877,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
 
-            let error = load_at(&path).unwrap_err();
+            let error = load_at(&path).map(drop).unwrap_err();
             let ConfigError::RemovedKeys {
                 path: error_path,
                 keys: found,
@@ -901,7 +901,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "theme = \"dark\"\ntls_skip_verify = nope\n").unwrap();
 
-        let error = load_at(&path).unwrap_err();
+        let error = load_at(&path).map(drop).unwrap_err();
 
         assert!(
             matches!(error, ConfigError::Parse { line: 2, .. }),
@@ -940,7 +940,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, [0xff]).unwrap();
 
-        let error = load_at(&path).unwrap_err();
+        let error = load_at(&path).map(drop).unwrap_err();
         let ConfigError::Read {
             path: error_path,
             source,

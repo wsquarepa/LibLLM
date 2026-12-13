@@ -35,7 +35,8 @@ use crate::persona::{PERSONA_KIND, PersonaId};
 use crate::sampling::SamplingOverrides;
 
 /// Top-level application configuration, serialized as `config.toml` in the data directory.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+/// It has no `Debug`, since its URLs can hold a password.
+#[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub api_url: Option<String>,

@@ -88,7 +88,6 @@ pub enum Startup {
 }
 
 /// What the first window opens with.
-#[derive(Debug)]
 pub struct Launch {
     pub config: Config,
     pub startup: Startup,

@@ -1116,7 +1116,7 @@ mod tests {
             }
             for text in [over, "-1", "2.5", "many", ""] {
                 assert_eq!(
-                    apply(text).unwrap_err().to_string(),
+                    apply(text).map(drop).unwrap_err().to_string(),
                     format!("{}: {text:?} {reason}", number.field())
                 );
             }

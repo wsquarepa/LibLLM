@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_SUMMARIZATION_CONTEXT_SIZE: usize = 131_072;
 
-/// Auto-summarization settings, nested under `[summarization]` in config.toml.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Auto-summarization settings, nested under `[summarization]` in config.toml. They have no
+/// `Debug`, since the URL can hold a password.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummarizationConfig {
     pub enabled: bool,

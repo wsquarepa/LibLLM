@@ -49,9 +49,6 @@ pub struct PresetEntry<T> {
     pub id: Uuid,
     pub preset: T,
     pub origin: Origin,
-    /// Whether it is the one Settings › Generation uses: the one `config.toml` names, or the
-    /// kind's default when that names none that is stored.
-    pub default: bool,
     /// Raw and Off: never edited, renamed or deleted.
     pub locked: bool,
 }
@@ -120,28 +117,27 @@ fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
     }
 }
 
-/// The preset of `rows` that Settings uses under `config`.
-fn in_use<T: GlobalPreset>(rows: &[Stored<T>], config: &Config) -> Uuid {
+/// The preset of `entries`, every stored one of its kind, that Settings › Generation uses: the one
+/// `config` names, or the kind's default when that names none that is stored.
+pub fn settings_default<T: GlobalPreset>(entries: &[PresetEntry<T>], config: &Config) -> Uuid {
     T::KIND
         .choice(config)
         .and_then(|choice| Uuid::parse_str(choice).ok())
-        .filter(|id| rows.iter().any(|row| row.id == *id))
+        .filter(|id| entries.iter().any(|entry| entry.id == *id))
         .unwrap_or(T::DEFAULT_ID)
 }
 
-/// Every stored preset of kind `T`, ordered by name without regard to case, marked as `config`
-/// and the bundled copies make them. Errors when the rows cannot be read.
-pub fn list<T: GlobalPreset>(db: &Database, config: &Config) -> Result<Vec<PresetEntry<T>>> {
+/// Every stored preset of kind `T`, ordered by name without regard to case, marked as the bundled
+/// copies make them. Errors when the rows cannot be read.
+pub fn list<T: GlobalPreset>(db: &Database) -> Result<Vec<PresetEntry<T>>> {
     let rows = db.list_presets::<T>()?;
     let built_ins = T::built_ins();
-    let default = in_use(&rows, config);
     let mut entries: Vec<PresetEntry<T>> = rows
         .iter()
         .map(|row| PresetEntry {
             id: row.id,
             preset: row.preset.clone(),
             origin: origin(row, &built_ins),
-            default: row.id == default,
             locked: T::LOCKED_ID == Some(row.id),
         })
         .collect();

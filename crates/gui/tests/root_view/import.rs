@@ -2083,9 +2083,9 @@ async fn an_import_lists_the_new_item_in_the_open_library_list_of_each_preset_an
                 wait_until(&mut visual, |visual| rendered(visual, row).is_some());
             }
             _ => wait_until(&mut visual, |visual| {
-                library.read_with(visual, |library, _| {
+                library.read_with(visual, |library, cx| {
                     library
-                        .global_preset_rows(kind)
+                        .global_preset_rows(kind, cx)
                         .iter()
                         .any(|row| row.contains(name))
                 })

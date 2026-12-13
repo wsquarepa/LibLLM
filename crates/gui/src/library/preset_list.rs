@@ -304,7 +304,7 @@ impl Library {
             .on_action(cx.listener(|library, _: &NewItem, window, cx| {
                 if library.browsing_presets() {
                     library.new_preset(window, cx);
-                } else if library.browsing_global_presets() {
+                } else if library.browsing_global_presets(cx) {
                     library.new_browsed_global_preset(window, cx);
                 } else if library.browsing_system_prompts() {
                     library.new_system_prompt(window, cx);
@@ -327,7 +327,7 @@ impl Library {
                     library.duplicate_card_at_cursor(cx);
                     return;
                 }
-                if library.browsing_global_presets() {
+                if library.browsing_global_presets(cx) {
                     library.duplicate_browsed_global_preset(cx);
                     return;
                 }

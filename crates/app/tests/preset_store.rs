@@ -55,7 +55,11 @@ impl DataDir {
     }
 
     fn entries(&self) -> Vec<PresetEntry<InstructPreset>> {
-        preset_store::list(&self.db, &self.config()).unwrap()
+        preset_store::list(&self.db).unwrap()
+    }
+
+    fn settings_default(&self) -> Uuid {
+        preset_store::settings_default(&self.entries(), &self.config())
     }
 
     fn entry(&self, id: Uuid) -> PresetEntry<InstructPreset> {
@@ -164,33 +168,21 @@ fn the_list_is_sorted_by_name_and_marks_the_default_the_built_ins_and_the_locked
     );
     let flags = |id| {
         let entry = data.entry(id);
-        (entry.origin, entry.default, entry.locked)
+        (entry.origin, entry.locked)
     };
-    assert_eq!(flags(mine), (Origin::Authored, false, false));
-    assert_eq!(flags(CHATML_ID), (Origin::EditedBuiltIn, true, false));
-    assert_eq!(
-        flags(DEFAULT_INSTRUCT_PRESET_ID),
-        (Origin::BuiltIn, false, false)
-    );
-    assert_eq!(
-        flags(RAW_INSTRUCT_PRESET_ID),
-        (Origin::BuiltIn, false, true)
-    );
+    assert_eq!(flags(mine), (Origin::Authored, false));
+    assert_eq!(flags(CHATML_ID), (Origin::EditedBuiltIn, false));
+    assert_eq!(flags(DEFAULT_INSTRUCT_PRESET_ID), (Origin::BuiltIn, false));
+    assert_eq!(flags(RAW_INSTRUCT_PRESET_ID), (Origin::BuiltIn, true));
+    assert_eq!(data.settings_default(), CHATML_ID);
 }
 
 #[test]
-fn the_default_badge_falls_back_to_mistral_when_the_config_names_no_preset() {
+fn the_settings_default_is_mistral_when_the_config_names_no_stored_preset() {
     let data = DataDir::new();
     data.choose_instruct(Uuid::new_v4());
 
-    let defaults: Vec<Uuid> = data
-        .entries()
-        .into_iter()
-        .filter(|entry| entry.default)
-        .map(|entry| entry.id)
-        .collect();
-
-    assert_eq!(defaults, [DEFAULT_INSTRUCT_PRESET_ID]);
+    assert_eq!(data.settings_default(), DEFAULT_INSTRUCT_PRESET_ID);
 }
 
 #[test]
@@ -477,11 +469,11 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
     let data = DataDir::new();
     let default = DEFAULT_CONTEXT_PRESET_ID;
 
-    let entries = preset_store::list::<ContextPreset>(&data.db, &Config::default()).unwrap();
+    let entries = preset_store::list::<ContextPreset>(&data.db).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(
-        (entries[0].origin, entries[0].default, entries[0].locked),
-        (Origin::BuiltIn, true, false)
+        (entries[0].id, entries[0].origin, entries[0].locked),
+        (default, Origin::BuiltIn, false)
     );
 
     let id = preset_store::create(&data.db, &story("  Mine  ", "{{description}}")).unwrap();
@@ -517,7 +509,7 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
     data.db
         .rename_preset::<ContextPreset>(default, "Mine (default)")
         .unwrap();
-    let edited = preset_store::list::<ContextPreset>(&data.db, &Config::default()).unwrap();
+    let edited = preset_store::list::<ContextPreset>(&data.db).unwrap();
     let edited = edited.iter().find(|entry| entry.id == default).unwrap();
     assert_eq!(edited.origin, Origin::EditedBuiltIn);
 
@@ -597,12 +589,16 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
         (PresetKind::Reasoning, "Off".to_owned())
     );
 
-    let entries = preset_store::list::<ReasoningPreset>(&data.db, &Config::default()).unwrap();
+    let entries = preset_store::list::<ReasoningPreset>(&data.db).unwrap();
     let off = entries
         .iter()
         .find(|entry| entry.id == OFF_REASONING_PRESET_ID)
         .unwrap();
-    assert_eq!((off.default, off.locked), (true, true));
+    assert!(off.locked);
+    assert_eq!(
+        preset_store::settings_default(&entries, &Config::default()),
+        OFF_REASONING_PRESET_ID
+    );
 
     let copy =
         preset_store::duplicate::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap();
@@ -707,9 +703,7 @@ fn saving_refuses_a_story_string_with_an_error_and_keeps_the_stored_preset() {
 #[test]
 fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it() {
     let data = DataDir::new();
-    let before = preset_store::list::<ContextPreset>(&data.db, &Config::default())
-        .unwrap()
-        .len();
+    let before = preset_store::list::<ContextPreset>(&data.db).unwrap().len();
 
     let refused = preset_store::create_checked(&data.db, &story("Broken", "{{/if}}"));
 
@@ -724,9 +718,7 @@ fn a_new_preset_from_an_editor_is_refused_with_an_error_while_an_import_keeps_it
         "{refused:?}"
     );
     assert_eq!(
-        preset_store::list::<ContextPreset>(&data.db, &Config::default())
-            .unwrap()
-            .len(),
+        preset_store::list::<ContextPreset>(&data.db).unwrap().len(),
         before
     );
     let id = preset_store::create_checked(&data.db, &story("Mine", "{{bogus}}")).unwrap();

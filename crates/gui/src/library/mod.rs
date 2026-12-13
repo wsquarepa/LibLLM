@@ -209,6 +209,7 @@ pub use crate::ordered_list::{
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
 use crate::row_menu::RowMenu;
+use crate::settings::SettingsStore;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
 
@@ -661,6 +662,7 @@ pub struct Library {
     /// The files dragged from the platform, while they are over the Library.
     file_drag: Option<ExternalPaths>,
     data_operations: DataOperations,
+    settings: Entity<SettingsStore>,
     /// The sample-conversation preview of the instruct, context or reasoning preset at the
     /// cursor.
     detail_preview: Entity<TurnPromptPreviewPane>,
@@ -669,6 +671,7 @@ pub struct Library {
     previewed_preset: Option<Uuid>,
     _filter_subscription: Subscription,
     _rows_changed: Subscription,
+    _settings_changed: Subscription,
     _detail_preview_wanted: Subscription,
 }
 
@@ -683,6 +686,7 @@ impl Focusable for Library {
 impl Library {
     pub(crate) fn new(
         data_operations: DataOperations,
+        settings: Entity<SettingsStore>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -741,6 +745,8 @@ impl Library {
             held_import: None,
             file_drag: None,
             data_operations,
+            _settings_changed: cx.observe(&settings, |_, _, cx| cx.notify()),
+            settings,
             detail_preview,
             previewed_preset: None,
             _filter_subscription: filter_subscription,

@@ -9,7 +9,6 @@ use adamantine_app::preset_store::{
     self, PresetDeleteError, PresetEntry, PresetRestoreError, SettingsDefault,
 };
 use adamantine_app::presets::PresetLibrary;
-use adamantine_core::config::Config;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
 use adamantine_core::text::error_chain;
@@ -73,17 +72,17 @@ enum Restore<T> {
     Refused(String),
 }
 
-fn list<T: LibraryPreset>(db: &Database, config: &Config) -> Listed<T> {
-    preset_store::list(db, config).inspect_err(|error| {
+fn list<T: LibraryPreset>(db: &Database) -> Listed<T> {
+    preset_store::list(db).inspect_err(|error| {
         tracing::error!(kind = T::KIND.as_str(), error = %error_chain(error), "app_view.list_presets");
     })
 }
 
 /// `outcome` with the kind and the preset library as `db` now holds them.
-fn changed<R, T: LibraryPreset>(db: &Database, config: &Config, outcome: R) -> Changed<R, T> {
+fn changed<R, T: LibraryPreset>(db: &Database, outcome: R) -> Changed<R, T> {
     Changed {
         outcome,
-        listed: list(db, config),
+        listed: list(db),
         presets: PresetLibrary::load(db),
     }
 }
@@ -152,11 +151,10 @@ impl AppView {
         library: &Entity<Library>,
         cx: &mut Context<Self>,
     ) {
-        let config = self.saved(cx).clone();
         let library = library.downgrade();
         self.read(
             Read::LibraryGlobalPresets(T::KIND),
-            move |db| list::<T>(db, &config),
+            list::<T>,
             move |view, listed, window, cx| {
                 if let Some(library) = library.upgrade() {
                     view.show_listed_global_presets(&library, listed, window, cx);
@@ -261,7 +259,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved(cx).clone();
         let asked = GlobalPresetChange::Save(editor, draft.clone());
         let GlobalDraft { id, preset } = draft;
         self.write(
@@ -271,7 +268,7 @@ impl AppView {
                     Some(id) => preset_store::save(db, id, &preset).map(|()| id),
                     None => preset_store::create_checked(db, &preset),
                 };
-                saved.map(|id| changed::<_, T>(db, &config, id))
+                saved.map(|id| changed::<_, T>(db, id))
             },
             move |view, saved, window, cx| match saved {
                 Ok(Changed {
@@ -303,7 +300,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved(cx).clone();
         let typed = name.clone();
         self.write(
             GlobalPresetChange::<T>::Rename {
@@ -312,7 +308,7 @@ impl AppView {
             },
             move |db| {
                 db.rename_preset::<T>(id, &name)
-                    .map(|()| changed::<_, T>(db, &config, ()))
+                    .map(|()| changed::<_, T>(db, ()))
             },
             move |view, renamed, window, cx| match renamed {
                 Ok(Changed {
@@ -347,12 +343,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Duplicate(id),
-            move |db| {
-                preset_store::duplicate::<T>(db, id).map(|copy| changed::<_, T>(db, &config, copy))
-            },
+            move |db| preset_store::duplicate::<T>(db, id).map(|copy| changed::<_, T>(db, copy)),
             move |view, duplicated, window, cx| match duplicated {
                 Ok(Changed {
                     outcome: copy,
@@ -401,7 +394,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((name, fallback)) = library.read(cx).global_preset_deletion::<T>(id) else {
+        let Some((name, fallback)) = library.read(cx).global_preset_deletion::<T>(id, cx) else {
             return;
         };
         let consequence = deletion_consequence(T::KIND, &name, fallback.as_deref());
@@ -421,18 +414,15 @@ impl AppView {
 
     fn delete_global_preset<T: LibraryPreset>(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let config_path = self.config_path(cx);
-        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Delete(id),
-            // The listing marks the kind's default as the one in use in place of the deleted
-            // preset whether or not the config named it, as the rewrite does.
             move |db| -> Result<_, PresetDeleteError> {
                 let settings_default = preset_store::delete::<T>(db, &config_path, id)?;
                 let settings = match settings_default {
                     SettingsDefault::Replaced => Some(adamantine_config::load_at(&config_path)),
                     SettingsDefault::Unchanged => None,
                 };
-                Ok(changed::<_, T>(db, &config, settings))
+                Ok(changed::<_, T>(db, settings))
             },
             move |view, deleted, window, cx| match deleted {
                 Ok(Changed {
@@ -506,11 +496,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::Restore(id),
             move |db| match preset_store::restore::<T>(db, id) {
-                Ok(()) => Ok(Restore::Restored(Box::new(changed::<_, T>(db, &config, ())))),
+                Ok(()) => Ok(Restore::Restored(Box::new(changed::<_, T>(db, ())))),
                 Err(PresetRestoreError::Database(error)) => Err(error),
                 Err(refusal) => Ok(Restore::Refused(refusal.to_string())),
             },
@@ -545,12 +534,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let config = self.saved(cx).clone();
         self.write(
             GlobalPresetChange::<T>::RestoreDeleted,
             move |db| {
-                preset_store::restore_deleted::<T>(db)
-                    .map(|outcome| changed::<_, T>(db, &config, outcome))
+                preset_store::restore_deleted::<T>(db).map(|outcome| changed::<_, T>(db, outcome))
             },
             move |view, restored, window, cx| match restored {
                 Ok(Changed {

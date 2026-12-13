@@ -92,7 +92,7 @@ impl Library {
             contents.push(self.detail_back(cx).into_any_element());
         }
         contents.push(detail_panel::heading(entry.preset.name()).into_any_element());
-        let badges = badges(entry);
+        let badges = badges(entry, self.settings_default::<T>(cx));
         if !badges.is_empty() {
             contents.push(
                 div()

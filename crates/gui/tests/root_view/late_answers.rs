@@ -97,7 +97,9 @@ async fn a_library_reopened_before_a_preset_is_duplicated_lists_the_presets(
     let kind = Kind::InstructPreset;
     show_section(&mut visual, kind);
     let rows = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        library(view, visual).read_with(visual, |library, _| library.global_preset_rows(kind).len())
+        library(view, visual).read_with(visual, |library, cx| {
+            library.global_preset_rows(kind, cx).len()
+        })
     };
     let before = rows(&view, &visual);
     click(

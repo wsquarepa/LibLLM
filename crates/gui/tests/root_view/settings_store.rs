@@ -8,11 +8,13 @@ use adamantine_app::sessions_store;
 #[cfg(unix)]
 use adamantine_core::config::Config;
 use adamantine_core::config::ThemeChoice;
-use adamantine_core::preset::{OFF_REASONING_PRESET_ID, PresetKind};
+use adamantine_core::preset::{
+    DEFAULT_INSTRUCT_PRESET_ID, OFF_REASONING_PRESET_ID, PresetKind, builtin_instruct_presets,
+};
 use adamantine_core::session::{Message, Role, Session};
 #[cfg(unix)]
 use adamantine_gui::app_view::{AppView, Screen};
-use adamantine_gui::app_view::{ForgetThisDevice, OPEN_SETTINGS_KEYS};
+use adamantine_gui::app_view::{FeedbackText, ForgetThisDevice, OPEN_SETTINGS_KEYS};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
@@ -20,7 +22,8 @@ use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 #[cfg(unix)]
 use adamantine_gui::launch::Startup;
 use adamantine_gui::library::{
-    Kind, THEME_EDIT_SELECTOR, THEME_EDITOR_NAME_SELECTOR, rail_selector,
+    Kind, THEME_EDIT_SELECTOR, THEME_EDITOR_NAME_SELECTOR, global_preset_row_selector,
+    rail_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
@@ -33,7 +36,7 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::settings_modal::{
     Section, preset_option_selector, preset_select_selector, section_selector,
 };
-use adamantine_gui::sidebar::row_selector;
+use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, row_selector};
 use adamantine_storage::db::Database;
 #[cfg(unix)]
 use gpui::{Entity, px, size};
@@ -92,6 +95,38 @@ async fn a_session_opened_while_a_reasoning_default_is_being_saved_shows_with_th
     let reply = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
     assert_eq!(reply.reasoning, None);
     assert_eq!(reply.text, REPLY_WITH_REASONING);
+}
+
+#[gpui::test]
+async fn the_library_marks_the_default_chosen_just_before_it_opened(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| store_session(db, "first", "First"));
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let chosen = builtin_instruct_presets()
+        .into_iter()
+        .find(|preset| preset.id != DEFAULT_INSTRUCT_PRESET_ID)
+        .expect("there is another built-in")
+        .id;
+    let held = HeldConfigWrite::new();
+
+    choose_default_and_close(&mut visual, PresetKind::Instruct, chosen);
+    allow_library_reads(&visual);
+    click_unsettled(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    click(
+        &mut visual,
+        leak(global_preset_row_selector(Kind::InstructPreset, chosen)),
+    );
+    keys(&mut visual, "delete");
+
+    let shown = shown.borrow();
+    let Some(FeedbackText::Question { body, .. }) = shown.last() else {
+        panic!("the delete is not asked about: {shown:?}");
+    };
+    assert!(body.contains("It is the default in Settings"), "{body}");
 }
 
 /// A change of `config.toml` from outside the Settings dialog.

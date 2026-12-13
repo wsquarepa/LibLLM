@@ -2508,7 +2508,7 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
     ] {
         wait_until(&mut visual, |visual| {
             !library
-                .read_with(visual, |library, _| library.global_preset_rows(kind))
+                .read_with(visual, |library, cx| library.global_preset_rows(kind, cx))
                 .is_empty()
         });
     }

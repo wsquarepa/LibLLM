@@ -2,10 +2,10 @@
 //! filter, a keyboard cursor, inline rename, a context menu per row, and the badges that say which
 //! preset Settings uses and which ship with the app. Every kind runs through [`LibraryPreset`].
 
-use adamantine_app::preset_store::{GlobalPreset, Origin, PresetEntry};
+use adamantine_app::preset_store::{self, GlobalPreset, Origin, PresetEntry};
 use adamantine_core::preset::{ContextPreset, InstructPreset, NamedPreset, ReasoningPreset};
 use gpui::{
-    AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, SharedString, Stateful,
+    App, AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, SharedString, Stateful,
     Subscription, Window, div, prelude::*,
 };
 use gpui_component::ActiveTheme as _;
@@ -174,15 +174,16 @@ impl LibraryPreset for ReasoningPreset {
     }
 }
 
-/// The badges of `entry`, in the order the row and the detail panel show them.
-pub(super) fn badges<T>(entry: &PresetEntry<T>) -> Vec<&'static str> {
+/// The badges of `entry`, in the order the row and the detail panel show them, where Settings
+/// uses the preset `settings_default`.
+pub(super) fn badges<T>(entry: &PresetEntry<T>, settings_default: Uuid) -> Vec<&'static str> {
     let origin = match entry.origin {
         Origin::Authored => None,
         Origin::BuiltIn => Some("Built-in"),
         Origin::EditedBuiltIn => Some("Built-in \u{b7} edited"),
     };
     [
-        entry.default.then_some("Default"),
+        (entry.id == settings_default).then_some("Default"),
         origin,
         entry.locked.then_some("Locked"),
     ]
@@ -211,10 +212,20 @@ struct ShelfView<'a> {
 }
 
 impl Library {
-    fn shelf_view<T: LibraryPreset>(&self) -> ShelfView<'_> {
+    /// The preset of kind `T` that Settings › Generation uses.
+    pub(super) fn settings_default<T: LibraryPreset>(&self, cx: &App) -> Uuid {
+        preset_store::settings_default(T::shelf(self).rows.all(), self.settings.read(cx).saved())
+    }
+
+    fn shelf_view<T: LibraryPreset>(&self, cx: &App) -> ShelfView<'_> {
         let shelf = T::shelf(self);
+        let settings_default = self.settings_default::<T>(cx);
         ShelfView {
-            rows: shelf.rows.shown().map(row_label).collect(),
+            rows: shelf
+                .rows
+                .shown()
+                .map(|entry| row_label(entry, settings_default))
+                .collect(),
             selected: shelf.rows.selected().map(|entry| entry.id),
             note: shelf.note.as_deref(),
             rename_error: shelf.rename_error(),
@@ -223,11 +234,11 @@ impl Library {
 
     /// The shelf of `kind`, or `None` when `kind` is not an instruct, context or reasoning
     /// preset list.
-    fn global_shelf_view(&self, kind: Kind) -> Option<ShelfView<'_>> {
+    fn global_shelf_view(&self, kind: Kind, cx: &App) -> Option<ShelfView<'_>> {
         match kind {
-            Kind::InstructPreset => Some(self.shelf_view::<InstructPreset>()),
-            Kind::ContextPreset => Some(self.shelf_view::<ContextPreset>()),
-            Kind::ReasoningPreset => Some(self.shelf_view::<ReasoningPreset>()),
+            Kind::InstructPreset => Some(self.shelf_view::<InstructPreset>(cx)),
+            Kind::ContextPreset => Some(self.shelf_view::<ContextPreset>(cx)),
+            Kind::ReasoningPreset => Some(self.shelf_view::<ReasoningPreset>(cx)),
             Kind::Character
             | Kind::Persona
             | Kind::WorldBook
@@ -240,30 +251,30 @@ impl Library {
     }
 
     /// The rows the list of global preset `kind` shows, in order: each name with its badges.
-    pub fn global_preset_rows(&self, kind: Kind) -> Vec<String> {
-        self.global_shelf_view(kind)
+    pub fn global_preset_rows(&self, kind: Kind, cx: &App) -> Vec<String> {
+        self.global_shelf_view(kind, cx)
             .map(|view| view.rows)
             .unwrap_or_default()
     }
 
-    pub fn selected_global_preset(&self, kind: Kind) -> Option<Uuid> {
-        self.global_shelf_view(kind)?.selected
+    pub fn selected_global_preset(&self, kind: Kind, cx: &App) -> Option<Uuid> {
+        self.global_shelf_view(kind, cx)?.selected
     }
 
     /// Why the last action on the selected preset of `kind` did nothing.
-    pub fn global_preset_note(&self, kind: Kind) -> Option<&str> {
-        self.global_shelf_view(kind)?.note
+    pub fn global_preset_note(&self, kind: Kind, cx: &App) -> Option<&str> {
+        self.global_shelf_view(kind, cx)?.note
     }
 
     /// Why the name typed into the row being renamed in the list of `kind` was refused.
-    pub fn global_rename_error(&self, kind: Kind) -> Option<&str> {
-        self.global_shelf_view(kind)?.rename_error
+    pub fn global_rename_error(&self, kind: Kind, cx: &App) -> Option<&str> {
+        self.global_shelf_view(kind, cx)?.rename_error
     }
 
     /// Whether the list of an instruct, context or reasoning preset is on show, with no editor
     /// over it.
-    pub(super) fn browsing_global_presets(&self) -> bool {
-        self.editor.is_none() && self.global_shelf_view(self.kind).is_some()
+    pub(super) fn browsing_global_presets(&self, cx: &App) -> bool {
+        self.editor.is_none() && self.global_shelf_view(self.kind, cx).is_some()
     }
 
     /// Starts a new preset in the global preset list being browsed.
@@ -289,7 +300,7 @@ impl Library {
 
     /// Duplicates the selected preset of the global preset list being browsed.
     pub(super) fn duplicate_browsed_global_preset(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_global_preset(self.kind) else {
+        let Some(id) = self.selected_global_preset(self.kind, cx) else {
             return;
         };
         match self.kind {
@@ -386,11 +397,11 @@ impl Library {
     pub(crate) fn global_preset_deletion<T: LibraryPreset>(
         &self,
         id: Uuid,
+        cx: &App,
     ) -> Option<(String, Option<String>)> {
         let rows = &T::shelf(self).rows;
         let entry = rows.get(id)?;
-        let fallback = entry
-            .default
+        let fallback = (id == self.settings_default::<T>(cx))
             .then(|| rows.get(T::DEFAULT_ID))
             .flatten()
             .map(|default| default.preset.name().to_owned());
@@ -688,10 +699,11 @@ impl Library {
         let shelf = T::shelf(self);
         let entry = shelf.rows.at(position)?;
         let id = entry.id;
+        let settings_default = self.settings_default::<T>(cx);
         let row = RenamableRow {
             selector: global_preset_row_selector(T::LIBRARY_KIND, id),
-            label: row_label(entry),
-            summary: badges(entry).join(BADGE_SEPARATOR),
+            label: row_label(entry, settings_default),
+            summary: badges(entry, settings_default).join(BADGE_SEPARATOR),
             error_selector: GLOBAL_PRESET_RENAME_ERROR_SELECTOR,
             show_menu: Self::show_global_menu::<T>,
             cancel: Self::cancel_global_rename::<T>,
@@ -707,8 +719,8 @@ impl Library {
 }
 
 /// A row's accessible name: the preset's name, then its badges.
-fn row_label<T: NamedPreset>(entry: &PresetEntry<T>) -> String {
-    let badges = badges(entry);
+fn row_label<T: NamedPreset>(entry: &PresetEntry<T>, settings_default: Uuid) -> String {
+    let badges = badges(entry, settings_default);
     if badges.is_empty() {
         entry.preset.name().to_owned()
     } else {

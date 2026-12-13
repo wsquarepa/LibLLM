@@ -329,7 +329,9 @@ impl<T: GlobalPreset + DeserializeOwned> Library for Global<T> {
 
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
         let config = adamantine_config::load()?;
-        Ok(preset_store::list::<T>(db, &config)?
+        let presets = preset_store::list::<T>(db)?;
+        let default = preset_store::settings_default(&presets, &config);
+        Ok(presets
             .into_iter()
             .map(|entry| {
                 let origin = match entry.origin {
@@ -338,7 +340,7 @@ impl<T: GlobalPreset + DeserializeOwned> Library for Global<T> {
                     Origin::EditedBuiltIn => Some("edited built-in"),
                 };
                 let notes = [
-                    entry.default.then_some("default"),
+                    (entry.id == default).then_some("default"),
                     origin,
                     entry.locked.then_some("locked"),
                 ];

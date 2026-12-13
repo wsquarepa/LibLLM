@@ -1208,8 +1208,8 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
 }
 
 fn instruct_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| {
-        library.global_preset_rows(Kind::InstructPreset)
+    library(view, visual).read_with(visual, |library, cx| {
+        library.global_preset_rows(Kind::InstructPreset, cx)
     })
 }
 
@@ -1303,8 +1303,8 @@ async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAp
 
     click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
     assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, _| library
-            .selected_global_preset(Kind::InstructPreset)),
+        library(&view, &visual).read_with(&visual, |library, cx| library
+            .selected_global_preset(Kind::InstructPreset, cx)),
         Some(RAW_INSTRUCT_PRESET_ID)
     );
     assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
@@ -1319,8 +1319,8 @@ async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAp
     press(&mut visual, "delete");
     assert_eq!(
         library(&view, &visual)
-            .read_with(&visual, |library, _| library
-                .global_preset_note(Kind::InstructPreset)
+            .read_with(&visual, |library, cx| library
+                .global_preset_note(Kind::InstructPreset, cx)
                 .map(str::to_owned))
             .as_deref(),
         Some("The built-in instruct default cannot be deleted")
@@ -1491,7 +1491,7 @@ fn open_library_on(cx: &mut TestAppContext, kind: Kind) -> (Entity<AppView>, Vis
 }
 
 fn global_rows(view: &Entity<AppView>, visual: &VisualTestContext, kind: Kind) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| library.global_preset_rows(kind))
+    library(view, visual).read_with(visual, |library, cx| library.global_preset_rows(kind, cx))
 }
 
 fn wait_for_global_presets(view: &Entity<AppView>, visual: &mut VisualTestContext) {
@@ -1744,9 +1744,9 @@ fn open_instruct_library_after(
 }
 
 fn instruct_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, _| {
+    library(view, visual).read_with(visual, |library, cx| {
         library
-            .global_preset_note(Kind::InstructPreset)
+            .global_preset_note(Kind::InstructPreset, cx)
             .map(str::to_owned)
     })
 }

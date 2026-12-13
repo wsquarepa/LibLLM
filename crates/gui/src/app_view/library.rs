@@ -388,7 +388,8 @@ impl AppView {
             .update(cx, |chat, cx| chat.abandon_composer_edit(window, cx));
         let reads = start.reads_before_opening();
         let operations = self.data_operations.clone();
-        let library = cx.new(|cx| Library::new(operations, window, cx));
+        let settings = self.settings.clone();
+        let library = cx.new(|cx| Library::new(operations, settings, window, cx));
         self._library_subscription = Some(cx.subscribe_in(
             &library,
             window,

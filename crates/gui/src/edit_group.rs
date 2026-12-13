@@ -106,11 +106,17 @@ pub(crate) struct GroupChoices {
 /// takes over where the focus returns to. It closes afterwards if nothing has.
 pub(crate) type Next = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
+/// Nothing is next: the dialog closes.
+fn only_close() -> Next {
+    Rc::new(|_, _, _| {})
+}
+
 pub(crate) enum EditGroupEvent {
-    /// Answered by leaving the dialog for what is next, or by [`EditGroupDialog::fail`], which drops what was next.
-    Save(GroupChoices, Option<Next>),
+    /// Answered by leaving the dialog for what is next, or by [`EditGroupDialog::fail`], which
+    /// drops it.
+    Save(GroupChoices, Next),
     /// The choices are dropped, and the dialog is left for what is next.
-    Discard(Option<Next>),
+    Discard(Next),
 }
 
 /// What the dialog waits for.
@@ -287,7 +293,7 @@ impl EditGroupDialog {
     /// whether to save the changes first. Returns whether the dialog may close now, which it may
     /// not while a Save runs.
     pub(crate) fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.is_saving() && !self.asks_before(None, window, cx)
+        !self.is_saving() && !self.asks_before(only_close(), window, cx)
     }
 
     /// Whether the unsaved-changes guard asks about a change that is not being saved, before
@@ -295,7 +301,7 @@ impl EditGroupDialog {
     /// `next`. A guard already open keeps what its own answer goes on to.
     pub(crate) fn asks_before(
         &mut self,
-        next: Option<Next>,
+        next: Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -328,7 +334,7 @@ impl EditGroupDialog {
         matches!(self.progress, Progress::Saving(_))
     }
 
-    fn save(&mut self, next: Option<Next>, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = None;
         let focused = window.focused(cx).unwrap_or_else(|| self.initial_focus(cx));
         self.progress = Progress::Saving(focused);
@@ -541,11 +547,11 @@ impl EditGroupDialog {
         let cancel = labelled_button(EDIT_GROUP_CANCEL_SELECTOR, None, "Cancel", None)
             .ghost()
             .disabled(saving)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(None))));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
             .disabled(saving)
-            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(None, window, cx)));
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)));
         h_flex()
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
             .flex_shrink_0()

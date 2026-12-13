@@ -106,7 +106,7 @@ impl AppView {
                     view.store_group_edit(dialog, &session_id, choices.clone(), next.clone(), cx);
                 }
                 EditGroupEvent::Discard(next) => {
-                    view.leave_edit_group(dialog.entity_id(), next.as_ref(), window, cx);
+                    view.leave_edit_group(dialog.entity_id(), next, window, cx);
                 }
             },
         );
@@ -120,18 +120,14 @@ impl AppView {
     fn leave_edit_group(
         &mut self,
         id: EntityId,
-        next: Option<&Next>,
+        next: &Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self.edit_group_dialog().map(Entity::entity_id);
-        if open != Some(id) {
-            return;
-        }
-        if let Some(next) = next {
+        if self.edit_group_dialog().map(Entity::entity_id) == Some(id) {
             next(self, window, cx);
+            self.close_modal(id, window, cx);
         }
-        self.close_modal(id, window, cx);
     }
 
     /// Goes on to `next`, which closes Edit group… or opens something in its place, once the
@@ -158,7 +154,7 @@ impl AppView {
     ) -> bool {
         !self.holds_screen(cx)
             && self.edit_group_dialog().is_some_and(|dialog| {
-                dialog.update(cx, |dialog, cx| dialog.asks_before(Some(next), window, cx))
+                dialog.update(cx, |dialog, cx| dialog.asks_before(next, window, cx))
             })
     }
 
@@ -172,7 +168,7 @@ impl AppView {
         dialog: &Entity<EditGroupDialog>,
         id: &str,
         choices: GroupChoices,
-        next: Option<Next>,
+        next: Next,
         cx: &mut Context<Self>,
     ) {
         let id = id.to_owned();
@@ -196,7 +192,7 @@ impl AppView {
             },
             move |view, (), window, cx| {
                 view.refresh_open_session(cx);
-                view.leave_edit_group(stored, next.as_ref(), window, cx);
+                view.leave_edit_group(stored, &next, window, cx);
             },
             move |view, message, window, cx| {
                 if view.edit_group_dialog() == Some(&failed) {

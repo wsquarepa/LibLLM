@@ -29,13 +29,13 @@ mod v6;
 mod v7;
 mod v9;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use adamantine_core::identity::migrated_id;
 use adamantine_core::preset::PresetFiles;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sampling::SamplingParams;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, first_free_name, folded_name};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::{Result, query_error};
@@ -376,6 +376,50 @@ fn after_restore(migrated: Result<()>, restored: Result<()>) -> Result<()> {
         }
         (migrated, restored) => migrated.and(restored),
     }
+}
+
+/// The name each of `rows`, given as (name, old slug) in row order, is stored under: its name
+/// trimmed, or its old slug trimmed when that leaves nothing, with the first " (2)", " (3)" suffix
+/// whose folded form no earlier row has when its own folded form is taken. Returns the names and
+/// how many were suffixed.
+fn distinct_names<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> (Vec<String>, usize) {
+    let mut taken = HashSet::new();
+    let mut renamed = 0;
+    let names = rows
+        .into_iter()
+        .map(|(name, slug)| {
+            let base = match name.trim() {
+                "" => slug.trim(),
+                trimmed => trimmed,
+            };
+            let name = first_free_name(
+                base.to_owned(),
+                |number| format!("{base} ({number})"),
+                |name| taken.contains(&folded_name(name)),
+            );
+            taken.insert(folded_name(&name));
+            if name != base {
+                renamed += 1;
+            }
+            name
+        })
+        .collect();
+    (names, renamed)
+}
+
+/// Every row of `sql`, each read by `read`. A failure is reported as `what` and the query.
+fn read_rows<T>(
+    conn: &Connection,
+    what: &str,
+    sql: &str,
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let query = || {
+        conn.prepare(sql)?
+            .query_map([], read)?
+            .collect::<rusqlite::Result<_>>()
+    };
+    query().map_err(query_error(format_args!("{what}: {sql}")))
 }
 
 #[cfg(test)]

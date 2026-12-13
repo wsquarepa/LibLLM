@@ -13,12 +13,12 @@
 
 use std::collections::HashSet;
 
-use adamantine_core::text::{first_free_name, folded_name};
+use adamantine_core::text::folded_name;
 use adamantine_core::worldinfo::{WORLDBOOK_KIND, legacy_worldbook_id};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::migrated_id;
+use super::{distinct_names, migrated_id, read_rows};
 use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 21;
@@ -34,6 +34,7 @@ struct LegacyBook {
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     let books = read_rows(
         conn,
+        "failed to read the 3.x World books",
         "SELECT slug, name, entries, created_at, updated_at FROM worldbooks ORDER BY rowid",
         |row| {
             Ok(LegacyBook {
@@ -47,6 +48,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
     )?;
     let attachments: Vec<(String, String)> = read_rows(
         conn,
+        "failed to read the 3.x World books",
         "SELECT session_id, worldbook_slug FROM session_worldbooks ORDER BY rowid",
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -74,7 +76,11 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
         "failed to rebuild the World book tables keyed by UUID",
     ))?;
 
-    let (names, renamed) = distinct_names(&books);
+    let (names, renamed) = distinct_names(
+        books
+            .iter()
+            .map(|book| (book.name.as_str(), book.slug.as_str())),
+    );
     let mut ids = HashSet::new();
     for (book, name) in books.iter().zip(&names) {
         let id = migrated_id(WORLDBOOK_KIND, &book.slug);
@@ -107,34 +113,6 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The name each of `books` is stored under, in row order: its name trimmed, or its old slug
-/// trimmed when that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no earlier book has
-/// when its own folded form is taken. Returns the names and how many were suffixed.
-fn distinct_names(books: &[LegacyBook]) -> (Vec<String>, usize) {
-    let mut taken = HashSet::new();
-    let mut renamed = 0;
-    let names = books
-        .iter()
-        .map(|book| {
-            let base = match book.name.trim() {
-                "" => book.slug.trim(),
-                trimmed => trimmed,
-            };
-            let name = first_free_name(
-                base.to_owned(),
-                |number| format!("{base} ({number})"),
-                |name| taken.contains(&folded_name(name)),
-            );
-            taken.insert(folded_name(&name));
-            if name != base {
-                renamed += 1;
-            }
-            name
-        })
-        .collect();
-    (names, renamed)
-}
-
 /// Stores each `(session, 3.x name)` attachment under the UUID of the book in `ids` it names,
 /// once per session and book. Returns how many name no book.
 fn attach(
@@ -161,19 +139,4 @@ fn attach(
         )))?;
     }
     Ok(dropped)
-}
-
-fn read_rows<T>(
-    conn: &Connection,
-    sql: &str,
-    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<T>> {
-    let query = || {
-        conn.prepare(sql)?
-            .query_map([], read)?
-            .collect::<rusqlite::Result<_>>()
-    };
-    query().map_err(query_error(format_args!(
-        "failed to read the 3.x World books: {sql}"
-    )))
 }

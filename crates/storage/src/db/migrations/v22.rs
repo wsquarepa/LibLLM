@@ -24,14 +24,17 @@ use std::collections::{HashMap, HashSet};
 use adamantine_core::character::{CHARACTER_KIND, slugify};
 use adamantine_core::persona::PERSONA_KIND;
 use adamantine_core::session::now_iso8601;
-use adamantine_core::text::{first_free_name, folded_name};
+use adamantine_core::text::folded_name;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use super::migrated_id;
+use super::{distinct_names, migrated_id, read_rows};
 use crate::error::{Result, query_error};
 
 pub(super) const VERSION: i64 = 22;
+
+/// What a failure to read a slug-keyed row says.
+const SLUG_KEYED_ROWS: &str = "failed to read the slug-keyed rows";
 
 /// A slug-keyed row: its slug and its name as stored.
 struct KeyedRow {
@@ -39,53 +42,10 @@ struct KeyedRow {
     name: String,
 }
 
-/// The name each of `rows` is stored under, in row order: its name trimmed, or its old slug
-/// trimmed when that leaves nothing, with the first " (2)", " (3)" suffix whose folded form no
-/// earlier row has when its own folded form is taken. Returns the names and how many were
-/// suffixed.
-fn distinct_names(rows: &[KeyedRow]) -> (Vec<String>, usize) {
-    let mut taken = HashSet::new();
-    let mut renamed = 0;
-    let names = rows
-        .iter()
-        .map(|row| {
-            let base = match row.name.trim() {
-                "" => row.slug.trim(),
-                trimmed => trimmed,
-            };
-            let name = first_free_name(
-                base.to_owned(),
-                |number| format!("{base} ({number})"),
-                |name| taken.contains(&folded_name(name)),
-            );
-            taken.insert(folded_name(&name));
-            if name != base {
-                renamed += 1;
-            }
-            name
-        })
-        .collect();
-    (names, renamed)
-}
-
-fn read_rows<T>(
-    conn: &Connection,
-    sql: &str,
-    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<T>> {
-    let query = || {
-        conn.prepare(sql)?
-            .query_map([], read)?
-            .collect::<rusqlite::Result<_>>()
-    };
-    query().map_err(query_error(format_args!(
-        "failed to read the slug-keyed rows: {sql}"
-    )))
-}
-
 fn keyed_rows(conn: &Connection, table: &str) -> Result<Vec<KeyedRow>> {
     read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         &format!("SELECT slug, name FROM {table} ORDER BY rowid"),
         |row| {
             Ok(KeyedRow {
@@ -107,7 +67,10 @@ struct MigratedCards {
 /// Returns the cards' UUIDs and how many names were suffixed.
 fn rekey_characters(conn: &Connection) -> Result<(MigratedCards, usize)> {
     let rows = keyed_rows(conn, "characters")?;
-    let (names, renamed) = distinct_names(&rows);
+    let (names, renamed) = distinct_names(
+        rows.iter()
+            .map(|row| (row.name.as_str(), row.slug.as_str())),
+    );
     conn.execute_batch(
         "ALTER TABLE characters RENAME TO characters_by_slug;
          CREATE TABLE characters (
@@ -173,7 +136,10 @@ fn rekey_characters(conn: &Connection) -> Result<(MigratedCards, usize)> {
 /// Rebuilds the personas table keyed by UUID. Returns each stored slug's UUID.
 fn rekey_personas(conn: &Connection) -> Result<(HashMap<String, Uuid>, usize)> {
     let rows = keyed_rows(conn, "personas")?;
-    let (names, renamed) = distinct_names(&rows);
+    let (names, renamed) = distinct_names(
+        rows.iter()
+            .map(|row| (row.name.as_str(), row.slug.as_str())),
+    );
     conn.execute_batch(
         "ALTER TABLE personas RENAME TO personas_by_slug;
          CREATE TABLE personas (
@@ -308,6 +274,7 @@ fn resolved_casts(
 ) -> Result<(Vec<(String, Cast)>, usize)> {
     let rows = read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         "SELECT session_id, slug, talkativeness, action_points FROM session_characters
          ORDER BY session_id, attach_index, rowid",
         |row| {
@@ -429,6 +396,7 @@ fn link_sessions(
 ) -> Result<(usize, usize)> {
     let sessions: Vec<(String, Option<String>, Option<String>)> = read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         "SELECT id, character, persona FROM sessions ORDER BY rowid",
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
@@ -442,6 +410,7 @@ fn link_sessions(
     ))?;
     let groups: HashSet<String> = read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         "SELECT session_id FROM session_characters GROUP BY session_id HAVING COUNT(*) > 1",
         |row| row.get(0),
     )?
@@ -515,6 +484,7 @@ fn link_messages(
     type MessageRow = (String, i64, Option<String>, Option<String>);
     let messages: Vec<MessageRow> = read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         "SELECT session_id, id, speaker_slug, pre_turn_action_points FROM messages
          WHERE speaker_slug IS NOT NULL OR pre_turn_action_points IS NOT NULL",
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -576,6 +546,7 @@ fn listed_name(names: &[String]) -> String {
 fn rename_listings(conn: &Connection) -> Result<()> {
     let sessions: Vec<(String, Option<String>)> = read_rows(
         conn,
+        SLUG_KEYED_ROWS,
         "SELECT s.id, c.name FROM sessions s LEFT JOIN characters c ON c.id = s.character_id
          WHERE s.character_id IS NOT NULL
             OR EXISTS (SELECT 1 FROM session_characters m WHERE m.session_id = s.id)",

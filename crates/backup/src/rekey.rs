@@ -36,11 +36,11 @@ pub struct RekeyJournal {
 }
 
 /// Whether a passkey change has left its journal in `backups_dir`: one that is running now, or one
-/// that was interrupted and that [`settle_rekey`] finishes or undoes. Writes nothing. Errors when
-/// the directory cannot be looked at.
+/// that was interrupted and that [`settle_rekey`] finishes or undoes. Writes nothing. Errors with
+/// [`BackupError::RekeyJournalDamaged`] for one that no passkey settles, and when the journal
+/// cannot be read.
 pub fn change_is_pending(backups_dir: &Path) -> Result<bool> {
-    let path = journal_path(backups_dir);
-    path.try_exists().map_err(BackupError::io("read", &path))
+    Ok(read_journal(backups_dir)?.is_some())
 }
 
 pub fn journal_path(backups_dir: &Path) -> PathBuf {
@@ -69,8 +69,8 @@ fn read_journal(backups_dir: &Path) -> Result<Option<RekeyJournal>> {
     };
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|source| BackupError::Json {
-            action: "parse rekey journal",
+        .map_err(|source| BackupError::RekeyJournalDamaged {
+            path,
             source: source.into(),
         })
 }
@@ -126,7 +126,8 @@ pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> R
 ///
 /// Which way to settle rests on which passkey opens the database, so `keys` are tried on it first.
 /// Without a database file, either passkey the journal names will do. With a journal, this errors
-/// with [`BackupError::RekeyJournalNoKek`] when there are no `keys`, with
+/// with [`BackupError::RekeyJournalDamaged`] when it does not parse, with
+/// [`BackupError::RekeyJournalNoKek`] when there are no `keys`, with
 /// [`BackupError::RekeyWrongPasskey`] when they do not open the database, and with
 /// [`BackupError::RekeyJournalUnresolvable`] when they do but the journal names another two
 /// passkeys. Each of them, and a failure to read or write a file, leaves the journal in place.

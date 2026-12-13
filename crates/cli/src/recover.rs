@@ -52,7 +52,7 @@ pub fn run(
         Some(RecoverCommand::List) => recovery.list(),
         Some(RecoverCommand::Verify { full, .. }) => {
             let (index, change_pending) = recovery.open_read_only()?;
-            if change_pending {
+            if change_pending? {
                 return Err(needs_maintenance(data_dir));
             }
             recovery.verify(&index, archived_passkey, *full)
@@ -233,14 +233,17 @@ impl Recovery<'_> {
 
     fn list(&self) -> Result<()> {
         let (index, change_pending) = self.open_read_only()?;
-        if change_pending {
-            eprintln!(
+        match change_pending {
+            Ok(false) => {}
+            Ok(true) => eprintln!(
                 "Warning: a passkey change has not finished, so these backups may open with the \
                  old passkey or the new one, whatever their status says. `{} recover restore \
-                 <id>` first settles the change, with the passkey that opens the database, or \
-                 with either one when the database is gone.",
+                 <id>` first tries to settle the change, with the passkey that opens the \
+                 database, or with either one when the database is gone, and says why when it \
+                 cannot.",
                 cli_command(self.data_dir)
-            );
+            ),
+            Err(unsettled) => eprintln!("Warning: {}", error_chain(&unsettled)),
         }
         let points = self.newest_first(&index);
         tracing::info!(result = "ok", entry_count = points.len(), "recover.list");
@@ -384,15 +387,15 @@ impl Recovery<'_> {
     }
 
     /// Opens the backup index without writing it, for `list` and `verify`, and says whether a
-    /// passkey change is pending.
+    /// passkey change is pending, or why that cannot be told, which `list` shows the points with.
     ///
     /// Errors with [`needs_maintenance`] when the index format is older than this build, which
     /// only a writing open migrates, and otherwise as [`require_listed_backups`] does.
-    fn open_read_only(&self) -> Result<(BackupIndex, bool)> {
+    fn open_read_only(&self) -> Result<(BackupIndex, Result<bool, BackupError>)> {
         let backups_dir = self.data_dir.join("backups");
         // Before the index, so that one read in the middle of a change the app is making counts
         // as such.
-        let change_pending = change_is_pending(&backups_dir)?;
+        let change_pending = change_is_pending(&backups_dir);
         match open_index_read_only(&backups_dir.join("index.json")) {
             Err(outdated @ BackupError::IndexOutdated { .. }) => {
                 tracing::warn!(error = %error_chain(&outdated), "recover.maintenance_refused");

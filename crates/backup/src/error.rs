@@ -42,7 +42,7 @@ pub enum BackupError {
         source: rusqlite::Error,
     },
 
-    /// The index or the re-key journal could not be turned into JSON, or the journal read from it.
+    /// The index or the re-key journal could not be turned into JSON.
     #[error("{action}")]
     Json {
         action: &'static str,
@@ -251,6 +251,25 @@ pub enum BackupError {
     /// The rekey journal is present but the current passkey fingerprint matches neither old nor new.
     #[error(transparent)]
     RekeyJournalUnresolvable(Box<RekeyJournalUnresolvable>),
+
+    /// The journal of an interrupted passkey change does not parse, so it does not name the two
+    /// passkeys. The chain keys are safe without it: the index or its copy from before the change
+    /// has them under the old passkey, and the headers have those already moved under the new
+    /// one. A rebuild takes whichever of the two the passkey opens, but only once the journal is
+    /// gone, because it would settle the change first.
+    #[error(
+        "a passkey change was interrupted, and its journal is damaged, so nothing was changed. \
+         The backups still open with the old passkey or the new one: (1) keep a copy of {}, \
+         (2) move {} out of it, (3) rebuild the backup index with the passkey that opens the \
+         database, or with either one when the database is gone, (4) try again",
+        path.with_file_name("").display(),
+        path.display()
+    )]
+    RekeyJournalDamaged {
+        path: PathBuf,
+        #[source]
+        source: JsonError,
+    },
 
     /// No KEK was supplied but a rekey journal was found.
     #[error(

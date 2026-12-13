@@ -133,6 +133,8 @@ Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or rest
 
 No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one: put it back from a copy of the data directory.
 
+When the journal of an interrupted passkey change, `backups/.rekey.journal`, is damaged, `restore`, `rebuild-index` and `verify` change nothing and give the steps, and `list` shows the points with the same steps on stderr: keep a copy of `backups/`, move the journal out of it, then run `rebuild-index` with the passkey that opens the database, or with the old or the new one when the database is gone.
+
 A backup made before a table of your content (sampling, instruct, context or reasoning presets) was added to the database holds none of its rows, and the upgrade removed the `[sampling]` section and preset files some of them came from. `restore` refuses such a backup when the live table holds rows a new database would not have, those you made and built-ins you changed, and names each table the backup predates with how many of its rows would be lost. Built-ins left as they came are not counted, so an old backup over a database with nothing of yours in those tables restores without asking. It also refuses an old backup when the live database cannot be read to tell. `--discard-newer-data` restores it anyway; `--discard-presets` still works as its old name for one release. The interactive menu cannot discard data, so it prints the command to run.
 
 A backup made by a newer version of the app is refused before anything is replaced, with or without `--discard-newer-data`, because this version could not open the result. Update first.

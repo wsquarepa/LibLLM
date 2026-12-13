@@ -431,6 +431,58 @@ fn a_lost_salt_is_named_by_every_command_that_needs_a_key() {
 }
 
 #[test]
+fn a_damaged_passkey_change_journal_is_reported_with_steps_that_bring_the_backups_back() {
+    for (rekeyed, passkey, database_lost) in [
+        (false, "old", false),
+        (true, "new", false),
+        (true, "old", true),
+        (true, "new", true),
+    ] {
+        let dir = directory_with_a_pending_passkey_change(rekeyed);
+        if database_lost {
+            std::fs::remove_file(dir.path().join("data.db")).unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let journal = journal_path(&backups_dir);
+        std::fs::write(&journal, "{").unwrap();
+        let point = load_index(&backups_dir.join("index.json")).unwrap().entries[0]
+            .id
+            .clone();
+        let before = backup_files(&backups_dir);
+        let options = ["--passkey", passkey];
+        let restore = ["restore", point.as_str(), "--yes"];
+        let steps = format!(
+            "(2) move {} out of it, (3) rebuild the backup index",
+            journal.display()
+        );
+
+        let listed = recover(dir.path(), &options, &["list"]);
+        let stderr = String::from_utf8_lossy(&listed.stderr);
+        assert!(listed.status.success(), "{stderr}");
+        assert!(String::from_utf8_lossy(&listed.stdout).contains(&point));
+        assert!(
+            stderr.starts_with("Warning: ") && stderr.contains(&steps),
+            "{stderr}"
+        );
+        for arguments in [&restore[..], &["verify"], &["rebuild-index"]] {
+            let output = recover(dir.path(), &options, arguments);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && stderr.contains(&steps),
+                "{arguments:?}: {stderr}"
+            );
+        }
+        assert!(backup_files(&backups_dir) == before);
+
+        std::fs::rename(&journal, dir.path().join("journal")).unwrap();
+        for arguments in [&["rebuild-index"][..], &restore] {
+            let output = recover(dir.path(), &options, arguments);
+            assert!(output.status.success(), "{passkey}: {output:?}");
+        }
+    }
+}
+
+#[test]
 fn a_pending_passkey_change_refuses_the_passkey_that_does_not_open_the_database() {
     for (rekeyed, opening, other, cut_short) in [
         (false, "old", "new", false),

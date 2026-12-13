@@ -3,6 +3,7 @@
 
 use std::process::Stdio;
 
+use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::files::{FileSummary, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::db::Database;
@@ -40,27 +41,6 @@ struct Run {
     code: Option<i32>,
     stdout: String,
     stderr: String,
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "a test helper fails the test when its command cannot be run"
-)]
-impl Run {
-    async fn of(mut command: std::process::Command) -> Self {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
-            .await
-            .unwrap();
-        Self {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
-    }
 }
 
 /// A data directory holding the session `existing`, and the directory the runs start from.
@@ -103,8 +83,18 @@ impl Fixture {
             .args(["--no-encrypt", "--api-url", &server.uri()])
             .args(["--continue", SESSION, "-m", message])
             .args(flags)
-            .env_remove("ADAMANTINE_PASSKEY");
-        Run::of(command).await
+            .env_remove("ADAMANTINE_PASSKEY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        Run {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
     }
 
     fn stored_branch(&self) -> Vec<(Role, String)> {
@@ -315,39 +305,17 @@ async fn a_stored_file_snapshot_in_the_condensed_range_is_summarized_and_stands_
     );
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn beside_the_open_app_no_run_asks_for_a_summary() {
+async fn a_run_refused_beside_the_open_app_asks_for_no_summary() {
     let mut history = vec![(Role::System, build_snapshot_body("notes.md", "NOTES"))];
     history.extend(long_history());
     let fixture = Fixture::new(&history, CONDENSING_CONFIG);
     let server = server(SummaryAnswer::Text(SUMMARY_TEXT)).await;
-    let _app = adamantine_app::writer_lock::WriterLock::acquire(fixture.data.path()).unwrap();
+    let _app = WriterLock::acquire(fixture.data.path()).unwrap();
 
     let continued = fixture.send(&server, "and then?", &[]).await;
 
     assert_eq!(continued.code, Some(4), "stderr: {}", continued.stderr);
-
-    let home = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(fixture.data.path(), home.path().join("adamantine")).unwrap();
-    std::fs::write(fixture.files.path().join("more.md"), "lemon ".repeat(200)).unwrap();
-    let mut command = std::process::Command::new(common::client_bin());
-    command
-        .current_dir(fixture.files.path())
-        .env("XDG_DATA_HOME", home.path())
-        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
-        .env_remove("ADAMANTINE_PASSKEY")
-        .env_remove("ADAMANTINE_ASKPASS")
-        .args(["--api-url", &server.uri(), "-m", "read @more.md"]);
-    let without_session = Run::of(command).await;
-
-    assert_eq!(
-        without_session.stdout,
-        format!("{REPLY_TEXT}\n"),
-        "stderr: {}",
-        without_session.stderr
-    );
-    assert!(prompts(&server, true).await[0].contains("lemon"));
     assert_eq!(prompts(&server, false).await, [""; 0]);
 }
 

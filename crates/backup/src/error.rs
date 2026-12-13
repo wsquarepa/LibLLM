@@ -485,13 +485,6 @@ pub enum BackupError {
     )]
     MigrationEncryptedNoKek,
 
-    /// Migration to v3 of encrypted index was attempted without a KEK.
-    #[error(
-        "cannot migrate encrypted backup index to v3 without a KEK: \
-         re-run with a passkey set (ADAMANTINE_PASSKEY or --passkey)"
-    )]
-    MigrationV3EncryptedNoKek,
-
     /// A base entry is encrypted but has no wrapped DEK to embed at v3.
     #[error("base {id} is encrypted but has no wrapped DEK to embed at v3")]
     MigrationV3MissingWrappedDek { id: String },
@@ -503,41 +496,18 @@ pub enum BackupError {
     )]
     MigrationV3HeaderMismatch { id: String },
 
-    /// A v3 migration file rewrite failed.
-    #[error("rewrite {path} with header")]
-    MigrationV3RewriteFile {
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
-    },
-
-    /// Persisting the index after v3 migration reconciliation failed.
-    #[error("persist index after reconciling metadata for {id}")]
-    MigrationV3PersistReconciled {
-        id: String,
-        #[source]
-        source: Box<BackupError>,
-    },
-
-    /// Persisting the index after embedding a v3 header failed.
-    #[error("persist index after embedding header for {id}")]
-    MigrationV3PersistEmbedded {
-        id: String,
-        #[source]
-        source: Box<BackupError>,
-    },
-
     /// An unknown migration version was requested.
     #[error("no migration registered for version {version}")]
     MigrationUnknownVersion { version: u32 },
 
-    /// A v1->v2 migration step failed.
-    #[error("v1 -> v2 migration failed")]
-    MigrationV1ToV2(#[source] Box<BackupError>),
-
-    /// A v2->v3 migration step failed.
-    #[error("v2 -> v3 migration failed")]
-    MigrationV2ToV3(#[source] Box<BackupError>),
+    /// A migration of the index to the next format failed.
+    #[error("v{from} -> v{to} migration failed")]
+    Migration {
+        from: u32,
+        to: u32,
+        #[source]
+        source: Box<BackupError>,
+    },
 
     // ---- chain replay ----
     /// Reading the base backup file during chain replay failed.

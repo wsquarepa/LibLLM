@@ -7,6 +7,7 @@ mod common;
 
 use common::key_set;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -542,7 +543,7 @@ fn pruning_leaves_every_remaining_point_restorable() {
     for (entry, time) in idx.entries.iter_mut().zip(times) {
         entry.created_at = time;
     }
-    let rows_at: Vec<(String, i64)> = idx
+    let mut rows_at: HashMap<String, i64> = idx
         .entries
         .iter()
         .zip(1..)
@@ -554,17 +555,21 @@ fn pruning_leaves_every_remaining_point_restorable() {
     snapshot::create_snapshot(dir.path(), None, &config).unwrap();
 
     let remaining = index::load_index(&index_path).unwrap();
-    for id in [&rows_at[3].0, &rows_at[4].0, &rows_at[5].0] {
+    for wanted in &idx.entries[3..] {
         assert!(
-            remaining.entries.iter().any(|e| &e.id == id),
-            "{id} is inside the schedule and was pruned"
+            remaining.find_entry(&wanted.id).is_some(),
+            "{} is inside the schedule and was pruned",
+            wanted.id
         );
     }
+    rows_at.insert(remaining.entries.last().unwrap().id.clone(), 7);
     for entry in &remaining.entries {
-        let Some((_, rows)) = rows_at.iter().find(|(id, _)| id == &entry.id) else {
-            continue;
-        };
         restore::restore_to_point(dir.path(), &entry.id, None, None).unwrap();
-        assert_eq!(count_notes(&db_path), *rows, "restoring {}", entry.id);
+        assert_eq!(
+            count_notes(&db_path),
+            rows_at[&entry.id],
+            "restoring {}",
+            entry.id
+        );
     }
 }

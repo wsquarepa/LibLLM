@@ -1,6 +1,7 @@
 //! Retention thinning policy for pruning old backup snapshots.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::{Datelike, Duration, IsoWeek, Utc};
@@ -11,15 +12,18 @@ use crate::index::{BackupEntry, BackupIndex, save_index};
 
 /// Returns IDs of entries that should be pruned based on the thinning schedule.
 ///
-/// Thinning tiers (all thresholds measured in days from now):
+/// The schedule chooses among the entries whose chain resolves (all thresholds measured in days
+/// from now):
 /// - Age < keep_all_days: keep everything.
 /// - keep_all_days <= age < keep_daily_days: keep the most recent entry per calendar day.
 /// - keep_daily_days <= age < keep_weekly_days: keep the most recent entry per ISO week.
 /// - age >= keep_weekly_days: keep the most recent entry per year-month.
 ///
-/// A diff is restored through its base, so the base of every surviving diff survives too, even
-/// when it lost its own period. A base none of whose diffs survive is pruned with them. The newest
-/// point always survives, which keeps the only base of an index.
+/// Every entry in the chain of a chosen entry is kept as well, so a base is pruned only when the
+/// schedule chooses neither it nor any diff built on it.
+///
+/// An entry whose chain does not resolve is kept, since its base may still be recovered, but it
+/// never takes a period from an entry that can be restored.
 pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> Vec<String> {
     let now = Utc::now();
     let keep_all_cutoff = now - Duration::days(config.keep_all_days as i64);
@@ -33,54 +37,38 @@ pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> V
         Monthly(i32, u32),    // (year, month)
     }
 
-    let mut period_winners: HashMap<PeriodKey, &BackupEntry> = HashMap::new();
+    let mut newest_first: Vec<&BackupEntry> = index.entries.iter().collect();
+    newest_first.sort_by_key(|entry| Reverse(entry.created_at));
 
-    for entry in &index.entries {
-        let age_date = entry.created_at;
-
-        if age_date >= keep_all_cutoff {
+    let mut covered_periods: HashSet<PeriodKey> = HashSet::new();
+    let mut kept: HashSet<&str> = HashSet::new();
+    for entry in newest_first {
+        let Ok(chain) = index.chain_to(&entry.id) else {
+            kept.insert(&entry.id);
             continue;
-        }
-
-        let key = if age_date >= keep_daily_cutoff {
-            PeriodKey::Daily(age_date.year(), age_date.ordinal())
-        } else if age_date >= keep_weekly_cutoff {
-            let iso = age_date.iso_week();
-            PeriodKey::Weekly(iso.year(), iso)
-        } else {
-            PeriodKey::Monthly(age_date.year(), age_date.month())
         };
 
-        period_winners
-            .entry(key)
-            .and_modify(|winner| {
-                if entry.created_at > winner.created_at {
-                    *winner = entry;
-                }
-            })
-            .or_insert(entry);
+        let created_at = entry.created_at;
+        let chosen = if created_at >= keep_all_cutoff {
+            true
+        } else if created_at >= keep_daily_cutoff {
+            covered_periods.insert(PeriodKey::Daily(created_at.year(), created_at.ordinal()))
+        } else if created_at >= keep_weekly_cutoff {
+            let iso = created_at.iso_week();
+            covered_periods.insert(PeriodKey::Weekly(iso.year(), iso))
+        } else {
+            covered_periods.insert(PeriodKey::Monthly(created_at.year(), created_at.month()))
+        };
+        if chosen {
+            kept.extend(chain.iter().map(|link| link.id.as_str()));
+        }
     }
-
-    let kept_by_schedule: HashSet<&str> = index
-        .entries
-        .iter()
-        .filter(|entry| entry.created_at >= keep_all_cutoff)
-        .map(|entry| entry.id.as_str())
-        .chain(period_winners.values().map(|winner| winner.id.as_str()))
-        .collect();
-    let kept_bases: HashSet<&str> = index
-        .entries
-        .iter()
-        .filter(|entry| kept_by_schedule.contains(entry.id.as_str()))
-        .filter_map(|entry| entry.base_id.as_deref())
-        .collect();
 
     index
         .entries
         .iter()
-        .map(|entry| entry.id.as_str())
-        .filter(|id| !kept_by_schedule.contains(id) && !kept_bases.contains(id))
-        .map(str::to_string)
+        .filter(|entry| !kept.contains(entry.id.as_str()))
+        .map(|entry| entry.id.clone())
         .collect()
 }
 
@@ -284,207 +272,168 @@ mod tests {
         );
     }
 
-    /// Midnight-anchored time `days` before today, plus `hour:00`, so a test's points sit on
-    /// known calendar days whatever time it runs.
-    fn day_ago(days: i64, hour: u32) -> DateTime<Utc> {
-        (Utc::now() - Duration::days(days))
-            .date_naive()
-            .and_hms_opt(hour, 0, 0)
-            .unwrap()
-            .and_utc()
+    /// An index of `(id, base_id, created_at)` points; one without a `base_id` is a base.
+    fn index_of(points: &[(&str, Option<&str>, DateTime<Utc>)]) -> BackupIndex {
+        let mut index = BackupIndex::new();
+        for &(id, base_id, created_at) in points {
+            let entry_type = match base_id {
+                Some(_) => BackupType::Diff,
+                None => BackupType::Base,
+            };
+            index
+                .entries
+                .push(make_entry(id, entry_type, base_id, created_at));
+        }
+        index
     }
 
     #[test]
-    fn keeps_base_and_recent_diffs_when_the_base_loses_its_period() {
-        let config = default_config();
+    fn prunes_only_points_no_kept_point_needs() {
+        let now = Utc::now();
+        let days_ago = |days| now - Duration::days(days);
+        let ten_days_ago = |hour| {
+            days_ago(10)
+                .date_naive()
+                .and_hms_opt(hour, 0, 0)
+                .unwrap()
+                .and_utc()
+        };
+        let old_month = |day| days_ago(200).with_day(day).unwrap();
 
-        // The running chain's base is 10 days old and a later point was made the same day, so
-        // the base is not that day's newest. Its diffs from the last week must still restore.
+        let cases = [
+            (
+                "a base that lost its day is kept for its diffs",
+                vec![
+                    ("older_base", None, days_ago(40)),
+                    ("base", None, ten_days_ago(1)),
+                    ("same_day", Some("base"), ten_days_ago(3)),
+                    ("d6", Some("base"), days_ago(6)),
+                    ("d5", Some("base"), days_ago(5)),
+                    ("d4", Some("base"), days_ago(4)),
+                    ("d3", Some("base"), days_ago(3)),
+                    ("d2", Some("base"), days_ago(2)),
+                    ("d1", Some("base"), days_ago(1)),
+                ],
+                vec![],
+            ),
+            (
+                "a chain with no kept point goes whole",
+                vec![
+                    ("base_1", None, old_month(10)),
+                    ("diff_1", Some("base_1"), old_month(11)),
+                    ("base_2", None, old_month(12)),
+                    ("diff_2", Some("base_2"), old_month(13)),
+                ],
+                vec!["base_1", "diff_1"],
+            ),
+            (
+                "every link of a kept point's chain is kept",
+                vec![
+                    ("base", None, ten_days_ago(1)),
+                    ("middle", Some("base"), ten_days_ago(2)),
+                    ("tip", Some("middle"), ten_days_ago(3)),
+                ],
+                vec![],
+            ),
+            (
+                "a diff without its base does not displace a restorable point",
+                vec![
+                    ("base", None, ten_days_ago(1)),
+                    ("broken", Some("missing"), ten_days_ago(3)),
+                    ("new_base", None, days_ago(2)),
+                    ("new_diff", Some("new_base"), days_ago(1)),
+                ],
+                vec![],
+            ),
+            (
+                "a diff without its base does not displace the only base",
+                vec![
+                    ("base", None, ten_days_ago(1)),
+                    ("broken", Some("missing"), ten_days_ago(3)),
+                ],
+                vec![],
+            ),
+        ];
+
+        let wrong: Vec<_> = cases
+            .iter()
+            .map(|(rule, points, expected)| {
+                let prunable = compute_prunable_entries(&index_of(points), &default_config());
+                (rule, prunable, expected)
+            })
+            .filter(|(_, prunable, expected)| prunable != *expected)
+            .collect();
+        assert!(wrong.is_empty(), "(rule, pruned, expected): {wrong:#?}");
+    }
+
+    /// 1 to 20 points over 400 days, oldest first. About 1 in 5 is a base, 1 in 10 a diff whose
+    /// base is missing, and the rest diffs of any earlier point.
+    fn random_index(rng: &mut StdRng) -> BackupIndex {
+        let now = Utc::now();
+        let mut hours_ago: Vec<i64> = (0..rng.random_range(1..=20))
+            .map(|_| rng.random_range(0..400 * 24))
+            .collect();
+        hours_ago.sort_unstable_by(|a, b| b.cmp(a));
+
         let mut index = BackupIndex::new();
-        index.entries.push(make_entry(
-            "older_base",
-            BackupType::Base,
-            None,
-            day_ago(40, 1),
-        ));
-        index
-            .entries
-            .push(make_entry("base", BackupType::Base, None, day_ago(10, 1)));
-        let mut recent = vec!["same_day"];
-        index.entries.push(make_entry(
-            "same_day",
-            BackupType::Diff,
-            Some("base"),
-            day_ago(10, 3),
-        ));
-        for (days, id) in [
-            (6, "d6"),
-            (5, "d5"),
-            (4, "d4"),
-            (3, "d3"),
-            (2, "d2"),
-            (1, "d1"),
-        ] {
-            recent.push(id);
+        for (position, hours) in hours_ago.into_iter().enumerate() {
+            let base_id = match rng.random_range(0..10) {
+                0 => Some("missing".to_string()),
+                1 | 2 => None,
+                _ if position == 0 => None,
+                _ => Some(format!("p{}", rng.random_range(0..position))),
+            };
+            let entry_type = match base_id {
+                Some(_) => BackupType::Diff,
+                None => BackupType::Base,
+            };
+            // Half an hour off the whole day keeps each point clear of a tier boundary.
+            let created_at = now - Duration::hours(hours) - Duration::minutes(30);
             index.entries.push(make_entry(
-                id,
-                BackupType::Diff,
-                Some("base"),
-                Utc::now() - Duration::days(days),
+                &format!("p{position}"),
+                entry_type,
+                base_id.as_deref(),
+                created_at,
             ));
         }
-
-        let prunable = compute_prunable_entries(&index, &config);
-
-        assert!(
-            !prunable.contains(&"base".to_string()),
-            "the base of surviving diffs must survive: {prunable:?}"
-        );
-        for id in recent {
-            assert!(
-                !prunable.contains(&id.to_string()),
-                "{id} is still wanted: {prunable:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn keeps_base_of_surviving_diff() {
-        let config = default_config();
-
-        // Both points are in one old month; the diff is the month's newest, so it survives
-        // and takes its base with it.
-        let base_time = day_ago(200, 1).with_day(15).unwrap();
-        let mut index = BackupIndex::new();
-        index
-            .entries
-            .push(make_entry("old_base", BackupType::Base, None, base_time));
-        index.entries.push(make_entry(
-            "old_diff",
-            BackupType::Diff,
-            Some("old_base"),
-            base_time + Duration::hours(1),
-        ));
-        index.entries.push(make_entry(
-            "new_base",
-            BackupType::Base,
-            None,
-            Utc::now() - Duration::days(1),
-        ));
-
-        let prunable = compute_prunable_entries(&index, &config);
-
-        assert!(prunable.is_empty(), "nothing is unwanted: {prunable:?}");
-    }
-
-    #[test]
-    fn prunes_chain_with_no_surviving_point() {
-        let config = default_config();
-
-        // Two chains in one old month: the second chain's diff is the month's newest, so the
-        // first chain has no point left to keep and goes whole.
-        let first = day_ago(200, 1).with_day(15).unwrap();
-        let second = first + Duration::days(1);
-        let mut index = BackupIndex::new();
-        index
-            .entries
-            .push(make_entry("base_1", BackupType::Base, None, first));
-        index.entries.push(make_entry(
-            "diff_1",
-            BackupType::Diff,
-            Some("base_1"),
-            first + Duration::hours(1),
-        ));
-        index
-            .entries
-            .push(make_entry("base_2", BackupType::Base, None, second));
-        index.entries.push(make_entry(
-            "diff_2",
-            BackupType::Diff,
-            Some("base_2"),
-            second + Duration::hours(1),
-        ));
-
-        let mut prunable = compute_prunable_entries(&index, &config);
-        prunable.sort();
-
-        assert_eq!(prunable, ["base_1", "diff_1"]);
-    }
-
-    /// An index of 1 to 20 points a random number of hours apart, over 400 days: each point is
-    /// a base with probability 1 in 5, and otherwise a diff of the latest base before it.
-    fn random_index(rng: &mut StdRng) -> BackupIndex {
-        let count = rng.random_range(1..=20);
-        let mut ages_in_hours: Vec<i64> =
-            (0..count).map(|_| rng.random_range(0..400 * 24)).collect();
-        ages_in_hours.sort_unstable_by(|a, b| b.cmp(a));
-
-        let mut index = BackupIndex::new();
-        let mut latest_base: Option<String> = None;
-        for (position, age) in ages_in_hours.into_iter().enumerate() {
-            let id = format!("p{position}");
-            // Half an hour off every whole day keeps each point clear of a tier boundary.
-            let created_at = Utc::now() - Duration::hours(age) - Duration::minutes(30);
-            let base = match &latest_base {
-                Some(base) if rng.random_range(0..5) != 0 => Some(base.clone()),
-                _ => None,
-            };
-            match base {
-                Some(base) => {
-                    index
-                        .entries
-                        .push(make_entry(&id, BackupType::Diff, Some(&base), created_at))
-                }
-                None => {
-                    index
-                        .entries
-                        .push(make_entry(&id, BackupType::Base, None, created_at));
-                    latest_base = Some(id);
-                }
-            }
-        }
         index
     }
 
     #[test]
-    fn any_index_keeps_recent_points_the_newest_and_every_kept_diffs_base() {
+    fn any_index_keeps_recent_and_newest_points_and_stays_restorable() {
         let config = default_config();
         let keep_all_cutoff = Utc::now() - Duration::days(i64::from(config.keep_all_days));
 
         for seed in 0..200 {
-            let index = random_index(&mut StdRng::seed_from_u64(seed));
-            let prunable: HashSet<String> = compute_prunable_entries(&index, &config)
-                .into_iter()
-                .collect();
-            let kept: Vec<&BackupEntry> = index
+            let before = random_index(&mut StdRng::seed_from_u64(seed));
+            let prunable = compute_prunable_entries(&before, &config);
+            let mut after = BackupIndex::new();
+            let survives = |entry: &&BackupEntry| !prunable.contains(&entry.id);
+            after
+                .entries
+                .extend(before.entries.iter().filter(survives).cloned());
+            let restorable = |entry: &&BackupEntry| before.chain_to(&entry.id).is_ok();
+
+            let recent = before
                 .entries
                 .iter()
-                .filter(|entry| !prunable.contains(&entry.id))
-                .collect();
-
-            for entry in &index.entries {
-                if entry.created_at >= keep_all_cutoff {
-                    assert!(
-                        !prunable.contains(&entry.id),
-                        "seed {seed}: {} is inside keep_all_days but was pruned",
-                        entry.id
-                    );
-                }
-            }
-            for diff in kept.iter().filter(|e| e.entry_type == BackupType::Diff) {
-                let base = diff.base_id.as_deref().unwrap();
+                .filter(|entry| entry.created_at >= keep_all_cutoff);
+            let newest = before.entries.last();
+            let newest_restorable = before.entries.iter().rev().find(restorable);
+            for wanted in recent.chain(newest).chain(newest_restorable) {
                 assert!(
-                    kept.iter().any(|e| e.id == base),
-                    "seed {seed}: {} survives without its base {base}",
-                    diff.id
+                    after.find_entry(&wanted.id).is_some(),
+                    "seed {seed}: {} was pruned",
+                    wanted.id
                 );
             }
-            let newest = index.entries.last().unwrap();
-            assert!(
-                !prunable.contains(&newest.id),
-                "seed {seed}: the newest point {} was pruned",
-                newest.id
-            );
+            for kept in after.entries.iter().filter(restorable) {
+                assert!(
+                    after.chain_to(&kept.id).is_ok(),
+                    "seed {seed}: {} lost part of its chain",
+                    kept.id
+                );
+            }
         }
     }
 

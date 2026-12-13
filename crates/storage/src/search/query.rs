@@ -453,7 +453,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = crate::db::Database::open(file.path(), None).unwrap();
         for (id, display) in names {
-            db.execute_statement(&format!(
+            db.execute_batch(&format!(
                 "INSERT INTO sessions (id, display_name, created_at, updated_at) \
                  VALUES ('{id}', '{display}', 'now', 'now')"
             ))

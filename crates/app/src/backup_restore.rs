@@ -462,13 +462,13 @@ mod tests {
         let (dir, id, live) = upgraded_directory_with_a_backup_at(BEFORE_SAMPLING_PRESETS);
         live.insert_sampling_preset(Uuid::new_v4(), "Mine", &SamplingParams::default())
             .unwrap();
-        live.execute_statement(&format!(
+        live.execute_batch(&format!(
             "INSERT INTO context_presets (id, name, name_key, story_string)
              VALUES ('{}', 'Mine', 'mine', 'story')",
             Uuid::new_v4()
         ))
         .unwrap();
-        live.execute_statement(
+        live.execute_batch(
             "UPDATE reasoning_presets SET prefix = '<mine>'
              WHERE id = (SELECT id FROM reasoning_presets WHERE name = 'DeepSeek')",
         )

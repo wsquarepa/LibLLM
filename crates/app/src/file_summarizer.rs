@@ -660,7 +660,7 @@ mod tests {
         seed(&store, FileSummaryStatus::Pending, "");
         store
             .reader
-            .execute_statement("UPDATE file_summaries SET status = 'unknown'")
+            .execute_batch("UPDATE file_summaries SET status = 'unknown'")
             .unwrap();
 
         let error = summarizer(&store, &server)

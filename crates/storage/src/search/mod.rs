@@ -327,27 +327,27 @@ mod executor_tests {
     fn seed() -> (Database, tempfile::NamedTempFile) {
         let file = tempfile::NamedTempFile::new().unwrap();
         let db = Database::open(file.path(), None).unwrap();
-        db.execute_statement(
+        db.execute_batch(
             "INSERT INTO sessions (id, display_name, created_at, updated_at) \
              VALUES ('s1', 'feature-x', 'now', 'now')",
         )
         .unwrap();
-        db.execute_statement(
+        db.execute_batch(
             "INSERT INTO sessions (id, display_name, created_at, updated_at) \
              VALUES ('s2', 'log-pipeline', 'now', 'now')",
         )
         .unwrap();
-        db.execute_statement(
+        db.execute_batch(
             "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp) \
              VALUES (0, 's1', NULL, NULL, 'user', 'remember to redact PII before sending', '2026-01-12T14:32:11Z')",
         )
         .unwrap();
-        db.execute_statement(
+        db.execute_batch(
             "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp) \
              VALUES (1, 's1', 0, NULL, 'assistant', 'redaction working now', '2026-01-12T14:33:02Z')",
         )
         .unwrap();
-        db.execute_statement(
+        db.execute_batch(
             "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp) \
              VALUES (0, 's2', NULL, NULL, 'user', 'PII redaction at sink', '2026-02-03T09:11:00Z')",
         )

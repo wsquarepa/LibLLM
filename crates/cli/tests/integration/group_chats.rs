@@ -79,14 +79,14 @@ fn legacy_v4_solo_session_loads_with_v5_backfill() {
 
     // Insert a solo session using only the legacy columns. No session_characters row is
     // written, which emulates a session written by an older binary before migrations ran.
-    db.execute_statement(&format!(
+    db.execute_batch(&format!(
         "INSERT INTO sessions (id, character_id, created_at, updated_at) \
          VALUES ('legacy-solo', '{alice}', 'now', 'now')"
     ))
     .unwrap();
 
     // Confirm no session_characters row so load_session exercises the synthesis path.
-    db.execute_statement("DELETE FROM session_characters WHERE session_id = 'legacy-solo'")
+    db.execute_batch("DELETE FROM session_characters WHERE session_id = 'legacy-solo'")
         .unwrap();
 
     let loaded = db.load_session("legacy-solo").unwrap();

@@ -51,7 +51,7 @@ fn require_persona(changed: usize, id: &PersonaId) -> Result<()> {
 
 impl Database {
     /// The picture of the persona `id`, which must match `key` when there is one.
-    fn picture(&self, id: &PersonaId, key: Option<&str>) -> Result<Option<Vec<u8>>> {
+    fn persona_picture(&self, id: &PersonaId, key: Option<&str>) -> Result<Option<Vec<u8>>> {
         match self.conn.query_row(
             "SELECT picture_png FROM personas WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
             params![id.to_string(), key],
@@ -71,7 +71,7 @@ impl Database {
 
     /// Loads a persona's optional PNG bytes. Returns an error for an unknown id or read failure.
     pub fn load_persona_picture(&self, id: &PersonaId) -> Result<Option<Vec<u8>>> {
-        self.picture(id, None)
+        self.persona_picture(id, None)
     }
 
     /// Loads PNG bytes only if the picture still matches the supplied content key.
@@ -80,7 +80,7 @@ impl Database {
         id: &PersonaId,
         key: &str,
     ) -> Result<Option<Vec<u8>>> {
-        self.picture(id, Some(key))
+        self.persona_picture(id, Some(key))
     }
 
     /// Stores `persona` as a new persona under a new UUIDv4 and returns its id.

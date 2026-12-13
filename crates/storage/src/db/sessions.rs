@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::sampling_presets;
+use super::{Database, sampling_presets};
 use crate::error::{DbError, Result};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
@@ -425,45 +425,6 @@ fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
         })
 }
 
-pub fn insert_session(conn: &mut Connection, id: &str, session: &Session) -> Result<()> {
-    let name = derived_name(conn, session)?;
-    insert_session_as(conn, id, session, &name)
-}
-
-/// Stores `session` under `name` instead of the name derived from its characters' names.
-pub fn insert_session_as(
-    conn: &mut Connection,
-    id: &str,
-    session: &Session,
-    name: &str,
-) -> Result<()> {
-    insert(conn, id, session, name, None)
-}
-
-/// Like [`insert_session_as`], linked to the sampling preset `sampling_preset` instead of
-/// Default. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
-pub fn insert_session_linked(
-    conn: &mut Connection,
-    id: &str,
-    session: &Session,
-    name: &str,
-    sampling_preset: Uuid,
-) -> Result<()> {
-    insert(conn, id, session, name, Some(sampling_preset))
-}
-
-/// Like [`insert_session`], linked to the sampling preset `sampling_preset` instead of Default.
-/// A missing preset is `SamplingPresetNotFound`, and nothing is stored.
-pub fn insert_session_sampled(
-    conn: &mut Connection,
-    id: &str,
-    session: &Session,
-    sampling_preset: Uuid,
-) -> Result<()> {
-    let name = derived_name(conn, session)?;
-    insert(conn, id, session, &name, Some(sampling_preset))
-}
-
 fn insert(
     conn: &mut Connection,
     id: &str,
@@ -494,100 +455,6 @@ fn insert(
             Ok(())
         }
     )
-}
-
-pub fn save_session(conn: &mut Connection, id: &str, session: &Session) -> Result<()> {
-    let node_count = session.tree.node_count();
-    let worldbook_count = session.worldbooks.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.session.save",
-        session_id = id,
-        node_count = node_count,
-        worldbook_count = worldbook_count
-        ; {
-            let tx = begin_write(conn)?;
-            upsert_session_row(&tx, id, session)?;
-            tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
-                .map_err(|source| DbError::Query {
-                    context: "failed to clear messages".to_owned(),
-                    source,
-                })?;
-            tx.execute(
-                "DELETE FROM session_worldbooks WHERE session_id = ?1",
-                params![id],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to clear session_worldbooks".to_owned(),
-                source,
-            })?;
-            write_messages_and_worldbooks(&tx, id, session)?;
-            write_session_characters(&tx, id, &session.characters)?;
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit session save".to_owned(),
-                source,
-            })?;
-            Ok(())
-        }
-    )
-}
-
-/// The transaction behind [`super::Database::replace_session_cast`].
-pub fn replace_session_cast(
-    conn: &mut Connection,
-    id: &str,
-    chat_mode: ChatMode,
-    scenario: Option<&str>,
-    cast: impl FnOnce(&[CharacterAttachment]) -> Vec<CharacterAttachment>,
-) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.replace_cast", session_id = id ; {
-        let tx = begin_write(conn)?;
-        let affected = tx
-            .execute(
-                "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
-                params![chat_mode.as_db_str(), scenario, id],
-            )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to store the speaker mode and scenario of session {id}"),
-                source,
-            })?;
-        if affected == 0 {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        let stored = load_session_characters(&tx, id, None)?;
-        write_session_characters(&tx, id, &cast(&stored))?;
-        store_derived_name(&tx, id)?;
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit replace_session_cast".to_owned(),
-            source,
-        })
-    })
-}
-
-pub fn ids_matching_name(conn: &Connection, substring: &str) -> Result<Vec<String>> {
-    let escaped = substring
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    let mut stmt = conn
-        .prepare(
-            "SELECT id FROM sessions \
-             WHERE (display_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
-                OR (custom_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
-             ORDER BY id",
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to prepare session lookup".to_owned(),
-            source,
-        })?;
-    let rows = stmt
-        .query_map(params![escaped], |row| row.get::<_, String>(0))
-        .map_err(|source| DbError::Query {
-            context: "failed to execute session lookup".to_owned(),
-            source,
-        })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(DbError::Sqlite)
 }
 
 /// The ids of the branch path that ends in `leaf`, first message first, or nothing when the
@@ -641,70 +508,9 @@ fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) ->
     Ok(())
 }
 
-/// As [`crate::db::Database::fork_session`] describes.
-pub fn fork_session(
-    conn: &mut Connection,
-    source_id: &str,
-    fork_id: &str,
-    leaf: NodeId,
-    fork_name: impl FnOnce(&str) -> String,
-) -> Result<()> {
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.session.fork",
-        session_id = source_id,
-        fork_id = fork_id,
-        node_id = leaf
-        ; {
-            let tx = begin_write(conn)?;
-            let name = session_name(&tx, source_id)?;
-            let path = path_to(&tx, source_id, leaf)?;
-            let Some(head) = path.len().checked_sub(1) else {
-                return Err(DbError::MessageNotFound {
-                    session_id: source_id.to_owned(),
-                    node_id: leaf,
-                });
-            };
-            let now = now_iso8601();
-            // A column added to `sessions` belongs here unless it describes the one session.
-            tx.execute(
-                "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
-                 SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
-                 FROM sessions WHERE id = ?5",
-                params![fork_id, fork_name(&name), head as i64, now, source_id],
-            )
-            .map_err(|source| DbError::Query {
-                context: format!("failed to copy the row of session {source_id}"),
-                source,
-            })?;
-            copy_path(&tx, source_id, fork_id, &path)?;
-            super::file_summaries::copy_for_fork(&tx, source_id, fork_id)?;
-            for links in [
-                "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-                 SELECT ?1, character_id, attach_index, talkativeness, action_points
-                 FROM session_characters WHERE session_id = ?2",
-                "INSERT INTO session_worldbooks (session_id, worldbook_id)
-                 SELECT ?1, worldbook_id FROM session_worldbooks WHERE session_id = ?2
-                 ORDER BY rowid",
-            ] {
-                tx.execute(links, params![fork_id, source_id])
-                    .map_err(|source| DbError::Query {
-                        context: format!("failed to copy the links of session {source_id}"),
-                        source,
-                    })?;
-            }
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit session fork".to_owned(),
-                source,
-            })?;
-            Ok(())
-        }
-    )
-}
-
 /// The name the session shows: the one the user chose, else the one derived from its
 /// characters. Errors with [`DbError::SessionNotFound`] when no such session exists.
-pub fn session_name(conn: &Connection, id: &str) -> Result<String> {
+fn session_name(conn: &Connection, id: &str) -> Result<String> {
     conn.query_row(
         "SELECT COALESCE(custom_name, display_name, '') FROM sessions WHERE id = ?1",
         params![id],
@@ -716,26 +522,6 @@ pub fn session_name(conn: &Connection, id: &str) -> Result<String> {
         source,
     })?
     .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })
-}
-
-pub fn session_exists(conn: &Connection, id: &str) -> Result<bool> {
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sessions WHERE id = ?1",
-            params![id],
-            |row| row.get(0),
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to check session existence".to_owned(),
-            source,
-        })?;
-    tracing::debug!(
-        session_id = id,
-        result = "ok",
-        found = count > 0,
-        "db.session.exists"
-    );
-    Ok(count > 0)
 }
 
 /// Loads all message rows for `session_id` and assembles the arena tree.
@@ -869,47 +655,6 @@ fn load_session_worldbooks(conn: &Connection, session_id: &str) -> Result<Vec<Uu
         })
 }
 
-/// The World books the session attaches itself, in attaching order. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
-pub fn session_worldbooks(conn: &Connection, id: &str) -> Result<Vec<Uuid>> {
-    if !session_exists(conn, id)? {
-        return Err(DbError::SessionNotFound { id: id.to_owned() });
-    }
-    load_session_worldbooks(conn, id)
-}
-
-/// Attaches the World book `worldbook` to the session, or detaches it. Attaching a book already
-/// attached keeps its place in the order, and detaching one that is not attached changes nothing.
-/// The messages are not touched, so it is safe while a reply is being stored. Errors with
-/// [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
-pub fn set_session_worldbook(
-    conn: &Connection,
-    id: &str,
-    worldbook: Uuid,
-    attached: bool,
-) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_worldbook", session_id = id ; {
-        if !session_exists(conn, id)? {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        let sql = if attached {
-            "INSERT OR IGNORE INTO session_worldbooks (session_id, worldbook_id)
-             SELECT ?1, id FROM worldbooks WHERE id = ?2"
-        } else {
-            "DELETE FROM session_worldbooks WHERE session_id = ?1 AND worldbook_id = ?2"
-        };
-        conn.execute(sql, params![id, worldbook.to_string()])
-            .map_err(|source| DbError::Query {
-                context: "failed to set a session World book".to_owned(),
-                source,
-            })?;
-        if attached && !load_session_worldbooks(conn, id)?.contains(&worldbook) {
-            return Err(DbError::WorldbookNotFound { id: worldbook });
-        }
-        Ok(())
-    })
-}
-
 /// Group-chat character attachments ordered by `attach_index`. When the
 /// session predates group chat (no attachment rows), falls back to a single
 /// attachment built from the legacy `character_id` column.
@@ -967,7 +712,7 @@ fn load_session_characters(
 /// other field left at its default: what deciding its type and card, editing its group, or naming
 /// its messages' authors needs, without its message tree. Errors with
 /// [`DbError::SessionNotFound`] when no such session exists.
-pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
+fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
     let (character, persona, chat_mode, scenario): CastRow = conn
         .query_row(
             "SELECT character_id, persona_id, chat_mode, scenario FROM sessions WHERE id = ?1",
@@ -1001,132 +746,6 @@ pub fn load_session_cast(conn: &Connection, id: &str) -> Result<Session> {
 /// The speaker mode a session's `chat_mode` column names, the default for none or an unknown one.
 fn stored_chat_mode(column: Option<&str>) -> ChatMode {
     ChatMode::from_db_str(column.unwrap_or("")).unwrap_or_default()
-}
-
-pub fn load_session(conn: &Connection, id: &str) -> Result<Session> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
-            let (
-                model,
-                character,
-                persona,
-                head_id,
-                chat_mode_str,
-                scenario,
-                author_note_text,
-                author_note_depth,
-                author_note_at_top,
-            ): SessionRow = conn
-                .query_row(
-                    "SELECT model, character_id, persona_id, head_id,
-                            chat_mode, scenario,
-                            author_note, author_note_depth, author_note_at_top
-                     FROM sessions WHERE id = ?1",
-                    params![id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            super::read_optional_uuid(row, 1)?.map(CharacterId::from_uuid),
-                            super::read_optional_uuid(row, 2)?.map(PersonaId::from_uuid),
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                            row.get(7)?,
-                            row.get(8)?,
-                        ))
-                    },
-                )
-                .map_err(|source| DbError::Query {
-                    context: format!("session not found: {id}"),
-                    source,
-                })?;
-
-            let chat_mode = stored_chat_mode(chat_mode_str.as_deref());
-
-            let tree = load_message_tree(conn, id, head_id)?;
-            let worldbooks = load_session_worldbooks(conn, id)?;
-            let characters = load_session_characters(conn, id, character.as_ref())?;
-
-            let author_note = AuthorNote::from_row_parts(
-                author_note_text,
-                note_depth(id, author_note_depth),
-                author_note_at_top != 0,
-            );
-
-            Ok(Session {
-                tree,
-                model,
-                character,
-                worldbooks,
-                persona,
-                scenario,
-                characters,
-                chat_mode,
-                author_note,
-            })
-    })
-}
-
-pub fn list_sessions(conn: &Connection) -> Result<Vec<SessionListEntry>> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
-        // Each session's last message comes with its whole content, so a listing reads as much
-        // as those messages hold. Cut the content here if listing ever measures slow.
-        let mut stmt = conn
-            .prepare(
-                "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
-                        COUNT(m.id) AS message_count, s.character_id, s.persona_id,
-                        last.role, last.content, last.timestamp, last.speaker_id
-                 FROM sessions s
-                 LEFT JOIN messages m ON m.session_id = s.id
-                 LEFT JOIN messages last ON last.session_id = s.id AND last.id = s.head_id
-                 GROUP BY s.id
-                 ORDER BY s.updated_at DESC, s.rowid DESC",
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to prepare list_sessions query".to_owned(),
-                source,
-            })?;
-
-        let rows = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-                let updated_at: String = row.get(2)?;
-                let message_count: i64 = row.get(3)?;
-                let character = super::read_optional_uuid(row, 4)?.map(CharacterId::from_uuid);
-                let persona = super::read_optional_uuid(row, 5)?.map(PersonaId::from_uuid);
-                let speaker = super::read_optional_uuid(row, 9)?.map(CharacterId::from_uuid);
-                let last_message =
-                    read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?, speaker);
-                Ok(SessionListEntry {
-                    id,
-                    name,
-                    character,
-                    persona,
-                    cast: Vec::new(),
-                    message_count: message_count as usize,
-                    updated_at,
-                    last_message,
-                })
-            })
-            .map_err(|source| DbError::Query {
-                context: "failed to query sessions".to_owned(),
-                source,
-            })?;
-
-        let mut entries = rows
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|source| DbError::Query {
-                context: "failed to read session row".to_owned(),
-                source,
-            })?;
-        let mut casts = load_group_casts(conn)?;
-        for entry in &mut entries {
-            entry.cast = casts.remove(&entry.id).unwrap_or_default();
-        }
-        tracing::debug!(session_count = entries.len(), "db.session.list");
-        Ok(entries)
-    })
 }
 
 /// The cast of every group, in order, by session id.
@@ -1184,42 +803,6 @@ fn read_last_message(
     }
 }
 
-pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.delete", session_id = id ; {
-        let affected = conn
-            .execute("DELETE FROM sessions WHERE id = ?1", params![id])
-            .map_err(|source| DbError::Query {
-                context: "failed to delete session".to_owned(),
-                source,
-            })?;
-        tracing::debug!(session_id = id, affected = affected, "db.session.delete");
-        if affected == 0 {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        Ok(())
-    })
-}
-
-/// Sets the name the user chose for the session, which saves never overwrite and which takes
-/// the place of the derived name in listings and searches. Leaves the activity time alone.
-pub fn rename_session(conn: &Connection, id: &str, name: &str) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
-        let affected = conn
-            .execute(
-                "UPDATE sessions SET custom_name = ?1 WHERE id = ?2",
-                params![name, id],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to rename session".to_owned(),
-                source,
-            })?;
-        if affected == 0 {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        Ok(())
-    })
-}
-
 /// The author's note depth stored as `raw` for the session `session_id`. A value no depth can
 /// have is logged and read as [`DEFAULT_DEPTH`].
 fn note_depth(session_id: &str, raw: i64) -> u32 {
@@ -1234,126 +817,11 @@ fn note_depth(session_id: &str, raw: i64) -> u32 {
     })
 }
 
-/// The session's author's note as stored: its text, which is empty when there is no note, and the
-/// depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`] when no
-/// such session exists.
-pub fn session_author_note(conn: &Connection, id: &str) -> Result<AuthorNote> {
-    let (text, depth, at_top): (Option<String>, i64, i64) = conn
-        .query_row(
-            "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|source| DbError::Query {
-            context: format!("failed to load the author's note of session {id}"),
-            source,
-        })?
-        .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
-    Ok(AuthorNote {
-        text: text.unwrap_or_default(),
-        depth: note_depth(id, depth),
-        at_top: at_top != 0,
-    })
-}
-
-/// Stores the session's author's note. Text that is empty or only whitespace stores no note, and
-/// the depth and pin are kept for when one is written. Errors with
-/// [`DbError::SessionNotFound`] when no such session exists.
-pub fn set_session_author_note(conn: &Connection, id: &str, note: &AuthorNote) -> Result<()> {
-    let text = (!note.is_blank()).then_some(note.text.as_str());
-    let affected = conn
-        .execute(
-            "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
-             WHERE id = ?4",
-            params![text, note.depth, note.at_top, id],
-        )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to store the author's note of session {id}"),
-            source,
-        })?;
-    if affected == 0 {
-        return Err(DbError::SessionNotFound { id: id.to_owned() });
-    }
-    Ok(())
-}
-
 /// The columns of a stored session that follow from its solo character.
 pub struct CharacterBinding {
     pub id: CharacterId,
     /// Shown in session listings until the user names the session.
     pub name: String,
-}
-
-/// Binds the session to one character, or to none with `None`, in one transaction. The
-/// messages are not touched, so it is safe while a reply is being stored. A system prompt link
-/// equal to the old type's built-in moves to the new type's built-in in the same write, and any
-/// other link stays. Errors with [`DbError::SessionNotFound`] when no such session exists.
-pub fn set_session_character(
-    conn: &mut Connection,
-    id: &str,
-    binding: Option<&CharacterBinding>,
-) -> Result<()> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
-        let tx = begin_write(conn)?;
-        let (character, name) = match binding {
-            Some(binding) => (Some(binding.id.to_string()), binding.name.as_str()),
-            None => (None, BLANK_SESSION_NAME),
-        };
-        let affected = tx
-            .execute(
-                &format!(
-                    "UPDATE sessions
-                     SET character_id = ?1, display_name = ?2,
-                         system_prompt_id = CASE
-                             WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?4 ELSE ?5 END
-                             THEN ?6 ELSE system_prompt_id END
-                     WHERE id = ?3"
-                ),
-                params![
-                    character,
-                    name,
-                    id,
-                    built_in_for(CharacterPresence::WithCharacter).to_string(),
-                    built_in_for(CharacterPresence::WithoutCharacter).to_string(),
-                    built_in_for(character.as_ref().map_or(
-                        CharacterPresence::WithoutCharacter,
-                        |_| CharacterPresence::WithCharacter,
-                    ))
-                    .to_string(),
-                ],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to set the session character".to_owned(),
-                source,
-            })?;
-        if affected == 0 {
-            return Err(DbError::SessionNotFound { id: id.to_owned() });
-        }
-        tx.execute(
-            "DELETE FROM session_characters WHERE session_id = ?1",
-            params![id],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to clear session_characters".to_owned(),
-            source,
-        })?;
-        if let Some(character) = character {
-            tx.execute(
-                "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
-                 VALUES (?1, ?2, 0, 1.0, 0.0)",
-                params![id, character],
-            )
-            .map_err(|source| DbError::Query {
-                context: "failed to insert session_characters row".to_owned(),
-                source,
-            })?;
-        }
-        tx.commit().map_err(|source| DbError::Query {
-            context: "failed to commit session character".to_owned(),
-            source,
-        })
-    })
 }
 
 fn replace_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()> {
@@ -1411,84 +879,6 @@ fn insert_message(conn: &Connection, session_id: &str, node: &Node) -> Result<()
     Ok(())
 }
 
-pub fn upsert_message(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
-    let node_id = node.id;
-    let role = node.message.role.to_string();
-    let content_bytes = node.message.content.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.message.upsert",
-        session_id = session_id,
-        node_id = node_id,
-        role = role,
-        content_bytes = content_bytes
-        ; {
-            let tx = begin_write(conn)?;
-            replace_message(&tx, session_id, node)?;
-            tx.commit().map_err(|source| DbError::Query {
-                context: "failed to commit upsert_message".to_owned(),
-                source,
-            })?;
-            Ok(())
-        }
-    )
-}
-
-/// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
-/// one transaction so that a failure in any step leaves the session as it was. Errors with
-/// [`DbError::MessageIdTaken`] when another writer stored a message under `node.id` since the
-/// caller read the session, so the message stored there is never overwritten.
-pub fn append_node(conn: &mut Connection, session_id: &str, node: &Node) -> Result<()> {
-    append_nodes(conn, session_id, std::slice::from_ref(node))
-}
-
-/// Stores `nodes` in order, each a child of the node before it (the first a child of a stored
-/// node), makes each the preferred child of its parent, and makes the last the session head, as
-/// one transaction so that a failure in any step stores none of them. Errors with
-/// [`DbError::MessageIdTaken`] when a message is already stored under the id of any of them.
-pub fn append_nodes(conn: &mut Connection, session_id: &str, nodes: &[Node]) -> Result<()> {
-    let tx = begin_write(conn)?;
-    write_appended(&tx, session_id, nodes)?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit append_nodes".to_owned(),
-        source,
-    })
-}
-
-/// Stores `nodes` as [`append_nodes`] does and, in the same transaction, applies `change` to the
-/// group's action values as they are stored at that moment, so a cast edit made since the change
-/// was decided is kept. All or nothing. Errors as [`append_nodes`] does.
-pub fn append_nodes_changing_action_values(
-    conn: &mut Connection,
-    session_id: &str,
-    nodes: &[Node],
-    change: &ActionValueChange,
-) -> Result<()> {
-    let tx = begin_write(conn)?;
-    write_appended(&tx, session_id, nodes)?;
-    let mut cast = load_session_characters(&tx, session_id, None)?;
-    change.apply(&mut cast);
-    for member in &cast {
-        tx.execute(
-            "UPDATE session_characters SET action_points = ?3
-             WHERE session_id = ?1 AND character_id = ?2",
-            params![
-                session_id,
-                member.id.to_string(),
-                member.action_points as f64
-            ],
-        )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to store the action value of {}", member.id),
-            source,
-        })?;
-    }
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit append_nodes_changing_action_values".to_owned(),
-        source,
-    })
-}
-
 /// The writes of [`append_nodes`], inside the caller's transaction.
 fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Result<()> {
     for node in nodes {
@@ -1519,81 +909,7 @@ fn write_appended(tx: &Transaction<'_>, session_id: &str, nodes: &[Node]) -> Res
     Ok(())
 }
 
-/// Stores `message` as node `id` between `parent` and the parent's children: those children move
-/// under it, it becomes the branch the parent follows, and it follows the branch the parent
-/// followed. The head stays where it is. One transaction, so a failure leaves the session as it
-/// was. Errors with [`DbError::MessageNotFound`] when `parent` is not stored, and with
-/// [`DbError::Query`] when `id` is already taken or the database cannot be written.
-pub fn splice_message(
-    conn: &mut Connection,
-    session_id: &str,
-    id: NodeId,
-    parent: NodeId,
-    message: &Message,
-) -> Result<()> {
-    let tx = begin_write(conn)?;
-    let inserted = tx
-        .execute(
-            "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
-             SELECT ?1, ?2, ?3, preferred_child_id, ?4, ?5, ?6, ?7, ?8, ?9
-             FROM messages WHERE session_id = ?2 AND id = ?3",
-            params![
-                id as i64,
-                session_id,
-                parent as i64,
-                message.role.to_string(),
-                message.content,
-                message.timestamp,
-                message.thought_seconds.map(i64::from),
-                message.speaker.as_ref().map(CharacterId::to_string),
-                message.pre_turn_action_points,
-            ],
-        )
-        .map_err(|source| DbError::Query {
-            context: "failed to insert the spliced message".to_owned(),
-            source,
-        })?;
-    if inserted == 0 {
-        return Err(DbError::MessageNotFound {
-            session_id: session_id.to_owned(),
-            node_id: parent,
-        });
-    }
-    tx.execute(
-        "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
-        params![id as i64, session_id, parent as i64],
-    )
-    .map_err(|source| DbError::Query {
-        context: "failed to move children under the spliced message".to_owned(),
-        source,
-    })?;
-    update_preferred_child(&tx, session_id, parent, id)?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit splice_message".to_owned(),
-        source,
-    })
-}
-
-/// Records `choices` as (parent, preferred child) branch choices and makes `head` the session
-/// head, as one transaction so that a failure in any step leaves the session as it was.
-pub fn select_branch(
-    conn: &mut Connection,
-    session_id: &str,
-    choices: &[(NodeId, NodeId)],
-    head: NodeId,
-) -> Result<()> {
-    let tx = begin_write(conn)?;
-    for &(parent, child) in choices {
-        update_preferred_child(&tx, session_id, parent, child)?;
-    }
-    update_head(&tx, session_id, Some(head))?;
-    tx.commit().map_err(|source| DbError::Query {
-        context: "failed to commit select_branch".to_owned(),
-        source,
-    })
-}
-
-pub fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
+fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
     let now = now_iso8601();
     let head_id_display = head_id
         .map(|h| h.to_string())
@@ -1625,7 +941,7 @@ pub fn update_head(conn: &Connection, session_id: &str, head_id: Option<NodeId>)
     result.map(|_| ())
 }
 
-pub fn update_preferred_child(
+fn update_preferred_child(
     conn: &Connection,
     session_id: &str,
     parent_id: NodeId,
@@ -1661,12 +977,725 @@ pub fn update_preferred_child(
     result.map(|_| ())
 }
 
+impl Database {
+    /// The session `id` with only its character, persona, cast, speaker mode and scenario read,
+    /// every other field left at its default: what deciding its type and card, editing its group,
+    /// or naming its messages' authors needs, without its message tree. Errors with
+    /// [`DbError::SessionNotFound`] when no such session exists.
+    pub fn load_session_cast(&self, id: &str) -> Result<Session> {
+        load_session_cast(&self.conn, id)
+    }
+
+    /// The name the session shows. Errors with [`DbError::SessionNotFound`] for an unknown
+    /// session.
+    pub fn session_name(&self, id: &str) -> Result<String> {
+        session_name(&self.conn, id)
+    }
+
+    pub fn update_head(&self, session_id: &str, head_id: Option<NodeId>) -> Result<()> {
+        update_head(&self.conn, session_id, head_id)
+    }
+
+    pub fn update_preferred_child(
+        &self,
+        session_id: &str,
+        parent_id: NodeId,
+        child_id: NodeId,
+    ) -> Result<()> {
+        update_preferred_child(&self.conn, session_id, parent_id, child_id)
+    }
+
+    pub fn insert_session(&mut self, id: &str, session: &Session) -> Result<()> {
+        let name = derived_name(&self.conn, session)?;
+        self.insert_session_as(id, session, &name)
+    }
+
+    /// Stores `session` under `name` instead of the name derived from its characters' names.
+    pub fn insert_session_as(&mut self, id: &str, session: &Session, name: &str) -> Result<()> {
+        insert(&mut self.conn, id, session, name, None)
+    }
+
+    /// Stores `session` under the name derived from its characters' names, linked to the sampling
+    /// preset `sampling_preset`. A missing preset is `SamplingPresetNotFound`, and nothing is
+    /// stored.
+    pub fn insert_session_sampled(
+        &mut self,
+        id: &str,
+        session: &Session,
+        sampling_preset: Uuid,
+    ) -> Result<()> {
+        let name = derived_name(&self.conn, session)?;
+        insert(&mut self.conn, id, session, &name, Some(sampling_preset))
+    }
+
+    /// Like [`Self::insert_session_as`], linked to the sampling preset `sampling_preset` in the
+    /// same transaction. A missing preset is `SamplingPresetNotFound`, and nothing is stored.
+    pub fn insert_session_linked(
+        &mut self,
+        id: &str,
+        session: &Session,
+        name: &str,
+        sampling_preset: Uuid,
+    ) -> Result<()> {
+        insert(&mut self.conn, id, session, name, Some(sampling_preset))
+    }
+
+    /// Binds the session to one character, or to none with `None`, in one transaction. The
+    /// messages are not touched, so it is safe while a reply is being stored. A system prompt link
+    /// equal to the old type's built-in moves to the new type's built-in in the same write, and any
+    /// other link stays. Errors with [`DbError::SessionNotFound`] when no such session exists.
+    pub fn set_session_character(
+        &mut self,
+        id: &str,
+        binding: Option<&CharacterBinding>,
+    ) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_character", session_id = id ; {
+            let tx = begin_write(&mut self.conn)?;
+            let (character, name) = match binding {
+                Some(binding) => (Some(binding.id.to_string()), binding.name.as_str()),
+                None => (None, BLANK_SESSION_NAME),
+            };
+            let affected = tx
+                .execute(
+                    &format!(
+                        "UPDATE sessions
+                         SET character_id = ?1, display_name = ?2,
+                             system_prompt_id = CASE
+                                 WHEN system_prompt_id = CASE WHEN {HAS_CHARACTER} THEN ?4 ELSE ?5 END
+                                 THEN ?6 ELSE system_prompt_id END
+                         WHERE id = ?3"
+                    ),
+                    params![
+                        character,
+                        name,
+                        id,
+                        built_in_for(CharacterPresence::WithCharacter).to_string(),
+                        built_in_for(CharacterPresence::WithoutCharacter).to_string(),
+                        built_in_for(character.as_ref().map_or(
+                            CharacterPresence::WithoutCharacter,
+                            |_| CharacterPresence::WithCharacter,
+                        ))
+                        .to_string(),
+                    ],
+                )
+                .map_err(|source| DbError::Query {
+                    context: "failed to set the session character".to_owned(),
+                    source,
+                })?;
+            if affected == 0 {
+                return Err(DbError::SessionNotFound { id: id.to_owned() });
+            }
+            tx.execute(
+                "DELETE FROM session_characters WHERE session_id = ?1",
+                params![id],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to clear session_characters".to_owned(),
+                source,
+            })?;
+            if let Some(character) = character {
+                tx.execute(
+                    "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
+                     VALUES (?1, ?2, 0, 1.0, 0.0)",
+                    params![id, character],
+                )
+                .map_err(|source| DbError::Query {
+                    context: "failed to insert session_characters row".to_owned(),
+                    source,
+                })?;
+            }
+            tx.commit().map_err(|source| DbError::Query {
+                context: "failed to commit session character".to_owned(),
+                source,
+            })
+        })
+    }
+
+    /// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast`
+    /// makes it from the cast as stored, in one transaction, so that `cast` sees action values a
+    /// running turn chain stored a moment before. The session is listed under the name derived
+    /// from its new cast. The messages, the solo character and the persona are not touched.
+    /// Errors with [`DbError::SessionNotFound`] when no such session exists, and nothing is
+    /// stored.
+    pub fn replace_session_cast(
+        &mut self,
+        id: &str,
+        chat_mode: ChatMode,
+        scenario: Option<&str>,
+        cast: impl FnOnce(&[CharacterAttachment]) -> Vec<CharacterAttachment>,
+    ) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.replace_cast", session_id = id ; {
+            let tx = begin_write(&mut self.conn)?;
+            let affected = tx
+                .execute(
+                    "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
+                    params![chat_mode.as_db_str(), scenario, id],
+                )
+                .map_err(|source| DbError::Query {
+                    context: format!("failed to store the speaker mode and scenario of session {id}"),
+                    source,
+                })?;
+            if affected == 0 {
+                return Err(DbError::SessionNotFound { id: id.to_owned() });
+            }
+            let stored = load_session_characters(&tx, id, None)?;
+            write_session_characters(&tx, id, &cast(&stored))?;
+            store_derived_name(&tx, id)?;
+            tx.commit().map_err(|source| DbError::Query {
+                context: "failed to commit replace_session_cast".to_owned(),
+                source,
+            })
+        })
+    }
+
+    /// The World books the session attaches itself, in attaching order. Errors with
+    /// [`DbError::SessionNotFound`] when no such session exists.
+    pub fn session_worldbooks(&self, id: &str) -> Result<Vec<Uuid>> {
+        if !self.session_exists(id)? {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        load_session_worldbooks(&self.conn, id)
+    }
+
+    /// Attaches the World book `worldbook` to the session, or detaches it. Attaching a book already
+    /// attached keeps its place in the order, and detaching one that is not attached changes nothing.
+    /// The messages are not touched, so it is safe while a reply is being stored. Errors with
+    /// [`DbError::SessionNotFound`] and [`DbError::WorldbookNotFound`].
+    pub fn set_session_worldbook(&self, id: &str, worldbook: Uuid, attached: bool) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.set_worldbook", session_id = id ; {
+            if !self.session_exists(id)? {
+                return Err(DbError::SessionNotFound { id: id.to_owned() });
+            }
+            let sql = if attached {
+                "INSERT OR IGNORE INTO session_worldbooks (session_id, worldbook_id)
+                 SELECT ?1, id FROM worldbooks WHERE id = ?2"
+            } else {
+                "DELETE FROM session_worldbooks WHERE session_id = ?1 AND worldbook_id = ?2"
+            };
+            self.conn.execute(sql, params![id, worldbook.to_string()])
+                .map_err(|source| DbError::Query {
+                    context: "failed to set a session World book".to_owned(),
+                    source,
+                })?;
+            if attached && !load_session_worldbooks(&self.conn, id)?.contains(&worldbook) {
+                return Err(DbError::WorldbookNotFound { id: worldbook });
+            }
+            Ok(())
+        })
+    }
+
+    pub fn save_session(&mut self, id: &str, session: &Session) -> Result<()> {
+        let node_count = session.tree.node_count();
+        let worldbook_count = session.worldbooks.len();
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.session.save",
+            session_id = id,
+            node_count = node_count,
+            worldbook_count = worldbook_count
+            ; {
+                let tx = begin_write(&mut self.conn)?;
+                upsert_session_row(&tx, id, session)?;
+                tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])
+                    .map_err(|source| DbError::Query {
+                        context: "failed to clear messages".to_owned(),
+                        source,
+                    })?;
+                tx.execute(
+                    "DELETE FROM session_worldbooks WHERE session_id = ?1",
+                    params![id],
+                )
+                .map_err(|source| DbError::Query {
+                    context: "failed to clear session_worldbooks".to_owned(),
+                    source,
+                })?;
+                write_messages_and_worldbooks(&tx, id, session)?;
+                write_session_characters(&tx, id, &session.characters)?;
+                tx.commit().map_err(|source| DbError::Query {
+                    context: "failed to commit session save".to_owned(),
+                    source,
+                })?;
+                Ok(())
+            }
+        )
+    }
+
+    /// Stores the session `fork_id` as a copy of `source_id` that holds only the branch path
+    /// ending in `leaf`, which becomes its head. It keeps every setting and link of the source
+    /// and is listed under the custom name `fork_name` makes of the source's listed name. The
+    /// source is not changed, and the fork is stored whole or not at all. The fork gets the
+    /// source's `done` and `failed` file summaries for the file snapshots it holds.
+    ///
+    /// Errors with [`DbError::SessionNotFound`] or [`DbError::MessageNotFound`].
+    pub fn fork_session(
+        &mut self,
+        source_id: &str,
+        fork_id: &str,
+        leaf: NodeId,
+        fork_name: impl FnOnce(&str) -> String,
+    ) -> Result<()> {
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.session.fork",
+            session_id = source_id,
+            fork_id = fork_id,
+            node_id = leaf
+            ; {
+                let tx = begin_write(&mut self.conn)?;
+                let name = session_name(&tx, source_id)?;
+                let path = path_to(&tx, source_id, leaf)?;
+                let Some(head) = path.len().checked_sub(1) else {
+                    return Err(DbError::MessageNotFound {
+                        session_id: source_id.to_owned(),
+                        node_id: leaf,
+                    });
+                };
+                let now = now_iso8601();
+                // A column added to `sessions` belongs here unless it describes the one session.
+                tx.execute(
+                    "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
+                     SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, character_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                     FROM sessions WHERE id = ?5",
+                    params![fork_id, fork_name(&name), head as i64, now, source_id],
+                )
+                .map_err(|source| DbError::Query {
+                    context: format!("failed to copy the row of session {source_id}"),
+                    source,
+                })?;
+                copy_path(&tx, source_id, fork_id, &path)?;
+                super::file_summaries::copy_for_fork(&tx, source_id, fork_id)?;
+                for links in [
+                    "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
+                     SELECT ?1, character_id, attach_index, talkativeness, action_points
+                     FROM session_characters WHERE session_id = ?2",
+                    "INSERT INTO session_worldbooks (session_id, worldbook_id)
+                     SELECT ?1, worldbook_id FROM session_worldbooks WHERE session_id = ?2
+                     ORDER BY rowid",
+                ] {
+                    tx.execute(links, params![fork_id, source_id])
+                        .map_err(|source| DbError::Query {
+                            context: format!("failed to copy the links of session {source_id}"),
+                            source,
+                        })?;
+                }
+                tx.commit().map_err(|source| DbError::Query {
+                    context: "failed to commit session fork".to_owned(),
+                    source,
+                })?;
+                Ok(())
+            }
+        )
+    }
+
+    pub fn load_session(&self, id: &str) -> Result<Session> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.load", session_id = id ; {
+                let (
+                    model,
+                    character,
+                    persona,
+                    head_id,
+                    chat_mode_str,
+                    scenario,
+                    author_note_text,
+                    author_note_depth,
+                    author_note_at_top,
+                ): SessionRow = self.conn
+                    .query_row(
+                        "SELECT model, character_id, persona_id, head_id,
+                                chat_mode, scenario,
+                                author_note, author_note_depth, author_note_at_top
+                         FROM sessions WHERE id = ?1",
+                        params![id],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                super::read_optional_uuid(row, 1)?.map(CharacterId::from_uuid),
+                                super::read_optional_uuid(row, 2)?.map(PersonaId::from_uuid),
+                                row.get(3)?,
+                                row.get(4)?,
+                                row.get(5)?,
+                                row.get(6)?,
+                                row.get(7)?,
+                                row.get(8)?,
+                            ))
+                        },
+                    )
+                    .map_err(|source| DbError::Query {
+                        context: format!("session not found: {id}"),
+                        source,
+                    })?;
+
+                let chat_mode = stored_chat_mode(chat_mode_str.as_deref());
+
+                let tree = load_message_tree(&self.conn, id, head_id)?;
+                let worldbooks = load_session_worldbooks(&self.conn, id)?;
+                let characters = load_session_characters(&self.conn, id, character.as_ref())?;
+
+                let author_note = AuthorNote::from_row_parts(
+                    author_note_text,
+                    note_depth(id, author_note_depth),
+                    author_note_at_top != 0,
+                );
+
+                Ok(Session {
+                    tree,
+                    model,
+                    character,
+                    worldbooks,
+                    persona,
+                    scenario,
+                    characters,
+                    chat_mode,
+                    author_note,
+                })
+        })
+    }
+
+    /// The session's author's note as stored, with empty text when it has none. Errors with
+    /// [`DbError::SessionNotFound`] for an unknown session.
+    pub fn session_author_note(&self, id: &str) -> Result<AuthorNote> {
+        let (text, depth, at_top): (Option<String>, i64, i64) = self.conn
+            .query_row(
+                "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|source| DbError::Query {
+                context: format!("failed to load the author's note of session {id}"),
+                source,
+            })?
+            .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
+        Ok(AuthorNote {
+            text: text.unwrap_or_default(),
+            depth: note_depth(id, depth),
+            at_top: at_top != 0,
+        })
+    }
+
+    /// Stores the session's author's note; text that is blank stores no note and keeps the depth
+    /// and pin. Errors with [`DbError::SessionNotFound`] for an unknown session.
+    pub fn set_session_author_note(&self, id: &str, note: &AuthorNote) -> Result<()> {
+        let text = (!note.is_blank()).then_some(note.text.as_str());
+        let affected = self.conn
+            .execute(
+                "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
+                 WHERE id = ?4",
+                params![text, note.depth, note.at_top, id],
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to store the author's note of session {id}"),
+                source,
+            })?;
+        if affected == 0 {
+            return Err(DbError::SessionNotFound { id: id.to_owned() });
+        }
+        Ok(())
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<SessionListEntry>> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
+            // Each session's last message comes with its whole content, so a listing reads as much
+            // as those messages hold. Cut the content here if listing ever measures slow.
+            let mut stmt = self.conn
+                .prepare(
+                    "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
+                            COUNT(m.id) AS message_count, s.character_id, s.persona_id,
+                            last.role, last.content, last.timestamp, last.speaker_id
+                     FROM sessions s
+                     LEFT JOIN messages m ON m.session_id = s.id
+                     LEFT JOIN messages last ON last.session_id = s.id AND last.id = s.head_id
+                     GROUP BY s.id
+                     ORDER BY s.updated_at DESC, s.rowid DESC",
+                )
+                .map_err(|source| DbError::Query {
+                    context: "failed to prepare list_sessions query".to_owned(),
+                    source,
+                })?;
+
+            let rows = stmt
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                    let updated_at: String = row.get(2)?;
+                    let message_count: i64 = row.get(3)?;
+                    let character = super::read_optional_uuid(row, 4)?.map(CharacterId::from_uuid);
+                    let persona = super::read_optional_uuid(row, 5)?.map(PersonaId::from_uuid);
+                    let speaker = super::read_optional_uuid(row, 9)?.map(CharacterId::from_uuid);
+                    let last_message =
+                        read_last_message(&id, row.get(6)?, row.get(7)?, row.get(8)?, speaker);
+                    Ok(SessionListEntry {
+                        id,
+                        name,
+                        character,
+                        persona,
+                        cast: Vec::new(),
+                        message_count: message_count as usize,
+                        updated_at,
+                        last_message,
+                    })
+                })
+                .map_err(|source| DbError::Query {
+                    context: "failed to query sessions".to_owned(),
+                    source,
+                })?;
+
+            let mut entries = rows
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(|source| DbError::Query {
+                    context: "failed to read session row".to_owned(),
+                    source,
+                })?;
+            let mut casts = load_group_casts(&self.conn)?;
+            for entry in &mut entries {
+                entry.cast = casts.remove(&entry.id).unwrap_or_default();
+            }
+            tracing::debug!(session_count = entries.len(), "db.session.list");
+            Ok(entries)
+        })
+    }
+
+    pub fn delete_session(&self, id: &str) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.delete", session_id = id ; {
+            let affected = self.conn
+                .execute("DELETE FROM sessions WHERE id = ?1", params![id])
+                .map_err(|source| DbError::Query {
+                    context: "failed to delete session".to_owned(),
+                    source,
+                })?;
+            tracing::debug!(session_id = id, affected = affected, "db.session.delete");
+            if affected == 0 {
+                return Err(DbError::SessionNotFound { id: id.to_owned() });
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets the name the user chose for the session, which saves never overwrite and which takes
+    /// the place of the derived name in listings and searches. Leaves the activity time alone.
+    pub fn rename_session(&self, id: &str, name: &str) -> Result<()> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.rename", session_id = id ; {
+            let affected = self.conn
+                .execute(
+                    "UPDATE sessions SET custom_name = ?1 WHERE id = ?2",
+                    params![name, id],
+                )
+                .map_err(|source| DbError::Query {
+                    context: "failed to rename session".to_owned(),
+                    source,
+                })?;
+            if affected == 0 {
+                return Err(DbError::SessionNotFound { id: id.to_owned() });
+            }
+            Ok(())
+        })
+    }
+
+    pub fn upsert_message(&mut self, session_id: &str, node: &Node) -> Result<()> {
+        let node_id = node.id;
+        let role = node.message.role.to_string();
+        let content_bytes = node.message.content.len();
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.message.upsert",
+            session_id = session_id,
+            node_id = node_id,
+            role = role,
+            content_bytes = content_bytes
+            ; {
+                let tx = begin_write(&mut self.conn)?;
+                replace_message(&tx, session_id, node)?;
+                tx.commit().map_err(|source| DbError::Query {
+                    context: "failed to commit upsert_message".to_owned(),
+                    source,
+                })?;
+                Ok(())
+            }
+        )
+    }
+
+    /// Stores `node`, makes it the preferred child of its parent, and makes it the session head, as
+    /// one transaction so that a failure in any step leaves the session as it was. Errors with
+    /// [`DbError::MessageIdTaken`] when another writer stored a message under `node.id` since the
+    /// caller read the session, so the message stored there is never overwritten.
+    pub fn append_node(&mut self, session_id: &str, node: &Node) -> Result<()> {
+        self.append_nodes(session_id, std::slice::from_ref(node))
+    }
+
+    /// Stores `nodes` in order, each a child of the node before it (the first a child of a stored
+    /// node), makes each the preferred child of its parent, and makes the last the session head, as
+    /// one transaction so that a failure in any step stores none of them. Errors with
+    /// [`DbError::MessageIdTaken`] when a message is already stored under the id of any of them.
+    pub fn append_nodes(&mut self, session_id: &str, nodes: &[Node]) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        write_appended(&tx, session_id, nodes)?;
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit append_nodes".to_owned(),
+            source,
+        })
+    }
+
+    /// Stores `nodes` as [`Self::append_nodes`] does and, in the same transaction, applies `change` to the
+    /// group's action values as they are stored at that moment, so a cast edit made since the change
+    /// was decided is kept. All or nothing. Errors as [`Self::append_nodes`] does.
+    pub fn append_nodes_changing_action_values(
+        &mut self,
+        session_id: &str,
+        nodes: &[Node],
+        change: &ActionValueChange,
+    ) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        write_appended(&tx, session_id, nodes)?;
+        let mut cast = load_session_characters(&tx, session_id, None)?;
+        change.apply(&mut cast);
+        for member in &cast {
+            tx.execute(
+                "UPDATE session_characters SET action_points = ?3
+                 WHERE session_id = ?1 AND character_id = ?2",
+                params![
+                    session_id,
+                    member.id.to_string(),
+                    member.action_points as f64
+                ],
+            )
+            .map_err(|source| DbError::Query {
+                context: format!("failed to store the action value of {}", member.id),
+                source,
+            })?;
+        }
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit append_nodes_changing_action_values".to_owned(),
+            source,
+        })
+    }
+
+    /// Stores `message` as node `id` between `parent` and the parent's children, all or nothing:
+    /// the children move under it, it becomes the branch the parent follows, and it follows the
+    /// branch the parent followed. The head stays. Errors with [`DbError::MessageNotFound`] when
+    /// `parent` is not stored, and with [`DbError::Query`] when `id` is taken.
+    pub fn splice_message(
+        &mut self,
+        session_id: &str,
+        id: NodeId,
+        parent: NodeId,
+        message: &Message,
+    ) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO messages (id, session_id, parent_id, preferred_child_id, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points)
+                 SELECT ?1, ?2, ?3, preferred_child_id, ?4, ?5, ?6, ?7, ?8, ?9
+                 FROM messages WHERE session_id = ?2 AND id = ?3",
+                params![
+                    id as i64,
+                    session_id,
+                    parent as i64,
+                    message.role.to_string(),
+                    message.content,
+                    message.timestamp,
+                    message.thought_seconds.map(i64::from),
+                    message.speaker.as_ref().map(CharacterId::to_string),
+                    message.pre_turn_action_points,
+                ],
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to insert the spliced message".to_owned(),
+                source,
+            })?;
+        if inserted == 0 {
+            return Err(DbError::MessageNotFound {
+                session_id: session_id.to_owned(),
+                node_id: parent,
+            });
+        }
+        tx.execute(
+            "UPDATE messages SET parent_id = ?1 WHERE session_id = ?2 AND parent_id = ?3 AND id != ?1",
+            params![id as i64, session_id, parent as i64],
+        )
+        .map_err(|source| DbError::Query {
+            context: "failed to move children under the spliced message".to_owned(),
+            source,
+        })?;
+        update_preferred_child(&tx, session_id, parent, id)?;
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit splice_message".to_owned(),
+            source,
+        })
+    }
+
+    /// Makes `head` the session head and records each (parent, child) pair of `choices` as the
+    /// branch the parent last followed, all or nothing.
+    pub fn select_branch(
+        &mut self,
+        session_id: &str,
+        choices: &[(NodeId, NodeId)],
+        head: NodeId,
+    ) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        for &(parent, child) in choices {
+            update_preferred_child(&tx, session_id, parent, child)?;
+        }
+        update_head(&tx, session_id, Some(head))?;
+        tx.commit().map_err(|source| DbError::Query {
+            context: "failed to commit select_branch".to_owned(),
+            source,
+        })
+    }
+
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to check session existence".to_owned(),
+                source,
+            })?;
+        tracing::debug!(
+            session_id = id,
+            result = "ok",
+            found = count > 0,
+            "db.session.exists"
+        );
+        Ok(count > 0)
+    }
+
+    pub fn session_ids_matching_name(&self, substring: &str) -> Result<Vec<String>> {
+        let escaped = substring
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id FROM sessions \
+                 WHERE (display_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
+                    OR (custom_name LIKE '%' || ?1 || '%' ESCAPE '\\' COLLATE NOCASE) \
+                 ORDER BY id",
+            )
+            .map_err(|source| DbError::Query {
+                context: "failed to prepare session lookup".to_owned(),
+                source,
+            })?;
+        let rows = stmt
+            .query_map(params![escaped], |row| row.get::<_, String>(0))
+            .map_err(|source| DbError::Query {
+                context: "failed to execute session lookup".to_owned(),
+                source,
+            })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(DbError::Sqlite)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use rusqlite::{Connection, params};
+    use rusqlite::params;
 
     use crate::db::FileSummaryStatus;
-    use crate::db::migrations::run_migrations;
     use adamantine_core::character::CharacterId;
     use adamantine_core::session::{Message, MessageTree, Node, Role, Session};
 
@@ -1677,12 +1706,10 @@ mod tests {
     const BOOK_ONE: Uuid = uuid::uuid!("6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a01");
     const BOOK_TWO: Uuid = uuid::uuid!("6f1d0c56-3f0a-4c55-9d52-0d6c3f6e0a02");
 
-    fn setup_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        run_migrations(&conn).unwrap();
+    fn setup_db() -> Database {
+        let db = Database::in_memory();
         store_characters(
-            &conn,
+            db.conn(),
             &[
                 "TestChar",
                 "OtherChar",
@@ -1694,16 +1721,17 @@ mod tests {
                 "legacy",
             ],
         );
-        store_personas(&conn, &["TestUser", "charles", "me"]);
+        store_personas(db.conn(), &["TestUser", "charles", "me"]);
         for (id, name) in [(BOOK_ONE, "one"), (BOOK_TWO, "two")] {
-            conn.execute(
-                "INSERT INTO worldbooks (id, name, name_key, entries, created_at, updated_at)
+            db.conn()
+                .execute(
+                    "INSERT INTO worldbooks (id, name, name_key, entries, created_at, updated_at)
                  VALUES (?1, ?2, ?2, '[]', 'now', 'now')",
-                params![id.to_string(), name],
-            )
-            .unwrap();
+                    params![id.to_string(), name],
+                )
+                .unwrap();
         }
-        conn
+        db
     }
 
     fn make_session_with_messages() -> Session {
@@ -1751,17 +1779,18 @@ mod tests {
 
     #[test]
     fn negative_thought_seconds_in_row_loads_as_none() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
-        insert_session(&mut conn, "sess-neg", &session).unwrap();
+        db.insert_session("sess-neg", &session).unwrap();
 
-        conn.execute(
-            "UPDATE messages SET thought_seconds = -1 WHERE session_id = 'sess-neg' AND id = 1",
-            [],
-        )
-        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE messages SET thought_seconds = -1 WHERE session_id = 'sess-neg' AND id = 1",
+                [],
+            )
+            .unwrap();
 
-        let loaded = load_session(&conn, "sess-neg").unwrap();
+        let loaded = db.load_session("sess-neg").unwrap();
         let node1 = loaded.tree.node(1).unwrap();
         assert_eq!(node1.message.thought_seconds, None);
     }
@@ -1785,14 +1814,15 @@ mod tests {
     /// The rows `table` holds for the session whose id is in `key`, in the order `order` gives,
     /// each as its columns the way SQLite prints them, but for the columns in `own`.
     fn inherited_columns(
-        conn: &Connection,
+        db: &Database,
         table: &str,
         key: &str,
         id: &str,
         order: &str,
         own: &[&str],
     ) -> Vec<Vec<(String, String)>> {
-        let columns: Vec<String> = conn
+        let columns: Vec<String> = db
+            .conn()
             .prepare("SELECT name FROM pragma_table_info(?1)")
             .unwrap()
             .query_map([table], |row| row.get(0))
@@ -1807,29 +1837,32 @@ mod tests {
             .iter()
             .map(|column| format!("quote({column})"))
             .collect();
-        conn.prepare(&format!(
-            "SELECT {} FROM {table} WHERE {key} = ?1 ORDER BY {order}",
-            quoted.join(", ")
-        ))
-        .unwrap()
-        .query_map([id], |row| {
-            columns
-                .iter()
-                .enumerate()
-                .map(|(position, column)| Ok((column.clone(), row.get(position)?)))
-                .collect()
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
+        db.conn()
+            .prepare(&format!(
+                "SELECT {} FROM {table} WHERE {key} = ?1 ORDER BY {order}",
+                quoted.join(", ")
+            ))
+            .unwrap()
+            .query_map([id], |row| {
+                columns
+                    .iter()
+                    .enumerate()
+                    .map(|(position, column)| Ok((column.clone(), row.get(position)?)))
+                    .collect()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     #[test]
     fn a_fork_inherits_every_column_that_does_not_describe_the_one_session() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
-        conn.execute_batch(
-            "INSERT INTO sampling_presets
+        let mut db = setup_db();
+        db.insert_session("source", &make_session_with_messages())
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO sampling_presets
              SELECT 'other-preset', 'Other', 'other', temperature, top_k, top_p, min_p,
                     repeat_last_n, repeat_penalty, max_tokens
              FROM sampling_presets;
@@ -1845,10 +1878,10 @@ mod tests {
                     CASE name WHEN 'ada' THEN 0.8 ELSE 0.2 END,
                     CASE name WHEN 'ada' THEN 1.5 ELSE 2.5 END
              FROM characters WHERE name IN ('ada', 'bram');",
-        )
-        .unwrap();
+            )
+            .unwrap();
 
-        fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap();
+        db.fork_session("source", "fork", 1, str::to_owned).unwrap();
 
         // The columns left out of each table are the ones that say which row it is and where it
         // sits. A new column belongs there only if a fork must not copy it.
@@ -1878,14 +1911,14 @@ mod tests {
                 &["session_id"][..],
             ),
         ] {
-            let inherited = inherited_columns(&conn, table, key, "source", order, own);
+            let inherited = inherited_columns(&db, table, key, "source", order, own);
             assert!(!inherited.is_empty(), "{table} has no row to check");
             assert!(
                 inherited.iter().flatten().all(|(_, value)| value != "NULL"),
                 "give every column of {table} a value, or its copy goes unchecked: {inherited:?}"
             );
             assert_eq!(
-                inherited_columns(&conn, table, key, "fork", order, own),
+                inherited_columns(&db, table, key, "fork", order, own),
                 inherited,
                 "{table}"
             );
@@ -1896,7 +1929,7 @@ mod tests {
     fn a_fork_gets_the_resolved_file_summaries_of_the_file_snapshots_it_copies() {
         use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
-        let mut db = crate::db::Database::from_connection(setup_db());
+        let mut db = setup_db();
         let mut session = Session::default();
         let snapshot = |name: &str| Message::new(Role::System, build_snapshot_body(name, name));
         let done = session.tree.push(None, snapshot("done.txt"));
@@ -1907,7 +1940,7 @@ mod tests {
             Message::new(Role::User, "Read these".to_owned()),
         );
         session.tree.push(Some(pending), snapshot("elsewhere.txt"));
-        insert_session(&mut db.conn, "source", &session).unwrap();
+        db.insert_session("source", &session).unwrap();
         let hash = |name: &str| content_hash_hex(name.as_bytes());
         for name in ["done.txt", "failed.txt", "pending.txt", "elsewhere.txt"] {
             db.insert_pending_file_summary("source", &hash(name), name)
@@ -1920,7 +1953,8 @@ mod tests {
         db.set_file_summary_failed("source", &hash("failed.txt"), "Too large to summarize")
             .unwrap();
 
-        fork_session(&mut db.conn, "source", "fork", leaf, str::to_owned).unwrap();
+        db.fork_session("source", "fork", leaf, str::to_owned)
+            .unwrap();
 
         let copied = |name: &str| {
             db.file_summary("fork", &hash(name))
@@ -1948,62 +1982,62 @@ mod tests {
 
     #[test]
     fn a_fork_keeps_the_world_books_of_the_original_in_their_order() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("source", &make_session_with_messages())
+            .unwrap();
 
-        fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap();
+        db.fork_session("source", "fork", 1, str::to_owned).unwrap();
 
         assert_eq!(
-            load_session(&conn, "fork").unwrap().worldbooks,
+            db.load_session("fork").unwrap().worldbooks,
             [BOOK_TWO, BOOK_ONE]
         );
     }
 
     #[test]
     fn a_world_book_is_attached_and_detached_without_touching_the_rest() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "s", &make_session_with_messages()).unwrap();
-        assert_eq!(
-            session_worldbooks(&conn, "s").unwrap(),
-            [BOOK_TWO, BOOK_ONE]
-        );
+        let mut db = setup_db();
+        db.insert_session("s", &make_session_with_messages())
+            .unwrap();
+        assert_eq!(db.session_worldbooks("s").unwrap(), [BOOK_TWO, BOOK_ONE]);
 
-        set_session_worldbook(&conn, "s", BOOK_TWO, false).unwrap();
-        set_session_worldbook(&conn, "s", BOOK_TWO, false).unwrap();
-        assert_eq!(session_worldbooks(&conn, "s").unwrap(), [BOOK_ONE]);
-        set_session_worldbook(&conn, "s", BOOK_TWO, true).unwrap();
-        set_session_worldbook(&conn, "s", BOOK_ONE, true).unwrap();
-        assert_eq!(
-            session_worldbooks(&conn, "s").unwrap(),
-            [BOOK_ONE, BOOK_TWO]
-        );
+        db.set_session_worldbook("s", BOOK_TWO, false).unwrap();
+        db.set_session_worldbook("s", BOOK_TWO, false).unwrap();
+        assert_eq!(db.session_worldbooks("s").unwrap(), [BOOK_ONE]);
+        db.set_session_worldbook("s", BOOK_TWO, true).unwrap();
+        db.set_session_worldbook("s", BOOK_ONE, true).unwrap();
+        assert_eq!(db.session_worldbooks("s").unwrap(), [BOOK_ONE, BOOK_TWO]);
 
         let missing = Uuid::nil();
         assert!(matches!(
-            set_session_worldbook(&conn, "s", missing, true),
+            db.set_session_worldbook("s", missing, true),
             Err(DbError::WorldbookNotFound { id }) if id == missing
         ));
         assert!(matches!(
-            set_session_worldbook(&conn, "gone", BOOK_ONE, true),
+            db.set_session_worldbook("gone", BOOK_ONE, true),
             Err(DbError::SessionNotFound { .. })
         ));
         assert!(matches!(
-            session_worldbooks(&conn, "gone"),
+            db.session_worldbooks("gone"),
             Err(DbError::SessionNotFound { .. })
         ));
     }
 
     #[test]
     fn a_fork_that_fails_part_way_stores_nothing() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "source", &make_session_with_messages()).unwrap();
-        conn.execute_batch(
-            "CREATE TRIGGER fail_worldbooks BEFORE INSERT ON session_worldbooks
+        let mut db = setup_db();
+        db.insert_session("source", &make_session_with_messages())
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_worldbooks BEFORE INSERT ON session_worldbooks
              BEGIN SELECT RAISE(ABORT, 'injected worldbook failure'); END;",
-        )
-        .unwrap();
+            )
+            .unwrap();
 
-        let error = fork_session(&mut conn, "source", "fork", 1, str::to_owned).unwrap_err();
+        let error = db
+            .fork_session("source", "fork", 1, str::to_owned)
+            .unwrap_err();
 
         assert!(
             std::error::Error::source(&error)
@@ -2012,8 +2046,9 @@ mod tests {
                 .contains("injected"),
             "{error}"
         );
-        assert!(!session_exists(&conn, "fork").unwrap());
-        let copied: i64 = conn
+        assert!(!db.session_exists("fork").unwrap());
+        let copied: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM messages WHERE session_id = 'fork'",
                 [],
@@ -2025,12 +2060,13 @@ mod tests {
 
     #[test]
     fn append_node_stores_the_node_the_branch_choice_and_the_head_together() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-append", &make_session_with_messages())
+            .unwrap();
 
-        append_node(&mut conn, "sess-append", &reply_node(0)).unwrap();
+        db.append_node("sess-append", &reply_node(0)).unwrap();
 
-        let loaded = load_session(&conn, "sess-append").unwrap();
+        let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.head(), Some(2));
         assert_eq!(
             loaded.tree.node(2).unwrap().message.content,
@@ -2041,33 +2077,35 @@ mod tests {
 
     #[test]
     fn append_node_failing_on_the_head_leaves_no_node_and_no_branch_choice() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
-        conn.execute_batch(
-            "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
+        let mut db = setup_db();
+        db.insert_session("sess-append", &make_session_with_messages())
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
              BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;",
-        )
-        .unwrap();
+            )
+            .unwrap();
 
-        let preferred_child = |conn: &Connection| -> Option<i64> {
-            conn.query_row(
+        let preferred_child = |db: &Database| -> Option<i64> {
+            db.conn().query_row(
                 "SELECT preferred_child_id FROM messages WHERE session_id = 'sess-append' AND id = 0",
                 [],
                 |row| row.get(0),
             )
             .unwrap()
         };
-        let before = preferred_child(&conn);
+        let before = preferred_child(&db);
 
-        let error = append_node(&mut conn, "sess-append", &reply_node(0)).unwrap_err();
+        let error = db.append_node("sess-append", &reply_node(0)).unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
-        let loaded = load_session(&conn, "sess-append").unwrap();
+        let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
         assert_eq!(
-            preferred_child(&conn),
+            preferred_child(&db),
             before,
             "the parent's branch choice is not moved to the node that was rolled back"
         );
@@ -2075,14 +2113,15 @@ mod tests {
 
     #[test]
     fn append_node_refuses_an_id_already_taken_and_leaves_its_message() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-append", &make_session_with_messages())
+            .unwrap();
         let taken = Node {
             id: 1,
             ..reply_node(0)
         };
 
-        let error = append_node(&mut conn, "sess-append", &taken).unwrap_err();
+        let error = db.append_node("sess-append", &taken).unwrap_err();
 
         assert!(
             matches!(
@@ -2091,7 +2130,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        let loaded = load_session(&conn, "sess-append").unwrap();
+        let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
@@ -2099,8 +2138,9 @@ mod tests {
 
     #[test]
     fn append_nodes_stores_a_chain_whose_last_node_is_the_head() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-append", &make_session_with_messages())
+            .unwrap();
         let file = Node {
             id: 2,
             parent: Some(1),
@@ -2114,9 +2154,9 @@ mod tests {
             message: Message::new(Role::User, "About the file".to_owned()),
         };
 
-        append_nodes(&mut conn, "sess-append", &[file, question]).unwrap();
+        db.append_nodes("sess-append", &[file, question]).unwrap();
 
-        let loaded = load_session(&conn, "sess-append").unwrap();
+        let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.head(), Some(3));
         assert_eq!(loaded.tree.node(1).unwrap().children, vec![2]);
         assert_eq!(loaded.tree.node(2).unwrap().children, vec![3]);
@@ -2125,8 +2165,9 @@ mod tests {
 
     #[test]
     fn append_nodes_refused_part_way_stores_none_of_the_chain() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-append", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-append", &make_session_with_messages())
+            .unwrap();
         let file = Node {
             id: 2,
             parent: Some(1),
@@ -2140,13 +2181,13 @@ mod tests {
             message: Message::new(Role::User, "About the file".to_owned()),
         };
 
-        let error = append_nodes(&mut conn, "sess-append", &[file, taken]).unwrap_err();
+        let error = db.append_nodes("sess-append", &[file, taken]).unwrap_err();
 
         assert!(
             matches!(error, DbError::MessageIdTaken { node_id: 1, .. }),
             "{error:?}"
         );
-        let loaded = load_session(&conn, "sess-append").unwrap();
+        let loaded = db.load_session("sess-append").unwrap();
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
@@ -2154,7 +2195,7 @@ mod tests {
 
     /// A stored group of Alice (talkativeness 0.5, action value 1.5) and Bob (0.25, 2.5) whose
     /// branch is `make_session_with_messages`'s.
-    fn stored_group(conn: &mut Connection) {
+    fn stored_group(db: &mut Database) {
         use adamantine_core::group_chat::CharacterAttachment;
         let member = |name: &str, talkativeness, action_points| CharacterAttachment {
             id: character(name),
@@ -2165,23 +2206,19 @@ mod tests {
             characters: vec![member("alice", 0.5, 1.5), member("bob", 0.25, 2.5)],
             ..make_session_with_messages()
         };
-        insert_session(conn, "group", &session).unwrap();
+        db.insert_session("group", &session).unwrap();
     }
 
     #[test]
     fn the_cast_read_holds_the_group_settings_and_no_messages() {
-        let mut conn = setup_db();
-        stored_group(&mut conn);
-        replace_session_cast(
-            &mut conn,
-            "group",
-            ChatMode::Directed,
-            Some("Rain."),
-            |cast| cast.to_vec(),
-        )
+        let mut db = setup_db();
+        stored_group(&mut db);
+        db.replace_session_cast("group", ChatMode::Directed, Some("Rain."), |cast| {
+            cast.to_vec()
+        })
         .unwrap();
 
-        let cast = load_session_cast(&conn, "group").unwrap();
+        let cast = db.load_session_cast("group").unwrap();
 
         assert_eq!(cast.chat_mode, ChatMode::Directed);
         assert_eq!(cast.scenario.as_deref(), Some("Rain."));
@@ -2189,25 +2226,25 @@ mod tests {
         assert_eq!(cast.tree.node_count(), 0);
     }
 
-    fn action_values(conn: &Connection) -> Vec<f32> {
-        let loaded = load_session(conn, "group").unwrap();
+    fn action_values(db: &Database) -> Vec<f32> {
+        let loaded = db.load_session("group").unwrap();
         loaded.characters.iter().map(|m| m.action_points).collect()
     }
 
     #[test]
     fn a_turn_stored_with_its_reply_changes_the_stored_action_values() {
         use adamantine_core::group_chat::ActionValueChange;
-        let mut conn = setup_db();
-        stored_group(&mut conn);
+        let mut db = setup_db();
+        stored_group(&mut db);
         // Bob's action value changed after the turn was chosen: the change applies to it as stored.
-        conn.execute(
-            "UPDATE session_characters SET action_points = 3.5 WHERE character_id = ?1",
-            params![character("bob").to_string()],
-        )
-        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE session_characters SET action_points = 3.5 WHERE character_id = ?1",
+                params![character("bob").to_string()],
+            )
+            .unwrap();
 
-        append_nodes_changing_action_values(
-            &mut conn,
+        db.append_nodes_changing_action_values(
             "group",
             &[reply_node(1)],
             &ActionValueChange::Turn {
@@ -2217,46 +2254,43 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(action_values(&conn), [2.0, 2.0]);
-        let loaded = load_session(&conn, "group").unwrap();
+        assert_eq!(action_values(&db), [2.0, 2.0]);
+        let loaded = db.load_session("group").unwrap();
         assert_eq!(loaded.tree.head(), Some(2));
     }
 
     #[test]
     fn a_change_whose_messages_are_refused_changes_no_action_value() {
         use adamantine_core::group_chat::ActionValueChange;
-        let mut conn = setup_db();
-        stored_group(&mut conn);
+        let mut db = setup_db();
+        stored_group(&mut db);
         let taken = Node {
             id: 1,
             ..reply_node(1)
         };
 
-        let error = append_nodes_changing_action_values(
-            &mut conn,
-            "group",
-            &[taken],
-            &ActionValueChange::Renormalise,
-        )
-        .unwrap_err();
+        let error = db
+            .append_nodes_changing_action_values("group", &[taken], &ActionValueChange::Renormalise)
+            .unwrap_err();
 
         assert!(matches!(error, DbError::MessageIdTaken { .. }), "{error:?}");
-        assert_eq!(action_values(&conn), [1.5, 2.5]);
+        assert_eq!(action_values(&db), [1.5, 2.5]);
     }
 
-    fn branching_session(conn: &mut Connection) {
-        insert_session(conn, "sess-branch", &make_session_with_messages()).unwrap();
-        append_node(conn, "sess-branch", &reply_node(0)).unwrap();
+    fn branching_session(db: &mut Database) {
+        db.insert_session("sess-branch", &make_session_with_messages())
+            .unwrap();
+        db.append_node("sess-branch", &reply_node(0)).unwrap();
     }
 
     #[test]
     fn select_branch_stores_the_branch_choices_and_the_head_together() {
-        let mut conn = setup_db();
-        branching_session(&mut conn);
+        let mut db = setup_db();
+        branching_session(&mut db);
 
-        select_branch(&mut conn, "sess-branch", &[(0, 1)], 1).unwrap();
+        db.select_branch("sess-branch", &[(0, 1)], 1).unwrap();
 
-        let loaded = load_session(&conn, "sess-branch").unwrap();
+        let loaded = db.load_session("sess-branch").unwrap();
         assert_eq!(loaded.tree.head(), Some(1));
         assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&1));
         assert_eq!(loaded.tree.node_count(), 3, "no node is added or removed");
@@ -2264,29 +2298,30 @@ mod tests {
 
     #[test]
     fn select_branch_failing_on_the_head_leaves_the_branch_choices_as_they_were() {
-        let mut conn = setup_db();
-        branching_session(&mut conn);
-        conn.execute_batch(
-            "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
+        let mut db = setup_db();
+        branching_session(&mut db);
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_head BEFORE UPDATE OF head_id ON sessions
              BEGIN SELECT RAISE(ABORT, 'injected head failure'); END;",
-        )
-        .unwrap();
+            )
+            .unwrap();
 
-        let error = select_branch(&mut conn, "sess-branch", &[(0, 1)], 1).unwrap_err();
+        let error = db.select_branch("sess-branch", &[(0, 1)], 1).unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
-        let loaded = load_session(&conn, "sess-branch").unwrap();
+        let loaded = db.load_session("sess-branch").unwrap();
         assert_eq!(loaded.tree.head(), Some(2));
         assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&2));
     }
 
     #[test]
     fn session_round_trip() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
 
-        insert_session(&mut conn, "sess-1", &session).unwrap();
-        let loaded = load_session(&conn, "sess-1").unwrap();
+        db.insert_session("sess-1", &session).unwrap();
+        let loaded = db.load_session("sess-1").unwrap();
 
         assert_eq!(loaded.model, session.model);
         assert_eq!(loaded.character, session.character);
@@ -2311,7 +2346,7 @@ mod tests {
 
     #[test]
     fn branching_tree_round_trip() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let mut preferred_child = HashMap::new();
         preferred_child.insert(0usize, 2usize);
@@ -2384,8 +2419,8 @@ mod tests {
             author_note: None,
         };
 
-        insert_session(&mut conn, "branching", &session).unwrap();
-        let loaded = load_session(&conn, "branching").unwrap();
+        db.insert_session("branching", &session).unwrap();
+        let loaded = db.load_session("branching").unwrap();
 
         assert_eq!(loaded.tree.head(), Some(3));
         assert_eq!(loaded.tree.node_count(), 4);
@@ -2404,10 +2439,10 @@ mod tests {
 
     #[test]
     fn list_sessions_ordering_and_fields() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let session1 = make_session_with_messages();
-        insert_session(&mut conn, "sess-1", &session1).unwrap();
+        db.insert_session("sess-1", &session1).unwrap();
 
         let session2 = Session {
             tree: MessageTree::new(),
@@ -2420,20 +2455,22 @@ mod tests {
             chat_mode: adamantine_core::group_chat::ChatMode::default(),
             author_note: None,
         };
-        insert_session(&mut conn, "sess-2", &session2).unwrap();
+        db.insert_session("sess-2", &session2).unwrap();
 
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = 'sess-1'",
-            params!["2026-01-01T00:00:00Z"],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = 'sess-2'",
-            params!["2026-01-02T00:00:00Z"],
-        )
-        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = 'sess-1'",
+                params!["2026-01-01T00:00:00Z"],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = 'sess-2'",
+                params!["2026-01-02T00:00:00Z"],
+            )
+            .unwrap();
 
-        let entries = list_sessions(&conn).unwrap();
+        let entries = db.list_sessions().unwrap();
 
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].id, "sess-2");
@@ -2453,11 +2490,12 @@ mod tests {
 
     #[test]
     fn list_sessions_reports_the_solo_character() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "solo", &make_session_with_messages()).unwrap();
-        insert_session(&mut conn, "blank", &blank_session()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("solo", &make_session_with_messages())
+            .unwrap();
+        db.insert_session("blank", &blank_session()).unwrap();
 
-        let entries = list_sessions(&conn).unwrap();
+        let entries = db.list_sessions().unwrap();
 
         let character_of = |id: &str| {
             entries
@@ -2473,15 +2511,15 @@ mod tests {
 
     #[test]
     fn list_sessions_reports_the_last_message_of_the_visible_branch_and_the_persona() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let mut session = make_session_with_messages();
         session.persona = Some(persona("charles"));
-        insert_session(&mut conn, "talked", &session).unwrap();
-        insert_session(&mut conn, "blank", &blank_session()).unwrap();
+        db.insert_session("talked", &session).unwrap();
+        db.insert_session("blank", &blank_session()).unwrap();
         // The newest message is not the last one once the session moves back off it.
-        update_head(&conn, "talked", Some(0)).unwrap();
+        db.update_head("talked", Some(0)).unwrap();
 
-        let entries = list_sessions(&conn).unwrap();
+        let entries = db.list_sessions().unwrap();
 
         let entry = |id: &str| entries.iter().find(|entry| entry.id == id).unwrap();
         assert_eq!(
@@ -2501,17 +2539,19 @@ mod tests {
 
     #[test]
     fn list_sessions_puts_the_latest_insert_first_within_one_second() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         for id in ["first", "second", "third"] {
-            insert_session(&mut conn, id, &blank_session()).unwrap();
+            db.insert_session(id, &blank_session()).unwrap();
         }
-        conn.execute(
-            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
-            [],
-        )
-        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
 
-        let ids: Vec<String> = list_sessions(&conn)
+        let ids: Vec<String> = db
+            .list_sessions()
             .unwrap()
             .into_iter()
             .map(|entry| entry.id)
@@ -2522,64 +2562,66 @@ mod tests {
 
     #[test]
     fn a_renamed_session_keeps_its_name_across_saves() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let mut session = make_session_with_messages();
-        insert_session(&mut conn, "sess", &session).unwrap();
-        rename_session(&conn, "sess", "Planning").unwrap();
+        db.insert_session("sess", &session).unwrap();
+        db.rename_session("sess", "Planning").unwrap();
 
         session.character = Some(character("OtherChar"));
-        save_session(&mut conn, "sess", &session).unwrap();
+        db.save_session("sess", &session).unwrap();
 
-        let entry = list_sessions(&conn).unwrap().remove(0);
+        let entry = db.list_sessions().unwrap().remove(0);
         assert_eq!(entry.name, "Planning");
         assert_eq!(entry.character.as_ref(), Some(&character("OtherChar")));
     }
 
     #[test]
     fn an_unrenamed_session_still_follows_its_character() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let mut session = make_session_with_messages();
-        insert_session(&mut conn, "sess", &session).unwrap();
+        db.insert_session("sess", &session).unwrap();
 
         session.character = Some(character("OtherChar"));
-        save_session(&mut conn, "sess", &session).unwrap();
+        db.save_session("sess", &session).unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].name, "OtherChar");
+        assert_eq!(db.list_sessions().unwrap()[0].name, "OtherChar");
     }
 
     #[test]
     fn name_lookup_matches_the_custom_and_the_derived_name() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
-        rename_session(&conn, "sess", "Planning").unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &make_session_with_messages())
+            .unwrap();
+        db.rename_session("sess", "Planning").unwrap();
 
-        assert_eq!(ids_matching_name(&conn, "plann").unwrap(), ["sess"]);
-        assert_eq!(ids_matching_name(&conn, "testchar").unwrap(), ["sess"]);
-        assert!(ids_matching_name(&conn, "nothing").unwrap().is_empty());
+        assert_eq!(db.session_ids_matching_name("plann").unwrap(), ["sess"]);
+        assert_eq!(db.session_ids_matching_name("testchar").unwrap(), ["sess"]);
+        assert!(db.session_ids_matching_name("nothing").unwrap().is_empty());
     }
 
     #[test]
     fn rename_session_sets_the_name_and_keeps_the_activity_time() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &blank_session()).unwrap();
-        conn.execute(
-            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
-            [],
-        )
-        .unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &blank_session()).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
 
-        rename_session(&conn, "sess", "Planning").unwrap();
+        db.rename_session("sess", "Planning").unwrap();
 
-        let entry = list_sessions(&conn).unwrap().remove(0);
+        let entry = db.list_sessions().unwrap().remove(0);
         assert_eq!(entry.name, "Planning");
         assert_eq!(entry.updated_at, "2026-01-01T00:00:00Z");
     }
 
     #[test]
     fn rename_session_reports_a_missing_session() {
-        let conn = setup_db();
+        let db = setup_db();
 
-        let error = rename_session(&conn, "nope", "Planning").unwrap_err();
+        let error = db.rename_session("nope", "Planning").unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }
@@ -2593,38 +2635,43 @@ mod tests {
 
     #[test]
     fn insert_session_as_stores_the_given_name() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
-        insert_session_as(&mut conn, "sess", &blank_session(), "Ada Lovelace").unwrap();
+        db.insert_session_as("sess", &blank_session(), "Ada Lovelace")
+            .unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada Lovelace");
+        assert_eq!(db.list_sessions().unwrap()[0].name, "Ada Lovelace");
     }
 
     #[test]
     fn setting_a_character_binds_it_and_leaves_the_messages_alone() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &make_session_with_messages())
+            .unwrap();
 
-        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+        db.set_session_character("sess", Some(&binding("ada", "Ada")))
+            .unwrap();
 
-        let loaded = load_session(&conn, "sess").unwrap();
+        let loaded = db.load_session("sess").unwrap();
         assert_eq!(loaded.character.as_ref(), Some(&character("ada")));
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].id, character("ada"));
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(1).unwrap().message.content, "Hi there!");
-        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Ada");
+        assert_eq!(db.list_sessions().unwrap()[0].name, "Ada");
     }
 
     #[test]
     fn changing_the_character_replaces_the_attachment() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &blank_session()).unwrap();
-        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &blank_session()).unwrap();
+        db.set_session_character("sess", Some(&binding("ada", "Ada")))
+            .unwrap();
 
-        set_session_character(&mut conn, "sess", Some(&binding("bob", "Bob"))).unwrap();
+        db.set_session_character("sess", Some(&binding("bob", "Bob")))
+            .unwrap();
 
-        let loaded = load_session(&conn, "sess").unwrap();
+        let loaded = db.load_session("sess").unwrap();
         let ids: Vec<&CharacterId> = loaded.characters.iter().map(|c| &c.id).collect();
         assert_eq!(ids, [&character("bob")]);
         assert_eq!(loaded.character.as_ref(), Some(&character("bob")));
@@ -2632,50 +2679,54 @@ mod tests {
 
     #[test]
     fn clearing_the_character_restores_a_blank_session() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &blank_session()).unwrap();
-        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &blank_session()).unwrap();
+        db.set_session_character("sess", Some(&binding("ada", "Ada")))
+            .unwrap();
 
-        set_session_character(&mut conn, "sess", None).unwrap();
+        db.set_session_character("sess", None).unwrap();
 
-        let loaded = load_session(&conn, "sess").unwrap();
+        let loaded = db.load_session("sess").unwrap();
         assert_eq!(loaded.character, None);
         assert!(loaded.characters.is_empty());
-        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Assistant");
+        assert_eq!(db.list_sessions().unwrap()[0].name, "Assistant");
     }
 
     #[test]
     fn a_custom_name_survives_a_character_change() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess", &blank_session()).unwrap();
-        rename_session(&conn, "sess", "Planning").unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess", &blank_session()).unwrap();
+        db.rename_session("sess", "Planning").unwrap();
 
-        set_session_character(&mut conn, "sess", Some(&binding("ada", "Ada"))).unwrap();
+        db.set_session_character("sess", Some(&binding("ada", "Ada")))
+            .unwrap();
 
-        assert_eq!(list_sessions(&conn).unwrap()[0].name, "Planning");
+        assert_eq!(db.list_sessions().unwrap()[0].name, "Planning");
     }
 
     #[test]
     fn setting_a_character_reports_a_missing_session() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
-        let error =
-            set_session_character(&mut conn, "nope", Some(&binding("ada", "Ada"))).unwrap_err();
+        let error = db
+            .set_session_character("nope", Some(&binding("ada", "Ada")))
+            .unwrap_err();
 
         assert!(matches!(error, DbError::SessionNotFound { id } if id == "nope"));
     }
 
     #[test]
     fn delete_session_cascades() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
-        insert_session(&mut conn, "to-delete", &session).unwrap();
+        db.insert_session("to-delete", &session).unwrap();
 
-        delete_session(&conn, "to-delete").unwrap();
+        db.delete_session("to-delete").unwrap();
 
-        assert!(load_session(&conn, "to-delete").is_err());
+        assert!(db.load_session("to-delete").is_err());
 
-        let msg_count: i64 = conn
+        let msg_count: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
                 params!["to-delete"],
@@ -2684,7 +2735,8 @@ mod tests {
             .unwrap();
         assert_eq!(msg_count, 0);
 
-        let wb_count: i64 = conn
+        let wb_count: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM session_worldbooks WHERE session_id = ?1",
                 params!["to-delete"],
@@ -2696,21 +2748,23 @@ mod tests {
 
     #[test]
     fn save_session_preserves_file_summaries() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
-        insert_session(&mut conn, "sess-fs", &session).unwrap();
+        db.insert_session("sess-fs", &session).unwrap();
 
-        conn.execute(
-            "INSERT INTO file_summaries
+        db.conn()
+            .execute(
+                "INSERT INTO file_summaries
              (session_id, content_hash, basename, summary, status, created_at, updated_at)
              VALUES ('sess-fs', 'hash-a', 'a.md', '', 'pending', 'now', 'now')",
-            [],
-        )
-        .unwrap();
+                [],
+            )
+            .unwrap();
 
-        save_session(&mut conn, "sess-fs", &session).unwrap();
+        db.save_session("sess-fs", &session).unwrap();
 
-        let count: i64 = conn
+        let count: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM file_summaries
                  WHERE session_id = 'sess-fs' AND content_hash = 'hash-a'",
@@ -2726,7 +2780,7 @@ mod tests {
         use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
         use adamantine_core::session::{MessageTree, Session};
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let session = Session {
             tree: MessageTree::new(),
@@ -2756,8 +2810,8 @@ mod tests {
             author_note: None,
         };
 
-        insert_session(&mut conn, "g1", &session).unwrap();
-        let loaded = load_session(&conn, "g1").unwrap();
+        db.insert_session("g1", &session).unwrap();
+        let loaded = db.load_session("g1").unwrap();
 
         assert_eq!(loaded.characters.len(), 3);
         assert_eq!(loaded.characters[0].id, character("alice"));
@@ -2773,16 +2827,17 @@ mod tests {
         use adamantine_core::group_chat::CharacterAttachment;
         use adamantine_core::session::{MessageTree, Session};
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let session = Session {
             tree: MessageTree::new(),
             characters: vec![CharacterAttachment::new(character("alice"))],
             ..Default::default()
         };
-        insert_session(&mut conn, "s1", &session).unwrap();
+        db.insert_session("s1", &session).unwrap();
 
-        let mirror: Option<String> = conn
+        let mirror: Option<String> = db
+            .conn()
             .query_row(
                 "SELECT character_id FROM sessions WHERE id = 's1'",
                 [],
@@ -2791,7 +2846,7 @@ mod tests {
             .unwrap();
         assert_eq!(mirror, Some(character("alice").to_string()));
 
-        let loaded = load_session(&conn, "s1").unwrap();
+        let loaded = db.load_session("s1").unwrap();
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].id, character("alice"));
     }
@@ -2801,7 +2856,7 @@ mod tests {
         use adamantine_core::group_chat::CharacterAttachment;
         use adamantine_core::session::{MessageTree, Session};
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let session = Session {
             tree: MessageTree::new(),
@@ -2811,9 +2866,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        insert_session(&mut conn, "g2", &session).unwrap();
+        db.insert_session("g2", &session).unwrap();
 
-        let mirror: Option<String> = conn
+        let mirror: Option<String> = db
+            .conn()
             .query_row(
                 "SELECT character_id FROM sessions WHERE id = 'g2'",
                 [],
@@ -2831,7 +2887,7 @@ mod tests {
         use adamantine_core::group_chat::CharacterAttachment;
         use adamantine_core::session::{MessageTree, Session};
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let mut session = Session {
             tree: MessageTree::new(),
@@ -2841,12 +2897,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        insert_session(&mut conn, "g3", &session).unwrap();
+        db.insert_session("g3", &session).unwrap();
 
         session.characters = vec![CharacterAttachment::new(character("alice"))];
-        save_session(&mut conn, "g3", &session).unwrap();
+        db.save_session("g3", &session).unwrap();
 
-        let count: i64 = conn
+        let count: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM session_characters WHERE session_id = 'g3'",
                 [],
@@ -2855,27 +2912,29 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
 
-        let loaded = load_session(&conn, "g3").unwrap();
+        let loaded = db.load_session("g3").unwrap();
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].id, character("alice"));
     }
 
     #[test]
     fn load_session_synthesizes_attachment_from_legacy_character_column() {
-        let conn = setup_db();
-        conn.execute(
-            "INSERT INTO sessions (id, character_id, created_at, updated_at)
+        let db = setup_db();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, character_id, created_at, updated_at)
              VALUES ('legacy', ?1, 'now', 'now')",
-            [character("alice").to_string()],
-        )
-        .unwrap();
-        conn.execute(
-            "DELETE FROM session_characters WHERE session_id = 'legacy'",
-            [],
-        )
-        .unwrap();
+                [character("alice").to_string()],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "DELETE FROM session_characters WHERE session_id = 'legacy'",
+                [],
+            )
+            .unwrap();
 
-        let loaded = load_session(&conn, "legacy").unwrap();
+        let loaded = db.load_session("legacy").unwrap();
         assert_eq!(loaded.characters.len(), 1);
         assert_eq!(loaded.characters[0].id, character("alice"));
         assert!((loaded.characters[0].talkativeness - 1.0).abs() < 1e-6);
@@ -2883,7 +2942,7 @@ mod tests {
 
     #[test]
     fn save_and_load_message_round_trips_speaker_and_action_points() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
 
         let mut tree = MessageTree::new();
         let user_msg = Message::new(Role::User, "hello".to_owned());
@@ -2898,9 +2957,9 @@ mod tests {
             tree,
             ..Default::default()
         };
-        insert_session(&mut conn, "m1", &session).unwrap();
+        db.insert_session("m1", &session).unwrap();
 
-        let loaded = super::load_session(&conn, "m1").unwrap();
+        let loaded = db.load_session("m1").unwrap();
         let nodes = loaded.tree.nodes();
         let assistant = nodes
             .iter()
@@ -2925,9 +2984,9 @@ mod tests {
 
     #[test]
     fn upsert_message_and_update_head() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
-        insert_session(&mut conn, "sess-upsert", &session).unwrap();
+        db.insert_session("sess-upsert", &session).unwrap();
 
         let new_node = Node {
             id: 2,
@@ -2943,10 +3002,10 @@ mod tests {
             },
         };
 
-        upsert_message(&mut conn, "sess-upsert", &new_node).unwrap();
-        update_head(&conn, "sess-upsert", Some(2)).unwrap();
+        db.upsert_message("sess-upsert", &new_node).unwrap();
+        db.update_head("sess-upsert", Some(2)).unwrap();
 
-        let loaded = load_session(&conn, "sess-upsert").unwrap();
+        let loaded = db.load_session("sess-upsert").unwrap();
         assert_eq!(loaded.tree.head(), Some(2));
         assert_eq!(loaded.tree.node_count(), 3);
 
@@ -2961,10 +3020,13 @@ mod tests {
 
     #[test]
     fn splicing_under_a_message_not_stored_names_it_and_stores_nothing() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-splice", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-splice", &make_session_with_messages())
+            .unwrap();
 
-        let error = splice_message(&mut conn, "sess-splice", 2, 7, &summary_message()).unwrap_err();
+        let error = db
+            .splice_message("sess-splice", 2, 7, &summary_message())
+            .unwrap_err();
 
         assert!(
             matches!(
@@ -2973,20 +3035,23 @@ mod tests {
             ),
             "{error:?}"
         );
-        let loaded = load_session(&conn, "sess-splice").unwrap();
+        let loaded = db.load_session("sess-splice").unwrap();
         assert_eq!(loaded.tree.node_count(), 2);
         assert_eq!(loaded.tree.node(0).unwrap().children, vec![1]);
     }
 
     #[test]
     fn splicing_under_an_id_already_taken_fails_and_leaves_the_session_as_it_was() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-splice", &make_session_with_messages()).unwrap();
+        let mut db = setup_db();
+        db.insert_session("sess-splice", &make_session_with_messages())
+            .unwrap();
 
-        let error = splice_message(&mut conn, "sess-splice", 1, 0, &summary_message()).unwrap_err();
+        let error = db
+            .splice_message("sess-splice", 1, 0, &summary_message())
+            .unwrap_err();
 
         assert!(matches!(error, DbError::Query { .. }), "{error:?}");
-        let loaded = load_session(&conn, "sess-splice").unwrap();
+        let loaded = db.load_session("sess-splice").unwrap();
         assert_eq!(loaded.tree.node_count(), 2);
         let reply = loaded.tree.node(1).unwrap();
         assert_eq!(
@@ -2998,11 +3063,13 @@ mod tests {
 
     #[test]
     fn upserting_a_message_keeps_the_branch_it_follows() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-upsert", &make_session_with_messages()).unwrap();
-        append_node(&mut conn, "sess-upsert", &reply_node(0)).unwrap();
-        select_branch(&mut conn, "sess-upsert", &[(0, 1)], 1).unwrap();
-        let mut edited = load_session(&conn, "sess-upsert")
+        let mut db = setup_db();
+        db.insert_session("sess-upsert", &make_session_with_messages())
+            .unwrap();
+        db.append_node("sess-upsert", &reply_node(0)).unwrap();
+        db.select_branch("sess-upsert", &[(0, 1)], 1).unwrap();
+        let mut edited = db
+            .load_session("sess-upsert")
             .unwrap()
             .tree
             .node(0)
@@ -3010,16 +3077,16 @@ mod tests {
             .clone();
         edited.message.content = "Hello again".to_owned();
 
-        upsert_message(&mut conn, "sess-upsert", &edited).unwrap();
+        db.upsert_message("sess-upsert", &edited).unwrap();
 
-        let loaded = load_session(&conn, "sess-upsert").unwrap();
+        let loaded = db.load_session("sess-upsert").unwrap();
         assert_eq!(loaded.tree.node(0).unwrap().message.content, "Hello again");
         assert_eq!(loaded.tree.preferred_child_map().get(&0), Some(&1));
     }
 
     #[test]
     fn session_author_note_round_trip_some() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let mut session = make_session_with_messages();
         session.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Steer dramatic.".to_owned(),
@@ -3027,70 +3094,73 @@ mod tests {
             at_top: false,
         });
 
-        insert_session(&mut conn, "sess-an", &session).unwrap();
-        let loaded = load_session(&conn, "sess-an").unwrap();
+        db.insert_session("sess-an", &session).unwrap();
+        let loaded = db.load_session("sess-an").unwrap();
 
         assert_eq!(loaded.author_note, session.author_note);
     }
 
     #[test]
     fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let session = make_session_with_messages();
-        insert_session(&mut conn, "sess-note", &session).unwrap();
+        db.insert_session("sess-note", &session).unwrap();
         let note = |text: &str, depth, at_top| AuthorNote {
             text: text.to_owned(),
             depth,
             at_top,
         };
         assert_eq!(
-            session_author_note(&conn, "sess-note").unwrap(),
+            db.session_author_note("sess-note").unwrap(),
             note("", DEFAULT_DEPTH, false)
         );
 
-        set_session_author_note(&conn, "sess-note", &note("Steer.", 7, true)).unwrap();
+        db.set_session_author_note("sess-note", &note("Steer.", 7, true))
+            .unwrap();
         assert_eq!(
-            session_author_note(&conn, "sess-note").unwrap(),
+            db.session_author_note("sess-note").unwrap(),
             note("Steer.", 7, true)
         );
         assert_eq!(
-            load_session(&conn, "sess-note").unwrap().author_note,
+            db.load_session("sess-note").unwrap().author_note,
             Some(note("Steer.", 7, true))
         );
 
-        set_session_author_note(&conn, "sess-note", &note(" \n\t", 999, false)).unwrap();
+        db.set_session_author_note("sess-note", &note(" \n\t", 999, false))
+            .unwrap();
         assert_eq!(
-            session_author_note(&conn, "sess-note").unwrap(),
+            db.session_author_note("sess-note").unwrap(),
             note("", 999, false)
         );
-        assert_eq!(load_session(&conn, "sess-note").unwrap().author_note, None);
+        assert_eq!(db.load_session("sess-note").unwrap().author_note, None);
 
         assert!(matches!(
-            set_session_author_note(&conn, "nope", &note("x", 1, false)),
+            db.set_session_author_note("nope", &note("x", 1, false)),
             Err(DbError::SessionNotFound { .. })
         ));
         assert!(matches!(
-            session_author_note(&conn, "nope"),
+            db.session_author_note("nope"),
             Err(DbError::SessionNotFound { .. })
         ));
     }
 
     #[test]
     fn a_note_depth_no_depth_can_have_reads_as_the_default_in_both_readers() {
-        let mut conn = setup_db();
-        insert_session(&mut conn, "sess-deep", &make_session_with_messages()).unwrap();
-        conn.execute(
+        let mut db = setup_db();
+        db.insert_session("sess-deep", &make_session_with_messages())
+            .unwrap();
+        db.conn().execute(
             "UPDATE sessions SET author_note = 'Steer.', author_note_depth = -1 WHERE id = 'sess-deep'",
             [],
         )
         .unwrap();
 
         assert_eq!(
-            session_author_note(&conn, "sess-deep").unwrap().depth,
+            db.session_author_note("sess-deep").unwrap().depth,
             DEFAULT_DEPTH
         );
         assert_eq!(
-            load_session(&conn, "sess-deep")
+            db.load_session("sess-deep")
                 .unwrap()
                 .author_note
                 .map(|note| note.depth),
@@ -3100,35 +3170,33 @@ mod tests {
 
     #[test]
     fn session_author_note_save_round_trip_after_edit() {
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let mut session = make_session_with_messages();
-        insert_session(&mut conn, "sess-edit", &session).unwrap();
+        db.insert_session("sess-edit", &session).unwrap();
 
         session.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "later note".to_owned(),
             depth: 2,
             at_top: true,
         });
-        save_session(&mut conn, "sess-edit", &session).unwrap();
+        db.save_session("sess-edit", &session).unwrap();
 
-        let loaded = load_session(&conn, "sess-edit").unwrap();
+        let loaded = db.load_session("sess-edit").unwrap();
         assert_eq!(loaded.author_note, session.author_note);
     }
 
     #[test]
     fn upsert_message_replace_does_not_leave_stale_fts_terms() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        run_migrations(&conn).unwrap();
+        let mut db = Database::in_memory();
 
-        conn.execute(
-            "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
-            [],
-        )
-        .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at) VALUES ('s1', 'now', 'now')",
+                [],
+            )
+            .unwrap();
 
-        super::upsert_message(
-            &mut conn,
+        db.upsert_message(
             "s1",
             &adamantine_core::session::Node {
                 id: 0,
@@ -3146,7 +3214,8 @@ mod tests {
         )
         .unwrap();
 
-        let before: i64 = conn
+        let before: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'uniqueold'",
                 [],
@@ -3155,8 +3224,7 @@ mod tests {
             .unwrap();
         assert_eq!(before, 1, "first upsert should index term");
 
-        super::upsert_message(
-            &mut conn,
+        db.upsert_message(
             "s1",
             &adamantine_core::session::Node {
                 id: 0,
@@ -3174,7 +3242,8 @@ mod tests {
         )
         .unwrap();
 
-        let stale: i64 = conn
+        let stale: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'uniqueold'",
                 [],
@@ -3183,7 +3252,8 @@ mod tests {
             .unwrap();
         assert_eq!(stale, 0, "stale FTS term should be removed after replace");
 
-        let fresh: i64 = conn
+        let fresh: i64 = db
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'uniquenew'",
                 [],
@@ -3195,26 +3265,26 @@ mod tests {
 
     #[test]
     fn load_session_prefers_attachment_rows_over_legacy_character_column() {
-        let conn = setup_db();
-        conn.execute(
+        let db = setup_db();
+        db.conn().execute(
             "INSERT INTO sessions (id, character_id, created_at, updated_at) VALUES ('gc', ?1, 'now', 'now')",
             [character("legacy").to_string()],
         )
         .unwrap();
-        conn.execute(
+        db.conn().execute(
             "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
              VALUES ('gc', ?1, 0, 0.8, 0.2)",
             [character("bob").to_string()],
         )
         .unwrap();
-        conn.execute(
+        db.conn().execute(
             "INSERT INTO session_characters (session_id, character_id, attach_index, talkativeness, action_points)
              VALUES ('gc', ?1, 1, 0.5, 0.0)",
             [character("alice").to_string()],
         )
         .unwrap();
 
-        let characters = load_session(&conn, "gc").unwrap().characters;
+        let characters = db.load_session("gc").unwrap().characters;
 
         assert_eq!(characters.len(), 2);
         assert!(!characters.iter().any(|c| c.id == character("legacy")));
@@ -3226,21 +3296,21 @@ mod tests {
     fn a_character_saved_under_its_own_name_leaves_its_sessions_names_alone() {
         use adamantine_core::group_chat::CharacterAttachment;
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let solo = Session {
             characters: vec![CharacterAttachment::new(character("alice"))],
             ..Session::default()
         };
-        insert_session(&mut conn, "solo", &solo).unwrap();
-        conn.execute("UPDATE sessions SET display_name = 'Listed before'", [])
+        db.insert_session("solo", &solo).unwrap();
+        db.conn()
+            .execute("UPDATE sessions SET display_name = 'Listed before'", [])
             .unwrap();
-        let mut card =
-            super::super::characters::load_character(&conn, &character("alice")).unwrap();
+        let mut card = db.load_character(&character("alice")).unwrap();
         card.description = "Changed.".to_owned();
 
-        super::super::characters::update_character(&conn, &character("alice"), &card).unwrap();
+        db.update_character(&character("alice"), &card).unwrap();
 
-        let listed = list_sessions(&conn).unwrap();
+        let listed = db.list_sessions().unwrap();
         assert_eq!(listed[0].name, "Listed before");
     }
 
@@ -3248,7 +3318,7 @@ mod tests {
     fn renaming_a_character_renames_the_sessions_listed_under_its_name() {
         use adamantine_core::group_chat::CharacterAttachment;
 
-        let mut conn = setup_db();
+        let mut db = setup_db();
         let cast = |names: &[&str]| Session {
             characters: names
                 .iter()
@@ -3256,28 +3326,30 @@ mod tests {
                 .collect(),
             ..Session::default()
         };
-        insert_session(&mut conn, "solo", &cast(&["alice"])).unwrap();
-        insert_session(&mut conn, "group", &cast(&["bob", "alice", "charlie"])).unwrap();
-        insert_session(&mut conn, "named", &cast(&["alice"])).unwrap();
-        rename_session(&conn, "named", "Planning").unwrap();
-        insert_session(&mut conn, "other", &cast(&["bob"])).unwrap();
+        db.insert_session("solo", &cast(&["alice"])).unwrap();
+        db.insert_session("group", &cast(&["bob", "alice", "charlie"]))
+            .unwrap();
+        db.insert_session("named", &cast(&["alice"])).unwrap();
+        db.rename_session("named", "Planning").unwrap();
+        db.insert_session("other", &cast(&["bob"])).unwrap();
         let legacy = Session {
             character: Some(character("alice")),
             ..Session::default()
         };
-        insert_session(&mut conn, "legacy", &legacy).unwrap();
-        conn.execute(
-            "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
-            [],
-        )
-        .unwrap();
-        let mut card =
-            super::super::characters::load_character(&conn, &character("alice")).unwrap();
+        db.insert_session("legacy", &legacy).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET updated_at = '2026-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        let mut card = db.load_character(&character("alice")).unwrap();
         card.name = "Alicia".to_owned();
 
-        super::super::characters::update_character(&conn, &character("alice"), &card).unwrap();
+        db.update_character(&character("alice"), &card).unwrap();
 
-        let listed: HashMap<String, (String, String)> = list_sessions(&conn)
+        let listed: HashMap<String, (String, String)> = db
+            .list_sessions()
             .unwrap()
             .into_iter()
             .map(|entry| (entry.id, (entry.name, entry.updated_at)))

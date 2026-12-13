@@ -902,7 +902,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(custom, None);
-        let listed = super::super::sessions::list_sessions(&conn).unwrap();
+        let listed = super::super::Database::from_connection(conn)
+            .list_sessions()
+            .unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "aria");
         assert_eq!(

@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi, params};
 
-use super::{is_constraint, picture_key, read_uuid};
+use super::{Database, is_constraint, picture_key, read_uuid};
 use crate::error::{DbError, Result};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
@@ -85,57 +85,6 @@ fn require_live(changed: usize, id: &CharacterId) -> Result<()> {
     Ok(())
 }
 
-/// Stores `card` and its optional PNG bytes as a new card under a new UUIDv4 and returns its id.
-///
-/// Errors when the name is blank or a live card has it case-insensitively.
-pub fn insert_character(
-    conn: &Connection,
-    card: &CharacterCard,
-    picture_png: Option<&[u8]>,
-) -> Result<CharacterId> {
-    let id = CharacterId::generate();
-    let alternate_greetings_count = card.alternate_greetings.len();
-    adamantine_core::timed_result!(
-        tracing::Level::INFO,
-        "db.character.insert",
-        id = tracing::field::display(&id),
-        alternate_greetings_count = alternate_greetings_count
-        ; {
-            let name = stored_name(&card.name)?;
-            let now = now_iso8601();
-            let alternate_greetings = alternate_greetings_json(card)?;
-            let (note_text, note_depth, note_at_top) = author_note_columns(card);
-            let picture_key = picture_png.map(picture_key);
-            conn.execute(
-                "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    id.to_string(),
-                    name,
-                    folded_name(name),
-                    card.description,
-                    card.personality,
-                    card.scenario,
-                    card.first_mes,
-                    card.mes_example,
-                    card.system_prompt,
-                    card.post_history_instructions,
-                    alternate_greetings,
-                    now,
-                    note_text,
-                    note_depth,
-                    note_at_top,
-                    card.about(),
-                    picture_png,
-                    picture_key,
-                ],
-            )
-            .map_err(|source| named_write_error(conn, source, &id, name, "insert"))?;
-            Ok(id.clone())
-        }
-    )
-}
-
 /// A stored character as a reference to it resolves: its name, and whether it is a deleted
 /// character, which keeps the name and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +95,7 @@ pub struct ResolvedCharacter {
 
 /// The character `id`, live or deleted, as a reference to it resolves. Errors with
 /// [`DbError::CharacterNotFound`] when none is stored.
-pub fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
+pub(super) fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<ResolvedCharacter> {
     conn.query_row(
         "SELECT name, deleted_at IS NOT NULL FROM characters WHERE id = ?1",
         [id.to_string()],
@@ -165,95 +114,11 @@ pub fn resolve_character(conn: &Connection, id: &CharacterId) -> Result<Resolved
     .ok_or_else(|| DbError::CharacterNotFound { id: id.clone() })
 }
 
-pub fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
+pub(super) fn load_character_name(conn: &Connection, id: &CharacterId) -> Result<String> {
     resolve_character(conn, id).map(|resolved| resolved.name)
 }
 
-pub fn load_character(conn: &Connection, id: &CharacterId) -> Result<CharacterCard> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", id = tracing::field::display(id) ; {
-        let (
-            name,
-            description,
-            personality,
-            scenario,
-            first_mes,
-            mes_example,
-            system_prompt,
-            post_history_instructions,
-            alternate_greetings_json,
-            author_note_text,
-            author_note_depth,
-            author_note_at_top,
-            creator_notes,
-        ): CharacterRow = conn.query_row(
-            "SELECT name, description, personality, scenario, first_mes, mes_example,
-                    system_prompt, post_history_instructions, alternate_greetings,
-                    author_note, author_note_depth, author_note_at_top, creator_notes
-             FROM characters WHERE id = ?1",
-            params![id.to_string()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                    row.get(11)?,
-                    row.get(12)?,
-                ))
-            },
-        )
-        .map_err(|source| match source {
-            rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound { id: id.clone() },
-            source => DbError::Query {
-                context: format!("failed to load character {id}"),
-                source,
-            },
-        })?;
-
-        let alternate_greetings: Vec<String> =
-            serde_json::from_str(&alternate_greetings_json)
-                .map_err(|source| DbError::Json {
-                    context: format!("failed to deserialize alternate_greetings of character {id}"),
-                    source: source.into(),
-                })?;
-        let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
-            tracing::warn!(
-                id = %id,
-                raw = author_note_depth,
-                default = adamantine_core::author_note::DEFAULT_DEPTH,
-                "db.character.load.author_note_depth_out_of_range"
-            );
-            adamantine_core::author_note::DEFAULT_DEPTH
-        });
-        let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
-            author_note_text,
-            depth,
-            author_note_at_top != 0,
-        );
-        Ok(CharacterCard {
-            name,
-            description,
-            creator_notes,
-            personality,
-            scenario,
-            first_mes,
-            mes_example,
-            system_prompt,
-            post_history_instructions,
-            alternate_greetings,
-            author_note,
-        })
-    })
-}
-
-pub fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, String)>> {
+fn find_character(conn: &Connection, name: &str) -> Result<Option<(CharacterId, String)>> {
     conn.query_row(
         "SELECT id, name FROM characters WHERE name_key = ?1 AND deleted_at IS NULL",
         [folded_name(name)],
@@ -266,81 +131,10 @@ pub fn find_character(conn: &Connection, name: &str) -> Result<Option<(Character
     })
 }
 
-pub fn list_characters(conn: &Connection) -> Result<Vec<(CharacterId, String)>> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
-        let query = || {
-            conn.prepare(
-                "SELECT id, name FROM characters WHERE deleted_at IS NULL ORDER BY name_key, name",
-            )?
-            .query_map([], |row| {
-                Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        };
-        let entries = query().map_err(|source| DbError::Query {
-            context: "failed to list characters".to_owned(),
-            source,
-        })?;
-        tracing::debug!(count = entries.len(), "db.character.list");
-        Ok(entries)
-    })
-}
-
-pub fn load_picture_key(conn: &Connection, id: &CharacterId) -> Result<Option<String>> {
-    conn.query_row(
-        "SELECT picture_key FROM characters WHERE id = ?1",
-        [id.to_string()],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
-    .map_err(|source| DbError::Query {
-        context: format!("failed to load the picture key of character {id}"),
-        source,
-    })
-}
-
-pub fn load_picture(
-    conn: &Connection,
-    id: &CharacterId,
-    key: Option<&str>,
-) -> Result<Option<Vec<u8>>> {
-    match conn.query_row(
-        "SELECT picture_png FROM characters WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
-        params![id.to_string(), key],
-        |row| row.get(0),
-    ) {
-        Ok(png) => Ok(png),
-        Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            Err(DbError::CharacterNotFound { id: id.clone() })
-        }
-        Err(source) => Err(DbError::Query {
-            context: format!("failed to load the picture of character {id}"),
-            source,
-        }),
-    }
-}
-
-/// Stores `png` as the picture of the live card `id`.
-pub fn set_picture(conn: &Connection, id: &CharacterId, png: &[u8]) -> Result<()> {
-    let changed = conn
-        .execute(
-            "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3
-             WHERE id = ?4 AND deleted_at IS NULL",
-            params![png, now_iso8601(), picture_key(png), id.to_string()],
-        )
-        .map_err(|source| DbError::Query {
-            context: format!("failed to set the picture of character {id}"),
-            source,
-        })?;
-    require_live(changed, id)
-}
-
 /// Overwrites every field of the live card `id` but its picture, and, when the name changes,
 /// gives the sessions listed under its old name the name it now has. It writes more than once, so a caller that must change
 /// nothing on failure runs it inside a transaction, as [`replace_character`] does.
-pub fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -> Result<()> {
     let alternate_greetings_count = card.alternate_greetings.len();
     adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -406,89 +200,335 @@ fn commit(tx: Transaction<'_>, id: &CharacterId, operation: &str) -> Result<()> 
     })
 }
 
-/// [`update_character`] in one transaction, which changes nothing when it fails.
-pub fn update_character_atomically(
-    conn: &mut Connection,
-    id: &CharacterId,
-    card: &CharacterCard,
-) -> Result<()> {
-    let tx = begin(conn, id, "updating")?;
-    update_character(&tx, id, card)?;
-    commit(tx, id, "updating")
-}
+impl Database {
+    /// Stores `card` as a new card under a new UUIDv4 and returns its id. Errors with
+    /// [`DbError::BlankCharacterName`] or [`DbError::CharacterNameInUse`] for a name a live card
+    /// cannot take.
+    pub fn insert_character(&self, card: &CharacterCard) -> Result<CharacterId> {
+        self.insert_character_with_picture(card, None)
+    }
 
-pub fn replace_character(
-    conn: &mut Connection,
-    id: &CharacterId,
-    card: &CharacterCard,
-    picture_png: Option<&[u8]>,
-) -> Result<()> {
-    let tx = begin(conn, id, "replacing")?;
-    update_character(&tx, id, card)?;
-    tx.execute(
-        "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE id = ?3",
-        params![picture_png, picture_png.map(picture_key), id.to_string()],
-    )
-    .map_err(|source| DbError::Query {
-        context: format!("failed to replace the picture of character {id}"),
-        source,
-    })?;
-    commit(tx, id, "replacing")
-}
+    /// The character `id`, live or deleted, as a reference to it resolves: its name and whether
+    /// it is a deleted character. Errors with [`DbError::CharacterNotFound`] when there is none.
+    pub fn resolve_character(&self, id: &CharacterId) -> Result<ResolvedCharacter> {
+        resolve_character(&self.conn, id)
+    }
 
-/// Makes the live card `id` a deleted character in one transaction: every content column and
-/// the picture are cleared and the UUID and name kept, so the sessions and messages naming it
-/// still read, while the name is free for another card. The card leaves every group cast as
-/// [`super::sessions::release_deleted_character`] says. Returns how many sessions linked it.
-///
-/// Errors with [`DbError::CharacterNotFound`] when there is no live card `id`; nothing changes
-/// then.
-pub fn delete_character(conn: &mut Connection, id: &CharacterId) -> Result<usize> {
-    adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", id = tracing::field::display(id) ; {
-        let tx = begin(conn, id, "deleting")?;
-        let now = now_iso8601();
-        let changed = tx
+    /// The stored name of the character `id`, live or deleted, without reading its content.
+    /// Errors with [`DbError::CharacterNotFound`] when there is none.
+    pub fn load_character_name(&self, id: &CharacterId) -> Result<String> {
+        load_character_name(&self.conn, id)
+    }
+
+    /// The live card whose name equals `name` case-insensitively, ignoring surrounding whitespace,
+    /// with its stored name.
+    pub fn find_character(&self, name: &str) -> Result<Option<(CharacterId, String)>> {
+        find_character(&self.conn, name)
+    }
+
+    /// The picture of the character `id`, which must match `key` when there is one.
+    fn character_picture(&self, id: &CharacterId, key: Option<&str>) -> Result<Option<Vec<u8>>> {
+        match self.conn.query_row(
+            "SELECT picture_png FROM characters WHERE id = ?1 AND (?2 IS NULL OR picture_key = ?2)",
+            params![id.to_string(), key],
+            |row| row.get(0),
+        ) {
+            Ok(png) => Ok(png),
+            Err(rusqlite::Error::QueryReturnedNoRows) if key.is_some() => Ok(None),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(DbError::CharacterNotFound { id: id.clone() })
+            }
+            Err(source) => Err(DbError::Query {
+                context: format!("failed to load the picture of character {id}"),
+                source,
+            }),
+        }
+    }
+
+    /// Loads a character's optional PNG bytes. Returns an error for an unknown id or read failure.
+    pub fn load_character_picture(&self, id: &CharacterId) -> Result<Option<Vec<u8>>> {
+        self.character_picture(id, None)
+    }
+
+    /// Loads PNG bytes only if the picture still matches the supplied content key.
+    pub fn load_character_picture_for_key(
+        &self,
+        id: &CharacterId,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        self.character_picture(id, Some(key))
+    }
+
+    /// Stores `card` and its optional PNG bytes as a new card under a new UUIDv4 and returns its id.
+    ///
+    /// Errors when the name is blank or a live card has it case-insensitively.
+    pub fn insert_character_with_picture(
+        &self,
+        card: &CharacterCard,
+        picture_png: Option<&[u8]>,
+    ) -> Result<CharacterId> {
+        let id = CharacterId::generate();
+        let alternate_greetings_count = card.alternate_greetings.len();
+        adamantine_core::timed_result!(
+            tracing::Level::INFO,
+            "db.character.insert",
+            id = tracing::field::display(&id),
+            alternate_greetings_count = alternate_greetings_count
+            ; {
+                let name = stored_name(&card.name)?;
+                let now = now_iso8601();
+                let alternate_greetings = alternate_greetings_json(card)?;
+                let (note_text, note_depth, note_at_top) = author_note_columns(card);
+                let picture_key = picture_png.map(picture_key);
+                self.conn.execute(
+                    "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    params![
+                        id.to_string(),
+                        name,
+                        folded_name(name),
+                        card.description,
+                        card.personality,
+                        card.scenario,
+                        card.first_mes,
+                        card.mes_example,
+                        card.system_prompt,
+                        card.post_history_instructions,
+                        alternate_greetings,
+                        now,
+                        note_text,
+                        note_depth,
+                        note_at_top,
+                        card.about(),
+                        picture_png,
+                        picture_key,
+                    ],
+                )
+                .map_err(|source| named_write_error(&self.conn, source, &id, name, "insert"))?;
+                Ok(id.clone())
+            }
+        )
+    }
+
+    /// The card `id`, live or deleted; a deleted character reads with its name and empty content.
+    /// Errors with [`DbError::CharacterNotFound`] when there is none.
+    pub fn load_character(&self, id: &CharacterId) -> Result<CharacterCard> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.character.load", id = tracing::field::display(id) ; {
+            let (
+                name,
+                description,
+                personality,
+                scenario,
+                first_mes,
+                mes_example,
+                system_prompt,
+                post_history_instructions,
+                alternate_greetings_json,
+                author_note_text,
+                author_note_depth,
+                author_note_at_top,
+                creator_notes,
+            ): CharacterRow = self.conn.query_row(
+                "SELECT name, description, personality, scenario, first_mes, mes_example,
+                        system_prompt, post_history_instructions, alternate_greetings,
+                        author_note, author_note_depth, author_note_at_top, creator_notes
+                 FROM characters WHERE id = ?1",
+                params![id.to_string()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                        row.get(11)?,
+                        row.get(12)?,
+                    ))
+                },
+            )
+            .map_err(|source| match source {
+                rusqlite::Error::QueryReturnedNoRows => DbError::CharacterNotFound { id: id.clone() },
+                source => DbError::Query {
+                    context: format!("failed to load character {id}"),
+                    source,
+                },
+            })?;
+
+            let alternate_greetings: Vec<String> =
+                serde_json::from_str(&alternate_greetings_json)
+                    .map_err(|source| DbError::Json {
+                        context: format!("failed to deserialize alternate_greetings of character {id}"),
+                        source: source.into(),
+                    })?;
+            let depth = u32::try_from(author_note_depth).unwrap_or_else(|_| {
+                tracing::warn!(
+                    id = %id,
+                    raw = author_note_depth,
+                    default = adamantine_core::author_note::DEFAULT_DEPTH,
+                    "db.character.load.author_note_depth_out_of_range"
+                );
+                adamantine_core::author_note::DEFAULT_DEPTH
+            });
+            let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
+                author_note_text,
+                depth,
+                author_note_at_top != 0,
+            );
+            Ok(CharacterCard {
+                name,
+                description,
+                creator_notes,
+                personality,
+                scenario,
+                first_mes,
+                mes_example,
+                system_prompt,
+                post_history_instructions,
+                alternate_greetings,
+                author_note,
+            })
+        })
+    }
+
+    /// Stores validated PNG bytes for a live card. Returns an error for an unknown or deleted
+    /// card, or a write failure.
+    pub fn set_character_picture(&self, id: &CharacterId, png: &[u8]) -> Result<()> {
+        let changed = self
+            .conn
             .execute(
-                "UPDATE characters SET description = '', personality = '', scenario = '',
-                     first_mes = '', mes_example = '', system_prompt = '',
-                     post_history_instructions = '', alternate_greetings = '[]',
-                     author_note = NULL, author_note_depth = ?1, author_note_at_top = 0,
-                     creator_notes = NULL, picture_png = NULL, picture_key = NULL,
-                     updated_at = ?2, deleted_at = ?2
-                 WHERE id = ?3 AND deleted_at IS NULL",
-                params![
-                    i64::from(adamantine_core::author_note::DEFAULT_DEPTH),
-                    now,
-                    id.to_string()
-                ],
+                "UPDATE characters SET picture_png = ?1, updated_at = ?2, picture_key = ?3
+                 WHERE id = ?4 AND deleted_at IS NULL",
+                params![png, now_iso8601(), picture_key(png), id.to_string()],
             )
             .map_err(|source| DbError::Query {
-                context: format!("failed to delete character {id}"),
+                context: format!("failed to set the picture of character {id}"),
                 source,
             })?;
-        require_live(changed, id)?;
-        let sessions = super::sessions::release_deleted_character(&tx, id)?;
-        commit(tx, id, "deleting")?;
-        tracing::debug!(id = %id, sessions, "db.character.delete");
-        Ok(sessions)
-    })
+        require_live(changed, id)
+    }
+
+    /// Every live card's id and name, ordered by name case-insensitively.
+    pub fn list_characters(&self) -> Result<Vec<(CharacterId, String)>> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.character.list", ; {
+            let query = || {
+                self.conn.prepare(
+                    "SELECT id, name FROM characters WHERE deleted_at IS NULL ORDER BY name_key, name",
+                )?
+                .query_map([], |row| {
+                    Ok((CharacterId::from_uuid(read_uuid(row, 0)?), row.get(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            };
+            let entries = query().map_err(|source| DbError::Query {
+                context: "failed to list characters".to_owned(),
+                source,
+            })?;
+            tracing::debug!(count = entries.len(), "db.character.list");
+            Ok(entries)
+        })
+    }
+
+    /// Returns the stored content key for a character's picture, if present.
+    pub fn load_character_picture_key(&self, id: &CharacterId) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT picture_key FROM characters WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|source| DbError::Query {
+                context: format!("failed to load the picture key of character {id}"),
+                source,
+            })
+    }
+
+    /// Overwrites every field of the live card `id` but its picture, in place, so a changed name
+    /// renames it and every reference to it holds. The sessions listed under the card's name are
+    /// listed under the new one.
+    ///
+    /// Errors when the name is blank, another live card has it case-insensitively, or there is no
+    /// live card `id`; nothing changes then.
+    pub fn update_character(&mut self, id: &CharacterId, card: &CharacterCard) -> Result<()> {
+        let tx = begin(&mut self.conn, id, "updating")?;
+        update_character(&tx, id, card)?;
+        commit(tx, id, "updating")
+    }
+
+    /// Overwrites every field of the live card `id`, its picture included, keeping its UUID.
+    ///
+    /// A `picture_png` of `None` clears the picture. Errors as [`Self::update_character`] does,
+    /// and then changes nothing.
+    pub fn replace_character(
+        &mut self,
+        id: &CharacterId,
+        card: &CharacterCard,
+        picture_png: Option<&[u8]>,
+    ) -> Result<()> {
+        let tx = begin(&mut self.conn, id, "replacing")?;
+        update_character(&tx, id, card)?;
+        tx.execute(
+            "UPDATE characters SET picture_png = ?1, picture_key = ?2 WHERE id = ?3",
+            params![picture_png, picture_png.map(picture_key), id.to_string()],
+        )
+        .map_err(|source| DbError::Query {
+            context: format!("failed to replace the picture of character {id}"),
+            source,
+        })?;
+        commit(tx, id, "replacing")
+    }
+
+    /// Makes the live card `id` a deleted character: its content and picture are cleared and its
+    /// UUID and name kept, so its sessions and messages still name it, and the name is free. It
+    /// leaves every group cast, and a group left with one member becomes that member's
+    /// one-character session. Returns how many sessions linked it.
+    ///
+    /// Errors with [`DbError::CharacterNotFound`] when there is no live card `id`; nothing
+    /// changes then.
+    pub fn delete_character(&mut self, id: &CharacterId) -> Result<usize> {
+        adamantine_core::timed_result!(tracing::Level::INFO, "db.character.delete", id = tracing::field::display(id) ; {
+            let tx = begin(&mut self.conn, id, "deleting")?;
+            let now = now_iso8601();
+            let changed = tx
+                .execute(
+                    "UPDATE characters SET description = '', personality = '', scenario = '',
+                         first_mes = '', mes_example = '', system_prompt = '',
+                         post_history_instructions = '', alternate_greetings = '[]',
+                         author_note = NULL, author_note_depth = ?1, author_note_at_top = 0,
+                         creator_notes = NULL, picture_png = NULL, picture_key = NULL,
+                         updated_at = ?2, deleted_at = ?2
+                     WHERE id = ?3 AND deleted_at IS NULL",
+                    params![
+                        i64::from(adamantine_core::author_note::DEFAULT_DEPTH),
+                        now,
+                        id.to_string()
+                    ],
+                )
+                .map_err(|source| DbError::Query {
+                    context: format!("failed to delete character {id}"),
+                    source,
+                })?;
+            require_live(changed, id)?;
+            let sessions = super::sessions::release_deleted_character(&tx, id)?;
+            commit(tx, id, "deleting")?;
+            tracing::debug!(id = %id, sessions, "db.character.delete");
+            Ok(sessions)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::Connection;
-
-    use crate::db::migrations::run_migrations;
     use adamantine_core::character::CharacterCard;
 
     use super::*;
-
-    fn setup_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        run_migrations(&conn).unwrap();
-        conn
-    }
 
     fn named(name: &str) -> CharacterCard {
         CharacterCard {
@@ -499,10 +539,10 @@ mod tests {
 
     #[test]
     fn loading_an_unknown_character_is_a_typed_not_found() {
-        let conn = setup_db();
+        let db = Database::in_memory();
         let ghost = CharacterId::generate();
 
-        let error = load_character(&conn, &ghost).unwrap_err();
+        let error = db.load_character(&ghost).unwrap_err();
 
         assert!(
             matches!(&error, DbError::CharacterNotFound { id } if *id == ghost),
@@ -528,35 +568,42 @@ mod tests {
 
     #[test]
     fn renaming_onto_a_live_name_in_any_case_is_refused_and_names_the_holder() {
-        let conn = setup_db();
-        let aria = insert_character(&conn, &make_card(), None).unwrap();
-        insert_character(&conn, &named("Other Card"), None).unwrap();
+        let mut db = Database::in_memory();
+        let aria = db
+            .insert_character_with_picture(&make_card(), None)
+            .unwrap();
+        db.insert_character_with_picture(&named("Other Card"), None)
+            .unwrap();
 
-        let error = update_character(&conn, &aria, &named("  other CARD ")).unwrap_err();
+        let error = db
+            .update_character(&aria, &named("  other CARD "))
+            .unwrap_err();
 
         assert!(
             matches!(&error, DbError::CharacterNameInUse { name } if name == "Other Card"),
             "{error:?}"
         );
-        assert_eq!(load_character(&conn, &aria).unwrap().name, "Aria");
-        let error = insert_character(&conn, &named("ARIA"), None).unwrap_err();
+        assert_eq!(db.load_character(&aria).unwrap().name, "Aria");
+        let error = db
+            .insert_character_with_picture(&named("ARIA"), None)
+            .unwrap_err();
         assert!(
             matches!(&error, DbError::CharacterNameInUse { name } if name == "Aria"),
             "{error:?}"
         );
         assert!(matches!(
-            insert_character(&conn, &named("   "), None),
+            db.insert_character_with_picture(&named("   "), None),
             Err(DbError::BlankCharacterName)
         ));
     }
 
     #[test]
     fn character_round_trip() {
-        let conn = setup_db();
+        let db = Database::in_memory();
         let card = make_card();
 
-        let id = insert_character(&conn, &card, None).unwrap();
-        let loaded = load_character(&conn, &id).unwrap();
+        let id = db.insert_character_with_picture(&card, None).unwrap();
+        let loaded = db.load_character(&id).unwrap();
 
         assert_eq!(loaded.name, card.name);
         assert_eq!(loaded.description, card.description);
@@ -575,36 +622,44 @@ mod tests {
 
     #[test]
     fn live_characters_are_listed_and_found_by_name_and_deleted_ones_are_not() {
-        let conn = setup_db();
-        let zara = insert_character(&conn, &named("Zara"), None).unwrap();
-        let aria = insert_character(&conn, &named(" aria "), None).unwrap();
-        let gone = insert_character(&conn, &named("Gone"), None).unwrap();
-        conn.execute(
-            "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
-            [gone.to_string()],
-        )
-        .unwrap();
+        let mut db = Database::in_memory();
+        let zara = db
+            .insert_character_with_picture(&named("Zara"), None)
+            .unwrap();
+        let aria = db
+            .insert_character_with_picture(&named(" aria "), None)
+            .unwrap();
+        let gone = db
+            .insert_character_with_picture(&named("Gone"), None)
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE characters SET deleted_at = 'then' WHERE id = ?1",
+                [gone.to_string()],
+            )
+            .unwrap();
 
         assert_eq!(
-            list_characters(&conn).unwrap(),
+            db.list_characters().unwrap(),
             [(aria.clone(), "aria".to_owned()), (zara, "Zara".to_owned())]
         );
         assert_eq!(
-            find_character(&conn, "ARIA").unwrap(),
+            db.find_character("ARIA").unwrap(),
             Some((aria, "aria".to_owned()))
         );
-        assert_eq!(find_character(&conn, "gone").unwrap(), None);
-        assert_eq!(load_character(&conn, &gone).unwrap().name, "Gone");
+        assert_eq!(db.find_character("gone").unwrap(), None);
+        assert_eq!(db.load_character(&gone).unwrap().name, "Gone");
         assert!(matches!(
-            update_character(&conn, &gone, &named("Back")),
+            db.update_character(&gone, &named("Back")),
             Err(DbError::CharacterNotFound { .. })
         ));
-        insert_character(&conn, &named("GONE"), None).unwrap();
+        db.insert_character_with_picture(&named("GONE"), None)
+            .unwrap();
     }
 
     #[test]
     fn deleting_a_character_clears_its_content_and_picture_and_keeps_its_id_and_name() {
-        let mut conn = setup_db();
+        let mut db = Database::in_memory();
         let mut card = make_card();
         card.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Stay in scene.".to_owned(),
@@ -612,32 +667,36 @@ mod tests {
             at_top: true,
         });
         card.creator_notes = Some("About Aria.".to_owned());
-        let aria = insert_character(&conn, &card, Some(b"png")).unwrap();
+        let aria = db
+            .insert_character_with_picture(&card, Some(b"png"))
+            .unwrap();
 
-        assert_eq!(delete_character(&mut conn, &aria).unwrap(), 0);
+        assert_eq!(db.delete_character(&aria).unwrap(), 0);
 
         assert_eq!(
-            format!("{:?}", load_character(&conn, &aria).unwrap()),
+            format!("{:?}", db.load_character(&aria).unwrap()),
             format!("{:?}", named("Aria")),
             "only the name is left"
         );
-        assert_eq!(load_picture_key(&conn, &aria).unwrap(), None);
-        assert_eq!(load_picture(&conn, &aria, None).unwrap(), None);
+        assert_eq!(db.load_character_picture_key(&aria).unwrap(), None);
+        assert_eq!(db.load_character_picture(&aria).unwrap(), None);
         assert_eq!(
-            resolve_character(&conn, &aria).unwrap(),
+            db.resolve_character(&aria).unwrap(),
             ResolvedCharacter {
                 name: "Aria".to_owned(),
                 deleted: true
             }
         );
-        assert!(list_characters(&conn).unwrap().is_empty());
+        assert!(db.list_characters().unwrap().is_empty());
         assert!(matches!(
-            delete_character(&mut conn, &aria),
+            db.delete_character(&aria),
             Err(DbError::CharacterNotFound { id }) if id == aria
         ));
-        let again = insert_character(&conn, &named("aria"), None).unwrap();
+        let again = db
+            .insert_character_with_picture(&named("aria"), None)
+            .unwrap();
         assert_eq!(
-            resolve_character(&conn, &again).unwrap(),
+            db.resolve_character(&again).unwrap(),
             ResolvedCharacter {
                 name: "aria".to_owned(),
                 deleted: false
@@ -647,27 +706,27 @@ mod tests {
 
     #[test]
     fn updating_a_character_renames_it_in_place() {
-        let conn = setup_db();
+        let mut db = Database::in_memory();
         let card = make_card();
-        let id = insert_character(&conn, &card, None).unwrap();
+        let id = db.insert_character_with_picture(&card, None).unwrap();
 
         let mut updated = card.clone();
         updated.name = "Aria Updated".to_owned();
         updated.alternate_greetings = vec!["New greeting".to_owned()];
-        update_character(&conn, &id, &updated).unwrap();
+        db.update_character(&id, &updated).unwrap();
 
-        let loaded = load_character(&conn, &id).unwrap();
+        let loaded = db.load_character(&id).unwrap();
         assert_eq!(loaded.name, "Aria Updated");
         assert_eq!(loaded.alternate_greetings, vec!["New greeting".to_owned()]);
         assert_eq!(
-            list_characters(&conn).unwrap(),
+            db.list_characters().unwrap(),
             [(id, "Aria Updated".to_owned())]
         );
     }
 
     #[test]
     fn character_author_note_round_trip_some() {
-        let conn = setup_db();
+        let db = Database::in_memory();
         let mut card = make_card();
         card.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Stay in scene.".to_owned(),
@@ -675,17 +734,17 @@ mod tests {
             at_top: false,
         });
 
-        let id = insert_character(&conn, &card, None).unwrap();
-        let loaded = load_character(&conn, &id).unwrap();
+        let id = db.insert_character_with_picture(&card, None).unwrap();
+        let loaded = db.load_character(&id).unwrap();
 
         assert_eq!(loaded.author_note, card.author_note);
     }
 
     #[test]
     fn character_author_note_update_round_trip() {
-        let conn = setup_db();
+        let mut db = Database::in_memory();
         let card = make_card();
-        let id = insert_character(&conn, &card, None).unwrap();
+        let id = db.insert_character_with_picture(&card, None).unwrap();
 
         let mut updated = card.clone();
         updated.author_note = Some(adamantine_core::author_note::AuthorNote {
@@ -693,9 +752,9 @@ mod tests {
             depth: 1,
             at_top: true,
         });
-        update_character(&conn, &id, &updated).unwrap();
+        db.update_character(&id, &updated).unwrap();
 
-        let loaded = load_character(&conn, &id).unwrap();
+        let loaded = db.load_character(&id).unwrap();
         assert_eq!(loaded.author_note, updated.author_note);
     }
 }

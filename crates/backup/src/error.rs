@@ -1,14 +1,59 @@
 //! Typed error enum for the backup crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::CryptoError;
 use adamantine_core::redact::JsonError;
 
 /// All errors produced by the backup crate.
+///
+/// The first five say what was tried and what went wrong. Each of the others is one that a caller
+/// acts on, or that tells the user what to do or which point is wrong.
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
-    // ---- index errors ----
+    /// A file or directory could not be read, written, moved or removed.
+    #[error("{action} {path}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A file could not be replaced as a whole. It is as it was before.
+    #[error("{action} {path}")]
+    Write {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: CryptoError,
+    },
+
+    /// A copy or a checkpoint of the database failed.
+    #[error("{action}")]
+    Sqlite {
+        action: &'static str,
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    /// The index or the re-key journal could not be turned into JSON, or the journal read from it.
+    #[error("{action}")]
+    Json {
+        action: &'static str,
+        #[source]
+        source: JsonError,
+    },
+
+    /// What a backup file holds could not be compressed, decompressed, diffed or patched.
+    #[error("{action}")]
+    Payload {
+        action: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+
+    // ---- index ----
     /// The index file could not be read from disk.
     #[error("failed to read index file {path}")]
     IndexRead {
@@ -25,18 +70,6 @@ pub enum BackupError {
         source: JsonError,
     },
 
-    /// The index file could not be serialized.
-    #[error("failed to serialize index")]
-    IndexSerialize(#[source] JsonError),
-
-    /// The index file could not be written to disk.
-    #[error("failed to write index file {path}")]
-    IndexWrite {
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
-    },
-
     /// A read-only open refused an index that needs migration.
     #[error("backup index {path} is at version {version} and must be migrated to {current}")]
     IndexOutdated {
@@ -48,6 +81,10 @@ pub enum BackupError {
     /// The index contains an entry with an unsafe filename (path traversal, absolute path, etc.).
     #[error("backup index contains unsafe filename: {filename}")]
     UnsafeFilename { filename: String },
+
+    /// A path that must be in a data directory has no parent.
+    #[error("{path} has no parent")]
+    NoParent { path: PathBuf },
 
     /// No backup point of the index has this id.
     #[error("unknown backup id: {id}")]
@@ -67,116 +104,14 @@ pub enum BackupError {
     )]
     DiffOnDiff { id: String, base_id: String },
 
-    /// Index path has no parent directory component.
-    #[error("index path {path} has no parent")]
-    IndexNoParent { path: PathBuf },
+    /// The index has no key for the chain of an encrypted base.
+    #[error("base {id} is encrypted but has no wrapped DEK")]
+    MissingWrappedDek { id: String },
 
-    /// Backups dir path has no parent (data_dir) component.
-    #[error("backups dir {path} has no parent")]
-    BackupsDirNoParent { path: PathBuf },
-
-    // ---- snapshot / file I/O errors ----
-    /// The backups directory could not be created.
-    #[error("failed to create backups directory")]
-    CreateBackupsDir(#[source] std::io::Error),
-
-    /// A backup file could not be written to disk.
-    #[error("failed to write backup file {path}")]
-    WriteBackupFile {
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
-    },
-
-    /// A backup file could not be read from disk.
-    #[error("failed to read backup file {filename}")]
-    ReadBackupFile {
-        filename: String,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The backups directory could not be enumerated.
-    #[error("failed to read backups directory {path}")]
-    ReadBackupsDir {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// A directory entry inside the backups directory could not be read.
-    #[error("failed to read directory entry in {path}")]
-    ReadDirEntry {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// A pruned backup file could not be deleted.
-    #[error("delete pruned backup {path}")]
-    DeleteBackupFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    // ---- snapshot chain-DEK resolution ----
-    /// The base entry for the current chain does not have a wrapped DEK.
-    #[error("base entry {id} missing wrapped DEK")]
-    BaseEntryMissingWrappedDek { id: String },
-
-    // ---- restore / pre-restore safety backup errors ----
+    // ---- restore ----
     /// An encrypted entry in the chain has no passkey.
     #[error("backup entry {id} is encrypted but no passkey was provided")]
     EncryptedWithoutPasskey { id: String },
-
-    /// The pre-restore safety-backup directory could not be created.
-    #[error("failed to create pre_restore directory")]
-    CreatePreRestoreDir(#[source] std::io::Error),
-
-    /// The pre-restore safety copy (copy step) failed.
-    #[error("stage pre-restore safety backup at {path}")]
-    StagePreRestoreBackup {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The pre-restore safety copy (rename step) failed.
-    #[error("commit pre-restore safety backup")]
-    CommitPreRestoreBackup(#[source] std::io::Error),
-
-    /// The live WAL could not be staged beside the safety database.
-    #[error("stage pre-restore safety WAL from {path}")]
-    StagePreRestoreWal {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The staged safety WAL could not be renamed to its SQLite sidecar path.
-    #[error("commit pre-restore safety WAL to {path}")]
-    CommitPreRestoreWal {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The pre-restore directory could not be listed to find the earlier safety copy.
-    #[error("list the safety copies in {path}")]
-    ListPreRestoreDir {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// A file of the earlier safety copy could not be removed after the new copy was written.
-    #[error("remove the earlier safety copy file {path}")]
-    RemoveEarlierSafetyCopy {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 
     /// The backup chain is archived under a different passkey.
     #[error(
@@ -200,18 +135,6 @@ pub enum BackupError {
     #[error("hash mismatch after chain replay: expected {expected}, got {actual}")]
     RestoreHashMismatch { expected: String, actual: String },
 
-    /// The restored database could not be written beside the live one.
-    #[error("failed to write the restored database to {path}")]
-    WriteReplacement {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// The restored database could not be renamed over the live one.
-    #[error("failed to put the restored database in place")]
-    ReplaceDatabase(#[source] std::io::Error),
-
     /// The restored database is in place, but not known to survive a power cut yet.
     #[error(
         "the backup was restored and is now the live database, but the change could not be \
@@ -219,90 +142,11 @@ pub enum BackupError {
     )]
     FlushReplacedDatabase(#[source] std::io::Error),
 
-    /// The live database's WAL could not be written into its file before the replacement.
-    #[error("failed to write the live database's latest changes into its file before restore")]
-    FoldLiveWal(#[source] rusqlite::Error),
-
-    /// Removing a WAL or shared-memory file before replacing the database failed.
-    #[error("failed to remove database sidecar {path} before restore")]
-    RemoveDatabaseSidecar {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Exporting the plaintext database as encrypted failed.
-    #[error("failed to export plaintext database as encrypted")]
-    ExportAsEncrypted(#[source] rusqlite::Error),
-
-    // ---- export errors ----
-    /// The database could not be opened for export.
-    #[error("failed to open database for export")]
-    ExportOpenDatabase(#[source] rusqlite::Error),
-
-    /// A statement on the database during export failed.
-    #[error("failed to execute database statement during export")]
-    ExportDatabaseStatement(#[source] rusqlite::Error),
-
-    /// The backup API operation during export failed.
-    #[error("failed to run backup API during export")]
-    ExportBackupApi(#[source] rusqlite::Error),
-
-    /// Reading the exported database bytes failed.
-    #[error("failed to read exported database bytes")]
-    ExportReadBytes(#[source] std::io::Error),
-
-    /// Creating the temp file for export failed.
-    #[error("failed to create temp file for export")]
-    ExportCreateTempFile(#[source] std::io::Error),
-
-    /// The plaintext copy made for export is still beside the database.
-    #[error("failed to remove the temporary copy of the database")]
-    ExportRemoveCopy(#[source] std::io::Error),
-
-    // ---- compression / diff errors ----
-    /// zstd decompressor initialization failed.
-    #[error("failed to initialize zstd decoder")]
-    DecompressInit(#[source] std::io::Error),
-
-    /// Reading decompressed bytes failed.
-    #[error("failed to decompress backup payload")]
-    DecompressRead(#[source] std::io::Error),
-
+    // ---- payload and crypto ----
     /// The decompressed payload exceeded the size cap.
     #[error("decompressed backup payload exceeds {cap} byte cap")]
     DecompressTooLarge { cap: u64 },
 
-    /// bsdiff diff computation returned an I/O error.
-    #[error("failed to compute binary diff")]
-    DiffCompute(#[source] std::io::Error),
-
-    /// bsdiff patch application returned an I/O error.
-    #[error("failed to apply binary patch")]
-    PatchApply(#[source] std::io::Error),
-
-    /// zstd compression failed.
-    #[error("failed to compress backup payload")]
-    Compress(#[source] std::io::Error),
-
-    // ---- hash errors ----
-    /// A file could not be opened for hashing.
-    #[error("failed to open file for hashing: {path}")]
-    HashOpenFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Reading a file during hashing failed.
-    #[error("failed to read file for hashing: {path}")]
-    HashReadFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    // ---- crypto errors ----
     /// XChaCha20-Poly1305 encryption failed.
     #[error("encryption failed: {0}")]
     Encrypt(chacha20poly1305::Error),
@@ -323,52 +167,6 @@ pub enum BackupError {
     #[error("wrapped DEK too large for base header: {len} bytes exceeds u16::MAX")]
     WrappedDekTooLarge { len: usize },
 
-    // ---- adamantine_core::crypto forwarded errors ----
-    /// A call into `adamantine_core::crypto` (salt, key derivation, atomic write) failed.
-    #[error("backup cryptographic operation failed")]
-    AdamantineCrypto(#[source] CryptoError),
-
-    // ---- rekey errors ----
-    /// A read-only open refused a pending re-key.
-    #[error("backup re-key journal {path} is pending recovery")]
-    RekeyJournalPending { path: PathBuf },
-
-    /// The rekey journal could not be serialized.
-    #[error("serialize rekey journal")]
-    RekeyJournalSerialize(#[source] JsonError),
-
-    /// Atomic write of the rekey journal failed.
-    #[error("atomic write of rekey journal")]
-    RekeyJournalWrite(#[source] CryptoError),
-
-    /// Reading the rekey journal file failed.
-    #[error("read {path}")]
-    RekeyJournalRead {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Parsing the rekey journal failed.
-    #[error("parse rekey journal")]
-    RekeyJournalParse(#[source] JsonError),
-
-    /// Removing a file during rekey cleanup/rollback failed.
-    #[error("remove {path}")]
-    RekeyRemoveFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Reading the copy of the index an older build left failed.
-    #[error("read index.json.pre-rekey")]
-    RekeyReadIndexSidecar(#[source] std::io::Error),
-
-    /// An active base chain is missing its wrapped DEK during rekey.
-    #[error("active chain {id} missing wrapped DEK")]
-    RekeyMissingWrappedDek { id: String },
-
     /// The key the index holds for the newest chain does not decrypt its base.
     #[error("the newest base backup {id} cannot be read; rebuild the backup index, then try again")]
     NewestBaseUnreadable {
@@ -376,6 +174,11 @@ pub enum BackupError {
         #[source]
         source: Box<BackupError>,
     },
+
+    // ---- rekey ----
+    /// A read-only open refused a pending re-key.
+    #[error("backup re-key journal {path} is pending recovery")]
+    RekeyJournalPending { path: PathBuf },
 
     /// The header of an active base holds another key than the index.
     #[error(
@@ -390,24 +193,6 @@ pub enum BackupError {
         id: String,
         #[source]
         source: Box<BackupError>,
-    },
-
-    /// Reading a base backup file during rekey failed.
-    #[error("read base backup {id} at {path}")]
-    RekeyReadBase {
-        id: String,
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Rewriting a base backup header during rekey failed.
-    #[error("rewrite base backup {id} at {path}")]
-    RekeyRewriteBase {
-        id: String,
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
     },
 
     /// The rekey journal is present but the current passkey fingerprint matches neither old nor new.
@@ -429,14 +214,6 @@ pub enum BackupError {
     )]
     RekeyWrongPasskey { database: PathBuf },
 
-    /// The live database could not be looked for while a passkey change was pending.
-    #[error("look for the database {path}")]
-    FindDatabase {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
     /// Which passkey opens the live database could not be found out.
     #[error("read the database {path} to see which passkey opens it")]
     ProbeDatabase {
@@ -445,23 +222,7 @@ pub enum BackupError {
         source: rusqlite::Error,
     },
 
-    /// The changes made in a directory could not be flushed to disk.
-    #[error("flush {path} to disk")]
-    SyncDirectory {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    // ---- migration errors ----
-    /// Reading a backup file during migration failed.
-    #[error("read {path}")]
-    MigrationReadFile {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
+    // ---- migration ----
     /// Decrypting a backup file during migration failed.
     #[error("decrypt {id} with current KEK")]
     MigrationDecrypt {
@@ -470,24 +231,12 @@ pub enum BackupError {
         source: Box<BackupError>,
     },
 
-    /// Writing a migrated backup file failed.
-    #[error("rewrite {path}")]
-    MigrationRewriteFile {
-        path: PathBuf,
-        #[source]
-        source: CryptoError,
-    },
-
     /// Migration of encrypted index was attempted without a KEK.
     #[error(
         "cannot migrate encrypted backup index without a KEK: \
          re-run with a passkey set (ADAMANTINE_PASSKEY or --passkey)"
     )]
     MigrationEncryptedNoKek,
-
-    /// A base entry is encrypted but has no wrapped DEK to embed at v3.
-    #[error("base {id} is encrypted but has no wrapped DEK to embed at v3")]
-    MigrationV3MissingWrappedDek { id: String },
 
     /// The on-disk type-3 header unwraps to a different DEK than the index entry.
     #[error(
@@ -508,26 +257,33 @@ pub enum BackupError {
         #[source]
         source: Box<BackupError>,
     },
-
-    // ---- chain replay ----
-    /// Reading the base backup file during chain replay failed.
-    #[error("failed to read base backup: {filename}")]
-    ReplayReadBase {
-        filename: String,
-        #[source]
-        source: std::io::Error,
-    },
-
-    /// Reading a diff backup file during chain replay failed.
-    #[error("failed to read diff backup: {filename}")]
-    ReplayReadDiff {
-        filename: String,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 impl BackupError {
+    /// Maps the error of a step on the file or directory at `path` to [`Self::Io`]. `action` names
+    /// the step and stands before the path in the message.
+    pub(crate) fn io(action: &'static str, path: &Path) -> impl Fn(std::io::Error) -> Self + use<> {
+        let path = path.to_owned();
+        move |source| Self::Io {
+            action,
+            path: path.clone(),
+            source,
+        }
+    }
+
+    /// Maps the error of replacing the file at `path` to [`Self::Write`], as [`Self::io`] does.
+    pub(crate) fn write(
+        action: &'static str,
+        path: &Path,
+    ) -> impl FnOnce(CryptoError) -> Self + use<> {
+        let path = path.to_owned();
+        move |source| Self::Write {
+            action,
+            path,
+            source,
+        }
+    }
+
     /// Whether the index file itself cannot be used, which Rebuild index is for.
     pub fn is_unreadable_index(&self) -> bool {
         matches!(

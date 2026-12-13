@@ -36,10 +36,8 @@ pub(crate) fn replay(
     }
 
     let base_path = backups_dir.join(&point.base.filename);
-    let base_file = std::fs::read(base_path).map_err(|source| BackupError::ReplayReadBase {
-        filename: point.base.filename.clone(),
-        source,
-    })?;
+    let base_file = std::fs::read(&base_path)
+        .map_err(BackupError::io("failed to read base backup:", &base_path))?;
     let (payload, chain_dek) = match backup_key {
         Some(kek) if point.base.encrypted => {
             let (payload, dek) = open_base(point.base, &base_file, kek)?;
@@ -56,12 +54,9 @@ pub(crate) fn replay(
     let Some(diff) = point.diff else {
         return Ok(base_plaintext);
     };
-    let diff_file = std::fs::read(backups_dir.join(&diff.filename)).map_err(|source| {
-        BackupError::ReplayReadDiff {
-            filename: diff.filename.clone(),
-            source,
-        }
-    })?;
+    let diff_path = backups_dir.join(&diff.filename);
+    let diff_file = std::fs::read(&diff_path)
+        .map_err(BackupError::io("failed to read diff backup:", &diff_path))?;
     apply_patch(&base_plaintext, &unpack(&diff_file)?)
 }
 
@@ -179,7 +174,11 @@ fn write_live_database(
     sync(data_dir)?;
     replacement
         .persist(&db_path)
-        .map_err(|failure| BackupError::ReplaceDatabase(failure.error))?;
+        .map_err(|failure| failure.error)
+        .map_err(BackupError::io(
+            "failed to put the restored database in place at",
+            &db_path,
+        ))?;
     kill_point::reached("database");
     sync_dir(data_dir).map_err(BackupError::FlushReplacedDatabase)
 }
@@ -192,19 +191,19 @@ fn build_replacement(
     keys: Option<&KeySet>,
 ) -> Result<tempfile::NamedTempFile> {
     let path = data_dir.join(REPLACEMENT_FILENAME);
-    let write_error = |source| BackupError::WriteReplacement {
-        path: path.clone(),
-        source,
-    };
+    let write_error = BackupError::io("failed to write the restored database to", &path);
     let mut replacement =
-        create_beside_database(data_dir, REPLACEMENT_FILENAME).map_err(write_error)?;
+        create_beside_database(data_dir, REPLACEMENT_FILENAME).map_err(&write_error)?;
     match keys {
-        None => replacement.write_all(plaintext).map_err(write_error)?,
+        None => replacement.write_all(plaintext).map_err(&write_error)?,
         Some(keys) => open_in_memory(plaintext)
             .and_then(|source| copy_main_to(&source, &path, Some(keys.db_key())))
-            .map_err(BackupError::ExportAsEncrypted)?,
+            .map_err(|source| BackupError::Sqlite {
+                action: "failed to export plaintext database as encrypted",
+                source,
+            })?,
     }
-    replacement.as_file().sync_all().map_err(write_error)?;
+    replacement.as_file().sync_all().map_err(&write_error)?;
     Ok(replacement)
 }
 
@@ -244,7 +243,13 @@ fn fold_live_wal(db_path: &Path, keys: Option<&KeySet>) -> Result<()> {
         {
             tracing::warn!(error = %error_chain(&error), "backup.restore.live_wal_unreadable");
         }
-        Err(source) => return Err(BackupError::FoldLiveWal(source)),
+        Err(source) => {
+            return Err(BackupError::Sqlite {
+                action: "failed to write the live database's latest changes into its file before \
+                         restore",
+                source,
+            });
+        }
     }
     kill_point::reached("live wal folded");
     Ok(())
@@ -268,10 +273,7 @@ fn checkpoint(db_path: &Path, keys: Option<&KeySet>) -> rusqlite::Result<()> {
 }
 
 fn sync(dir: &Path) -> Result<()> {
-    sync_dir(dir).map_err(|source| BackupError::SyncDirectory {
-        path: dir.to_owned(),
-        source,
-    })
+    sync_dir(dir).map_err(BackupError::io("flush to disk:", dir))
 }
 
 /// [`replay_point`] followed at once by [`ReplayedPoint::restore`], so a test restores a point in
@@ -293,7 +295,11 @@ fn remove_database_sidecars(db_path: &Path) -> Result<()> {
         match std::fs::remove_file(&path) {
             Ok(()) => kill_point::reached("live sidecar removed"),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(BackupError::RemoveDatabaseSidecar { path, source }),
+            Err(source) => {
+                return Err(BackupError::io("failed to remove database sidecar", &path)(
+                    source,
+                ));
+            }
         }
     }
     Ok(())
@@ -307,11 +313,17 @@ fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 const SAFETY_COPY_PREFIX: &str = "pre-restore-";
 
+const STAGE_SAFETY_COPY: &str = "stage pre-restore safety backup at";
+const REMOVE_EARLIER_SAFETY_COPY: &str = "remove the earlier safety copy file";
+
 /// Copies the database at `db_path`, with any WAL, into `pre_restore_dir` as the one safety copy,
 /// then removes every earlier safety file there, a stray `.tmp` from a failed copy included. An
 /// entry named like a safety file that is not a regular file, such as a folder, is left alone.
 fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Utc>) -> Result<()> {
-    std::fs::create_dir_all(pre_restore_dir).map_err(BackupError::CreatePreRestoreDir)?;
+    std::fs::create_dir_all(pre_restore_dir).map_err(BackupError::io(
+        "failed to create pre_restore directory",
+        pre_restore_dir,
+    ))?;
     let earlier = safety_entries(pre_restore_dir)?;
     let timestamp = time.format("%Y%m%dT%H%M%SZ");
     let (safety_path, mut staged_db) = reserve_safety_name(
@@ -320,18 +332,15 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
         &earlier,
     )?;
     let staged_path = staged_db.path().to_path_buf();
-    let stage_error = |source| BackupError::StagePreRestoreBackup {
-        path: staged_path.clone(),
-        source,
-    };
-    let mut original = File::open(db_path).map_err(stage_error)?;
-    io::copy(&mut original, staged_db.as_file_mut()).map_err(stage_error)?;
-    let permissions = original.metadata().map_err(stage_error)?.permissions();
+    let stage_error = BackupError::io(STAGE_SAFETY_COPY, &staged_path);
+    let mut original = File::open(db_path).map_err(&stage_error)?;
+    io::copy(&mut original, staged_db.as_file_mut()).map_err(&stage_error)?;
+    let permissions = original.metadata().map_err(&stage_error)?.permissions();
     staged_db
         .as_file()
         .set_permissions(permissions)
-        .map_err(stage_error)?;
-    staged_db.as_file().sync_all().map_err(stage_error)?;
+        .map_err(&stage_error)?;
+    staged_db.as_file().sync_all().map_err(&stage_error)?;
     kill_point::reached("safety copy staged");
 
     let staged_wal = stage_pre_restore_wal(db_path, &safety_path)?;
@@ -343,24 +352,25 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
         Ok(()) => kill_point::reached("orphaned safety wal removed"),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
-            return Err(BackupError::RemoveEarlierSafetyCopy {
-                path: safety_wal,
+            return Err(BackupError::io(REMOVE_EARLIER_SAFETY_COPY, &safety_wal)(
                 source,
-            });
+            ));
         }
     }
     if let Some((staged, committed)) = staged_wal {
-        std::fs::rename(&staged, &committed).map_err(|source| {
-            BackupError::CommitPreRestoreWal {
-                path: committed.clone(),
-                source,
-            }
-        })?;
+        std::fs::rename(&staged, &committed).map_err(BackupError::io(
+            "commit pre-restore safety WAL to",
+            &committed,
+        ))?;
         kill_point::reached("safety wal");
     }
     staged_db
         .persist_noclobber(&safety_path)
-        .map_err(|failure| BackupError::CommitPreRestoreBackup(failure.error))?;
+        .map_err(|failure| failure.error)
+        .map_err(BackupError::io(
+            "commit pre-restore safety backup to",
+            &safety_path,
+        ))?;
     kill_point::reached("safety copy");
     sync(pre_restore_dir)?;
 
@@ -372,8 +382,7 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
             tracing::warn!(path = %path.display(), "backup.restore.safety_entry_not_a_file");
             continue;
         }
-        std::fs::remove_file(&path)
-            .map_err(|source| BackupError::RemoveEarlierSafetyCopy { path, source })?;
+        std::fs::remove_file(&path).map_err(BackupError::io(REMOVE_EARLIER_SAFETY_COPY, &path))?;
         kill_point::reached("earlier safety file removed");
     }
     Ok(())
@@ -388,13 +397,10 @@ struct SafetyEntry {
 
 /// Every entry of `pre_restore_dir` whose name starts with [`SAFETY_COPY_PREFIX`].
 fn safety_entries(pre_restore_dir: &Path) -> Result<Vec<SafetyEntry>> {
-    let list_error = |source| BackupError::ListPreRestoreDir {
-        path: pre_restore_dir.to_path_buf(),
-        source,
-    };
+    let list_error = BackupError::io("list the safety copies in", pre_restore_dir);
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(pre_restore_dir).map_err(list_error)? {
-        let entry = entry.map_err(list_error)?;
+    for entry in std::fs::read_dir(pre_restore_dir).map_err(&list_error)? {
+        let entry = entry.map_err(&list_error)?;
         if entry
             .file_name()
             .to_string_lossy()
@@ -402,7 +408,7 @@ fn safety_entries(pre_restore_dir: &Path) -> Result<Vec<SafetyEntry>> {
         {
             entries.push(SafetyEntry {
                 path: entry.path(),
-                is_file: entry.file_type().map_err(list_error)?.is_file(),
+                is_file: entry.file_type().map_err(&list_error)?.is_file(),
             });
         }
     }
@@ -445,12 +451,7 @@ fn reserve_safety_name(
         {
             Ok(file) => return Ok((database, file)),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => {
-                return Err(BackupError::StagePreRestoreBackup {
-                    path: staged,
-                    source,
-                });
-            }
+            Err(source) => return Err(BackupError::io(STAGE_SAFETY_COPY, &staged)(source)),
         }
     }
 }
@@ -466,10 +467,10 @@ fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(P
     match copied {
         Ok(()) => Ok(Some((tmp_path, safety_wal_path))),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(BackupError::StagePreRestoreWal {
-            path: wal_path,
-            source,
-        }),
+        Err(source) => Err(BackupError::io(
+            "stage pre-restore safety WAL from",
+            &wal_path,
+        )(source)),
     }
 }
 
@@ -840,9 +841,9 @@ mod tests {
 
         let error = point.restore(Some(&keys)).unwrap_err();
 
-        assert!(
-            matches!(error, BackupError::ExportAsEncrypted(_)),
-            "{error:?}"
+        assert_eq!(
+            error.to_string(),
+            "failed to export plaintext database as encrypted"
         );
         assert_eq!(live_rows(dir.path(), Some(&keys)).unwrap(), ["initial"]);
     }
@@ -880,7 +881,7 @@ mod tests {
                     .unwrap_err();
 
                 match error {
-                    BackupError::RemoveDatabaseSidecar { path, source } => {
+                    BackupError::Io { path, source, .. } => {
                         assert_eq!(path, sidecar_path);
                         assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
                     }
@@ -907,7 +908,7 @@ mod tests {
         let error = restore_to_point(dir.path(), &index.entries[0].id, None, None).unwrap_err();
 
         match error {
-            BackupError::StagePreRestoreWal { path, source } => {
+            BackupError::Io { path, source, .. } => {
                 assert_eq!(path, wal_path);
                 assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
             }

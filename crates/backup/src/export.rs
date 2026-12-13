@@ -24,37 +24,50 @@ const PLAINTEXT_COPY_FILENAME: &str = "data.db.backup.tmp";
 /// Returns an error if the key is wrong, the database is corrupt, or any I/O fails.
 pub fn export_plaintext_db(data_dir: &Path, key: Option<&DerivedKey>) -> Result<Vec<u8>> {
     // Before the connection, so that the connection lets go of the copy before it is removed.
-    let copy = create_beside_database(data_dir, PLAINTEXT_COPY_FILENAME)
-        .map_err(BackupError::ExportCreateTempFile)?;
+    let copy_path = data_dir.join(PLAINTEXT_COPY_FILENAME);
+    let copy = create_beside_database(data_dir, PLAINTEXT_COPY_FILENAME).map_err(
+        BackupError::io("failed to create temp file for export", &copy_path),
+    )?;
+    let statement_error = sqlite_error("failed to execute database statement during export");
     let src = rusqlite::Connection::open(data_dir.join("data.db"))
-        .map_err(BackupError::ExportOpenDatabase)?;
+        .map_err(sqlite_error("failed to open database for export"))?;
 
     if let Some(derived_key) = key {
         src.execute_batch(&derived_key.key_pragma())
-            .map_err(BackupError::ExportDatabaseStatement)?;
+            .map_err(statement_error)?;
         src.query_row("SELECT count(*) FROM sqlite_master;", [], |_| Ok(()))
-            .map_err(BackupError::ExportDatabaseStatement)?;
+            .map_err(statement_error)?;
     }
 
     src.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        .map_err(BackupError::ExportDatabaseStatement)?;
+        .map_err(statement_error)?;
 
     if key.is_some() {
         // SQLCipher does not support the backup API for encrypted-to-plaintext copies.
-        copy_main_to(&src, copy.path(), None).map_err(BackupError::ExportDatabaseStatement)?;
+        copy_main_to(&src, copy.path(), None).map_err(statement_error)?;
     } else {
-        let mut dest =
-            rusqlite::Connection::open(copy.path()).map_err(BackupError::ExportOpenDatabase)?;
-        let backup =
-            rusqlite::backup::Backup::new(&src, &mut dest).map_err(BackupError::ExportBackupApi)?;
+        let mut dest = rusqlite::Connection::open(copy.path())
+            .map_err(sqlite_error("failed to open database for export"))?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dest)
+            .map_err(sqlite_error("failed to run backup API during export"))?;
         backup
             .run_to_completion(100, Duration::ZERO, None)
-            .map_err(BackupError::ExportBackupApi)?;
+            .map_err(sqlite_error("failed to run backup API during export"))?;
     }
 
-    let bytes = std::fs::read(copy.path()).map_err(BackupError::ExportReadBytes)?;
-    copy.close().map_err(BackupError::ExportRemoveCopy)?;
+    let bytes = std::fs::read(&copy_path).map_err(BackupError::io(
+        "failed to read exported database bytes",
+        &copy_path,
+    ))?;
+    copy.close().map_err(BackupError::io(
+        "failed to remove the temporary copy of the database",
+        &copy_path,
+    ))?;
     Ok(bytes)
+}
+
+fn sqlite_error(action: &'static str) -> impl Fn(rusqlite::Error) -> BackupError + Copy {
+    move |source| BackupError::Sqlite { action, source }
 }
 
 /// Creates the empty file `name` in `data_dir` for a copy of the database, readable by its owner
@@ -192,9 +205,9 @@ mod tests {
         damaged.last_chunk_mut::<64>().unwrap().fill(0);
         std::fs::write(&db_path, damaged).unwrap();
         let error = export_plaintext_db(dir.path(), Some(&key)).unwrap_err();
-        assert!(
-            matches!(error, BackupError::ExportDatabaseStatement(_)),
-            "{error:?}"
+        assert_eq!(
+            error.to_string(),
+            "failed to execute database statement during export"
         );
         assert_eq!(files(), before);
     }

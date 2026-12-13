@@ -24,10 +24,7 @@ pub(super) fn migrate(index: &mut BackupIndex, backups_dir: &Path, kek: &[u8; 32
             chain_deks.insert(base.id.clone(), dek);
         }
     }
-    sync_dir(backups_dir).map_err(|source| BackupError::SyncDirectory {
-        path: backups_dir.to_owned(),
-        source,
-    })?;
+    sync_dir(backups_dir).map_err(BackupError::io("flush to disk:", backups_dir))?;
     for diff in &mut index.entries {
         if diff.entry_type == BackupType::Diff
             && let Some(dek) = diff.base_id.as_ref().and_then(|id| chain_deks.get(id))

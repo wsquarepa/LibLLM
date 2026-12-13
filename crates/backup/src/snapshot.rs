@@ -60,7 +60,10 @@ fn snapshot(
     only_when_changed: bool,
 ) -> Result<Snapshot> {
     let backups_dir = data_dir.join("backups");
-    std::fs::create_dir_all(&backups_dir).map_err(BackupError::CreateBackupsDir)?;
+    std::fs::create_dir_all(&backups_dir).map_err(BackupError::io(
+        "failed to create backups directory",
+        &backups_dir,
+    ))?;
 
     let index_path = backups_dir.join("index.json");
     let backup_key = keys.map(KeySet::backup_key);
@@ -108,10 +111,10 @@ fn snapshot(
 
     let (id, filename, file_path) = unique_backup_id(&backups_dir, &kind)?;
 
-    write_atomic(&file_path, &stored).map_err(|source| BackupError::WriteBackupFile {
-        path: file_path.clone(),
-        source,
-    })?;
+    write_atomic(&file_path, &stored).map_err(BackupError::write(
+        "failed to write backup file",
+        &file_path,
+    ))?;
     crate::kill_point::reached("backup point file");
 
     let file_hash = hash_bytes(&stored);
@@ -154,10 +157,10 @@ fn unique_backup_id(
     backups_dir: &Path,
     kind: &BackupFileKind,
 ) -> Result<(String, String, PathBuf)> {
-    let taken = backup_file_ids(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
-        path: backups_dir.to_owned(),
-        source,
-    })?;
+    let taken = backup_file_ids(backups_dir).map_err(BackupError::io(
+        "failed to read backups directory",
+        backups_dir,
+    ))?;
     let time_id = generate_backup_id();
     let mut id = time_id.clone();
     let mut counter: u16 = 0;
@@ -193,11 +196,10 @@ fn build_payload(
     }
 
     let base_file_path = backups_dir.join(&latest_base.filename);
-    let base_file_bytes =
-        std::fs::read(&base_file_path).map_err(|source| BackupError::ReadBackupFile {
-            filename: latest_base.filename.clone(),
-            source,
-        })?;
+    let base_file_bytes = std::fs::read(&base_file_path).map_err(BackupError::io(
+        "failed to read backup file",
+        &base_file_path,
+    ))?;
 
     let decrypted = match chain_dek {
         Some(dek) => {
@@ -284,11 +286,9 @@ pub fn rebuild_index_stepwise<B>(
     keys: Option<&KeySet>,
     mut step: impl FnMut(usize, usize) -> ControlFlow<B>,
 ) -> Result<ControlFlow<B, (BackupIndex, Vec<String>)>> {
-    let data_dir = backups_dir
-        .parent()
-        .ok_or_else(|| BackupError::BackupsDirNoParent {
-            path: backups_dir.to_owned(),
-        })?;
+    let data_dir = backups_dir.parent().ok_or_else(|| BackupError::NoParent {
+        path: backups_dir.to_owned(),
+    })?;
 
     // While a passkey change is pending, the index may hold the only copy of a chain key that the
     // current passkey opens, so the change is settled before that index is replaced. An index
@@ -366,16 +366,14 @@ impl BackupFile {
 /// is left out with a line in `warnings`.
 fn backup_files(backups_dir: &Path, warnings: &mut Vec<String>) -> Result<Vec<BackupFile>> {
     let mut files = Vec::new();
-    for dir_entry in
-        std::fs::read_dir(backups_dir).map_err(|source| BackupError::ReadBackupsDir {
-            path: backups_dir.to_owned(),
-            source,
-        })?
-    {
-        let dir_entry = dir_entry.map_err(|source| BackupError::ReadDirEntry {
-            path: backups_dir.to_owned(),
-            source,
-        })?;
+    for dir_entry in std::fs::read_dir(backups_dir).map_err(BackupError::io(
+        "failed to read backups directory",
+        backups_dir,
+    ))? {
+        let dir_entry = dir_entry.map_err(BackupError::io(
+            "failed to read directory entry in",
+            backups_dir,
+        ))?;
         let name = dir_entry.file_name().to_string_lossy().into_owned();
         if !is_safe_backup_filename(&name) {
             continue;
@@ -599,12 +597,12 @@ fn newest_unreadable(base: &BackupEntry, source: BackupError) -> BackupError {
 
 /// Unwraps the data-encryption key of the chain whose base is `base` with `kek`.
 fn unwrap_chain_dek(base: &BackupEntry, kek: &[u8; 32]) -> Result<[u8; 32]> {
-    let wrapped =
-        base.wrapped_dek
-            .as_ref()
-            .ok_or_else(|| BackupError::BaseEntryMissingWrappedDek {
-                id: base.id.clone(),
-            })?;
+    let wrapped = base
+        .wrapped_dek
+        .as_ref()
+        .ok_or_else(|| BackupError::MissingWrappedDek {
+            id: base.id.clone(),
+        })?;
     unwrap_dek(wrapped, kek)
 }
 

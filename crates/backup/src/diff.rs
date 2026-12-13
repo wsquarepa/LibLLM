@@ -12,10 +12,14 @@ const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 /// from exhausting memory via unbounded decompression.
 pub const MAX_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+fn payload_error(action: &'static str) -> impl FnOnce(std::io::Error) -> BackupError {
+    move |source| BackupError::Payload { action, source }
+}
+
 /// Computes a bsdiff binary patch from `old` to `new`.
 pub fn compute_diff(old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
     let mut patch = Vec::new();
-    bsdiff::diff(old, new, &mut patch).map_err(BackupError::DiffCompute)?;
+    bsdiff::diff(old, new, &mut patch).map_err(payload_error("failed to compute binary diff"))?;
     Ok(patch)
 }
 
@@ -23,14 +27,15 @@ pub fn compute_diff(old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
 pub fn apply_patch(old: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     let mut cursor = std::io::Cursor::new(patch);
     let mut output = Vec::new();
-    bsdiff::patch(old, &mut cursor, &mut output).map_err(BackupError::PatchApply)?;
+    bsdiff::patch(old, &mut cursor, &mut output)
+        .map_err(payload_error("failed to apply binary patch"))?;
     Ok(output)
 }
 
 /// Compresses data with zstd at the default backup compression level (3).
 pub fn compress(data: &[u8]) -> Result<Vec<u8>> {
-    let compressed =
-        zstd::encode_all(data, ZSTD_COMPRESSION_LEVEL).map_err(BackupError::Compress)?;
+    let compressed = zstd::encode_all(data, ZSTD_COMPRESSION_LEVEL)
+        .map_err(payload_error("failed to compress backup payload"))?;
     Ok(compressed)
 }
 
@@ -43,12 +48,13 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn decompress_with_cap(data: &[u8], cap: u64) -> Result<Vec<u8>> {
-    let mut decoder = zstd::stream::Decoder::new(data).map_err(BackupError::DecompressInit)?;
+    let mut decoder = zstd::stream::Decoder::new(data)
+        .map_err(payload_error("failed to initialize zstd decoder"))?;
     let mut out = Vec::new();
     let read = (&mut decoder)
         .take(cap + 1)
         .read_to_end(&mut out)
-        .map_err(BackupError::DecompressRead)?;
+        .map_err(payload_error("failed to decompress backup payload"))?;
     if read as u64 > cap {
         return Err(BackupError::DecompressTooLarge { cap });
     }

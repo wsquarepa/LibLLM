@@ -15,12 +15,12 @@ pub(super) fn migrate(index: &mut BackupIndex, backups_dir: &Path, kek: &[u8; 32
             continue;
         }
         let mut file = read(backups_dir, base)?;
-        let wrapped =
-            base.wrapped_dek
-                .as_ref()
-                .ok_or_else(|| BackupError::MigrationV3MissingWrappedDek {
-                    id: base.id.clone(),
-                })?;
+        let wrapped = base
+            .wrapped_dek
+            .as_ref()
+            .ok_or_else(|| BackupError::MissingWrappedDek {
+                id: base.id.clone(),
+            })?;
         match decode_base_blob(&file) {
             // The file's new hash is recorded only once the header proves to be the chain's.
             Some((in_header, _)) => {

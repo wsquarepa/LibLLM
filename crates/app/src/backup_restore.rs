@@ -634,10 +634,9 @@ mod tests {
         let error = restore_refusing(dir.path(), &id).unwrap_err();
 
         assert!(
-            matches!(
-                error,
-                RestoreError::Backup(BackupError::StagePreRestoreBackup { .. })
-            ),
+            error
+                .to_string()
+                .starts_with("stage pre-restore safety backup at"),
             "{error:?}"
         );
         assert_eq!(safety_copy_files(dir.path()), previous);

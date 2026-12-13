@@ -90,7 +90,7 @@ fn apply_prune(mut index: BackupIndex, prunable_ids: &[String], index_path: &Pat
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(BackupError::DeleteBackupFile { path, source }),
+            Err(source) => return Err(BackupError::io("delete pruned backup", &path)(source)),
         }
     }
     Ok(())
@@ -394,7 +394,7 @@ mod tests {
         let prunable = ["first", "fails", "third"].map(String::from);
         let result = apply_prune(index, &prunable, &index_path);
 
-        assert!(matches!(result, Err(BackupError::DeleteBackupFile { path, .. }) if path == fails));
+        assert!(matches!(result, Err(BackupError::Io { path, .. }) if path == fails));
         assert!(!first.exists());
         assert!(third.exists());
         assert!(load_index(&index_path).unwrap().entries.is_empty());

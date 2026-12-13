@@ -44,13 +44,12 @@ pub fn run_migrations(
 
 fn read(backups_dir: &Path, entry: &BackupEntry) -> Result<Vec<u8>> {
     let path = backups_dir.join(&entry.filename);
-    std::fs::read(&path).map_err(|source| BackupError::MigrationReadFile { path, source })
+    std::fs::read(&path).map_err(BackupError::io("read", &path))
 }
 
 fn write(backups_dir: &Path, entry: &BackupEntry, file: &[u8]) -> Result<()> {
     let path = backups_dir.join(&entry.filename);
-    write_atomic(&path, file)
-        .map_err(|source| BackupError::MigrationRewriteFile { path, source })?;
+    write_atomic(&path, file).map_err(BackupError::write("rewrite", &path))?;
     kill_point::reached("backup file rewritten");
     Ok(())
 }
@@ -285,7 +284,7 @@ mod tests {
         index.entries[0].wrapped_dek = None;
         let error = run_migrations(&mut index, &backups_dir, Some(kek)).unwrap_err();
         assert!(
-            error_chain(&error).contains("has no wrapped DEK to embed"),
+            error_chain(&error).contains("has no wrapped DEK"),
             "{error:?}"
         );
     }

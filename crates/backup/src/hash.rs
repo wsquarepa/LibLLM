@@ -14,15 +14,11 @@ pub fn hash_bytes(data: &[u8]) -> String {
 /// Copies the file through the hasher with `std::io::copy` so large files
 /// (multi-hundred-MB backups) are not materialized into a heap buffer.
 pub fn hash_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path).map_err(|source| BackupError::HashOpenFile {
-        path: path.to_owned(),
-        source,
-    })?;
+    let mut file = std::fs::File::open(path)
+        .map_err(BackupError::io("failed to open file for hashing:", path))?;
     let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|source| BackupError::HashReadFile {
-        path: path.to_owned(),
-        source,
-    })?;
+    std::io::copy(&mut file, &mut hasher)
+        .map_err(BackupError::io("failed to read file for hashing:", path))?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 

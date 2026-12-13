@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
-use adamantine_core::crypto::KeySet;
+use adamantine_core::crypto::{KeySet, sync_dir, write_atomic};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -480,19 +480,14 @@ pub fn load_index(path: &Path) -> Result<BackupIndex> {
 /// [`BackupError::IndexOutdated`] if the index requires migration. Journal inspection
 /// and index read, parse, and validation errors are propagated.
 pub fn open_index_read_only(path: &Path) -> Result<BackupIndex> {
-    let backups_dir = path.parent().ok_or_else(|| BackupError::IndexNoParent {
+    let backups_dir = path.parent().ok_or_else(|| BackupError::NoParent {
         path: path.to_owned(),
     })?;
     let journal_path = crate::rekey::journal_path(backups_dir);
     match std::fs::symlink_metadata(&journal_path) {
         Ok(_) => return Err(BackupError::RekeyJournalPending { path: journal_path }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(BackupError::RekeyJournalRead {
-                path: journal_path,
-                source,
-            });
-        }
+        Err(source) => return Err(BackupError::io("read", &journal_path)(source)),
     }
 
     let index = load_index(path)?;
@@ -508,12 +503,11 @@ pub fn open_index_read_only(path: &Path) -> Result<BackupIndex> {
 
 /// Persists a `BackupIndex` to the given path using an atomic write.
 pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
-    let data = serde_json::to_vec_pretty(index)
-        .map_err(|source| BackupError::IndexSerialize(source.into()))?;
-    adamantine_core::crypto::write_atomic(path, &data).map_err(|source| BackupError::IndexWrite {
-        path: path.to_owned(),
-        source,
-    })
+    let data = serde_json::to_vec_pretty(index).map_err(|source| BackupError::Json {
+        action: "failed to serialize index",
+        source: source.into(),
+    })?;
+    write_atomic(path, &data).map_err(BackupError::write("failed to write index file", path))
 }
 
 /// Loads an index under the caller's writer lock, settling any pending passkey change (see
@@ -521,26 +515,19 @@ pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
 /// Callers without keys (e.g., unencrypted data dirs, or ops that will only read raw file
 /// hashes) pass `None`; in that case only the unencrypted migration branch runs.
 pub fn open_index(path: &Path, keys: Option<&KeySet>) -> Result<BackupIndex> {
-    let backups_dir = path.parent().ok_or_else(|| BackupError::IndexNoParent {
+    let backups_dir = path.parent().ok_or_else(|| BackupError::NoParent {
         path: path.to_owned(),
     })?;
-    let data_dir = backups_dir
-        .parent()
-        .ok_or_else(|| BackupError::BackupsDirNoParent {
-            path: backups_dir.to_owned(),
-        })?;
+    let data_dir = backups_dir.parent().ok_or_else(|| BackupError::NoParent {
+        path: backups_dir.to_owned(),
+    })?;
     crate::rekey::settle_rekey(data_dir, keys)?;
     let mut index = load_index(path)?;
     let starting_version = index.version;
     crate::migrations::run_migrations(&mut index, backups_dir, keys.map(KeySet::backup_key))?;
     if index.version != starting_version {
         // A migrated index must not outlive, in a power cut, the files it describes.
-        adamantine_core::crypto::sync_dir(backups_dir).map_err(|source| {
-            BackupError::SyncDirectory {
-                path: backups_dir.to_owned(),
-                source,
-            }
-        })?;
+        sync_dir(backups_dir).map_err(BackupError::io("flush to disk:", backups_dir))?;
         save_index(path, &index)?;
     }
     Ok(index)

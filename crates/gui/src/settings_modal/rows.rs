@@ -176,17 +176,78 @@ where
         )
 }
 
-fn switch(selector: &'static str, switch: Switch) -> gpui::Div {
+/// A switch named `selector` for `title`. Turning it asks for the `event` of the new state.
+fn switch(
+    selector: &'static str,
+    title: &'static str,
+    checked: bool,
+    disabled: bool,
+    event: fn(bool) -> SettingsEvent,
+    cx: &mut Context<SettingsModal>,
+) -> AnyElement {
     div()
         .debug_selector(move || selector.to_owned())
-        .child(switch)
+        .child(
+            Switch::new(selector)
+                .checked(checked)
+                .disabled(disabled)
+                .accessibility_label(title)
+                .on_click(cx.listener(move |_, checked: &bool, _, cx| cx.emit(event(*checked)))),
+        )
+        .into_any_element()
 }
 
-fn button(selector: &'static str, button: Button) -> gpui::Div {
+fn button_box(selector: &'static str, button: Button) -> gpui::Div {
     div()
         .debug_selector(move || selector.to_owned())
         .flex_shrink_0()
         .child(button)
+}
+
+/// A button named `selector` that asks for `event`, or does nothing and is disabled without one.
+/// `adjust` fits it to the row, such as with an accessibility label.
+fn button(
+    selector: &'static str,
+    label: &'static str,
+    event: Option<SettingsEvent>,
+    adjust: impl FnOnce(Button) -> Button,
+    cx: &mut Context<SettingsModal>,
+) -> gpui::Div {
+    let button = Button::new(selector)
+        .label(label)
+        .disabled(event.is_none())
+        .on_click(cx.listener(move |_, _, _, cx| {
+            if let Some(event) = &event {
+                cx.emit(event.clone());
+            }
+        }));
+    button_box(selector, adjust(button))
+}
+
+/// The Edit… button beside the select of `title`, which edits what the select chose.
+fn edit_button(
+    selector: &'static str,
+    title: &'static str,
+    event: Option<SettingsEvent>,
+    cx: &mut Context<SettingsModal>,
+) -> gpui::Div {
+    button(
+        selector,
+        "Edit…",
+        event,
+        |button| button.accessibility_label(format!("Edit the {title}")),
+        cx,
+    )
+}
+
+/// `select` with its Edit… button.
+fn select_with_edit(select: gpui::Div, edit: gpui::Div) -> AnyElement {
+    h_flex()
+        .max_w_full()
+        .gap(ROW_TEXT_GAP)
+        .child(select)
+        .child(edit)
+        .into_any_element()
 }
 
 fn value(text: &str) -> gpui::Div {
@@ -205,59 +266,41 @@ impl SettingsModal {
                 None,
                 switch(
                     SEND_WITH_ENTER_SELECTOR,
-                    Switch::new("settings-send-with-enter")
-                        .checked(self.sends_with_enter(cx))
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::SendWithEnter(
-                                *checked,
-                            )));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.sends_with_enter(cx),
+                    false,
+                    |on| SettingsEvent::Change(SettingChange::SendWithEnter(on)),
+                    cx,
+                ),
             ),
             Row::ShowThinking => (
                 None,
                 switch(
                     SHOW_THINKING_SELECTOR,
-                    Switch::new("settings-show-thinking")
-                        .checked(self.shows_thinking(cx))
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::ShowThinking(*checked)));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.shows_thinking(cx),
+                    false,
+                    |on| SettingsEvent::Change(SettingChange::ShowThinking(on)),
+                    cx,
+                ),
             ),
             Row::DefaultPersona => {
                 let marker = self
                     .default_persona_missing(cx)
                     .then(|| error_marker(DEFAULT_PERSONA_MARKER_SELECTOR, PERSONA_NOT_FOUND, cx));
                 let target = self.stored_default_persona(cx).cloned();
-                (
-                    marker,
-                    h_flex()
-                        .max_w_full()
-                        .gap(ROW_TEXT_GAP)
-                        .child(select_box(
-                            DEFAULT_PERSONA_SELECTOR,
-                            SELECT_WIDTH,
-                            Select::new(&self.default_persona.select).accessibility_label(title),
-                        ))
-                        .child(button(
-                            DEFAULT_PERSONA_EDIT_SELECTOR,
-                            Button::new(DEFAULT_PERSONA_EDIT_SELECTOR)
-                                .label("Edit…")
-                                .accessibility_label(format!("Edit the {title}"))
-                                .disabled(target.is_none())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    if let Some(id) = &target {
-                                        cx.emit(SettingsEvent::EditPersona(id.clone()));
-                                    }
-                                })),
-                        ))
-                        .into_any_element(),
-                )
+                let select = select_box(
+                    DEFAULT_PERSONA_SELECTOR,
+                    SELECT_WIDTH,
+                    Select::new(&self.default_persona.select).accessibility_label(title),
+                );
+                let edit = edit_button(
+                    DEFAULT_PERSONA_EDIT_SELECTOR,
+                    title,
+                    target.map(SettingsEvent::EditPersona),
+                    cx,
+                );
+                (marker, select_with_edit(select, edit))
             }
             Row::Theme => {
                 let select = Select::new(&self.theme.select).accessibility_label(title);
@@ -268,22 +311,15 @@ impl SettingsModal {
                     ),
                     None => (None, select),
                 };
+                let edit = edit_button(
+                    THEME_SELECT_EDIT_SELECTOR,
+                    title,
+                    Some(SettingsEvent::EditTheme),
+                    cx,
+                );
                 (
                     marker,
-                    h_flex()
-                        .max_w_full()
-                        .gap(ROW_TEXT_GAP)
-                        .child(select_box(THEME_SELECTOR, SELECT_WIDTH, select))
-                        .child(button(
-                            THEME_SELECT_EDIT_SELECTOR,
-                            Button::new(THEME_SELECT_EDIT_SELECTOR)
-                                .label("Edit…")
-                                .accessibility_label(format!("Edit the {title}"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::EditTheme);
-                                })),
-                        ))
-                        .into_any_element(),
+                    select_with_edit(select_box(THEME_SELECTOR, SELECT_WIDTH, select), edit),
                 )
             }
             Row::ChatWidth => (
@@ -323,29 +359,25 @@ impl SettingsModal {
                 locked_note,
                 switch(
                     TLS_SELECTOR,
-                    Switch::new("settings-tls")
-                        .checked(self.settings.read(cx).connection().tls_skip_verify)
-                        .disabled(disabled)
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::TlsSkipVerify(
-                                *checked,
-                            )));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.settings.read(cx).connection().tls_skip_verify,
+                    disabled,
+                    |on| SettingsEvent::Change(SettingChange::TlsSkipVerify(on)),
+                    cx,
+                ),
             ),
             Row::TestConnection => (
                 None,
                 button(
                     TEST_CONNECTION_SELECTOR,
-                    Button::new("settings-test")
-                        .label("Test")
-                        .accessibility_label(title)
-                        .disabled(self.test == ConnectionTest::Running)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::TestConnection);
-                        })),
+                    "Test",
+                    Some(SettingsEvent::TestConnection),
+                    |button| {
+                        button
+                            .accessibility_label(title)
+                            .disabled(self.test == ConnectionTest::Running)
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -363,35 +395,28 @@ impl SettingsModal {
                         .child(warning)
                         .into_any_element()
                 });
-                let selector = preset_edit_selector(kind);
-                let edit = button(
-                    selector,
-                    Button::new(selector)
-                        .label("Edit…")
-                        .accessibility_label(format!("Edit the {title}"))
-                        .disabled(locked)
-                        .tooltip(if locked {
-                            "A locked preset cannot be edited"
-                        } else {
-                            "Edit in the Library"
-                        })
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::EditPreset(kind));
-                        })),
+                let select = select_box(
+                    preset_select_selector(kind),
+                    SELECT_WIDTH,
+                    Select::new(self.presets.get(kind)).accessibility_label(title),
                 );
-                (
-                    warning,
-                    h_flex()
-                        .max_w_full()
-                        .gap(ROW_TEXT_GAP)
-                        .child(select_box(
-                            preset_select_selector(kind),
-                            SELECT_WIDTH,
-                            Select::new(self.presets.get(kind)).accessibility_label(title),
-                        ))
-                        .child(edit)
-                        .into_any_element(),
-                )
+                let edit = button(
+                    preset_edit_selector(kind),
+                    "Edit…",
+                    Some(SettingsEvent::EditPreset(kind)),
+                    |button| {
+                        button
+                            .accessibility_label(format!("Edit the {title}"))
+                            .disabled(locked)
+                            .tooltip(if locked {
+                                "A locked preset cannot be edited"
+                            } else {
+                                "Edit in the Library"
+                            })
+                    },
+                    cx,
+                );
+                (warning, select_with_edit(select, edit))
             }
             Row::ServerTemplateMatch => (
                 None,
@@ -406,13 +431,14 @@ impl SettingsModal {
                 let shown_title = dismissed_templates_title(self.dismissed_templates);
                 let forget = button(
                     FORGET_DISMISSED_TEMPLATES_SELECTOR,
-                    Button::new(FORGET_DISMISSED_TEMPLATES_SELECTOR)
-                        .label("Forget")
-                        .accessibility_label(format!("Forget the {title}"))
-                        .disabled(self.dismissed_templates.unwrap_or_default() == 0)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::ForgetDismissedTemplates);
-                        })),
+                    "Forget",
+                    Some(SettingsEvent::ForgetDismissedTemplates),
+                    |button| {
+                        button
+                            .accessibility_label(format!("Forget the {title}"))
+                            .disabled(self.dismissed_templates.unwrap_or_default() == 0)
+                    },
+                    cx,
                 );
                 return line(shown_title, description, None, None, forget, cx)
                     .debug_selector(move || settings_row_selector(row))
@@ -422,31 +448,23 @@ impl SettingsModal {
                 locked_note,
                 switch(
                     FILES_ENABLED_SELECTOR,
-                    Switch::new("settings-files-enabled")
-                        .checked(self.saved(cx).files.enabled)
-                        .disabled(disabled)
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::FilesEnabled(*checked)));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.saved(cx).files.enabled,
+                    disabled,
+                    |on| SettingsEvent::Change(SettingChange::FilesEnabled(on)),
+                    cx,
+                ),
             ),
             Row::CondensingEnabled => (
                 locked_note,
                 switch(
                     CONDENSING_ENABLED_SELECTOR,
-                    Switch::new("settings-condensing-enabled")
-                        .checked(self.saved(cx).summarization.enabled)
-                        .disabled(disabled)
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::CondensingEnabled(
-                                *checked,
-                            )));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.saved(cx).summarization.enabled,
+                    disabled,
+                    |on| SettingsEvent::Change(SettingChange::CondensingEnabled(on)),
+                    cx,
+                ),
             ),
             Row::Number(number) => (
                 locked_note,
@@ -464,13 +482,14 @@ impl SettingsModal {
                 locked_note,
                 button(
                     OPEN_PASSKEY_DIALOG_SELECTOR,
-                    Button::new("settings-change-passkey")
-                        .track_focus(&self.passkey_button_focus)
-                        .label("Change passkey")
-                        .disabled(disabled)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::ChangePasskey);
-                        })),
+                    "Change passkey",
+                    Some(SettingsEvent::ChangePasskey),
+                    |button| {
+                        button
+                            .track_focus(&self.passkey_button_focus)
+                            .disabled(disabled)
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -478,11 +497,10 @@ impl SettingsModal {
                 None,
                 button(
                     FORGET_DEVICE_SELECTOR,
-                    Button::new("settings-forget-device")
-                        .label("Forget this device")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::ForgetThisDevice);
-                        })),
+                    "Forget this device",
+                    Some(SettingsEvent::ForgetThisDevice),
+                    |button| button,
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -490,31 +508,30 @@ impl SettingsModal {
                 None,
                 switch(
                     OS_SIGN_IN_SELECTOR,
-                    Switch::new("settings-os-sign-in")
-                        .checked(self.os_sign_in.gate == Gate::Gated)
-                        .disabled(!self.os_sign_in.can_turn(match self.os_sign_in.gate {
-                            Gate::Gated => Gate::Ungated,
-                            Gate::Ungated => Gate::Gated,
-                        }))
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            let gate = if *checked { Gate::Gated } else { Gate::Ungated };
-                            cx.emit(SettingsEvent::RequireOsSignIn(gate));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.os_sign_in.gate == Gate::Gated,
+                    !self.os_sign_in.can_turn(match self.os_sign_in.gate {
+                        Gate::Gated => Gate::Ungated,
+                        Gate::Ungated => Gate::Gated,
+                    }),
+                    |on| {
+                        SettingsEvent::RequireOsSignIn(if on { Gate::Gated } else { Gate::Ungated })
+                    },
+                    cx,
+                ),
             ),
             Row::BackUpNow => (
                 locked_note,
                 button(
                     BACK_UP_NOW_SELECTOR,
-                    Button::new("settings-back-up-now")
-                        .label("Back up")
-                        .accessibility_label(title)
-                        .disabled(self.backups.actions_blocked())
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::BackUpNow);
-                        })),
+                    "Back up",
+                    Some(SettingsEvent::BackUpNow),
+                    |button| {
+                        button
+                            .accessibility_label(title)
+                            .disabled(self.backups.actions_blocked())
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -524,13 +541,14 @@ impl SettingsModal {
                 locked_note,
                 button(
                     REPLACE_DATABASE_SELECTOR,
-                    Button::new("settings-replace-database")
-                        .label("Replace…")
-                        .accessibility_label(title)
-                        .disabled(self.backups.actions_blocked())
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::ReplaceDatabase);
-                        })),
+                    "Replace…",
+                    Some(SettingsEvent::ReplaceDatabase),
+                    |button| {
+                        button
+                            .accessibility_label(title)
+                            .disabled(self.backups.actions_blocked())
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -545,17 +563,12 @@ impl SettingsModal {
                 locked_note,
                 switch(
                     BACKUPS_ENABLED_SELECTOR,
-                    Switch::new("settings-backups-enabled")
-                        .checked(self.saved(cx).backup.enabled)
-                        .disabled(disabled)
-                        .accessibility_label(title)
-                        .on_click(cx.listener(|_, checked: &bool, _, cx| {
-                            cx.emit(SettingsEvent::Change(SettingChange::BackupsEnabled(
-                                *checked,
-                            )));
-                        })),
-                )
-                .into_any_element(),
+                    title,
+                    self.saved(cx).backup.enabled,
+                    disabled,
+                    |on| SettingsEvent::Change(SettingChange::BackupsEnabled(on)),
+                    cx,
+                ),
             ),
             Row::Version => (None, value(&self.about.version).into_any_element()),
             Row::UpdateChannel => (None, value(&self.about.channel).into_any_element()),
@@ -637,13 +650,13 @@ impl SettingsModal {
         let expanded = self.entry(TextSetting::Prompt(kind)).is_expanded();
         h_flex()
             .gap(ROW_TEXT_GAP)
-            .child(button(
+            .child(button_box(
                 prompt_expand_selector(kind),
                 Button::new(prompt_expand_selector(kind))
                     .label(if expanded { "Collapse" } else { "Expand" })
                     .on_click(cx.listener(move |view, _, _, cx| view.toggle_prompt(kind, cx))),
             ))
-            .child(button(
+            .child(button_box(
                 prompt_reset_selector(kind),
                 Button::new(prompt_reset_selector(kind))
                     .label("Reset to default")

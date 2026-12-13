@@ -645,6 +645,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_regenerations_of_a_finished_summary_cause_one_request() {
+        let store = store();
+        let server = answering(&[reply("new").set_delay(SHORT_TIMEOUT)]).await;
+        seed(&store, &done("old"));
+        let summarizer = open(context(&store, &api_url(&server))).await;
+        let file = notes();
+
+        let (first, second) = tokio::join!(
+            summarizer.regenerate(&store.session_id, &file),
+            summarizer.regenerate(&store.session_id, &file),
+        );
+
+        assert_eq!(first.expect("the summary is made"), done("new"));
+        assert_eq!(second.expect("the summary is made"), done("new"));
+        assert_eq!(requests(&server).await, 1);
+    }
+
+    #[tokio::test]
     async fn condensing_uses_a_finished_summary_at_once_while_it_is_made_again() {
         let store = store();
         let server = answering(&[late("unused")]).await;

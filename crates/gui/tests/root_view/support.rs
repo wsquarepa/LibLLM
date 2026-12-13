@@ -83,9 +83,10 @@ use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
     AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
-    FileDropEvent, Focusable as _, Global, InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    FileDropEvent, Focusable as _, Global, InputEvent as _, InteractiveElement as _, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    WindowHandle, div, point, px, size,
 };
 use gpui_component::{Root, WindowExt as _};
 use serde_json::{Value, json};
@@ -741,6 +742,17 @@ pub(crate) fn chat_shows(
 
 pub(crate) fn dialog_open(visual: &mut VisualTestContext) -> bool {
     visual.update(|window, cx| window.has_active_dialog(cx))
+}
+
+pub(crate) const OPENED_SINCE_SELECTOR: &str = "opened-since";
+
+/// Opens a dialog over whatever is open, as a toast's Details does.
+pub(crate) fn open_dialog_on_top(visual: &mut VisualTestContext) {
+    visual.update(|window, cx| {
+        window.open_dialog(cx, |dialog, _, _| {
+            dialog.child(div().debug_selector(|| OPENED_SINCE_SELECTOR.to_owned()))
+        });
+    });
 }
 
 pub(crate) fn ask_to_delete(view: &Entity<AppView>, visual: &mut VisualTestContext, id: &str) {

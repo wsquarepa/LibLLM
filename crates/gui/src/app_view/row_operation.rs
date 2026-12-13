@@ -97,7 +97,7 @@ impl AppView {
         let working = shown.is_some();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_working(working, cx));
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.show_operation(shown, cx));
         }
     }
@@ -112,7 +112,7 @@ impl AppView {
 
     /// Redraws the open Settings, if any, for a change it reads from shared state.
     pub(super) fn redraw_settings(&self, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |_, cx| cx.notify());
         }
     }

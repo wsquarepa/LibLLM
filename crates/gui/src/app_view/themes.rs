@@ -197,7 +197,7 @@ impl AppView {
             }
         }
         self.apply_theme(window, cx);
-        if let Some(modal) = self.settings_modal.clone() {
+        if let Some(modal) = self.settings_modal().cloned() {
             self.publish_themes(&modal, window, cx);
         }
         if let Some(library) = self.library.clone() {

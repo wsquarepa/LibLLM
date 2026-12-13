@@ -30,7 +30,7 @@ impl AppView {
     /// never overwrites a newer one.
     pub(super) fn load_backup_points(&mut self, cx: &mut Context<Self>) {
         let (Some(modal), Some(directory)) = (
-            self.settings_modal.clone(),
+            self.settings_modal().cloned(),
             self.session.directory().cloned(),
         ) else {
             return;
@@ -85,7 +85,7 @@ impl AppView {
                 self.set_backup_index_unavailable(None, cx);
             }
         }
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.show_backup_points(points, cx));
         }
     }
@@ -104,7 +104,7 @@ impl AppView {
                 return;
             }
         };
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.begin_backup(cx));
         }
         self.back_up_in_background(
@@ -205,7 +205,7 @@ impl AppView {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.back_up_now");
             }
         }
-        match self.settings_modal.clone() {
+        match self.settings_modal().cloned() {
             Some(modal) => {
                 modal.update(cx, |modal, cx| modal.finish_backup(outcome, cx));
                 self.load_backup_points(cx);

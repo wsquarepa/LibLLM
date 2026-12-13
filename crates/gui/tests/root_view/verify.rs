@@ -11,7 +11,8 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
 use adamantine_gui::chain_passkey_dialog::{
-    CHAIN_PASSKEY_CHECK_SELECTOR, CHAIN_PASSKEY_ERROR_SELECTOR, ChainPasskeyEvent,
+    CHAIN_PASSKEY_CANCEL_SELECTOR, CHAIN_PASSKEY_CHECK_SELECTOR, CHAIN_PASSKEY_DIALOG_SELECTOR,
+    CHAIN_PASSKEY_ERROR_SELECTOR, ChainPasskeyEvent,
 };
 use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
@@ -205,7 +206,7 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 2);
     assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_some()));
-    keys(&mut visual, "escape");
+    click(&mut visual, CHAIN_PASSKEY_CANCEL_SELECTOR);
     assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_none()));
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 
@@ -460,6 +461,29 @@ async fn a_full_check_that_ends_after_settings_closed_tells_what_it_did_not_repl
         "The backup check finished",
         &["Not replayed: needs the passkey it was made with"],
     );
+}
+
+#[gpui::test]
+async fn an_accepted_passkey_closes_its_form_and_not_a_dialog_opened_over_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, [_, diff, _]) = open_with_an_archived_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
+    click(&mut visual, leak(check_with_passkey_selector(&diff)));
+    let form = view
+        .read_with(&visual, |view, _| view.chain_passkey_dialog().cloned())
+        .expect("the passkey is asked for");
+    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+
+    // Both happen before the derived keys can reach the foreground.
+    visual.update(|_, cx| form.update(cx, |_, cx| cx.emit(ChainPasskeyEvent::Submit)));
+    open_dialog_on_top(&mut visual);
+    wait_for_verify_result(&view, &mut visual);
+
+    assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, CHAIN_PASSKEY_DIALOG_SELECTOR), None);
 }
 
 #[gpui::test]

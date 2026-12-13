@@ -16,6 +16,7 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
+use gpui_component::dialog::DialogId;
 
 use super::closing::CloseProgress;
 use super::work::run_blocking;
@@ -40,6 +41,8 @@ enum Rebuilt {
 pub(super) struct PendingRebuild {
     rebuilt: RebuiltIndex,
     operation: DataOperationGuard,
+    /// The dialog that asks.
+    question: DialogId,
 }
 
 impl AppView {
@@ -56,7 +59,7 @@ impl AppView {
                 return;
             }
         };
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.begin_rebuild(cx));
         }
         let keys = self.keys().cloned();
@@ -100,10 +103,9 @@ impl AppView {
             rebuilt.points(),
             rebuilt.previous_points().unwrap_or_default()
         );
-        self.pending_rebuild = Some(PendingRebuild { rebuilt, operation });
         let confirmed = cx.weak_entity();
         let cancelled = confirmed.clone();
-        confirm::destructive_or_cancelled(
+        let question = confirm::destructive_or_cancelled(
             SMALLER_TITLE,
             body,
             SMALLER_VERB,
@@ -120,12 +122,20 @@ impl AppView {
                     .ok();
             },
         );
+        self.pending_rebuild = Some(PendingRebuild {
+            rebuilt,
+            operation,
+            question,
+        });
     }
 
     /// Saves the smaller rebuilt index the user confirmed, off the foreground, under the
     /// operation it holds, which ends once the outcome is shown.
     fn save_smaller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(PendingRebuild { rebuilt, operation }) = self.pending_rebuild.take() else {
+        let Some(PendingRebuild {
+            rebuilt, operation, ..
+        }) = self.pending_rebuild.take()
+        else {
             return;
         };
         let work = run_blocking(cx, move || rebuilt.save());
@@ -144,7 +154,10 @@ impl AppView {
     /// Drops the smaller rebuilt index waiting for an answer, if any, keeping the old one, and
     /// ends the operation it held.
     fn keep_old_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(PendingRebuild { rebuilt, operation }) = self.pending_rebuild.take() else {
+        let Some(PendingRebuild {
+            rebuilt, operation, ..
+        }) = self.pending_rebuild.take()
+        else {
             return;
         };
         let report = rebuilt.keep_old();
@@ -156,8 +169,12 @@ impl AppView {
     /// A closing window answers an open "Replace the backup index" with Cancel, so the close
     /// backup does not wait on it.
     pub(super) fn keep_old_index_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_rebuild.is_some() {
-            window.close_dialog(cx);
+        if let Some(question) = self
+            .pending_rebuild
+            .as_ref()
+            .map(|pending| pending.question)
+        {
+            window.close_dialog_by_id(question, cx);
             self.keep_old_index(window, cx);
         }
     }
@@ -181,7 +198,7 @@ impl AppView {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.rebuild_index");
             }
         }
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.finish_rebuild(outcome, cx));
             return;
         }

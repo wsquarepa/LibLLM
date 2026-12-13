@@ -170,7 +170,7 @@ impl AppView {
     /// even while the check cannot run here. On failure the switch stays as it was and the row
     /// says why.
     pub(super) fn require_os_sign_in(&mut self, gate: Gate, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
+        let Some(modal) = self.settings_modal() else {
             return;
         };
         let shown = modal.read(cx).os_sign_in().clone();
@@ -214,7 +214,7 @@ impl AppView {
     /// asks polkit again whether the check can run. The row shows the install running until
     /// it ends.
     pub(super) fn install_polkit_action(&mut self, cx: &mut Context<Self>) {
-        let Some(modal) = &self.settings_modal else {
+        let Some(modal) = self.settings_modal() else {
             return;
         };
         let shown = modal.read(cx).os_sign_in().clone();
@@ -249,7 +249,7 @@ impl AppView {
 
     /// Shows `row` in the open Settings and keeps it for a Settings opened while it is busy.
     fn show_os_sign_in(&mut self, row: OsSignIn, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.show_os_sign_in(row.clone(), cx));
         }
         self.os_sign_in = row;

@@ -33,7 +33,7 @@ impl AppView {
         if self.passkey_dialog.is_some() {
             return;
         }
-        let Some(modal) = self.settings_modal.clone() else {
+        let Some(modal) = self.settings_modal().cloned() else {
             tracing::warn!("app_view.passkey_change.settings_closed");
             return;
         };
@@ -74,7 +74,7 @@ impl AppView {
 
     fn close_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_passkey_form();
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.close_passkey_form(window, cx));
         }
         cx.notify();

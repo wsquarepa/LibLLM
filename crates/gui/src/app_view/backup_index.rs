@@ -74,7 +74,7 @@ impl AppView {
 
     /// Shows the open Settings why the backup index cannot open, if it cannot.
     pub(super) fn publish_backup_index(&self, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             let unavailable = self.backup_index_unavailable.clone();
             modal.update(cx, |modal, cx| {
                 modal.show_backup_index_unavailable(unavailable, cx);

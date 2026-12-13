@@ -79,7 +79,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match &self.settings_modal {
+        match self.settings_modal() {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => feedback::failure(title, message, window, cx),
         }
@@ -269,7 +269,7 @@ impl AppView {
         self.relist_sessions_after_loan(cx);
         self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
         self.resume_template_decision(cx);
-        if let Some(modal) = self.settings_modal.clone() {
+        if let Some(modal) = self.settings_modal().cloned() {
             self.publish_presets(&modal, window, cx);
             self.publish_personas(&modal, cx);
             self.read_dismissed_templates(cx);

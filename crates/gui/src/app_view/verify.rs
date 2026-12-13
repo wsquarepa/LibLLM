@@ -16,7 +16,7 @@ use gpui::{Context, Entity, Window, prelude::*, px};
 use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
-use super::{AppView, feedback};
+use super::{AppView, Modal, feedback};
 use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
 use crate::settings_modal::Row;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -33,7 +33,7 @@ type CheckedPasskey = (DataOperationGuard, Result<KeySet, ChainPasskeyError>);
 impl AppView {
     /// The "Check with its passkey…" form, while its dialog is open.
     pub fn chain_passkey_dialog(&self) -> Option<&Entity<ChainPasskeyDialog>> {
-        self.chain_passkey_dialog.as_ref()
+        self.chain_passkey_dialog.as_ref().map(|modal| &modal.view)
     }
 
     /// Checks every backup point as `scope` asks, off the foreground. Nothing starts while
@@ -83,17 +83,17 @@ impl AppView {
             return;
         }
         let form = cx.new(|cx| ChainPasskeyDialog::new(point_id, window, cx));
-        self._chain_passkey_subscription = Some(cx.subscribe_in(
+        let events = cx.subscribe_in(
             &form,
             window,
             |view, _, event: &ChainPasskeyEvent, window, cx| match event {
                 ChainPasskeyEvent::Submit => view.submit_chain_passkey(window, cx),
-                ChainPasskeyEvent::Cancel => window.close_dialog(cx),
+                ChainPasskeyEvent::Cancel => view.close_chain_passkey_dialog(window, cx),
             },
-        ));
+        );
         let this = cx.weak_entity();
         let shown = form.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = window.open_dialog(cx, move |dialog, _, _| {
             let content = shown.clone();
             let busy = shown.clone();
             let closed = this.clone();
@@ -104,28 +104,31 @@ impl AppView {
                 .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
                 .on_close(move |_, _, cx| {
                     closed
-                        .update(cx, |view, _| view.forget_chain_passkey_form())
+                        .update(cx, |view, _| view.chain_passkey_dialog = None)
                         .ok();
                 })
         });
         let focus = form.read(cx).passkey_focus(cx);
-        self.chain_passkey_dialog = Some(form);
+        self.chain_passkey_dialog = Some(Modal {
+            view: form,
+            dialog,
+            _events: events,
+        });
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    /// Drops the "Check with its passkey…" form, once its dialog is gone. A passkey still being
-    /// checked for it is then dropped when the check returns.
-    pub(super) fn forget_chain_passkey_form(&mut self) {
-        self.chain_passkey_dialog = None;
-        self._chain_passkey_subscription = None;
+    fn close_chain_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(modal) = self.chain_passkey_dialog.take() {
+            modal.close(window, cx);
+        }
     }
 
     /// Derives the typed passkey's keys off the foreground and checks that they open the
     /// chain, as the Verify data operation, which the chain's check then keeps.
     fn submit_chain_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(form), Some(directory)) = (
-            self.chain_passkey_dialog.clone(),
+            self.chain_passkey_dialog().cloned(),
             self.session.directory().cloned(),
         ) else {
             return;
@@ -168,7 +171,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.redraw_settings(cx);
-        if self.chain_passkey_dialog.as_ref() != Some(form) {
+        if self.chain_passkey_dialog() != Some(form) {
             return;
         }
         if self.close_progress == CloseProgress::BackingUp {
@@ -190,8 +193,7 @@ impl AppView {
             }
         };
         let point_id = form.read(cx).point_id().to_owned();
-        self.forget_chain_passkey_form();
-        window.close_dialog(cx);
+        self.close_chain_passkey_dialog(window, cx);
         let Some(directory) = self.session.directory().cloned() else {
             return;
         };
@@ -219,7 +221,7 @@ impl AppView {
     }
 
     fn begin_verify(&self, cx: &mut Context<Self>) {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.begin_verify(cx));
         }
     }
@@ -243,7 +245,7 @@ impl AppView {
             ),
             Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.finish_verify(outcome, cx));
             return;
         }

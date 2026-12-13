@@ -68,7 +68,7 @@ use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::TokenCounter;
 use adamantine_storage::db::Database;
 use gpui::{
-    AnyWindowHandle, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
+    AnyWindowHandle, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, IntoElement,
     Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*,
 };
 use gpui_component::dialog::DialogId;
@@ -197,6 +197,21 @@ impl Session {
     }
 }
 
+/// A view shown in a dialog of its own, and what listens to it.
+struct Modal<V> {
+    view: Entity<V>,
+    dialog: DialogId,
+    _events: Subscription,
+}
+
+impl<V> Modal<V> {
+    /// Closes the view's own dialog, and not one opened over it since, which the answer of
+    /// background work may find there. None of the dialog's close handlers run.
+    fn close(self, window: &mut Window, cx: &mut App) {
+        window.close_dialog_by_id(self.dialog, cx);
+    }
+}
+
 pub struct AppView {
     screen: Screen,
     session: Session,
@@ -231,7 +246,7 @@ pub struct AppView {
     probe: Option<Task<()>>,
     /// The Server template match.
     server_template: ServerTemplate,
-    settings_modal: Option<Entity<SettingsModal>>,
+    settings_modal: Option<Modal<SettingsModal>>,
     passkey_dialog: Option<Entity<PasskeyDialog>>,
     remembered_device_problem: Option<unlock::RememberedProblem>,
     /// Preset files the import left on disk that the user has not been told about yet.
@@ -243,17 +258,15 @@ pub struct AppView {
     /// user has not been told about yet.
     macro_migrations: Vec<MacroMigrationReport>,
     library: Option<Entity<Library>>,
-    /// Set while `library` has no dialog yet, because the editor it starts on is being read.
-    hidden_library: Option<library::HiddenLibrary>,
+    /// Set with `library`.
+    library_dialog: Option<library::LibraryDialog>,
     _library_subscription: Option<Subscription>,
-    new_chat: Option<Entity<NewChatWizard>>,
+    new_chat: Option<Modal<NewChatWizard>>,
     /// The wizard whose "+ New preset" opened the preset editor, which chooses the preset that
     /// editor saves. Forgotten when the Library closes.
     preset_for_wizard: Option<WeakEntity<NewChatWizard>>,
-    _new_chat_subscription: Option<Subscription>,
     /// The open group's Edit group… dialog, while it is open.
-    edit_group: Option<Entity<EditGroupDialog>>,
-    _edit_group_subscription: Option<Subscription>,
+    edit_group: Option<Modal<EditGroupDialog>>,
     /// Whether the directory has a remembered device (`[unlock] remember_device`), which is the
     /// only time the credential store is consulted.
     remember_device: bool,
@@ -327,10 +340,12 @@ pub struct AppView {
     row_operation: Option<RunningRowOperation>,
     /// A rebuilt index with fewer points than the index lists, while its confirmation is open.
     pending_rebuild: Option<PendingRebuild>,
-    chain_passkey_dialog: Option<Entity<ChainPasskeyDialog>>,
-    _chain_passkey_subscription: Option<Subscription>,
-    restore_dialog: Option<Entity<RestoreDialog>>,
-    _restore_subscription: Option<Subscription>,
+    /// "Check with its passkey…", while its dialog is open. A passkey still being checked for it
+    /// is dropped when the check returns after that.
+    chain_passkey_dialog: Option<Modal<ChainPasskeyDialog>>,
+    /// The restore confirmation, while its dialog is open. A passkey still being checked for it is
+    /// dropped when the check returns after that, keys and operation with it.
+    restore_dialog: Option<Modal<RestoreDialog>>,
     /// A restore the lost data guard refused, while the question about discarding is open.
     pending_discard: Option<PendingDiscard>,
     /// What covers the window while the database is lent to a worker and it takes no input.
@@ -340,7 +355,6 @@ pub struct AppView {
     _import_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
-    _settings_subscription: Option<Subscription>,
     _passkey_subscription: Option<Subscription>,
     focus_availability: Option<FocusAvailability>,
     focus_requests: Option<Task<()>>,
@@ -478,13 +492,11 @@ impl AppView {
             unimported_regex_rules: Vec::new(),
             macro_migrations: Vec::new(),
             library: None,
-            hidden_library: None,
+            library_dialog: None,
             _library_subscription: None,
             new_chat: None,
             preset_for_wizard: None,
-            _new_chat_subscription: None,
             edit_group: None,
-            _edit_group_subscription: None,
             remember_device,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),
@@ -519,16 +531,13 @@ impl AppView {
             row_operation: None,
             pending_rebuild: None,
             chain_passkey_dialog: None,
-            _chain_passkey_subscription: None,
             restore_dialog: None,
-            _restore_subscription: None,
             pending_discard: None,
             loan_progress: None,
             file_drag: None,
             _import_subscription: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
-            _settings_subscription: None,
             _passkey_subscription: None,
             focus_availability: None,
             focus_requests: None,
@@ -581,16 +590,14 @@ impl AppView {
     fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_all_dialogs(cx);
         self.put_library_away(cx);
-        self.hidden_library = None;
         self.end_theme_preview(window, cx);
         self.new_chat = None;
         self.work.forget_read(&Read::NewChat);
-        self._new_chat_subscription = None;
-        self.forget_edit_group();
+        self.edit_group = None;
         self.work.forget_read(&Read::EditGroup);
         self.forget_passkey_form();
-        self.forget_chain_passkey_form();
-        self.forget_restore_form();
+        self.chain_passkey_dialog = None;
+        self.restore_dialog = None;
         self.pending_discard = None;
     }
 

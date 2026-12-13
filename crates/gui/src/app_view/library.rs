@@ -14,6 +14,7 @@ use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use gpui::{App, Context, Entity, FocusHandle, Image, PathPromptOptions, Window, prelude::*};
 use gpui_component::WindowExt as _;
+use gpui_component::dialog::DialogId;
 use uuid::Uuid;
 
 use super::characters::CardWrite;
@@ -61,11 +62,15 @@ impl LibraryStart {
     }
 }
 
-/// A Library that is built but has no dialog yet, because the editor it starts on is still being
-/// read. Showing it earlier would paint its default section for the time the read takes.
-pub(super) struct HiddenLibrary {
-    /// What gets the focus back when the Library closes.
-    returns_focus: FocusHandle,
+/// Where the Library is shown.
+pub(super) enum LibraryDialog {
+    /// Nowhere yet, because the editor it starts on is still being read. Showing it earlier would
+    /// paint its default section for the time the read takes.
+    Awaited {
+        /// What gets the focus back when the Library closes.
+        returns_focus: FocusHandle,
+    },
+    Open(DialogId),
 }
 
 /// A [`LibraryStart`] split by the section that opens it, each of which waits for its own
@@ -253,7 +258,7 @@ impl AppView {
     /// the editor to show.
     #[doc(hidden)]
     pub fn library_shown(&self) -> bool {
-        self.library.is_some() && self.hidden_library.is_none()
+        matches!(self.library_dialog, Some(LibraryDialog::Open(_)))
     }
 
     /// Opens the Library straight at a sampling preset editor, so that finishing there returns
@@ -306,11 +311,11 @@ impl AppView {
         }
     }
 
-    /// Closes the Library at its own request. Closing the dialog this way runs none of its
-    /// close handlers.
+    /// Closes the Library at its own request, and not a dialog opened over it since. Closing the
+    /// dialog this way runs none of its close handlers.
     fn close_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.is_some() {
-            window.close_dialog(cx);
+        if let Some(LibraryDialog::Open(dialog)) = self.library_dialog {
+            window.close_dialog_by_id(dialog, cx);
             self.library_closed(window, cx);
         }
     }
@@ -320,6 +325,7 @@ impl AppView {
         if let Some(library) = self.library.take() {
             library.update(cx, |library, cx| library.put_away(cx));
         }
+        self.library_dialog = None;
         self._library_subscription = None;
     }
 
@@ -332,7 +338,7 @@ impl AppView {
         self.publish_prompt_chip(cx);
         self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
         self.end_theme_preview(window, cx);
-        if let Some(wizard) = &self.new_chat {
+        if let Some(wizard) = self.new_chat_wizard() {
             window.focus(&wizard.read(cx).step_focus(cx), cx);
         }
     }
@@ -500,7 +506,7 @@ impl AppView {
             world_book,
         } = StartParts::from(start);
         self.library = Some(library.clone());
-        self.hidden_library = Some(HiddenLibrary { returns_focus });
+        self.library_dialog = Some(LibraryDialog::Awaited { returns_focus });
         let listed_for_preset = match preset {
             Some(start @ EditorStart::Unsaved(_)) => {
                 library.update(cx, |library, cx| {
@@ -577,15 +583,15 @@ impl AppView {
         if self.library.as_ref() != Some(library) {
             return;
         }
-        let Some(hidden) = self.hidden_library.take() else {
+        let Some(LibraryDialog::Awaited { returns_focus }) = &self.library_dialog else {
             return;
         };
         let focused = window.focused(cx);
-        window.focus(&hidden.returns_focus, cx);
+        window.focus(returns_focus, cx);
         let content = library.clone();
         let leaving = library.downgrade();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let closed = this.clone();
             let leaving = leaving.clone();
             modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
@@ -600,6 +606,7 @@ impl AppView {
                         .ok();
                 })
         });
+        self.library_dialog = Some(LibraryDialog::Open(dialog));
         match focused.filter(|_| library.read(cx).holds_editor_or_import()) {
             Some(editing) => window.focus(&editing, cx),
             None => window.focus(&library.read(cx).filter_focus(cx), cx),
@@ -608,7 +615,10 @@ impl AppView {
 
     /// Drops a Library that was never shown, because the read its editor waited for failed.
     pub(super) fn abandon_hidden_library(&mut self, library: &Entity<Library>) {
-        if self.library.as_ref() == Some(library) && self.hidden_library.take().is_some() {
+        if self.library.as_ref() == Some(library)
+            && matches!(self.library_dialog, Some(LibraryDialog::Awaited { .. }))
+        {
+            self.library_dialog = None;
             self.library = None;
             self._library_subscription = None;
             self.preset_for_wizard = None;

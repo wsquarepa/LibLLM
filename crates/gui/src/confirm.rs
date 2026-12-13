@@ -61,13 +61,14 @@ impl Answer {
 }
 
 /// The unsaved-changes guard: asks what to do with the draft of `subject` that is about to be
-/// left. `answer` runs once, after the dialog has closed or while Escape closes it.
+/// left. `answer` runs once, after the dialog has closed or while Escape closes it. Returns the
+/// dialog it asks in, whose closing by id answers nothing.
 pub fn unsaved_changes(
     subject: &str,
     window: &mut Window,
     cx: &mut App,
     answer: impl Fn(UnsavedChoice, &mut Window, &mut App) + 'static,
-) {
+) -> DialogId {
     let answer = Rc::new(answer);
     let choosing = |choice| {
         let answer = answer.clone();
@@ -98,7 +99,7 @@ pub fn unsaved_changes(
         ],
         window,
         cx,
-    );
+    )
 }
 
 /// Asks before deleting stored data. `consequence` names the object and what happens, and the
@@ -115,7 +116,8 @@ pub fn destructive(
 }
 
 /// [`destructive`], for a question whose Cancel has work to do too: `cancelled` runs when it
-/// is answered with Cancel or Escape.
+/// is answered with Cancel or Escape. Returns the dialog it asks in, whose closing by id answers
+/// nothing.
 pub fn destructive_or_cancelled(
     title: &'static str,
     consequence: impl Into<SharedString>,
@@ -124,7 +126,7 @@ pub fn destructive_or_cancelled(
     cx: &mut App,
     confirmed: impl Fn(&mut Window, &mut App) + 'static,
     cancelled: impl Fn(&mut Window, &mut App) + 'static,
-) {
+) -> DialogId {
     ask(
         title,
         consequence.into(),
@@ -142,7 +144,7 @@ pub fn destructive_or_cancelled(
         )],
         window,
         cx,
-    );
+    )
 }
 
 /// Where a [`destructive_reported`] question is.
@@ -307,7 +309,7 @@ fn ask(
     others: Vec<Answer>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> DialogId {
     feedback::asked(cx, title, &body);
     let escaped = cancel.chosen.clone();
     let answers: Rc<Vec<(Answer, FocusHandle)>> = Rc::new(
@@ -317,7 +319,7 @@ fn ask(
             .collect(),
     );
     let cancel_focus = answers[0].1.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let escaped = escaped.clone();
         dialog
             .title(title)
@@ -332,6 +334,7 @@ fn ask(
             .child(question(&body, &answers, cx))
     });
     window.focus(&cancel_focus, cx);
+    dialog
 }
 
 fn question(

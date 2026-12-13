@@ -14,7 +14,7 @@ use gpui_component::WindowExt as _;
 use super::roles::{StoredPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::work::Read;
-use super::{AppView, feedback};
+use super::{AppView, Modal, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, StoredGroup};
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
@@ -52,7 +52,7 @@ fn read_group(
 impl AppView {
     /// The Edit group… dialog, while it is open.
     pub fn edit_group_dialog(&self) -> Option<&Entity<EditGroupDialog>> {
-        self.edit_group.as_ref()
+        self.edit_group.as_ref().map(|modal| &modal.view)
     }
 
     /// Reads the group `id` off the foreground, then opens Edit group… on it, so that the
@@ -103,7 +103,7 @@ impl AppView {
         }
         group.pictures = self.cache_pictures(pictures);
         let dialog = cx.new(|cx| EditGroupDialog::new(group, window, cx));
-        self._edit_group_subscription = Some(cx.subscribe_in(
+        let events = cx.subscribe_in(
             &dialog,
             window,
             move |view, dialog, event: &EditGroupEvent, window, cx| match event {
@@ -112,13 +112,13 @@ impl AppView {
                 }
                 EditGroupEvent::Cancel => view.close_edit_group(dialog, window, cx),
             },
-        ));
+        );
         let content = dialog.clone();
         let leaving = dialog.downgrade();
         let this = cx.weak_entity();
         // The dialog hands the focus back to whatever holds it as it opens.
         window.focus(returns_focus, cx);
-        window.open_dialog(cx, move |frame, window, cx| {
+        let shown_in = window.open_dialog(cx, move |frame, window, cx| {
             let closed = this.clone();
             let leaving = leaving.clone();
             modal_frame(frame, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
@@ -128,16 +128,15 @@ impl AppView {
                         .unwrap_or(true)
                 })
                 .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_edit_group()).ok();
+                    closed.update(cx, |view, _| view.edit_group = None).ok();
                 })
         });
         window.focus(&dialog.read(cx).initial_focus(cx), cx);
-        self.edit_group = Some(dialog);
-    }
-
-    pub(super) fn forget_edit_group(&mut self) {
-        self.edit_group = None;
-        self._edit_group_subscription = None;
+        self.edit_group = Some(Modal {
+            view: dialog,
+            dialog: shown_in,
+            _events: events,
+        });
     }
 
     /// Closes `dialog` if it is still the one open.
@@ -147,10 +146,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.edit_group.as_ref() == Some(dialog) {
-            // Closing the dialog this way runs none of its close handlers.
-            self.forget_edit_group();
-            window.close_dialog(cx);
+        if let Some(modal) = self.edit_group.take_if(|modal| modal.view == *dialog) {
+            modal.close(window, cx);
         }
     }
 
@@ -190,7 +187,7 @@ impl AppView {
                 view.refresh_open_session(cx);
             },
             move |view, message, window, cx| {
-                if view.edit_group.as_ref() == Some(&failed) {
+                if view.edit_group_dialog() == Some(&failed) {
                     failed.update(cx, |dialog, cx| dialog.fail(message, window, cx));
                 } else {
                     feedback::failure("Could not save the group", message, window, cx);

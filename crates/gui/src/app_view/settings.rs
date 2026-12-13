@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 use super::library::{CardStart, LibraryStart};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{EveryTime, Read};
-use super::{AppView, Screen, feedback};
+use super::{AppView, Modal, Screen, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{Arrival, Leave};
 use crate::settings_modal::{
@@ -30,7 +30,7 @@ pub(super) enum SettingsWrite {
 impl AppView {
     /// Settings, while it is open.
     pub fn settings_modal(&self) -> Option<&Entity<SettingsModal>> {
-        self.settings_modal.as_ref()
+        self.settings_modal.as_ref().map(|modal| &modal.view)
     }
 
     /// A request client built from the connection in effect; replaced whenever a setting
@@ -167,7 +167,7 @@ impl AppView {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let Some(modal) = self.settings_modal.clone() else {
+        let Some(modal) = self.settings_modal().cloned() else {
             return;
         };
         let config = &self.saved_config;
@@ -260,7 +260,7 @@ impl AppView {
     pub(super) fn publish_security(&mut self, cx: &mut Context<Self>) {
         let remembered = self.remember_device;
         let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| {
                 modal.show_security(remembered, passkey_locked, cx);
             });
@@ -269,7 +269,7 @@ impl AppView {
     }
 
     pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
-        match &self.settings_modal {
+        match self.settings_modal() {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => self
                 .sidebar
@@ -344,7 +344,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SettingsWrite {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.clear_error(cx));
         }
         self.refresh_settings(window, cx);
@@ -352,7 +352,7 @@ impl AppView {
             return SettingsWrite::Saved;
         };
         tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.show_saved_choices(window, cx));
         }
         self.show_settings_error(format!("{error:#}"), cx);
@@ -370,7 +370,7 @@ impl AppView {
         if !matches!(self.screen, Screen::Main) {
             return;
         }
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
             return;
         }
@@ -407,16 +407,16 @@ impl AppView {
         let operations = self.data_operations.clone();
         let modal =
             cx.new(|cx| SettingsModal::new(about, environment, connection, operations, window, cx));
-        self._settings_subscription = Some(cx.subscribe_in(
+        let events = cx.subscribe_in(
             &modal,
             window,
             |app, _, event: &SettingsEvent, window, cx| {
                 app.settings_event(event.clone(), window, cx);
             },
-        ));
+        );
         let content = modal.clone();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let changing = content.clone();
             let closed = this.clone();
             modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx)
@@ -428,7 +428,11 @@ impl AppView {
         });
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
-        self.settings_modal = Some(modal.clone());
+        self.settings_modal = Some(Modal {
+            view: modal.clone(),
+            dialog,
+            _events: events,
+        });
         self.publish_settings(window, cx);
         self.publish_personas(&modal, cx);
         self.publish_backup_index(cx);
@@ -442,18 +446,17 @@ impl AppView {
     /// Closes Settings at its own request. Closing the dialog this way runs none of its close
     /// handlers, so what they do is done here.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_modal.is_some() {
+        if let Some(dialog) = self.settings_modal.as_ref().map(|modal| modal.dialog) {
             self.settings_closed(cx);
-            window.close_dialog(cx);
+            window.close_dialog_by_id(dialog, cx);
         }
     }
 
     /// Closing the dialog must not lose what was typed into a field and not yet committed.
     fn settings_closed(&mut self, cx: &mut Context<Self>) {
-        let Some(modal) = self.settings_modal.take() else {
+        let Some(Modal { view: modal, .. }) = self.settings_modal.take() else {
             return;
         };
-        self._settings_subscription = None;
         self.forget_passkey_form();
         for change in modal.read(cx).uncommitted_changes(cx) {
             self.apply_settings(vec![change], |_, _, _, _| {}, cx);
@@ -511,7 +514,7 @@ impl AppView {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let changes = match &self.settings_modal {
+        let changes = match self.settings_modal() {
             Some(modal) => modal.read(cx).uncommitted_changes(cx),
             None => Vec::new(),
         };
@@ -538,7 +541,7 @@ impl AppView {
     }
 
     fn probe_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = self.settings_modal.clone() else {
+        let Some(modal) = self.settings_modal().cloned() else {
             return;
         };
         let Some(client) = self.client.clone() else {

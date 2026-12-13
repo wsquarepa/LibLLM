@@ -10,7 +10,10 @@ use gpui::{
     FontWeight, Role, SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::dialog::DialogId;
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use uuid::Uuid;
 
 use super::character_editor::CharacterEditor;
@@ -399,6 +402,13 @@ impl EditorForm {
     }
 }
 
+/// The open question what to do with a changed draft.
+struct Guard {
+    dialog: DialogId,
+    /// Where the editor is left for.
+    leave: Leave,
+}
+
 pub(super) struct OpenEditor {
     form: EditorForm,
     on_prompt_saved: Option<SystemPromptSaved>,
@@ -409,8 +419,8 @@ pub(super) struct OpenEditor {
     /// in place of `after_save` when the save succeeds, through the unsaved-changes guard when
     /// it fails.
     held_leave: Option<Leave>,
-    /// Whether the unsaved-changes guard is open.
-    asking: bool,
+    /// The unsaved-changes guard, while it is open.
+    asking: Option<Guard>,
     _subscription: Subscription,
 }
 
@@ -801,7 +811,7 @@ impl Library {
             arrival,
             after_save: None,
             held_leave: None,
-            asking: false,
+            asking: None,
             _subscription: subscription,
         });
         cx.notify();
@@ -871,23 +881,23 @@ impl Library {
             editor.held_leave = Some(leave);
             return;
         }
-        if editor.asking {
+        if editor.asking.is_some() {
             return;
         }
         if !dirty {
             self.leave(leave, window, cx);
             return;
         }
-        editor.asking = true;
         let name = editor.form.title(cx);
         let library = cx.weak_entity();
-        confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
+        let dialog = confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
             library
                 .update(cx, |library, cx| {
                     library.answered(choice, leave, window, cx)
                 })
                 .ok();
         });
+        editor.asking = Some(Guard { dialog, leave });
     }
 
     fn answered(
@@ -898,7 +908,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         if let Some(editor) = self.editor.as_mut() {
-            editor.asking = false;
+            editor.asking = None;
         }
         match choice {
             UnsavedChoice::Save => self.save_draft(leave, window, cx),
@@ -1106,8 +1116,8 @@ impl Library {
     }
 
     /// Ends the save that `editor` asked for, and returns where to go now that it succeeded: the
-    /// way out asked for while it ran, else where the save was headed. `None` once that editor is
-    /// gone.
+    /// way out asked for while it ran or that the guard asks about, else where the save was headed.
+    /// `None` once that editor is gone.
     pub(super) fn finish_save(&mut self, editor: EditorId) -> Option<Leave> {
         let editor = self.asked_from(editor)?;
         // An earlier save of the same draft that failed meanwhile has taken `after_save`.
@@ -1115,7 +1125,8 @@ impl Library {
             .after_save
             .take()
             .unwrap_or_else(|| editor.finished());
-        Some(editor.held_leave.take().unwrap_or(then))
+        let asked = editor.asking.as_ref().map(|guard| guard.leave);
+        Some(editor.held_leave.take().or(asked).unwrap_or(then))
     }
 
     /// Says inside `editor` why its draft was not stored, and keeps it open, or says so in a toast
@@ -1169,14 +1180,16 @@ impl Library {
         self.settle_lists(cx);
     }
 
-    /// Drops the editor and its draft. Leaving the theme editor ends its preview.
+    /// Drops the editor and its draft, with the question still open about a draft that was stored
+    /// meanwhile. Leaving the theme editor ends its preview.
     pub(super) fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(OpenEditor {
-            form: EditorForm::Theme(_),
-            ..
-        }) = self.editor.take()
-        {
-            cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::EndPreview));
+        if let Some(editor) = self.editor.take() {
+            if let Some(guard) = editor.asking {
+                window.close_dialog_by_id(guard.dialog, cx);
+            }
+            if matches!(editor.form, EditorForm::Theme(_)) {
+                cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::EndPreview));
+            }
         }
         match leave {
             Leave::ToList => {

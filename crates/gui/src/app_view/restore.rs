@@ -18,7 +18,7 @@ use gpui_component::WindowExt as _;
 
 use super::closing::CloseProgress;
 use super::database_loan::NothingToLend;
-use super::{AppView, feedback};
+use super::{AppView, Modal, feedback};
 use crate::confirm;
 use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -87,7 +87,7 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 impl AppView {
     /// The restore confirmation, while it is open.
     pub fn restore_dialog(&self) -> Option<&Entity<RestoreDialog>> {
-        self.restore_dialog.as_ref()
+        self.restore_dialog.as_ref().map(|modal| &modal.view)
     }
 
     /// Why a restore cannot start now: a reply streams or another data operation runs.
@@ -117,17 +117,17 @@ impl AppView {
             return;
         }
         let form = cx.new(|cx| RestoreDialog::new(&point, window, cx));
-        self._restore_subscription = Some(cx.subscribe_in(
+        let events = cx.subscribe_in(
             &form,
             window,
             |view, _, event: &RestoreEvent, window, cx| match event {
                 RestoreEvent::Submit => view.submit_restore(window, cx),
                 RestoreEvent::Cancel => view.close_restore_dialog(window, cx),
             },
-        ));
+        );
         let this = cx.weak_entity();
         let shown = form.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = window.open_dialog(cx, move |dialog, _, _| {
             let content = shown.clone();
             let busy = shown.clone();
             let closed = this.clone();
@@ -140,26 +140,24 @@ impl AppView {
                 .content(move |body, _, _| body.child(content.clone()))
                 .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
                 .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_restore_form()).ok();
+                    closed.update(cx, |view, _| view.restore_dialog = None).ok();
                 })
         });
         feedback::asked(cx, RESTORE_TITLE, form.read(cx).consequence());
         let focus = form.read(cx).cancel_focus().clone();
-        self.restore_dialog = Some(form);
+        self.restore_dialog = Some(Modal {
+            view: form,
+            dialog,
+            _events: events,
+        });
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    /// Drops the restore form, once its dialog is gone. A passkey still being checked for it
-    /// is then dropped when the check returns, keys and operation with it.
-    pub(super) fn forget_restore_form(&mut self) {
-        self.restore_dialog = None;
-        self._restore_subscription = None;
-    }
-
     fn close_restore_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_restore_form();
-        window.close_dialog(cx);
+        if let Some(modal) = self.restore_dialog.take() {
+            modal.close(window, cx);
+        }
     }
 
     /// Begins the restore data operation and restores the point, after checking the typed
@@ -167,7 +165,7 @@ impl AppView {
     /// that does not open the chain is reported in the form, and nothing is restored.
     fn submit_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(form), Some(directory)) = (
-            self.restore_dialog.clone(),
+            self.restore_dialog().cloned(),
             self.session.directory().cloned(),
         ) else {
             return;
@@ -218,7 +216,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.redraw_settings(cx);
-        if self.restore_dialog.as_ref() != Some(form) {
+        if self.restore_dialog() != Some(form) {
             return;
         }
         let (operation, archived) = match outcome {

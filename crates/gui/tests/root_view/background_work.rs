@@ -30,10 +30,7 @@ use adamantine_gui::settings_modal::{
     restore_selector, section_selector,
 };
 use adamantine_storage::db::Database;
-use gpui::{
-    Entity, InteractiveElement as _, ParentElement as _, TestAppContext, VisualTestContext, div,
-};
-use gpui_component::WindowExt as _;
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -482,17 +479,13 @@ async fn the_end_of_a_loan_closes_its_own_dialog_and_not_one_opened_over_it(
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
 
-    visual.update(|window, cx| {
-        window.open_dialog(cx, |dialog, _, _| {
-            dialog.child(div().debug_selector(|| "opened-since".to_owned()))
-        });
-    });
+    open_dialog_on_top(&mut visual);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| !input_blocked(&view, visual));
     settle_stored_work(&mut visual);
 
-    assert!(rendered(&mut visual, "opened-since").is_some());
+    assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, LOAN_PROGRESS_SELECTOR), None);
 }
 

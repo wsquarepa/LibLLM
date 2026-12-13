@@ -18,7 +18,7 @@ use gpui_component::WindowExt as _;
 use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
-use super::{AppView, feedback};
+use super::{AppView, Modal, feedback};
 use crate::dialog_controls::modal_frame;
 use crate::library::{EditorStart, PresetDraft};
 use crate::new_chat::{
@@ -80,7 +80,7 @@ fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionS
 impl AppView {
     /// The new-chat wizard, while it is open.
     pub fn new_chat_wizard(&self) -> Option<&Entity<NewChatWizard>> {
-        self.new_chat.as_ref()
+        self.new_chat.as_ref().map(|modal| &modal.view)
     }
 
     /// Reads the saved config and what the wizard offers off the foreground, then opens the
@@ -151,7 +151,7 @@ impl AppView {
                 cx,
             )
         });
-        self._new_chat_subscription = Some(cx.subscribe_in(
+        let events = cx.subscribe_in(
             &wizard,
             window,
             |view, wizard, event: &WizardEvent, window, cx| match event {
@@ -176,19 +176,23 @@ impl AppView {
                     view.open_preset_editor(blank, window, cx);
                 }
             },
-        ));
+        );
         let content = wizard.clone();
         let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let closed = this.clone();
             modal_frame(dialog, DIALOG_MINIMUM_SIZE, content.clone(), window, cx).on_close(
                 move |_, _, cx| {
-                    closed.update(cx, |view, _| view.forget_new_chat()).ok();
+                    closed.update(cx, |view, _| view.new_chat = None).ok();
                 },
             )
         });
         window.focus(&wizard.read(cx).step_focus(cx), cx);
-        self.new_chat = Some(wizard);
+        self.new_chat = Some(Modal {
+            view: wizard,
+            dialog,
+            _events: events,
+        });
     }
 
     /// Reads the cards of `members` off the foreground and tells the wizard whether they can
@@ -231,11 +235,6 @@ impl AppView {
         );
     }
 
-    fn forget_new_chat(&mut self) {
-        self.new_chat = None;
-        self._new_chat_subscription = None;
-    }
-
     /// Stores the chat the wizard asked for off the foreground, then closes the wizard and opens
     /// it. A chat that cannot be stored leaves the wizard open with the reason, which a toast gives
     /// when the wizard was closed meanwhile.
@@ -254,7 +253,7 @@ impl AppView {
             move |db| store_chat(db, &chosen),
             move |view, id, window, cx| view.open_new_chat_stored(&stored, id, window, cx),
             move |view, message, window, cx| {
-                if view.new_chat.as_ref() == Some(&failed) {
+                if view.new_chat_wizard() == Some(&failed) {
                     failed.update(cx, |wizard, cx| wizard.fail(message, window, cx));
                 } else {
                     feedback::failure(NOT_STARTED, message, window, cx);
@@ -283,10 +282,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.new_chat.as_ref() == Some(wizard) {
-            // Closing the dialog this way runs none of its close handlers.
-            self.forget_new_chat();
-            window.close_dialog(cx);
+        if let Some(modal) = self.new_chat.take_if(|modal| modal.view == *wizard) {
+            modal.close(window, cx);
             self.focus_shown_chat(window, cx);
         }
     }
@@ -297,7 +294,7 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        let Some(wizard) = self.new_chat.as_ref().map(Entity::downgrade) else {
+        let Some(wizard) = self.new_chat_wizard().map(Entity::downgrade) else {
             return;
         };
         self.read(
@@ -325,7 +322,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(wizard), Ok(entries)) = (&self.new_chat, entries) {
+        if let (Some(wizard), Ok(entries)) = (self.new_chat_wizard(), entries) {
             let characters = entries.characters.clone();
             wizard.update(cx, |wizard, cx| {
                 wizard.list_characters(characters, window, cx);

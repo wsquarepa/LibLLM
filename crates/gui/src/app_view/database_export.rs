@@ -153,7 +153,7 @@ impl AppView {
                 return;
             }
         };
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.begin_database_export(cx));
         }
         let target = destination.clone();
@@ -232,7 +232,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = &self.settings_modal {
+        if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.stop_database_export(stopped, cx));
             return;
         }

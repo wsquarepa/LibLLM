@@ -321,7 +321,7 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        let Some(modal) = self.settings_modal.as_ref().map(Entity::downgrade) else {
+        let Some(modal) = self.settings_modal().map(Entity::downgrade) else {
             return;
         };
         self.read(
@@ -351,7 +351,7 @@ impl AppView {
             |db| server_template::forget_dismissals(db),
             |view, outcome, _, cx| match outcome {
                 Ok(_) => {
-                    if let Some(modal) = &view.settings_modal {
+                    if let Some(modal) = view.settings_modal() {
                         modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
                     }
                     view.decide_server_template(Outcomes::BannerOnly, cx);

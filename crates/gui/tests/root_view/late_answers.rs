@@ -3,13 +3,18 @@
 use std::time::Duration;
 
 use adamantine_app::macros;
+use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::macros::Macro;
 use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
+
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
+use adamantine_gui::composer_chips::{
+    CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR,
+    sampling_edit_selector,
+};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
@@ -18,8 +23,11 @@ use adamantine_gui::edit_group::{
     EDIT_GROUP_SETTINGS_TAB_SELECTOR,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
-use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
-use adamantine_gui::library::{Kind, global_preset_row_selector, rail_selector};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, global_preset_row_selector, rail_selector,
+};
+use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -268,4 +276,84 @@ async fn edit_group_takes_input_again_once_its_save_has_failed(cx: &mut TestAppC
         dialog.settings().read(cx).scenario(cx)
     });
     assert_eq!(scenario, "A workshop. At night.");
+}
+
+#[gpui::test]
+async fn a_stored_preset_closes_the_library_and_the_question_asked_about_its_draft(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    click(&mut visual, leak(sampling_edit_selector(creative)));
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+
+    press_unsettled(&mut visual, "escape");
+    assert!(rendered(&mut visual, UNSAVED_DISCARD_SELECTOR).is_some());
+    store_what_waits(held, &mut visual);
+
+    assert!(!dialog_open(&mut visual));
+    assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn a_draft_stored_while_the_question_about_it_is_open_is_left_for_where_it_led(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_section(&mut visual, Kind::SamplingPreset);
+    edit_from_list(&mut visual, creative);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+
+    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    store_what_waits(held, &mut visual);
+
+    assert!(library_closed(&view, &visual));
+    assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn a_stored_group_closes_edit_group_and_not_a_dialog_opened_over_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(store_group));
+    change_the_group(&view, &mut visual);
+    let held = hold_write_lock();
+    click_unsettled(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+
+    open_dialog_on_top(&mut visual);
+    store_what_waits(held, &mut visual);
+
+    assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, EDIT_GROUP_PANEL_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_created_session_closes_the_wizard_and_not_a_dialog_opened_over_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| {
+        import_card(db, BOB_CARD);
+    });
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(BOB_NAME)));
+    press(&mut visual, primary_enter());
+    press(&mut visual, primary_enter());
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, primary_enter());
+
+    open_dialog_on_top(&mut visual);
+    store_what_waits(held, &mut visual);
+
+    assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR), None);
 }

@@ -390,11 +390,17 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Ends a rename the application accepted.
-    pub fn finish_rename(&mut self, cx: &mut Context<Self>) {
-        self.renaming = None;
-        self.error = None;
-        cx.notify();
+    /// Ends the rename of the session `id`, whose name was stored. A rename begun since stays as
+    /// it is.
+    pub(crate) fn finish_rename(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self
+            .renaming
+            .take_if(|renaming| renaming.id == id)
+            .is_some()
+        {
+            self.error = None;
+            cx.notify();
+        }
     }
 
     /// The focus of every result the cursor runs through, sessions then message hits, each with

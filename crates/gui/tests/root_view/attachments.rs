@@ -8,7 +8,7 @@ use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{FileSummaryStatus, build_snapshot_body, content_hash_hex};
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView};
+use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
@@ -674,6 +674,42 @@ async fn a_send_that_is_refused_puts_the_text_and_the_files_back(cx: &mut TestAp
         ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
     );
     assert_eq!(stored_messages(&id), Vec::new());
+}
+
+#[gpui::test]
+async fn a_message_refused_after_another_was_begun_is_in_a_report_with_its_files(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (_files, paths) = files_on_disk(&[("notes.md", "NOTES TEXT")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
+    let (release, holder) = hold_write_lock_then(refusing_message("Summarise it"));
+    type_message(&mut visual, "Summarise it");
+    press_enter(&mut visual);
+    paste_into_composer(&mut visual, "Another thought");
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    assert_eq!(composer_text(&view, &visual), "Another thought");
+    assert_eq!(thumbnails(&view, &visual).len(), 1);
+    // A toast takes its clicks once it has finished appearing.
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &feedback,
+        "A message was not sent",
+        &["injected message failure", "Summarise it", "notes.md"],
+    );
 }
 
 #[gpui::test]

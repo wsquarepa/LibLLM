@@ -47,12 +47,24 @@ pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, 
     }
 }
 
-/// Reports that `ask`, of a session no longer shown, was refused for `reason`, when it posts a
-/// message.
+/// Reports that `ask` was refused for `reason`, with the text and the files of the message it
+/// posts, if any, which the composer does not take back.
 pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: &mut App) {
-    if let Ask::Send { text, .. } | Ask::Edit { text, .. } = ask {
-        report_lost("A message was not sent", reason, text, window, cx);
+    let (Ask::Send {
+        text, attachments, ..
     }
+    | Ask::Edit {
+        text, attachments, ..
+    }) = ask
+    else {
+        return;
+    };
+    let files: String = attachments
+        .iter()
+        .map(|file| format!("\n\nFile: {}", file.basename()))
+        .collect();
+    let message = format!("{text}{files}");
+    report_lost("A message was not sent", reason, &message, window, cx);
 }
 
 impl ChatView {

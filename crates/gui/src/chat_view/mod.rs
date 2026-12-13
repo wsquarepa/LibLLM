@@ -1854,8 +1854,9 @@ impl ChatView {
     /// The request never reached storage, so there is no stored message to retry. The messages
     /// are shown as they were before the request, a message that was not stored goes back to
     /// the composer with its attachments, and an edited message back to the composer as an edit,
-    /// instead of being lost. No edit can have been opened there meanwhile: Edit is offered again
-    /// once what the request posts is stored.
+    /// instead of being lost. The text of a message that finds another begun there is reported. No
+    /// edit can have been opened there meanwhile: Edit is offered again once what the request
+    /// posts is stored.
     fn request_refused(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(generation) = self.generation.as_mut() else {
             return;
@@ -1863,6 +1864,10 @@ impl ChatView {
         let Request { ask, mention } = generation.request.clone();
         if let Some(shown) = self.shown.as_mut() {
             shown.messages = std::mem::take(&mut generation.before);
+        }
+        let composer_taken = !self.composer.read(cx).value().is_empty();
+        if composer_taken && matches!(ask, Ask::Send { .. }) {
+            turn::report_not_sent(&ask, &message, window, cx);
         }
         match ask {
             Ask::Send {
@@ -1888,10 +1893,10 @@ impl ChatView {
     }
 
     /// Puts a refused message back in the composer with its files, ahead of those attached
-    /// meanwhile. Its text goes back only where the
-    /// draft is empty, so nothing typed meanwhile is lost, with the mention `chip` of a forced
-    /// turn, its member and where its name is, as it was typed. A chip that cannot be placed
-    /// again is reported under the messages, and its name goes back as plain text.
+    /// meanwhile. Its text goes back only where the draft is empty, so nothing typed meanwhile is
+    /// lost, with the mention `chip` of a forced turn, its member and where its name is, as it was
+    /// typed. A chip that cannot be placed again is reported under the messages, and its name goes
+    /// back as plain text.
     fn return_refused_send(
         &mut self,
         text: &str,

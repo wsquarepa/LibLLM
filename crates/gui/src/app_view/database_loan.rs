@@ -25,6 +25,7 @@ use super::{
     AppView, MacroMigrationReport, OpenDirectory, RejectedPresetFile, UnimportedRegexRules,
     feedback,
 };
+use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -59,11 +60,17 @@ impl AppView {
         self.loan_progress.is_some()
     }
 
-    /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait for, or
-    /// another data operation runs. A write under way is no reason, as the loan waits for it.
+    /// Why the database cannot be lent now: a reply streams, which `streaming` asks to wait for, an
+    /// edit that changed is open, whose message may not be in the database that comes back, or
+    /// another data operation runs. A write under way is no reason, as the loan waits for it, and
+    /// neither is a reply that could not be stored, so that a broken database can be replaced.
     pub(super) fn loan_refusal(&self, streaming: &str, cx: &Context<Self>) -> Option<String> {
-        if self.chat.read(cx).is_generating() {
+        let chat = self.chat.read(cx);
+        if chat.is_generating() {
             return Some(streaming.to_owned());
+        }
+        if chat.has_unsaved_edit(cx) {
+            return Some(EDIT_IS_OPEN.to_owned());
         }
         self.data_operations
             .running()

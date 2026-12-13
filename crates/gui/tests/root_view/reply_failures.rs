@@ -51,7 +51,7 @@ fn backend_that_fails_once(
 }
 
 /// Has the database refuse every reply from now on.
-fn refuse_replies() {
+pub(crate) fn refuse_replies() {
     stored_database()
         .execute_batch(
             "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'

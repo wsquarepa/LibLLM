@@ -20,7 +20,7 @@ use crate::support::*;
 
 /// Opens the editor of the reply or Summary in row `index` and types `addition` at its end. By
 /// key, because a row scrolled out of sight by a reply streaming in cannot be clicked.
-fn edit_row(visual: &mut VisualTestContext, index: usize, addition: &str) {
+pub(crate) fn edit_row(visual: &mut VisualTestContext, index: usize, addition: &str) {
     focus_message(visual, index);
     keys(visual, "e");
     visual.simulate_input(addition);

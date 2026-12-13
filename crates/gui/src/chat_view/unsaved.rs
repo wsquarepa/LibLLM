@@ -70,7 +70,7 @@ impl ChatView {
         self.refused_close = Some(unsaved);
     }
 
-    pub(super) fn has_unsaved_edit(&self, cx: &App) -> bool {
+    pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {
         self.unsaved_edit(cx).is_some()
     }
 

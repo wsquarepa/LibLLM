@@ -41,6 +41,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::message_edits::edit_row;
+use crate::reply_failures::refuse_replies;
 use crate::support::*;
 
 const RESTORE_QUESTION: &str = "Restore backup point";
@@ -883,6 +885,46 @@ async fn a_close_waiting_on_a_restore_that_loses_the_database_closes_without_a_b
         2,
         "nothing is backed up"
     );
+}
+
+#[gpui::test]
+async fn an_open_edit_holds_back_a_restore_and_a_database_replace_and_an_unsaved_reply_does_not(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &FOUR_MESSAGES);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    refuse_replies();
+    send_message(&view, &mut visual, "Hello");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+    edit_row(&mut visual, 1, ", edited");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+
+    click(&mut visual, leak(restore_selector(&point)));
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("The restore did not run: Save or cancel the open edit first.")
+    );
+    click_in_settings(&mut visual, REPLACE_DATABASE_SELECTOR);
+    assert!(!visual.did_prompt_for_paths(), "no file is asked for");
+    assert_eq!(
+        settings_error(&view, &visual).as_deref(),
+        Some("Save or cancel the open edit first.")
+    );
+
+    keys(&mut visual, "escape");
+    focus_message(&mut visual, 1);
+    keys(&mut visual, "e escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    click(&mut visual, leak(restore_selector(&point)));
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
 }
 
 #[gpui::test]

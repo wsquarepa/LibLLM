@@ -60,7 +60,6 @@ const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
-const NO_SESSION_REASON: &str = "Open or start a session to send a message.";
 /// Why Send is disabled while the chat has no connection and nothing says why.
 const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
 const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
@@ -258,9 +257,7 @@ impl ChatView {
 
     /// Why Send is disabled, which is its accessible description, or `None` while it sends.
     pub fn send_unavailable_reason(&self, cx: &App) -> Option<SharedString> {
-        if self.shown.is_none() {
-            Some(NO_SESSION_REASON.into())
-        } else if self.connection.is_none() {
+        if self.connection.is_none() {
             Some(
                 self.unavailable
                     .clone()

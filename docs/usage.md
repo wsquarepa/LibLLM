@@ -141,6 +141,8 @@ character's greeting. Tab moves from the search field into the grid, where the a
 between cards and Space or Enter picks one. Ctrl/Cmd+Enter moves on a step, **Back** returns to
 the one before, and Escape or the close button closes the wizard without creating anything.
 
+With no session open, sending a message starts an empty session and sends the message in it.
+
 The character and persona picked here are the session's for good: the prompt is built from the
 current card at every turn and the messages do not record who spoke, so changing either later
 would rewrite the conversation. The Character and Persona chips under the composer show them

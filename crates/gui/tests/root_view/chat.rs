@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::config::{AuthKind, Config, SummarizationConfig};
-use adamantine_core::persona::PersonaFile;
+use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
@@ -344,17 +344,57 @@ fn send_unavailable_reason(view: &Entity<AppView>, visual: &VisualTestContext) -
 }
 
 #[gpui::test]
-async fn send_is_disabled_without_an_open_session_and_says_why(cx: &mut TestAppContext) {
+async fn the_first_message_of_an_empty_store_starts_a_session_and_is_sent_once(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let startup = plaintext_startup();
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    type_message(&mut visual, "Anyone home?");
+    assert_eq!(chat_shows(&view, &visual), None);
+    assert_eq!(send_unavailable_reason(&view, &visual), None);
 
+    press_enter(&mut visual);
+    press_enter(&mut visual);
+    wait_until(&mut visual, |_| {
+        stored_sessions()
+            .first()
+            .is_some_and(|session| stored_messages(&session.id).len() == 2)
+    });
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(stored_sessions().len(), 1, "a second Enter starts no other");
+    assert_eq!(composer_text(&view, &visual), "");
+    let shown = shown_messages(&view, &visual);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[0], (Role::User, "Anyone home?".to_owned()));
+}
+
+#[gpui::test]
+async fn a_first_message_whose_session_cannot_be_created_stays_in_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    save_chat_config(&server, Some(&PersonaId::generate()));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     type_message(&mut visual, "Anyone home?");
 
-    assert_eq!(chat_shows(&view, &visual), None);
-    assert_eq!(
-        send_unavailable_reason(&view, &visual).as_deref(),
-        Some("Open or start a session to send a message.")
-    );
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let error = chat_error(&view, &visual).expect("an error is shown");
+    assert!(error.contains("default_persona"), "{error}");
+    assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
+    assert_eq!(composer_text(&view, &visual), "Anyone home?");
+    assert!(stored_sessions().is_empty());
 }
 
 #[gpui::test]

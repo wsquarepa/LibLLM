@@ -392,6 +392,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let session_for_draft = self.session_for_draft.take();
         let SessionsRead {
             sessions,
             pictures,
@@ -444,6 +445,10 @@ impl AppView {
             window.focus(&focus, cx);
         }
         self.reveal_jumped_message(window, cx);
+        if session_for_draft.is_some() && session_for_draft.as_deref() == self.open_session_id() {
+            self.chat
+                .update(cx, |chat, cx| chat.submit_composer(window, cx));
+        }
     }
 
     fn report_read_failure(
@@ -520,6 +525,28 @@ impl AppView {
             move |db| create_session_from_config(db, &config_path),
             |view, id, cx| view.show_sessions(Opening::Session(id), cx),
             Self::fail_in_sidebar,
+            cx,
+        );
+    }
+
+    /// Opens a new session as [`AppView::create_session`] does and sends the composer's draft in
+    /// it. Does nothing while sessions are being read or stored, which may be about to open one.
+    pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
+        if self.sessions_busy() {
+            return;
+        }
+        let config_path = adamantine_config::config_path();
+        self.write_sessions(
+            "create",
+            move |db| create_session_from_config(db, &config_path),
+            |view, id, cx| {
+                view.session_for_draft = Some(id.clone());
+                view.show_sessions(Opening::Session(id), cx);
+            },
+            |view, message, cx| {
+                view.chat
+                    .update(cx, |chat, cx| chat.show_error(message, cx));
+            },
             cx,
         );
     }

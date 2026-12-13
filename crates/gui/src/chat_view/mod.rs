@@ -424,6 +424,9 @@ pub(crate) enum JumpInShown {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatViewEvent {
+    /// A message was submitted with no session open. The owner creates one and submits the
+    /// composer again once it is shown.
+    StartSession,
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
     /// A slash command was submitted from the composer. The owner runs it.
@@ -1610,7 +1613,7 @@ impl ChatView {
     /// sent as a message. A command the open chat cannot run, such as `/next` outside a group, is
     /// handed on and refused by its own handler, which clears the composer as every command
     /// run does.
-    fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
@@ -1664,7 +1667,8 @@ impl ChatView {
     /// file is still being read. During an edit the text and files are the edited message's
     /// new version, and the draft the edit set aside comes back. A `mention` chip in the draft
     /// makes the send a forced turn of its member, which posts nothing when the chip is all the
-    /// text there is; the files attached then stay in the composer.
+    /// text there is; the files attached then stay in the composer. With no session open the owner
+    /// is asked for one, and the draft stays until the owner submits it there.
     fn send_message(
         &mut self,
         text: String,
@@ -1676,10 +1680,13 @@ impl ChatView {
             || self.attachments.is_reading()
             || self.awaiting_reload
             || self.path_writes > 0
-            || self.shown.is_none()
             || self.connection.is_none()
             || self.character_deleted(cx)
         {
+            return;
+        }
+        if self.shown.is_none() {
+            cx.emit(ChatViewEvent::StartSession);
             return;
         }
         let request = match (self.composer_edit_node(), mention) {

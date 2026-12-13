@@ -298,6 +298,8 @@ pub struct AppView {
     session_writes: usize,
     /// The message a jump to a search hit focuses once its session is shown.
     message_to_reveal: Option<MessageToReveal>,
+    /// The session created for the composer's draft, which is sent once that session is shown.
+    session_for_draft: Option<String>,
     /// The message search whose answer the sidebar will show, if one is under way. Replacing it
     /// drops what it would still have shown.
     message_search: Option<Task<()>>,
@@ -487,6 +489,7 @@ impl AppView {
             &chat,
             window,
             |view, _, event: &ChatViewEvent, window, cx| match *event {
+                ChatViewEvent::StartSession => view.create_session_for_draft(cx),
                 ChatViewEvent::Settled | ChatViewEvent::Condensed => view.refresh_open_session(cx),
                 ChatViewEvent::SwitchBranch { node_id, direction } => {
                     view.switch_branch(node_id, direction, cx);
@@ -574,6 +577,7 @@ impl AppView {
             deleted_row: None,
             session_writes: 0,
             message_to_reveal: None,
+            session_for_draft: None,
             message_search: None,
             writes_settled: Vec::new(),
             config_writes: 0,

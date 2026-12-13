@@ -131,29 +131,6 @@ async fn an_edit_saved_while_a_reply_streams_waits_in_its_editor_and_the_reply_g
 }
 
 #[gpui::test]
-async fn a_retry_right_after_an_edit_is_saved_does_not_take_its_place(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
-    visual.simulate_resize(size(px(1200.), px(1200.)));
-    send(&mut visual, "Go on");
-    wait_for_draft(&view, &mut visual, "Half a");
-    edit_row(&mut visual, 1, ", edited");
-    let (release, holder) = hold_write_lock();
-
-    press_enter(&mut visual);
-    click_unsettled(&mut visual, leak(retry_row_selector(3)));
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    wait_until(&mut visual, |_| stream.following_prompt().is_some());
-    settle_stored_work(&mut visual);
-
-    assert!(is_kept(&view, &visual, &id, "Answer, edited"));
-}
-
-#[gpui::test]
 async fn a_retry_that_waits_for_the_reply_it_stopped_does_not_take_the_place_of_an_edit(
     cx: &mut TestAppContext,
 ) {
@@ -441,26 +418,31 @@ async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext
 #[gpui::test]
 async fn nothing_in_the_chat_takes_the_place_of_an_edit(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    for place in [Place::Row, Place::Composer] {
-        for way in [
-            edit_selector(0),
-            edit_selector(1),
-            previous_selector(1),
-            retry_row_selector(1),
-        ] {
-            let _data_dir = isolated_data_dir();
-            let (startup, _) = two_chats();
-            let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-            visual.simulate_resize(size(px(1200.), px(1200.)));
-            let text = place.edit(&mut visual);
+    let replacing = [
+        edit_selector(0),
+        edit_selector(1),
+        previous_selector(1),
+        retry_row_selector(1),
+    ];
+    let mut cases: Vec<_> = [Place::Row, Place::Composer]
+        .into_iter()
+        .flat_map(|place| replacing.iter().map(move |way| (place, way.clone())))
+        .collect();
+    // It is after the message edited, so that message would stay.
+    cases.push((Place::Composer, retry_row_selector(3)));
+    for (place, way) in cases {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        visual.simulate_resize(size(px(1200.), px(1200.)));
+        let text = place.edit(&mut visual);
 
-            click(&mut visual, leak(way.clone()));
-            settle_stored_work(&mut visual);
+        click(&mut visual, leak(way.clone()));
+        settle_stored_work(&mut visual);
 
-            let kept = place.text(&view, &visual);
-            assert_eq!(kept.as_deref(), Some(text), "{place:?} {way}");
-            assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_IS_OPEN));
-        }
+        let kept = place.text(&view, &visual);
+        assert_eq!(kept.as_deref(), Some(text), "{place:?} {way}");
+        assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_IS_OPEN));
     }
 }
 

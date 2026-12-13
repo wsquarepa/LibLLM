@@ -1657,7 +1657,7 @@ impl ChatView {
     /// and so does what it had received, as a branch. Nothing runs during a Save, or takes the place
     /// of an open edit.
     fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.waits_for_save(cx) || self.keeps_edit_from(&request.ask, cx) {
+        if self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
         if self.generation.is_some() || self.awaiting_reload {
@@ -1671,12 +1671,17 @@ impl ChatView {
     /// Shows what `ask` will leave on screen before it is stored: the messages it replaces are
     /// gone, and a message that was sent or edited is shown as it will be once stored.
     fn show_pending(&mut self, ask: &Ask) {
-        let first_replaced = self.first_replaced(ask);
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        let replaced =
-            first_replaced.map_or_else(Vec::new, |first| shown.messages.split_off(first));
+        if let Ask::RetryReply(node_id) | Ask::Edit { node_id, .. } = ask
+            && let Some(position) = shown
+                .messages
+                .iter()
+                .position(|message| message.node_id == Some(*node_id))
+        {
+            shown.messages.truncate(position);
+        }
         match ask {
             Ask::Send {
                 text, attachments, ..
@@ -1691,7 +1696,12 @@ impl ChatView {
                 shown.messages.push(pending);
             }
             Ask::Continue => {
-                if let Some(original) = replaced.into_iter().next() {
+                if shown
+                    .messages
+                    .last()
+                    .is_some_and(|message| message.role == Role::Assistant)
+                    && let Some(original) = shown.messages.pop()
+                {
                     self.draft = Some(original.stored_text);
                 }
             }

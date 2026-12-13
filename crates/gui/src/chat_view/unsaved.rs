@@ -1,16 +1,12 @@
 //! What the chat holds that is not stored: the text of the open edit, and a reply that could not
-//! be stored. The chat refuses what would take an edit's place, and the owner asks before it shows
-//! another session or closes the window over either. A reply still goes, unasked, with the next
-//! request or a branch switch.
+//! be stored. The chat refuses what would take an edit's place, and the owner asks before it
+//! leaves the session or closes the window over either. What goes all the same is reported with
+//! its text: a reply with the next request or a Branch switch, and an edit whose message is gone.
 
 use adamantine_app::chat::UnsavedReply;
-use adamantine_app::chat::turn::Ask;
-use adamantine_core::session::Role;
 use gpui::{App, Context, Window};
 
 use super::ChatView;
-use super::composer::SAVING_EDIT_REASON;
-use super::row_edit::Editing;
 use super::turn;
 
 /// Why the chat does not do what would take the place of the open edit.
@@ -111,43 +107,8 @@ impl ChatView {
     pub(super) fn keeps_open_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let kept = self.has_unsaved_edit(cx);
         if kept {
-            let saving = self.editing.as_ref().is_some_and(Editing::is_saving);
-            let reason = if saving {
-                SAVING_EDIT_REASON
-            } else {
-                EDIT_IS_OPEN
-            };
-            self.show_note(reason, cx);
+            self.show_note(EDIT_IS_OPEN, cx);
         }
         kept
-    }
-
-    /// Whether `ask` would replace the message being edited, whose edit has changed. A note then
-    /// says why it is not asked.
-    pub(super) fn keeps_edit_from(&mut self, ask: &Ask, cx: &mut Context<Self>) -> bool {
-        let edited = self
-            .editing
-            .as_ref()
-            .map(|editing| editing.node_id)
-            .or_else(|| self.composer_edit_node())
-            .and_then(|node_id| self.row_of(node_id));
-        let replaced = self.first_replaced(ask);
-        edited
-            .zip(replaced)
-            .is_some_and(|(edited, replaced)| edited >= replaced)
-            && self.keeps_open_edit(cx)
-    }
-
-    /// The first of the messages shown that `ask` takes off the branch, with all after it.
-    pub(super) fn first_replaced(&self, ask: &Ask) -> Option<usize> {
-        match ask {
-            Ask::RetryReply(node_id) | Ask::Edit { node_id, .. } => self.row_of(*node_id),
-            Ask::Continue => self
-                .messages()
-                .len()
-                .checked_sub(1)
-                .filter(|last| self.messages()[*last].role == Role::Assistant),
-            Ask::Send { .. } | Ask::Answer { .. } => None,
-        }
     }
 }

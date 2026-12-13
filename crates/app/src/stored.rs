@@ -107,12 +107,29 @@ fn objects<R>(rows: Vec<R>, id_and_name: impl Fn(R) -> (StoredId, String)) -> Ve
 }
 
 /// The stored object of `kind` whose name equals `name`, ignoring case and surrounding
-/// whitespace. Errors as [`list`] does.
+/// whitespace. Errors when the rows cannot be read.
 pub fn find(db: &Database, kind: ObjectKind, name: &str) -> Result<Option<StoredObject>> {
-    let key = folded_name(name);
-    Ok(list(db, kind)?
-        .into_iter()
-        .find(|stored| folded_name(&stored.name) == key))
+    let found = match kind {
+        ObjectKind::Character => db
+            .find_character(name)?
+            .map(|(id, name)| (StoredId::Character(id), name)),
+        ObjectKind::Persona => db
+            .find_persona(name)?
+            .map(|(id, name)| (StoredId::Persona(id), name)),
+        ObjectKind::Worldbook => db
+            .find_worldbook(name)?
+            .map(|book| (StoredId::Worldbook(book.id), book.name)),
+        ObjectKind::Macro => db
+            .find_macro(name)?
+            .map(|stored| (StoredId::Macro(stored.name.clone()), stored.name)),
+        ObjectKind::SystemPrompt | ObjectKind::Preset(_) | ObjectKind::SamplingPreset => {
+            let key = folded_name(name);
+            return Ok(list(db, kind)?
+                .into_iter()
+                .find(|stored| folded_name(&stored.name) == key));
+        }
+    };
+    Ok(found.map(|(id, name)| StoredObject { id, name }))
 }
 
 /// How many sessions link the object `id`, so read its content as it is stored now. None link an

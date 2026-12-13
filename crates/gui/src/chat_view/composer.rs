@@ -45,15 +45,16 @@ const ACTION_RADIUS: Pixels = px(16.);
 const ACTION_ICON_SIZE: Pixels = px(16.);
 const STOP_SQUARE_SIZE: Pixels = px(8.);
 const STOP_SQUARE_RADIUS: Pixels = px(1.);
-const STATUS_HEIGHT: Pixels = px(24.);
+/// The message list keeps this much empty at its end for the line over the composer.
+pub(super) const STATUS_HEIGHT: Pixels = px(24.);
 const STATUS_PADDING_X: Pixels = px(6.);
 const STATUS_PADDING_BOTTOM: Pixels = px(8.);
 const STATUS_GAP: Pixels = px(6.);
 const STATUS_LINE_HEIGHT: Pixels = px(16.);
 const STATUS_DOT_SIZE: Pixels = px(6.);
-/// How far the failure line reaches over the messages. The last message keeps more than this
-/// empty under its text.
-const FAILURE_OVERHANG: Pixels = px(12.);
+/// Two lines of words. What this is over [`STATUS_HEIGHT`] is less than a row keeps empty under
+/// its text.
+const FAILURE_HEIGHT: Pixels = px(36.);
 const FAILURE_PADDING_BOTTOM: Pixels = px(5.);
 const STRIP_PADDING_X: Pixels = px(8.);
 const STRIP_GAP: Pixels = px(8.);
@@ -282,27 +283,34 @@ impl ChatView {
         }
     }
 
-    /// The card with the room of the status line over it, the banner docked on it, and the context
-    /// strip. That room is always there, so that nothing moves when a reply starts, ends or fails.
-    /// The failure line covers the status line, because an error can come while a reply runs. An
-    /// open command or mention drawer floats on the card's top edge, over that room and the
-    /// banner; otherwise the "Who speaks next?" banner floats over the messages above them. The
-    /// note floats on top of either.
+    /// The card with why nothing can be sent and the docked banner over it, and the context strip
+    /// under it. The status line floats over the end of the message list, so that nothing moves
+    /// when a reply starts, ends or fails. The failure line covers it, because an error can come
+    /// while a reply runs. An open command or mention drawer floats on the card's top edge, over
+    /// those lines and the docked banner; otherwise the "Who speaks next?" banner floats over the
+    /// messages above them. The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
+        unavailable: Option<Div>,
         docked: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         self.drawn_status = self.writing_status(cx);
-        let status = div()
-            .relative()
-            .h(STATUS_HEIGHT)
-            .children(
-                self.drawn_status
-                    .clone()
-                    .map(|status| self.status_line(status, cx)),
-            )
-            .children(self.failure_line(cx));
+        let list = self.list_bounds.get();
+        let background = cx.theme().background;
+        // A docked banner can leave the list less than the line's height, as the list was last
+        // painted. The line then covers the top of the banner, not the title bar.
+        let over_list = |line: Div, height: Pixels| {
+            let missing = list.map_or(px(0.), |list| (height - list.size.height).max(px(0.)));
+            floating_layer().mb(-missing).bg(background).child(line)
+        };
+        let status = self
+            .drawn_status
+            .clone()
+            .map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
+        let failure = self
+            .failure_line(cx)
+            .map(|line| over_list(line, FAILURE_HEIGHT));
         let edit_line = self.composer_edit_line(cx);
         let note = self.note.clone().map(|note| note_element(note, cx));
         let drawers: Vec<_> = self
@@ -314,17 +322,17 @@ impl ChatView {
             let banner = self.who_speaks_next_banner(cx);
             let shown = note.is_some() || banner.is_some();
             let layer = floating_layer()
-                .mb(self.banner_lift())
+                .mb(self.floating_line_height())
                 .children(note)
                 .children(banner);
             (shown.then_some(layer), None)
         } else {
             // A drawer answers what the banner asks, so it takes the banner's place while open.
             // It reaches as far as the chat pane's top, as the card was last painted.
-            let room = self.chat_top.get().zip(self.card_top.get());
+            let room = list.zip(self.card_top.get());
             let layer = floating_layer()
-                .when_some(room, |layer, (chat_top, card_top)| {
-                    layer.max_h(card_top - chat_top)
+                .when_some(room, |layer, (list, card_top)| {
+                    layer.max_h(card_top - list.top())
                 })
                 .children(note)
                 .children(drawers);
@@ -337,8 +345,10 @@ impl ChatView {
                 v_flex()
                     .relative()
                     .children(over_messages)
-                    .child(status)
+                    .children(unavailable)
                     .children(docked)
+                    .children(status)
+                    .children(failure)
                     .children(edit_line)
                     .child(
                         v_flex()
@@ -353,15 +363,14 @@ impl ChatView {
             .child(self.context_strip_row(cx))
     }
 
-    /// How far over the room of the status line the banner and the note stand: clear of the line
-    /// in that room, or on what is under it while it is empty.
-    fn banner_lift(&self) -> Pixels {
+    /// The height of the line over the composer, which the banner and the note stand clear of.
+    fn floating_line_height(&self) -> Pixels {
         if self.failure.is_some() {
-            FAILURE_OVERHANG
+            FAILURE_HEIGHT
         } else if self.drawn_status.is_some() {
-            px(0.)
+            STATUS_HEIGHT
         } else {
-            -STATUS_HEIGHT
+            px(0.)
         }
     }
 
@@ -549,8 +558,7 @@ impl ChatView {
     }
 
     /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
-    /// again. It covers the room of the status line and, for its second line, the padding under
-    /// the last message.
+    /// again.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.failure.as_ref()?;
         let retry = failure.retry.as_ref().map(|_| {
@@ -565,16 +573,10 @@ impl ChatView {
         });
         Some(
             h_flex()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(STATUS_HEIGHT + FAILURE_OVERHANG)
+                .h(FAILURE_HEIGHT)
                 .px(STATUS_PADDING_X)
                 .pb(FAILURE_PADDING_BOTTOM)
                 .gap(STATUS_GAP)
-                .bg(cx.theme().background)
-                .occlude()
                 .child(ErrorLine {
                     selector: CHAT_ERROR_SELECTOR,
                     details_selector: CHAT_ERROR_DETAILS_SELECTOR,

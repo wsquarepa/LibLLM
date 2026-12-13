@@ -32,7 +32,7 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
@@ -930,8 +930,9 @@ pub struct ChatView {
     who_speaks_next: WhoSpeaksNext,
     /// Scrolls the command drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
-    /// Where the chat pane's top edge was painted, which bounds the drawer's height.
-    chat_top: Rc<Cell<Option<Pixels>>>,
+    /// Where the message list was painted, from the chat pane's top edge down, which bounds the
+    /// height of what floats over it.
+    list_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the composer card's top edge was painted, which the drawer rests on.
     card_top: Rc<Cell<Option<Pixels>>>,
     editing: Option<Editing>,
@@ -1087,7 +1088,7 @@ impl ChatView {
             mentions: None,
             who_speaks_next: WhoSpeaksNext::Hidden,
             drawer_scroll: ScrollHandle::new(),
-            chat_top: Rc::default(),
+            list_bounds: Rc::default(),
             card_top: Rc::default(),
             editing: None,
             held_edit: None,
@@ -2992,20 +2993,38 @@ impl Render for ChatView {
             .when(self.draft.is_some(), |list| {
                 let row = self.streaming_row(window, cx);
                 list.child(message_row::in_column(row, self.chat_width))
-            });
+            })
+            // A child, because the list is never less high than its padding.
+            .child(div().flex_shrink_0().h(composer::STATUS_HEIGHT));
 
         let (rail_watcher, rail) = self.prompt_rail(cx);
         // The rail lies over the list rather than in it, so that it neither shifts the rows'
         // child indices nor scrolls with them.
+        let list_bounds = self.list_bounds.clone();
         let list = v_flex()
             .relative()
             .flex_1()
             .min_h_0()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| list_bounds.set(Some(bounds)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(list)
             .child(rail_watcher)
             .children(rail);
 
-        let unavailable = self.unavailable.clone();
+        let unavailable = self.unavailable.clone().map(|reason| {
+            div().pb_2().child(
+                div()
+                    .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
+                    .text_color(cx.theme().danger)
+                    .child(reason),
+            )
+        });
         let docked = self.docked_element(cx);
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
@@ -3013,34 +3032,16 @@ impl Render for ChatView {
             .debug_selector(|| DOCK_SELECTOR.to_owned())
             .px(DOCK_PADDING_X)
             .pb(DOCK_PADDING_BOTTOM)
-            .gap_2()
-            .when_some(unavailable, |dock, reason| {
-                dock.child(
-                    div()
-                        .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
-                        .text_color(cx.theme().danger)
-                        .child(reason),
-                )
-            })
-            .child(self.composer_area(docked, cx));
+            .child(self.composer_area(unavailable, docked, cx));
         // As wide as the list's content, so that the dock and the rows share one column.
         let dock = v_flex()
             .px(theme::FOCUS_RING_WIDTH)
             .child(message_row::centered_column(dock, self.chat_width));
 
-        let chat_top = self.chat_top.clone();
         v_flex()
             .debug_selector(|| CHAT_SELECTOR.to_owned())
             .size_full()
             .child(self.row_menu.clone())
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| chat_top.set(Some(bounds.top())),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.editing.is_some() {
                     view.cancel_edit(window, cx);

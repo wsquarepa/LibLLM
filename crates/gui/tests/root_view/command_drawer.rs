@@ -4,11 +4,11 @@ use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
-    BANNER_DISMISS_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR,
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR, MACRO_LIST_FAILURE_SELECTOR,
-    MESSAGE_LIST_SELECTOR, NEW_MACRO_ROW_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
-    WRITING_STATUS_SELECTOR, drawer_category_selector, drawer_macro_row_selector,
-    drawer_row_selector,
+    BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
+    COMMAND_DRAWER_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR,
+    MACRO_LIST_FAILURE_SELECTOR, MESSAGE_LIST_SELECTOR, NEW_MACRO_ROW_SELECTOR,
+    REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, WRITING_STATUS_SELECTOR,
+    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -563,6 +563,31 @@ async fn the_banner_is_a_neutral_card_resting_on_the_composer_card(cx: &mut Test
     let review = bounds_of(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
     assert!(dismiss.bottom() <= review.top(), "{dismiss:?} {review:?}");
     assert!(dismiss.left() > review.right(), "{dismiss:?} {review:?}");
+}
+
+#[gpui::test]
+async fn a_banner_leaves_send_in_the_smallest_window_and_an_error_stays_in_the_chat(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    draw_again(&mut visual);
+    let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
+    let send = bounds_of(&mut visual, SEND_SELECTOR);
+    assert!(send.bottom() <= px(MIN_WINDOW_HEIGHT), "{send:?}");
+
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    chat.update(&mut visual, |chat, cx| {
+        chat.show_error("The fork could not be stored.".to_owned(), cx);
+    });
+    draw_again(&mut visual);
+
+    let error = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+    let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+    assert!(error.top() >= chat.top(), "{error:?} {chat:?}");
+    assert_eq!(bounds_of(&mut visual, DOCKED_BANNER_SELECTOR), banner);
+    assert_eq!(bounds_of(&mut visual, SEND_SELECTOR), send);
 }
 
 #[gpui::test]

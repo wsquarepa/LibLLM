@@ -15,9 +15,9 @@ use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 use adamantine_gui::app_view::{AppView, ModelStatus, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DRAFT_SELECTOR,
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR,
-    message_selector, previous_selector,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
+    DRAFT_SELECTOR, MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    UNAVAILABLE_SELECTOR, message_selector, previous_selector,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -400,7 +400,10 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
     .expect("the chat says why it cannot send");
     assert!(note.contains("config.toml"), "{note}");
     assert!(note.contains("failed to parse"), "{note}");
-    assert!(rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some());
+    let reason = bounds_of(&mut visual, UNAVAILABLE_SELECTOR);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let gap = card.top() - reason.bottom();
+    assert!(gap >= px(0.) && gap <= px(8.), "{reason:?} {card:?}");
     assert_eq!(composer_text(&view, &visual), "Anyone home?");
     assert_eq!(stored_messages(&ids[0]), Vec::new());
     assert!(

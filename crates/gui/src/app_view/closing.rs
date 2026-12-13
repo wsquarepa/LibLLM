@@ -285,9 +285,9 @@ impl AppView {
         window.remove_window();
     }
 
-    /// Waits for any running data operation to end, stores what is handed over (see
-    /// [`Self::hand_over_unstored`]) and waits for every write, then takes the close backup as a backup data
-    /// operation of its own. A running Verify or Rebuild index is cancelled first, since
+    /// Waits for any running data operation to end, stores what
+    /// [`Self::hand_over_unstored`] hands over and waits for every write, then takes the close
+    /// backup as a backup data operation of its own. A running Verify or Rebuild index is cancelled first, since
     /// either stops only where nothing partial is left (a rebuild already saving is waited
     /// for), and a long one would otherwise hold the close back. An open "Replace the backup
     /// index" is answered with Cancel, keeping the old index, for the same reason.

@@ -147,7 +147,8 @@ impl AppView {
         self.chat.update(cx, |chat, cx| {
             chat.disconnect(CHANGING_PASSKEY_REASON.to_owned(), cx);
         });
-        // A count already reading the database still has it open under the old key.
+        // A count already reading the database, or a turn no longer shown that is being stored,
+        // still has it open under the old key.
         let in_flight = self.chat.update(cx, |chat, _| chat.take_in_flight());
         let store = self
             .process

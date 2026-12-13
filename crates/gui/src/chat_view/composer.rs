@@ -205,9 +205,7 @@ impl ChatView {
     /// window.
     pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let character = self
-            .open
-            .session
-            .as_ref()
+            .shown()
             .and_then(|shown| shown.authors.character_name());
         let placeholder = placeholder_for(character);
         if *self.composer.read(cx).presentation().placeholder() == placeholder {

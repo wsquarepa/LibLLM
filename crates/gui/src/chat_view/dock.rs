@@ -111,9 +111,7 @@ impl ChatView {
 
     /// Why the open session's roles could not be read, unless its banner was closed.
     fn undismissed_role_problem(&self) -> Option<SharedString> {
-        self.open
-            .session
-            .as_ref()
+        self.shown()
             .and_then(|shown| shown.role_problem.clone())
             .filter(|problem| self.open.dismissed_role_problem.as_ref() != Some(problem))
     }

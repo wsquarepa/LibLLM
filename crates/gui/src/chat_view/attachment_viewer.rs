@@ -386,9 +386,7 @@ impl ChatView {
         let count_needed = file.tokens.is_none();
         let text = file.text.clone();
         let target = self
-            .open
-            .session
-            .as_ref()
+            .shown()
             .and_then(|shown| SummaryTarget::of(&shown.id, &file, holding));
         let connection = self.connection.clone();
         let viewer = cx.new(|cx| AttachmentViewer::new(file, connection, target, window, cx));

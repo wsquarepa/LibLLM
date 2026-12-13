@@ -1070,10 +1070,7 @@ impl ChatView {
 
     /// The messages on screen, in order, not counting the reply still streaming.
     pub fn messages(&self) -> &[ChatMessage] {
-        self.open
-            .session
-            .as_ref()
-            .map_or(&[], |shown| &shown.messages)
+        self.shown().map_or(&[], |shown| &shown.messages)
     }
 
     /// The reply as received so far, while one is streaming, or as it arrived when it could not
@@ -1249,11 +1246,7 @@ impl ChatView {
             }
         };
         let nobody = MessageAuthors::default();
-        let authors = self
-            .open
-            .session
-            .as_ref()
-            .map_or(&nobody, |shown| &shown.authors);
+        let authors = self.shown().map_or(&nobody, |shown| &shown.authors);
         let author = authors.author(role, speaker);
         let picture = author
             .portrait
@@ -1962,9 +1955,7 @@ impl ChatView {
     /// Gives the World books chip the Active entries of the shown session's last prompt sent.
     fn show_active_entries(&mut self, cx: &mut Context<Self>) {
         let active = self
-            .open
-            .session
-            .as_ref()
+            .shown()
             .and_then(|shown| self.active_entries.get(&shown.id))
             .cloned()
             .unwrap_or_default();

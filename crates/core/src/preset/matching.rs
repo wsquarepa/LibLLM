@@ -60,20 +60,20 @@ fn collapse_whitespace(s: &str) -> String {
 }
 
 /// The one user turn we feed both sides during matching.
-pub const CANONICAL_USER: &str = "U";
+const CANONICAL_USER: &str = "U";
 
 #[derive(Debug, Clone, Serialize)]
-pub struct CanonicalMessage {
-    pub role: &'static str,
-    pub content: &'static str,
+struct CanonicalMessage {
+    role: &'static str,
+    content: &'static str,
 }
 
 #[derive(Debug, Clone)]
-pub struct CanonicalContext {
-    pub messages: Vec<CanonicalMessage>,
-    pub bos_token: &'static str,
-    pub eos_token: &'static str,
-    pub add_generation_prompt: bool,
+struct CanonicalContext {
+    messages: Vec<CanonicalMessage>,
+    bos_token: &'static str,
+    eos_token: &'static str,
+    add_generation_prompt: bool,
 }
 
 impl CanonicalContext {
@@ -130,7 +130,7 @@ const MAX_TEMPLATE_SOURCE_BYTES: usize = 256 * 1024;
 /// instructions; 1 000 000 is a 200x safety margin.
 ///
 /// Source size is rejected before parse when it exceeds `MAX_TEMPLATE_SOURCE_BYTES`.
-pub fn render_jinja(template: &str, ctx: &CanonicalContext) -> Result<String, RenderTemplateError> {
+fn render_jinja(template: &str, ctx: &CanonicalContext) -> Result<String, RenderTemplateError> {
     if template.len() > MAX_TEMPLATE_SOURCE_BYTES {
         return Err(RenderTemplateError::SourceTooLarge {
             max_bytes: MAX_TEMPLATE_SOURCE_BYTES,

@@ -32,10 +32,8 @@ pub enum AuthError {
 
 /// Applies the configured authentication to an outbound request builder.
 ///
-/// Returns an error if a `Header` variant contains an invalid `HeaderName` or
-/// `HeaderValue` at runtime. Save-time validation prevents this in normal flows;
-/// a runtime failure here indicates corrupted state and is surfaced rather than
-/// silently dropped.
+/// Returns an error if a `Header` variant holds a name or value HTTP does not allow. Settings
+/// refuse only a non-empty invalid name, so an empty name or an invalid value is refused here.
 pub fn apply_auth(
     auth: &Auth,
     req: reqwest::RequestBuilder,

@@ -13,7 +13,9 @@ use adamantine_backup::index::{BackupIndex, load_index, open_index, save_index};
 use adamantine_backup::kill_point::recording::{State, states_during};
 use adamantine_backup::rekey::{JOURNAL_FILENAME, PRE_REKEY_SIDECAR, prepare_rekey, settle_rekey};
 use adamantine_backup::restore::restore_to_point;
-use adamantine_backup::snapshot::{create_snapshot, rebuild_index};
+use adamantine_backup::snapshot::{
+    Snapshot, create_snapshot, create_snapshot_if_changed, rebuild_index,
+};
 use adamantine_backup::verify::verify_chain;
 use adamantine_core::crypto::{KeySet, derive_key_set, load_or_create_salt};
 use zeroize::Zeroizing;
@@ -233,19 +235,39 @@ fn assert_points_restore(dir: &Path, keys: &KeySet, archived: Option<&KeySet>, s
 }
 
 #[test]
-fn a_copy_of_the_index_that_a_power_cut_shortened_is_not_put_in_its_place() {
-    let dir = older_directory(&OLDER_STOPS[2]);
-    let backups = dir.path().join("backups");
-    let index = std::fs::read(backups.join("index.json")).unwrap();
-    let copy = backups.join(PRE_REKEY_SIDECAR);
-    let whole = std::fs::read(&copy).unwrap();
-    std::fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
+fn a_copy_of_the_index_that_a_power_cut_shortened_locks_nobody_out() {
+    // Whether the older build had saved its new index, after which only the new passkey opens the
+    // chains, though the database is still under the old one.
+    for (stop, only_new_opens) in [(&OLDER_STOPS[1], false), (&OLDER_STOPS[2], true)] {
+        for (length, rebuild) in [(0, false), (900, false), (0, true), (900, true)] {
+            let state = format!("{}, copy of {length} bytes, rebuild {rebuild}", stop.after);
+            let dir = older_directory(stop);
+            let old = keys(dir.path(), FIXTURE_OLD);
+            let new = keys(dir.path(), FIXTURE_NEW);
+            let backups = dir.path().join("backups");
+            let copy = backups.join(PRE_REKEY_SIDECAR);
+            let whole = std::fs::read(&copy).unwrap();
+            std::fs::write(&copy, &whole[..length]).unwrap();
 
-    let settled = settle_rekey(dir.path(), Some(&keys(dir.path(), FIXTURE_OLD)));
+            if rebuild {
+                rebuild_and_save(dir.path(), &old).unwrap();
+            } else {
+                open_index_as(dir.path(), &old).unwrap_or_else(|e| panic!("{state}: {e:?}"));
+            }
 
-    assert!(settled.is_err());
-    assert_eq!(std::fs::read(backups.join("index.json")).unwrap(), index);
-    assert!(backups.join(JOURNAL_FILENAME).exists());
+            assert!(!copy.exists(), "{state}");
+            assert!(!backups.join(JOURNAL_FILENAME).exists(), "{state}");
+            let archived = only_new_opens.then_some(&new);
+            assert_points_restore(dir.path(), &old, archived, &state);
+            if only_new_opens {
+                // The same data is in a point, but in none that this passkey opens.
+                let taken =
+                    create_snapshot_if_changed(dir.path(), Some(&old), &BackupConfig::default());
+                assert_eq!(taken.unwrap(), Snapshot::Taken, "{state}");
+            }
+            assert_not_locked_out(dir.path(), &old, &state);
+        }
+    }
 }
 
 #[test]

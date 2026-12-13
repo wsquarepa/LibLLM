@@ -324,7 +324,8 @@ skips the backup on closing, so quit with Cmd+Q or close the window to get one.
 - **Verify** checks that every point's file is intact. With **Full check** it also replays
   every unencrypted chain and every chain made under the current passkey; a chain made under an
   earlier passkey is listed as "Not replayed: needs the passkey it was made with". **Check with its passkey…** on such a
-  point replays that chain with the passkey you type.
+  point replays that chain with the passkey you type. If the passkey from that time does not open
+  it, try one you were changing to when a passkey change was interrupted.
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to
   `backups/index.json.pre-rebuild.bak`. A rebuild that finds fewer points than the index lists
   asks before replacing it.

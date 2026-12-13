@@ -9,6 +9,7 @@
 //! passkey opens. Each stage is flushed to disk before the next one starts.
 
 use adamantine_core::crypto::{KeySet, sync_dir, write_atomic};
+use adamantine_core::text::error_chain;
 use rusqlite::{ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -240,6 +241,9 @@ fn restore_headers(backups_dir: &Path, kek: &[u8; 32]) -> Result<()> {
 /// one before back, when only the copy has chains under `current`, the fingerprint of the key
 /// that opens the database. The copy itself stays until the headers are back too, since it can be
 /// the only sign that they are not.
+///
+/// The copy was never flushed, so a power cut may have left it cut short. The index then stays,
+/// and chains the older build had already moved in it open with the new passkey only.
 fn restore_index_from_sidecar(backups_dir: &Path, current: &str) -> Result<()> {
     let sidecar = sidecar_path(backups_dir);
     let index_path = backups_dir.join("index.json");
@@ -254,7 +258,10 @@ fn restore_index_from_sidecar(backups_dir: &Path, current: &str) -> Result<()> {
         Err(BackupError::IndexRead { source, .. }) => {
             return Err(BackupError::RekeyReadIndexSidecar(source));
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            tracing::warn!(error = %error_chain(&error), "backup.rekey.index_copy_damaged");
+            return Ok(());
+        }
     };
     if has_current(&copy) && !load_index(&index_path).is_ok_and(|index| has_current(&index)) {
         save_index(&index_path, &copy)?;

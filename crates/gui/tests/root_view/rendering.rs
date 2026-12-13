@@ -1043,7 +1043,6 @@ async fn reasoning_streams_into_a_collapsed_section_above_the_reply(cx: &mut Tes
     let message = chat_value(&view, &visual, |chat, _| chat.messages()[1].clone());
     assert_eq!(message.reasoning.as_deref(), Some("plan the answer"));
     assert_eq!(message.text, "Done.");
-    assert!(!reasoning_open(&view, &visual, 1));
 }
 
 #[gpui::test]

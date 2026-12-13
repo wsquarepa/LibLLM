@@ -46,7 +46,7 @@ pub enum DataDirCheckError {
     DatabaseWithoutSalt { path: PathBuf },
     #[error(
         "--data directory has .salt but no data.db and no backups: {}\n\
-         put the data.db file back if you still have it, otherwise remove the .salt to start fresh",
+         put the data.db file back if you still have it, otherwise give an empty directory to start fresh",
         .path.display()
     )]
     SaltWithoutDatabase { path: PathBuf },

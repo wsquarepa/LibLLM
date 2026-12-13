@@ -125,9 +125,9 @@ admc recover rebuild-index
 
 Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey.
 
-`list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index needs maintenance first, a passkey change left unfinished or an index format older than this build, they say that the backup index needs maintenance and exit non-zero. The desktop app does that maintenance when it unlocks the directory, and so do `restore`, `rebuild-index` and the interactive menu.
+`list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index needs maintenance first, a passkey change left unfinished or an index format older than this build, they say that the backup index needs maintenance and exit non-zero. When the index is missing, unreadable or empty while there are backup files, they and `restore` name `rebuild-index` and exit non-zero. The desktop app does that maintenance when it unlocks the directory, and so do `restore`, `rebuild-index` and the interactive menu.
 
-`recover` also works in an encrypted directory whose `data.db` is missing, empty or damaged. Every other command that opens the database then names the `recover` commands to run.
+`recover` also works in an encrypted directory whose `data.db` is missing, empty or damaged. Every other command that needs the database then names the `recover` commands to run, except that `db import` writes its copy to a directory whose `data.db` is missing or empty.
 
 `rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`.
 

@@ -462,6 +462,38 @@ async fn new_and_duplicate_answer_their_keys_from_the_filter_of_every_section(
 }
 
 #[gpui::test]
+async fn copies_asked_for_in_other_sections_while_one_is_stored_are_all_stored(
+    cx: &mut TestAppContext,
+) {
+    const COPIED_AT_ONCE: [Kind; 6] = [
+        Kind::SamplingPreset,
+        Kind::InstructPreset,
+        Kind::ContextPreset,
+        Kind::ReasoningPreset,
+        Kind::RegexRule,
+        Kind::WorldBook,
+    ];
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    for kind in COPIED_AT_ONCE {
+        name_a_new_one(&mut visual, kind);
+        press(&mut visual, SAVE_DRAFT_KEYS);
+    }
+
+    let held = hold_write_lock();
+    for kind in COPIED_AT_ONCE {
+        click_unsettled(&mut visual, leak(rail_selector(kind)));
+        press_unsettled(&mut visual, filter_shortcut());
+        visual.simulate_input("Kept");
+        press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    }
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(COPIED_AT_ONCE.map(kept_count), [2; 6]);
+}
+
+#[gpui::test]
 async fn new_is_refused_over_an_import_view_in_every_section(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

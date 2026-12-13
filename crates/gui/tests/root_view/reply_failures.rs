@@ -351,3 +351,86 @@ async fn the_reason_goes_with_the_branch_it_is_about(cx: &mut TestAppContext) {
     assert_eq!(shown_texts(&view, &visual), ["Question", "Old answer"]);
     assert_eq!(chat_error(&view, &visual), None);
 }
+
+#[gpui::test]
+async fn closing_the_window_stores_what_arrived_of_the_reply_before_the_close_backup(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    let kept = [
+        (Role::User, "Hello".to_owned()),
+        (Role::Assistant, "Half a".to_owned()),
+    ];
+    assert_eq!(stored_messages(&id), kept);
+    let point = indexed_points_newest_first().remove(0);
+    let data_dir = adamantine_config::data_dir();
+    adamantine_backup::restore::restore_to_point(&data_dir, &point, None, None)
+        .expect("the close backup is restored");
+    assert_eq!(stored_messages(&id), kept, "the backup holds the reply");
+}
+
+#[gpui::test]
+async fn a_quit_from_the_platform_stores_what_arrived_of_the_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+
+    cx.quit();
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "Half a".to_owned()),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_save(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+    let db = stored_database();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_replies BEFORE INSERT ON messages WHEN NEW.role = 'assistant'
+         BEGIN SELECT RAISE(ABORT, 'injected reply failure'); END;",
+    )
+    .expect("the trigger is created");
+
+    assert!(!visual.simulate_close(), "the window waits for the reply");
+    wait_until(&mut visual, |visual| {
+        rendered(visual, SAVE_UNSAVED_SELECTOR).is_some()
+    });
+    settle_stored_work(&mut visual);
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+    assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
+    assert!(shown_failure(&view, &visual).contains("injected reply failure"));
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}

@@ -414,6 +414,18 @@ impl Library {
         false
     }
 
+    /// Whether the window closes once the save that runs has ended, unless that leaves something
+    /// to save.
+    pub(crate) fn saves_to_close_window(&self) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            matches!(
+                editor.progress,
+                Progress::Saving { then, leaving }
+                    if leaving.unwrap_or(then) == Leave::CloseWindow
+            )
+        })
+    }
+
     /// Leaves the editor for `leave`, asking first if the draft changed. While a save runs, it
     /// is left once that ends.
     pub(crate) fn request_leave(

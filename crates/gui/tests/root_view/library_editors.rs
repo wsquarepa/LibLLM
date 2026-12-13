@@ -463,3 +463,17 @@ async fn a_way_out_asked_for_while_a_save_runs_asks_about_the_draft_once_it_fail
         click(visual, UNSAVED_DISCARD_SELECTOR);
     });
 }
+
+#[gpui::test]
+async fn a_second_close_while_a_save_runs_closes_the_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    name_a_new_one(&mut visual, Kind::Macro);
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(!visual.simulate_close(), "the save is under way");
+    assert!(visual.simulate_close());
+    store_what_waits(held, &mut visual);
+}

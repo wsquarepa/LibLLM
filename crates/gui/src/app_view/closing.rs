@@ -67,7 +67,8 @@ impl AppView {
     ///
     /// A Library draft that changed comes first: the request is refused and the unsaved-changes
     /// guard asks about the draft. Discarding it, or saving it successfully, makes the request
-    /// again. A guard already open for another way out keeps its own destination, so the close
+    /// again. A request while a save runs waits for its answer, and a further one closes at once, so
+    /// a save that never ends does not hold the app open. A guard already open for another way out keeps its own destination, so the close
     /// has to be asked for again afterwards. A close that waited asks the same before it ends, so
     /// a draft changed while it waited is never discarded, and one that waited for the writes
     /// is held instead when the database went on loan meanwhile.
@@ -86,6 +87,10 @@ impl AppView {
             && let Some(library) = self.library.clone()
             && library.read(cx).has_unsaved_draft(cx)
         {
+            if library.read(cx).saves_to_close_window() {
+                tracing::warn!(result = "abandoned", "app_view.close_library_save");
+                return true;
+            }
             library.update(cx, |library, cx| {
                 library.request_leave(Leave::CloseWindow, window, cx);
             });

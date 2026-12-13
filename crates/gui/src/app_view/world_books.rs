@@ -312,10 +312,14 @@ impl AppView {
             WorldBookRequest::SetGlobal { id, global },
             move |db, config_path| {
                 worldbooks::set_global(db, config_path, id, global)?;
-                Ok(list_books(db, config_path))
+                let settings = adamantine_config::load_at(config_path);
+                Ok((settings, list_books(db, config_path)))
             },
-            move |view, set, _, cx| match set {
-                Ok(listed) => view.world_books_changed(listed, cx),
+            move |view, set, window, cx| match set {
+                Ok((settings, listed)) => {
+                    view.settings_read(settings, window, cx);
+                    view.world_books_changed(listed, cx);
+                }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_set_global");
                     library.update(cx, |library, cx| {
@@ -370,14 +374,21 @@ impl AppView {
         self.write_world_books(
             WorldBookRequest::Delete(id),
             move |db, config_path| {
-                let deleted = worldbooks::delete(db, config_path, id);
+                let deleted = worldbooks::delete(db, config_path, id)
+                    .map(|()| adamantine_config::load_at(config_path));
                 Ok((deleted, list_books(db, config_path)))
             },
             move |view, outcome, window, cx| {
                 let failure = match outcome {
                     Ok((deleted, listed)) => {
                         view.world_books_changed(listed, cx);
-                        deleted.err().map(anyhow::Error::new)
+                        match deleted {
+                            Ok(settings) => {
+                                view.settings_read(settings, window, cx);
+                                None
+                            }
+                            Err(error) => Some(anyhow::Error::new(error)),
+                        }
                     }
                     Err(error) => Some(error),
                 };

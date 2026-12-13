@@ -44,6 +44,7 @@ use adamantine_gui::library::{
     WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
+use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
@@ -275,6 +276,30 @@ async fn attaching_a_book_to_every_chat_reaches_another_chat_and_detaching_keeps
     assert!(prompts[0].contains(ALPHA_LORE), "{}", prompts[0]);
     assert!(!prompts[1].contains(ALPHA_LORE), "{}", prompts[1]);
     assert!(prompts[2].contains(ALPHA_LORE), "{}", prompts[2]);
+}
+
+#[gpui::test]
+async fn an_exported_conversation_names_a_book_attached_to_every_chat_just_before(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let hello = [(Role::User, "Hello")];
+    let chat = store_chat(&mut stored_database(), "Talk", Vec::new(), &hello);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let file = out.path().join("conversation.md");
+
+    flip_global_switch(&mut visual, books.alpha);
+    right_click(&mut visual, leak(row_selector(&chat)));
+    keys(&mut visual, "down down right down enter");
+    settle_stored_work(&mut visual);
+    answer_save_dialog(&mut visual, Some(file.clone()));
+    wait_until(&mut visual, |_| file.exists());
+
+    let written = std::fs::read_to_string(&file).expect("the file is written");
+    assert!(written.contains("Alpha"), "{written}");
 }
 
 fn stored_book(id: Uuid) -> WorldBook {

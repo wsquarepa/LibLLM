@@ -4,6 +4,7 @@
 mod backend;
 mod backup_index;
 mod backups;
+mod chain_passkey;
 mod characters;
 mod closing;
 mod database_export;
@@ -96,7 +97,6 @@ use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening};
 pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
 use self::work::{Read, Work};
-use crate::chain_passkey_dialog::ChainPasskeyDialog;
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::edit_group::EditGroupDialog;
@@ -106,7 +106,6 @@ use crate::library::{EditorStart, Library, TurnPromptPreviewPane};
 use crate::new_chat::NewChatWizard;
 use crate::passkey_dialog::PasskeyDialog;
 use crate::portrait::PortraitCache;
-use crate::restore_dialog::RestoreDialog;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
 use crate::settings_modal::{OsSignIn, Section, SettingsModal};
@@ -332,12 +331,6 @@ pub struct AppView {
     row_operation: Option<RunningRowOperation>,
     /// A rebuilt index with fewer points than the index lists, while its confirmation is open.
     pending_rebuild: Option<PendingRebuild>,
-    /// "Check with its passkey…", while its dialog is open. A passkey still being checked for it
-    /// is dropped when the check returns after that.
-    chain_passkey_dialog: Option<Modal<ChainPasskeyDialog>>,
-    /// The restore confirmation, while its dialog is open. A passkey still being checked for it is
-    /// dropped when the check returns after that, keys and operation with it.
-    restore_dialog: Option<Modal<RestoreDialog>>,
     /// A restore the lost data guard refused, while the question about discarding is open.
     pending_discard: Option<PendingDiscard>,
     /// What covers the window while the database is lent to a worker and it takes no input.
@@ -515,8 +508,6 @@ impl AppView {
             hourly_backup: None,
             row_operation: None,
             pending_rebuild: None,
-            chain_passkey_dialog: None,
-            restore_dialog: None,
             pending_discard: None,
             loan_progress: None,
             file_drag: None,
@@ -581,8 +572,6 @@ impl AppView {
         self.edit_group = None;
         self.work.forget_read(&Read::EditGroup);
         self.forget_passkey_form();
-        self.chain_passkey_dialog = None;
-        self.restore_dialog = None;
         self.pending_discard = None;
     }
 

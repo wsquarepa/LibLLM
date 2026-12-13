@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
@@ -20,17 +21,13 @@ use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::app_view::{
     FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
 };
-use adamantine_gui::chain_passkey_dialog::CHAIN_PASSKEY_CHECK_SELECTOR;
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_PASSKEY_SELECTOR};
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::restore_dialog::{
-    RESTORE_CONFIRM_SELECTOR, RESTORE_ERROR_SELECTOR, RESTORE_PASSKEY_SELECTOR, RestoreDialog,
-};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
-    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, backup_point_selector,
-    check_with_passkey_selector, number_selector, restore_selector,
+    OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, SettingsEvent,
+    backup_point_selector, check_with_passkey_selector, number_selector, restore_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::sidebar::row_selector;
@@ -49,19 +46,6 @@ use crate::support::*;
 const RESTORE_QUESTION: &str = "Restore backup point";
 const DISCARD_QUESTION: &str = "Discard newer data";
 const RESTORED: &str = "The backup point is restored. The replaced data is kept as a safety copy.";
-
-/// The form of the restore confirmation, while it is open.
-fn restore_form(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<RestoreDialog> {
-    view.read_with(visual, |view, _| {
-        view.restore_dialog()
-            .cloned()
-            .expect("the restore confirmation is open")
-    })
-}
-
-fn restore_dialog_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    view.read_with(visual, |view, _| view.restore_dialog().is_some())
-}
 
 /// The last question asked in a modal, as its title and body.
 fn last_question(shown: &RefCell<Vec<FeedbackText>>) -> (&'static str, String) {
@@ -152,6 +136,18 @@ async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_l
     show_listed_points(&view, &mut visual, 3);
     tab_to_backup_points(&view, &mut visual);
 
+    let asked = Rc::new(RefCell::new(None));
+    let seen = asked.clone();
+    let settings = settings_modal(&view, &visual);
+    visual.update(|_, cx| {
+        cx.subscribe(&settings, move |_, event, _| {
+            if let SettingsEvent::Restore(point) = event {
+                *seen.borrow_mut() = Some(point.id.clone());
+            }
+        })
+        .detach();
+    });
+
     keys(&mut visual, "down down down up");
     keys(&mut visual, "shift-f10");
     // A backup ends, and the list is read again with the new point on top.
@@ -159,10 +155,8 @@ async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_l
     show_listed_points(&view, &mut visual, 4);
     choose_from_menu(&mut visual, 1);
 
-    assert_eq!(
-        restore_form(&view, &visual).read_with(&visual, |form, _| form.point_id().to_owned()),
-        points[1]
-    );
+    assert_eq!(asked.borrow().as_ref(), Some(&points[1]));
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -205,9 +199,13 @@ async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_
     ] {
         assert!(body.contains(&named), "{named:?} is not named in {body:?}");
     }
-    assert!(!restore_form(&view, &visual).read_with(&visual, |form, _| form.needs_passkey()));
+    assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     activate_focused(&mut visual);
-    assert!(!restore_dialog_open(&view, &visual), "Cancel has the focus");
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+        None,
+        "Cancel has the focus"
+    );
     assert_eq!(stored_sessions().len(), 2, "nothing is restored on Cancel");
 
     keys(&mut visual, "shift-f10");
@@ -247,7 +245,7 @@ async fn after_a_restore_that_removes_the_open_session_no_session_is_shown(
     show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
     assert_eq!(sidebar_session_ids(&view, &visual), [kept]);
@@ -274,7 +272,7 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     show_listed_points(&view, &mut visual, 2);
 
     click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| input_blocked(&view, visual));
 
     assert!(rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some());
@@ -392,14 +390,6 @@ fn open_session_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec
     })
 }
 
-fn submit_restore_form(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    let form = restore_form(view, visual);
-    click(visual, RESTORE_CONFIRM_SELECTOR);
-    wait_until(visual, |visual| {
-        !restore_dialog_open(view, visual) || !form.read_with(visual, |form, _| form.is_busy())
-    });
-}
-
 #[gpui::test]
 async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_one(
     cx: &mut TestAppContext,
@@ -417,25 +407,20 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         rendered(&mut visual, leak(backup_point_selector(&archived))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 1);
-    let form = restore_form(&view, &visual);
-    assert!(form.read_with(&visual, |form, cx| form.needs_passkey()
-        && form.is_masked(cx)));
     assert!(last_question(&shown).1.contains("Archived (key "));
 
-    let slot = bounds_of(&mut visual, RESTORE_ERROR_SELECTOR);
-    submit_restore_form(&view, &mut visual);
-    assert_eq!(bounds_of(&mut visual, RESTORE_ERROR_SELECTOR), slot);
+    submit_passkey_question(&mut visual);
     assert_eq!(
-        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
-        Some("Enter the passkey this chain was made with.".to_owned())
+        question_error(&shown).as_deref(),
+        Some("Enter the passkey this chain was made with.")
     );
 
-    click(&mut visual, RESTORE_PASSKEY_SELECTOR);
+    click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
     type_into_focus(&mut visual, "not the passkey");
-    submit_restore_form(&view, &mut visual);
+    submit_passkey_question(&mut visual);
     assert_eq!(
-        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
-        Some("That passkey does not open this chain.".to_owned())
+        question_error(&shown).as_deref(),
+        Some("That passkey does not open this chain.")
     );
     assert_eq!(
         safety_copies(),
@@ -447,13 +432,13 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         None
     );
 
-    click(&mut visual, RESTORE_PASSKEY_SELECTOR);
+    click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
     keys(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
-    submit_restore_form(&view, &mut visual);
+    submit_passkey_question(&mut visual);
     wait_for_restore(&view, &mut visual);
 
-    assert!(!restore_dialog_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(open_session_names(&view, &visual), ["From the old passkey"]);
     assert_eq!(safety_copies(), 1);
     let dir = adamantine_config::data_dir();
@@ -529,7 +514,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
     show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
@@ -557,7 +542,7 @@ async fn a_restore_that_would_discard_newer_data_asks_again_and_upgrades_the_old
     assert_eq!(context_presets_named("Mine"), 1);
 
     click(&mut visual, leak(restore_selector(&point)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
@@ -597,7 +582,7 @@ async fn a_backup_from_a_newer_build_is_refused_inline_and_the_database_stays_op
     show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
     let message = settings_error(&view, &visual).expect("the row says why");
@@ -628,7 +613,7 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 1);
 
-    assert!(!restore_dialog_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
         settings_error(&view, &visual).as_deref(),
         Some(
@@ -657,7 +642,7 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
 
     click(&mut visual, leak(restore_selector(&point)));
 
-    assert!(!restore_dialog_open(&view, &visual));
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
         settings_error(&view, &visual).as_deref(),
         Some(
@@ -687,7 +672,7 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 2);
     click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| input_blocked(&view, visual));
 
     let first = visual.simulate_close();
@@ -746,7 +731,7 @@ async fn a_restore_over_data_that_cannot_be_counted_asks_and_then_goes_through(
     show_listed_points(&view, &mut visual, 1);
 
     click(&mut visual, leak(restore_selector(&point)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
@@ -769,6 +754,7 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let startup = plaintext_startup();
     rewind_to_before_the_preset_import();
     take_points(1);
@@ -798,14 +784,11 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
 
     click(&mut visual, leak(restore_selector(&point)));
     let rebuilding = begin_rebuild(&visual);
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
-    assert_eq!(
-        restore_form(&view, &visual).read_with(&visual, |form, _| form.error().map(str::to_owned)),
-        Some(refused.to_owned())
-    );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert_eq!(question_error(&shown).as_deref(), Some(refused));
     drop(rebuilding);
 
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
@@ -847,7 +830,7 @@ async fn a_close_held_by_a_restore_after_a_failed_closing_backup_closes_without_
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 2);
     click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         input_blocked(&view, visual) && held.has_reader()
     });
@@ -878,7 +861,7 @@ async fn a_close_waiting_on_a_restore_that_loses_the_database_closes_without_a_b
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 2);
     click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         input_blocked(&view, visual) && held.has_reader()
     });
@@ -960,7 +943,7 @@ async fn an_archived_chains_passkey_never_reaches_the_credential_store(cx: &mut 
 
     click(&mut visual, leak(check_with_passkey_selector(&archived)));
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
-    click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_verify_result(&view, &mut visual);
     unchanged("checking the chain");
 
@@ -968,9 +951,9 @@ async fn an_archived_chains_passkey_never_reaches_the_credential_store(cx: &mut 
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 2);
     click_in_settings(&mut visual, leak(restore_selector(&archived)));
-    click(&mut visual, RESTORE_PASSKEY_SELECTOR);
+    click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
-    submit_restore_form(&view, &mut visual);
+    submit_passkey_question(&mut visual);
     wait_for_restore(&view, &mut visual);
     assert_eq!(open_session_names(&view, &visual), ["From the old passkey"]);
     unchanged("restoring the chain");
@@ -1178,6 +1161,6 @@ async fn asking_to_restore_saves_a_retention_number_still_being_typed(cx: &mut T
 
     click_in_settings(&mut visual, leak(restore_selector(&point)));
 
-    assert!(restore_dialog_open(&view, &visual));
+    assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     assert_eq!(saved_config().backup.keep_all_days, 3);
 }

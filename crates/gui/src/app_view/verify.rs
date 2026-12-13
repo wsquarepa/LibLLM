@@ -1,42 +1,29 @@
 //! Verify and "Check with its passkey…" of Settings › Data & security.
 //!
 //! Both run as the Verify data operation through [`AppView::run_row_operation`], showing their
-//! progress in the Verify row. "Check with its passkey…" first asks for the chain's passkey in
-//! a dialog over Settings and checks it there, so a wrong passkey is reported in that form. The
-//! derived keys travel with the check and are dropped, zeroized, when it ends; they are never
-//! stored, remembered or written to config.
+//! progress in the Verify row. "Check with its passkey…" first asks for the chain's passkey and
+//! checks it (see [`AppView::check_passkey`]), so a wrong passkey is reported in the question. The
+//! derived keys travel with the check and are dropped, zeroized, when it ends.
 
-use adamantine_app::backup_verify::{
-    self, ChainPasskeyError, VerifyReport, VerifyScope, archived_chain_keys,
-};
+use adamantine_app::backup_verify::{self, VerifyReport, VerifyScope};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Entity, Window, prelude::*, px};
-use gpui_component::WindowExt as _;
+use gpui::{Context, Window};
 
+use super::AppView;
 use super::closing::CloseProgress;
 use super::row_operation::{Place, RowReport};
-use super::{AppView, Modal};
-use crate::chain_passkey_dialog::{ChainPasskeyDialog, ChainPasskeyEvent};
+use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
-use crate::tokio_bridge::{self, TokioBridgeError};
 
 const VERIFY_PROGRESS: &str = "Checking backup points";
 const CHAIN_PROGRESS: &str = "Checking the chain";
 const CLOSING_NOTE: &str = "The window is closing, so the chain was not checked.";
-const CHAIN_DIALOG_WIDTH: gpui::Pixels = px(420.);
-
-/// What the worker that checks a typed passkey hands back: the operation it holds, so the
-/// check that follows keeps the slot, and the keys or why the passkey was not accepted.
-type CheckedPasskey = (DataOperationGuard, Result<KeySet, ChainPasskeyError>);
+const CHAIN_QUESTION: &str = "This chain was made under an earlier passkey. The passkey is used \
+                              for this check only and is not kept.";
 
 impl AppView {
-    /// The "Check with its passkey…" form, while its dialog is open.
-    pub fn chain_passkey_dialog(&self) -> Option<&Entity<ChainPasskeyDialog>> {
-        self.chain_passkey_dialog.as_ref().map(|modal| &modal.view)
-    }
-
     /// Checks every backup point as `scope` asks, off the foreground. Nothing starts while
     /// another data operation runs; the Verify row already says what it waits for.
     pub(super) fn verify_backups(
@@ -71,130 +58,75 @@ impl AppView {
         );
     }
 
-    /// Asks for the passkey the chain of the backup point `point_id` was made with, in a
-    /// dialog over Settings.
-    pub(super) fn open_chain_passkey_dialog(
-        &mut self,
+    /// Asks for the passkey the chain of the backup point `point_id` was made with, over
+    /// Settings, and checks the chain with it.
+    pub(super) fn ask_to_check_chain(
+        &self,
         point_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.chain_passkey_dialog.is_some() {
-            return;
-        }
-        let form = cx.new(|cx| ChainPasskeyDialog::new(point_id, window, cx));
-        let events = cx.subscribe_in(
-            &form,
+        let this = cx.weak_entity();
+        confirm::with_passkey(
+            "Check with its passkey",
+            CHAIN_QUESTION,
+            "Check",
+            Weight::Harmless,
             window,
-            |view, _, event: &ChainPasskeyEvent, window, cx| match event {
-                ChainPasskeyEvent::Submit => view.submit_chain_passkey(window, cx),
-                ChainPasskeyEvent::Cancel => view.close_chain_passkey_dialog(window, cx),
+            cx,
+            move |question, window, cx| {
+                this.update(cx, |view, cx| {
+                    view.check_chain_passkey(question, point_id.clone(), window, cx);
+                })
+                .ok();
             },
         );
-        let this = cx.weak_entity();
-        let shown = form.clone();
-        let dialog = window.open_dialog(cx, move |dialog, _, _| {
-            let content = shown.clone();
-            let busy = shown.clone();
-            let closed = this.clone();
-            dialog
-                .title("Check with its passkey")
-                .w(CHAIN_DIALOG_WIDTH)
-                .on_ok(|_, _, _| false)
-                .content(move |body, _, _| body.child(content.clone()))
-                .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
-                .on_close(move |_, _, cx| {
-                    closed
-                        .update(cx, |view, _| view.chain_passkey_dialog = None)
-                        .ok();
-                })
-        });
-        let focus = form.read(cx).passkey_focus(cx);
-        self.chain_passkey_dialog = Some(Modal {
-            view: form,
-            dialog,
-            _events: events,
-        });
-        window.focus(&focus, cx);
-        cx.notify();
     }
 
-    fn close_chain_passkey_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(modal) = self.chain_passkey_dialog.take() {
-            modal.close(window, cx);
-        }
-    }
-
-    /// Derives the typed passkey's keys off the foreground and checks that they open the
-    /// chain, as the Verify data operation, which the chain's check then keeps.
-    fn submit_chain_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(form), Some(directory)) = (
-            self.chain_passkey_dialog().cloned(),
-            self.session.directory().cloned(),
-        ) else {
-            return;
-        };
-        let operation = match self.data_operations.begin(DataOperation::Verify) {
-            Ok(operation) => operation,
-            Err(busy) => {
-                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
-                return;
-            }
-        };
-        let Some(passkey) = form.update(cx, |form, cx| form.take_passkey(window, cx)) else {
-            return;
-        };
-        self.redraw_settings(cx);
-        let point_id = form.read(cx).point_id().to_owned();
-        let keys = self.keys().cloned();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let checked = archived_chain_keys(directory.path(), keys.as_ref(), &point_id, passkey);
-            (operation, checked)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.chain_passkey_checked(&form, outcome, window, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Reports a passkey that was not accepted in `form`, or closes it and checks the chain
-    /// with the keys. A form closed meanwhile drops the outcome, keys included, and so does a
-    /// window that has begun to close, whose closing backup waits for this operation to end.
-    fn chain_passkey_checked(
+    /// Checks the typed passkey as the Verify data operation, which the chain's check then keeps.
+    /// A window that has begun to close checks no chain, since its closing backup waits for this
+    /// operation to end.
+    fn check_chain_passkey(
         &mut self,
-        form: &Entity<ChainPasskeyDialog>,
-        outcome: Result<CheckedPasskey, TokioBridgeError>,
+        question: Reported,
+        point_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.redraw_settings(cx);
-        if self.chain_passkey_dialog() != Some(form) {
-            return;
-        }
-        if self.close_progress == CloseProgress::BackingUp {
-            // A closing backup that fails keeps the window open, with the form usable again.
-            form.update(cx, |form, cx| form.fail(CLOSING_NOTE, window, cx));
-            return;
-        }
-        let (operation, archived) = match outcome {
-            Ok((operation, Ok(archived))) => (operation, archived),
-            Ok((_, Err(error))) => {
-                tracing::info!(error = %error_chain(&error), "app_view.chain_passkey");
-                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
-                return;
-            }
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.chain_passkey");
-                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
+        let operation = match self.data_operations.begin(DataOperation::Verify) {
+            Ok(operation) => operation,
+            Err(busy) => {
+                question.refuse(busy.to_string(), window, cx);
                 return;
             }
         };
-        let point_id = form.read(cx).point_id().to_owned();
-        self.close_chain_passkey_dialog(window, cx);
+        self.check_passkey(
+            question.clone(),
+            point_id.clone(),
+            operation,
+            move |view, operation, archived, window, cx| {
+                if view.close_progress == CloseProgress::BackingUp {
+                    // A closing backup that fails keeps the window open, with the question usable
+                    // again.
+                    question.refuse(CLOSING_NOTE, window, cx);
+                    return;
+                }
+                question.finish(window, cx);
+                view.check_chain(operation, point_id, archived, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn check_chain(
+        &mut self,
+        operation: DataOperationGuard,
+        point_id: String,
+        archived: KeySet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(directory) = self.session.directory().cloned() else {
             return;
         };

@@ -97,7 +97,7 @@ pub(crate) fn check_new_passkey(passkey: &str, confirmation: &str) -> Result<(),
 pub(crate) fn passkey_input(
     placeholder: &'static str,
     window: &mut Window,
-    cx: &mut Context<impl Sized + 'static>,
+    cx: &mut gpui::App,
 ) -> Entity<InputState> {
     cx.new(|cx| {
         InputState::new(window, cx)

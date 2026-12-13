@@ -10,9 +10,8 @@ use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
-use adamantine_gui::chain_passkey_dialog::{
-    CHAIN_PASSKEY_CANCEL_SELECTOR, CHAIN_PASSKEY_CHECK_SELECTOR, CHAIN_PASSKEY_DIALOG_SELECTOR,
-    CHAIN_PASSKEY_ERROR_SELECTOR, ChainPasskeyEvent,
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, CONFIRM_PASSKEY_SELECTOR,
 };
 use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
@@ -181,8 +180,9 @@ async fn a_full_check_replays_the_current_chain_and_reports_the_archived_one_wit
         lines[1].ends_with(": Not replayed: needs the passkey it was made with"),
         "{result}"
     );
-    assert!(
-        view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_none()),
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR),
+        None,
         "a full check asks for no passkey"
     );
 }
@@ -192,6 +192,7 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual, [base, diff, current]) = open_with_an_archived_chain(cx);
     open_settings_at(&mut visual, Section::DataSecurity);
     assert!(rendered(&mut visual, leak(check_with_passkey_selector(&base))).is_some());
@@ -205,40 +206,29 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     let row = rendered(&mut visual, leak(backup_point_selector(&diff))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 2);
-    assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_some()));
-    click(&mut visual, CHAIN_PASSKEY_CANCEL_SELECTOR);
-    assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_none()));
+    assert!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR).is_some());
+    click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+    assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
 
     click(&mut visual, leak(check_with_passkey_selector(&diff)));
-    let form = view.read_with(&visual, |view, _| {
-        view.chain_passkey_dialog()
-            .cloned()
-            .expect("the passkey is asked for")
-    });
-    assert!(form.read_with(&visual, |form, cx| form.is_masked(cx)));
     type_into_focus(&mut visual, "not the passkey");
-    let slot = bounds_of(&mut visual, CHAIN_PASSKEY_ERROR_SELECTOR);
-    click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        !form.read_with(visual, |form, _| form.is_busy())
-    });
-    assert_eq!(bounds_of(&mut visual, CHAIN_PASSKEY_ERROR_SELECTOR), slot);
+    submit_passkey_question(&mut visual);
     assert_eq!(
-        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
-        Some("That passkey does not open this chain.".to_owned())
+        question_error(&shown).as_deref(),
+        Some("That passkey does not open this chain.")
     );
     assert_eq!(verify_result(&view, &visual), None);
 
     keys(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
-    click(&mut visual, CHAIN_PASSKEY_CHECK_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(
         wait_for_verify_result(&view, &mut visual),
         "Checked 2 backup points. No errors found."
     );
-    assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_none()));
+    assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     let config = std::fs::read_to_string(adamantine_config::config_path()).unwrap_or_default();
     assert!(!config.contains(ARCHIVED_PASSKEY), "{config}");
 }
@@ -472,49 +462,15 @@ async fn an_accepted_passkey_closes_its_form_and_not_a_dialog_opened_over_it(
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 3);
     click(&mut visual, leak(check_with_passkey_selector(&diff)));
-    let form = view
-        .read_with(&visual, |view, _| view.chain_passkey_dialog().cloned())
-        .expect("the passkey is asked for");
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
 
     // Both happen before the derived keys can reach the foreground.
-    visual.update(|_, cx| form.update(cx, |_, cx| cx.emit(ChainPasskeyEvent::Submit)));
+    click_without_running_tasks(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     open_dialog_on_top(&mut visual);
     wait_for_verify_result(&view, &mut visual);
 
     assert!(rendered(&mut visual, OPENED_SINCE_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, CHAIN_PASSKEY_DIALOG_SELECTOR), None);
-}
-
-#[gpui::test]
-async fn enter_on_check_and_in_the_passkey_field_each_check_the_chain(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, [_, diff, _]) = open_with_an_archived_chain(cx);
-    open_settings_at(&mut visual, Section::DataSecurity);
-    show_listed_points(&view, &mut visual, 3);
-
-    click(&mut visual, leak(check_with_passkey_selector(&diff)));
-    type_into_focus(&mut visual, "not the passkey");
-    keys(&mut visual, "tab tab");
-    activate_focused(&mut visual);
-    let error = |visual: &VisualTestContext| {
-        view.read_with(visual, |view, cx| {
-            let form = view.chain_passkey_dialog()?;
-            form.read(cx).error().map(str::to_owned)
-        })
-    };
-    wait_until(&mut visual, |visual| error(visual).is_some());
-    assert_eq!(
-        error(&visual).as_deref(),
-        Some("That passkey does not open this chain.")
-    );
-
-    type_into_focus(&mut visual, ARCHIVED_PASSKEY);
-    activate_focused(&mut visual);
-    assert_eq!(
-        wait_for_verify_result(&view, &mut visual),
-        "Checked 2 backup points. No errors found."
-    );
+    assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -527,21 +483,16 @@ async fn closing_while_a_chains_passkey_is_checked_leaves_the_chain_unchecked(
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 3);
     click(&mut visual, leak(check_with_passkey_selector(&diff)));
-    let form = view.read_with(&visual, |view, _| {
-        view.chain_passkey_dialog()
-            .cloned()
-            .expect("the passkey is asked for")
-    });
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
 
     // The window is asked to close before the derived keys can reach the foreground.
-    visual.update(|_, cx| form.update(cx, |_, cx| cx.emit(ChainPasskeyEvent::Submit)));
+    click_without_running_tasks(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert!(!visual.simulate_close(), "the window waits for the backup");
 
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(
-        form.read_with(&visual, |form, _| form.error().map(str::to_owned)),
-        Some("The window is closing, so the chain was not checked.".to_owned())
+        question_error(&shown).as_deref(),
+        Some("The window is closing, so the chain was not checked.")
     );
     assert!(
         !shown.borrow().iter().any(|text| matches!(
@@ -571,7 +522,7 @@ async fn check_with_its_passkey_saves_a_retention_number_still_being_typed(
 
     click_in_settings(&mut visual, leak(check_with_passkey_selector(&diff)));
 
-    assert!(view.read_with(&visual, |view, _| view.chain_passkey_dialog().is_some()));
+    assert!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR).is_some());
     assert_eq!(saved_config().backup.keep_all_days, 3);
 }
 

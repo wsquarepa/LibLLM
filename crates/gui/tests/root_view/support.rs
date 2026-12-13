@@ -56,7 +56,9 @@ use adamantine_gui::composer_chips::{
     ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
     sampling_option_selector,
 };
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR};
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_PROGRESS_SELECTOR, UNSAVED_CANCEL_SELECTOR,
+};
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, ImportRow, ImportView, collision_option_selector,
     collision_select_selector,
@@ -765,6 +767,23 @@ pub(crate) fn open_dialog_on_top(visual: &mut VisualTestContext) {
         window.open_dialog(cx, |dialog, _, _| {
             dialog.child(div().debug_selector(|| OPENED_SINCE_SELECTOR.to_owned()))
         });
+    });
+}
+
+/// The reason the last question whose work did not happen gave for it.
+pub(crate) fn question_error(shown: &RefCell<Vec<FeedbackText>>) -> Option<String> {
+    shown.borrow().iter().rev().find_map(|text| match text {
+        FeedbackText::Report { body, .. } => Some(body.to_string()),
+        _ => None,
+    })
+}
+
+/// Presses the main button of the open question that asks for a passkey, and waits until the
+/// passkey is checked.
+pub(crate) fn submit_passkey_question(visual: &mut VisualTestContext) {
+    click(visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(visual, |visual| {
+        rendered(visual, CONFIRM_PROGRESS_SELECTOR).is_none()
     });
 }
 

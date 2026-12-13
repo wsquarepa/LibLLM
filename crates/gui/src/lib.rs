@@ -5,7 +5,6 @@
 
 pub mod app_view;
 pub mod assets;
-pub mod chain_passkey_dialog;
 pub mod chat_view;
 mod chip_field;
 mod code_block_header;
@@ -37,7 +36,6 @@ pub mod passkey_dialog;
 pub mod portrait;
 pub mod portrait_card;
 mod radio_group;
-pub mod restore_dialog;
 pub mod row_menu;
 pub mod screens;
 pub mod settings;

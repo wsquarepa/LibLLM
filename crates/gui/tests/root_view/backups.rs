@@ -14,7 +14,6 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, Field,
     INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
@@ -268,7 +267,7 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
     assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
 
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
     assert_eq!(

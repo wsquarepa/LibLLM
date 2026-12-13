@@ -27,7 +27,6 @@ use adamantine_gui::library::{
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 #[cfg(unix)]
-use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
     AUTH_SELECTOR, Field, Row, SUMMARY_API_URL_SELECTOR, Section, THEME_SELECT_EDIT_SELECTOR,
     THEME_SELECTOR, auth_mode_selector, preset_option_selector, preset_select_selector,
@@ -493,7 +492,7 @@ async fn nothing_is_written_once_a_restore_has_lost_the_database(cx: &mut TestAp
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 2);
     click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         input_blocked(&view, visual) && held.has_reader()
     });

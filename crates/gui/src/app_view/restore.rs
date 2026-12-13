@@ -9,20 +9,16 @@
 
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, restore_backup};
-use adamantine_app::backup_verify::{ChainPasskeyError, archived_chain_keys};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Entity, Window, prelude::*, px};
-use gpui_component::WindowExt as _;
+use gpui::{App, Context, Window};
 
+use super::AppView;
 use super::closing::CloseProgress;
 use super::database_loan::NothingToLend;
 use super::row_operation::{Place, RowReport};
-use super::{AppView, Modal, feedback};
-use crate::confirm;
-use crate::restore_dialog::{RESTORE_TITLE, RestoreDialog, RestoreEvent};
-use crate::tokio_bridge::{self, TokioBridgeError};
+use crate::confirm::{self, Reported, Weight};
 
 const RESTORE_PROGRESS: &str =
     "Restoring the backup point… The window takes input again when it is done.";
@@ -32,7 +28,10 @@ const NOT_RUN: &str = "The restore did not run";
 const DISCARD_TITLE: &str = "Discard newer data";
 const DISCARD_VERB: &str = "Restore and discard";
 const SAFETY_COPY_NOTE: &str = "Your current data is kept as a safety copy until the next restore.";
-const RESTORE_DIALOG_WIDTH: gpui::Pixels = px(460.);
+const RESTORE_TITLE: &str = "Restore backup point";
+const RESTORE_VERB: &str = "Restore";
+const PASSKEY_NOTE: &str = "Enter the passkey this chain was made with. It is used for this \
+                            restore only and is not kept.";
 
 /// A restore the lost data guard refused, while the question about discarding is open.
 pub(super) struct PendingDiscard {
@@ -41,13 +40,21 @@ pub(super) struct PendingDiscard {
     archived: Option<KeySet>,
 }
 
-/// What the worker that checks a typed passkey hands back: the operation it holds, so the
-/// restore that follows keeps the slot, and the keys or why the passkey was not accepted.
-type CheckedPasskey = (DataOperationGuard, Result<KeySet, ChainPasskeyError>);
-
 /// What a restore's worker hands back: the point, the archived keys it was given, and how the
 /// restore went.
 type Restored = (String, Option<KeySet>, Result<(), RestoreError>);
+
+/// What the question says about restoring `point`.
+fn consequence(point: &BackupPoint) -> String {
+    format!(
+        "Restore the backup point from {} ({}, {}, {})? Your current data is replaced, and kept \
+         as a safety copy until the next restore.",
+        point.when_label(),
+        point.kind_label(),
+        point.size_label(),
+        point.key_status_label(),
+    )
+}
 
 /// The title and the reason for a restore that ended in `error`: the restore did not run, or it
 /// ran and then could not be made safe on disk.
@@ -84,14 +91,16 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 }
 
 impl AppView {
-    /// The restore confirmation, while it is open.
-    pub fn restore_dialog(&self) -> Option<&Entity<RestoreDialog>> {
-        self.restore_dialog.as_ref().map(|modal| &modal.view)
-    }
-
-    /// Why a restore cannot start now: a reply streams or another data operation runs.
-    fn restore_refusal(&self, cx: &Context<Self>) -> Option<String> {
-        self.loan_refusal(STREAMING_NOTE, cx)
+    /// Begins the restore data operation, or says why a restore cannot start now: a reply streams
+    /// or another data operation runs.
+    fn begin_restore(&self, cx: &Context<Self>) -> Result<DataOperationGuard, String> {
+        match self.loan_refusal(STREAMING_NOTE, cx) {
+            Some(note) => Err(note),
+            None => self
+                .data_operations
+                .begin(DataOperation::Restore)
+                .map_err(|busy| busy.to_string()),
+        }
     }
 
     /// Says why a restore did not start or failed, under `title`.
@@ -106,144 +115,75 @@ impl AppView {
         self.finish_row_operation(Place::Header, report, window, cx);
     }
 
-    /// Asks whether to restore `point`, in a dialog over Settings, or says inline why it
-    /// cannot be restored now.
-    pub(super) fn open_restore_dialog(
-        &mut self,
+    /// Asks whether to restore `point`, over Settings, or says inline why it cannot be restored
+    /// now.
+    pub(super) fn ask_to_restore(
+        &self,
         point: BackupPoint,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.restore_dialog.is_some() {
-            return;
-        }
-        if let Some(note) = self.restore_refusal(cx) {
+        if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
             self.report_restore_problem(NOT_RUN, note, window, cx);
             return;
         }
-        let form = cx.new(|cx| RestoreDialog::new(&point, window, cx));
-        let events = cx.subscribe_in(
-            &form,
-            window,
-            |view, _, event: &RestoreEvent, window, cx| match event {
-                RestoreEvent::Submit => view.submit_restore(window, cx),
-                RestoreEvent::Cancel => view.close_restore_dialog(window, cx),
-            },
-        );
         let this = cx.weak_entity();
-        let shown = form.clone();
-        let dialog = window.open_dialog(cx, move |dialog, _, _| {
-            let content = shown.clone();
-            let busy = shown.clone();
-            let closed = this.clone();
-            dialog
-                .title(RESTORE_TITLE)
-                .w(RESTORE_DIALOG_WIDTH)
-                .close_button(false)
-                .overlay_closable(false)
-                .on_ok(|_, _, _| false)
-                .content(move |body, _, _| body.child(content.clone()))
-                .on_cancel(move |_, _, cx| !busy.read(cx).is_busy())
-                .on_close(move |_, _, cx| {
-                    closed.update(cx, |view, _| view.restore_dialog = None).ok();
-                })
-        });
-        feedback::asked(cx, RESTORE_TITLE, form.read(cx).consequence());
-        let focus = form.read(cx).cancel_focus().clone();
-        self.restore_dialog = Some(Modal {
-            view: form,
-            dialog,
-            _events: events,
-        });
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn close_restore_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(modal) = self.restore_dialog.take() {
-            modal.close(window, cx);
-        }
-    }
-
-    /// Begins the restore data operation and restores the point, after checking the typed
-    /// passkey off the foreground when the point's chain is archived. A refusal or a passkey
-    /// that does not open the chain is reported in the form, and nothing is restored.
-    fn submit_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(form), Some(directory)) = (
-            self.restore_dialog().cloned(),
-            self.session.directory().cloned(),
-        ) else {
-            return;
-        };
-        if self.chat.read(cx).is_generating() {
-            form.update(cx, |form, cx| form.fail(STREAMING_NOTE, window, cx));
-            return;
-        }
-        let operation = match self.data_operations.begin(DataOperation::Restore) {
-            Ok(operation) => operation,
-            Err(busy) => {
-                form.update(cx, |form, cx| form.fail(busy.to_string(), window, cx));
-                return;
-            }
-        };
-        let point_id = form.read(cx).point_id().to_owned();
-        if !form.read(cx).needs_passkey() {
-            self.close_restore_dialog(window, cx);
-            self.start_restore(operation, point_id, None, NewerDataLoss::Refuse, window, cx);
-            return;
-        }
-        let Some(passkey) = form.update(cx, |form, cx| form.take_passkey(window, cx)) else {
-            return;
-        };
-        self.redraw_settings(cx);
-        let keys = self.keys().cloned();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            let checked = archived_chain_keys(directory.path(), keys.as_ref(), &point_id, passkey);
-            (operation, checked)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await;
-            this.update_in(cx, |view, window, cx| {
-                view.restore_passkey_checked(&form, outcome, window, cx);
+        let body = consequence(&point);
+        let is_archived = point.key_status.is_archived();
+        let confirmed = move |question: Reported, window: &mut Window, cx: &mut App| {
+            this.update(cx, |view, cx| {
+                view.restore_confirmed(question, &point, window, cx)
             })
             .ok();
-        })
-        .detach();
+        };
+        if is_archived {
+            let body = format!("{body}\n\n{PASSKEY_NOTE}");
+            let weight = Weight::Destroys;
+            confirm::with_passkey(
+                RESTORE_TITLE,
+                body,
+                RESTORE_VERB,
+                weight,
+                window,
+                cx,
+                confirmed,
+            );
+        } else {
+            confirm::destructive_reported(RESTORE_TITLE, body, RESTORE_VERB, window, cx, confirmed);
+        }
     }
 
-    /// Reports a passkey that was not accepted in `form`, or closes it and restores with the
-    /// keys. A form closed meanwhile drops the outcome, keys and operation included.
-    fn restore_passkey_checked(
+    /// Restores `point` and closes `question`, which instead says why when the restore cannot
+    /// start. The typed passkey of an archived chain is checked before anything changes.
+    fn restore_confirmed(
         &mut self,
-        form: &Entity<RestoreDialog>,
-        outcome: Result<CheckedPasskey, TokioBridgeError>,
+        question: Reported,
+        point: &BackupPoint,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.redraw_settings(cx);
-        if self.restore_dialog() != Some(form) {
-            return;
-        }
-        let (operation, archived) = match outcome {
-            Ok((operation, Ok(archived))) => (operation, archived),
-            Ok((_, Err(error))) => {
-                tracing::info!(error = %error_chain(&error), "app_view.restore_passkey");
-                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
-                return;
-            }
-            Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.restore_passkey");
-                form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
+        let operation = match self.begin_restore(cx) {
+            Ok(operation) => operation,
+            Err(note) => {
+                question.refuse(note, window, cx);
                 return;
             }
         };
-        let point_id = form.read(cx).point_id().to_owned();
-        self.close_restore_dialog(window, cx);
-        self.start_restore(
+        let point_id = point.id.clone();
+        let refuse = NewerDataLoss::Refuse;
+        if !point.key_status.is_archived() {
+            question.finish(window, cx);
+            self.start_restore(operation, point_id, None, refuse, window, cx);
+            return;
+        }
+        self.check_passkey(
+            question.clone(),
+            point_id.clone(),
             operation,
-            point_id,
-            Some(archived),
-            NewerDataLoss::Refuse,
+            move |view, operation, archived, window, cx| {
+                question.finish(window, cx);
+                view.start_restore(operation, point_id, Some(archived), refuse, window, cx);
+            },
             window,
             cx,
         );
@@ -339,14 +279,10 @@ impl AppView {
         let Some(PendingDiscard { point_id, archived }) = self.pending_discard.take() else {
             return;
         };
-        if let Some(note) = self.restore_refusal(cx) {
-            self.report_restore_problem(NOT_RUN, note, window, cx);
-            return;
-        }
-        let operation = match self.data_operations.begin(DataOperation::Restore) {
+        let operation = match self.begin_restore(cx) {
             Ok(operation) => operation,
-            Err(busy) => {
-                self.report_restore_problem(NOT_RUN, busy.to_string(), window, cx);
+            Err(note) => {
+                self.report_restore_problem(NOT_RUN, note, window, cx);
                 return;
             }
         };

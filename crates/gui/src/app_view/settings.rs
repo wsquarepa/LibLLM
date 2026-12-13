@@ -520,9 +520,9 @@ impl AppView {
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
             SettingsEvent::ReplaceDatabase => self.choose_replacement_database(window, cx),
             SettingsEvent::ExportDatabase => self.choose_database_export(window, cx),
-            SettingsEvent::Restore(point) => self.open_restore_dialog(point, window, cx),
+            SettingsEvent::Restore(point) => self.ask_to_restore(point, window, cx),
             SettingsEvent::CheckWithPasskey(point_id) => {
-                self.open_chain_passkey_dialog(point_id, window, cx);
+                self.ask_to_check_chain(point_id, window, cx);
             }
         }
     }

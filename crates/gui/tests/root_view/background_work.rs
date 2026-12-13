@@ -22,7 +22,6 @@ use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{Kind, card_selector, rail_selector, regex_rule_row_selector};
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
-use adamantine_gui::restore_dialog::RESTORE_CONFIRM_SELECTOR;
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, TLS_SELECTOR,
     restore_selector, section_selector,
@@ -230,7 +229,7 @@ async fn a_restore_waits_for_a_write_so_the_safety_copy_holds_it(cx: &mut TestAp
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     run_while_held(&mut visual);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
@@ -267,7 +266,7 @@ async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
@@ -309,7 +308,7 @@ async fn a_restore_waits_for_a_session_write_asked_for_while_its_dialog_is_open(
     let (release, holder) = hold_write_lock();
     ask_for_a_session(&view, &mut visual);
 
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     run_while_held(&mut visual);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
@@ -470,7 +469,7 @@ async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         !input_blocked(&view, visual) && restore_result(&view, visual).is_some()
     });
@@ -498,7 +497,7 @@ async fn a_list_still_being_read_when_the_database_is_lent_is_read_again(cx: &mu
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
@@ -526,7 +525,7 @@ async fn the_end_of_a_loan_closes_its_own_dialog_and_not_one_opened_over_it(
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
-    click_unsettled(&mut visual, RESTORE_CONFIRM_SELECTOR);
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     open_dialog_on_top(&mut visual);
     release.send(()).expect("the lock holder is waiting");

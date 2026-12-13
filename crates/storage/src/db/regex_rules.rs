@@ -221,3 +221,128 @@ impl Database {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use adamantine_core::regex_rules::{Scope, Target};
+
+    use super::*;
+
+    fn rule(name: &str) -> RegexRule {
+        RegexRule {
+            name: name.to_owned(),
+            pattern: format!("{name}-pattern"),
+            replacement: format!("{name}-replacement"),
+            scopes: BTreeSet::from([Scope::Display, Scope::PromptRecv]),
+            targets: BTreeSet::from([Target::Assistant, Target::User]),
+            enabled: true,
+        }
+    }
+
+    fn names(db: &Database) -> Vec<String> {
+        db.list_regex_rules()
+            .unwrap()
+            .into_iter()
+            .map(|stored| stored.rule.name)
+            .collect()
+    }
+
+    fn store_three(db: &Database) -> [Uuid; 3] {
+        ["a", "b", "c"].map(|name| {
+            let id = Uuid::new_v4();
+            db.append_regex_rule(id, &rule(name)).unwrap();
+            id
+        })
+    }
+
+    #[test]
+    fn an_update_replaces_the_fields_and_keeps_the_place() {
+        let db = Database::in_memory();
+        let [_, b, _] = store_three(&db);
+        let edited = RegexRule {
+            scopes: BTreeSet::from([Scope::Export]),
+            targets: BTreeSet::new(),
+            enabled: false,
+            ..rule("edited")
+        };
+
+        db.update_regex_rule(b, &edited).unwrap();
+
+        assert_eq!(
+            db.list_regex_rules().unwrap()[1],
+            StoredRegexRule {
+                id: b,
+                rule: edited
+            }
+        );
+        assert_eq!(names(&db), ["a", "edited", "c"]);
+    }
+
+    #[test]
+    fn moving_a_rule_puts_it_before_the_first_follower_still_stored() {
+        let db = Database::in_memory();
+        let [a, b, c] = store_three(&db);
+        let mut db = db;
+
+        db.move_regex_rule(c, &[a, b]).unwrap();
+        assert_eq!(names(&db), ["c", "a", "b"]);
+        db.move_regex_rule(c, &[]).unwrap();
+        assert_eq!(names(&db), ["a", "b", "c"]);
+        db.move_regex_rule(a, &[Uuid::new_v4(), c]).unwrap();
+        assert_eq!(names(&db), ["b", "a", "c"]);
+        db.move_regex_rule(a, &[c]).unwrap();
+        assert_eq!(names(&db), ["b", "a", "c"]);
+        db.move_regex_rule(b, &[Uuid::new_v4()]).unwrap();
+        assert_eq!(names(&db), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_toggle_sets_only_the_enabled_flag() {
+        let db = Database::in_memory();
+        let [_, b, _] = store_three(&db);
+
+        db.set_regex_rule_enabled(b, false).unwrap();
+        assert_eq!(
+            db.list_regex_rules().unwrap()[1].rule,
+            RegexRule {
+                enabled: false,
+                ..rule("b")
+            }
+        );
+        db.set_regex_rule_enabled(b, true).unwrap();
+        assert_eq!(db.list_regex_rules().unwrap()[1].rule, rule("b"));
+    }
+
+    #[test]
+    fn a_deleted_rule_leaves_the_others_in_order_and_new_ones_go_last() {
+        let db = Database::in_memory();
+        let [_, b, _] = store_three(&db);
+
+        db.delete_regex_rule(b).unwrap();
+        db.append_regex_rule(Uuid::new_v4(), &rule("d")).unwrap();
+
+        assert_eq!(names(&db), ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn every_operation_on_a_missing_rule_is_refused_as_not_found() {
+        let mut db = Database::in_memory();
+        store_three(&db);
+        let missing = Uuid::new_v4();
+        let not_found = |result: std::result::Result<(), DbError>| {
+            assert!(
+                matches!(result, Err(DbError::RegexRuleNotFound { id }) if id == missing),
+                "{result:?}"
+            );
+        };
+
+        not_found(db.update_regex_rule(missing, &rule("x")));
+        not_found(db.set_regex_rule_enabled(missing, false));
+        not_found(db.delete_regex_rule(missing));
+        not_found(db.move_regex_rule(missing, &[]));
+        not_found(db.duplicate_regex_rule(missing, Uuid::new_v4()));
+        assert_eq!(names(&db), ["a", "b", "c"]);
+    }
+}

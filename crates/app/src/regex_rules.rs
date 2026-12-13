@@ -61,7 +61,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     use adamantine_core::regex_rules::{Scope, Target};
-    use adamantine_storage::DbError;
     use tempfile::TempDir;
 
     use adamantine_core::regex_rules::StoredRegexRule;
@@ -124,29 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn an_update_replaces_the_fields_and_keeps_the_place() {
-        let (_dir, db) = database();
-        let [_, b, _] = store_three(&db);
-        let edited = RegexRule {
-            scopes: BTreeSet::from([Scope::Export]),
-            targets: BTreeSet::new(),
-            enabled: false,
-            ..rule("edited")
-        };
-
-        db.update_regex_rule(b, &edited).unwrap();
-
-        assert_eq!(
-            db.list_regex_rules().unwrap()[1],
-            StoredRegexRule {
-                id: b,
-                rule: edited
-            }
-        );
-        assert_eq!(names(&db), ["a", "edited", "c"]);
-    }
-
-    #[test]
     fn a_duplicate_is_a_disabled_copy_named_as_a_copy_inserted_below_its_source() {
         let (_dir, db) = database();
         let [a, _, _] = store_three(&db);
@@ -169,71 +145,5 @@ mod tests {
         assert_ne!(copy, a);
         assert_eq!(names(&db), ["a", "a copy", "b", "c"]);
         assert!(listed[0].rule.enabled, "the source stays enabled");
-    }
-
-    #[test]
-    fn moving_a_rule_puts_it_before_the_first_follower_still_stored() {
-        let (_dir, db) = database();
-        let [a, b, c] = store_three(&db);
-        let mut db = db;
-
-        db.move_regex_rule(c, &[a, b]).unwrap();
-        assert_eq!(names(&db), ["c", "a", "b"]);
-        db.move_regex_rule(c, &[]).unwrap();
-        assert_eq!(names(&db), ["a", "b", "c"]);
-        db.move_regex_rule(a, &[Uuid::new_v4(), c]).unwrap();
-        assert_eq!(names(&db), ["b", "a", "c"]);
-        db.move_regex_rule(a, &[c]).unwrap();
-        assert_eq!(names(&db), ["b", "a", "c"]);
-        db.move_regex_rule(b, &[Uuid::new_v4()]).unwrap();
-        assert_eq!(names(&db), ["a", "c", "b"]);
-    }
-
-    #[test]
-    fn a_toggle_sets_only_the_enabled_flag() {
-        let (_dir, db) = database();
-        let [_, b, _] = store_three(&db);
-
-        db.set_regex_rule_enabled(b, false).unwrap();
-        assert_eq!(
-            rules(&db).unwrap()[1],
-            RegexRule {
-                enabled: false,
-                ..rule("b")
-            }
-        );
-        db.set_regex_rule_enabled(b, true).unwrap();
-        assert_eq!(rules(&db).unwrap()[1], rule("b"));
-    }
-
-    #[test]
-    fn a_deleted_rule_leaves_the_others_in_order_and_new_ones_go_last() {
-        let (_dir, db) = database();
-        let [_, b, _] = store_three(&db);
-
-        db.delete_regex_rule(b).unwrap();
-        create(&db, &rule("d")).unwrap();
-
-        assert_eq!(names(&db), ["a", "c", "d"]);
-    }
-
-    #[test]
-    fn every_operation_on_a_missing_rule_is_refused_as_not_found() {
-        let (_dir, mut db) = database();
-        store_three(&db);
-        let missing = Uuid::new_v4();
-        let not_found = |result: std::result::Result<(), DbError>| {
-            assert!(
-                matches!(result, Err(DbError::RegexRuleNotFound { id }) if id == missing),
-                "{result:?}"
-            );
-        };
-
-        not_found(db.update_regex_rule(missing, &rule("x")));
-        not_found(db.set_regex_rule_enabled(missing, false));
-        not_found(db.delete_regex_rule(missing));
-        not_found(db.move_regex_rule(missing, &[]));
-        not_found(duplicate(&mut db, missing).map(drop));
-        assert_eq!(names(&db), ["a", "b", "c"]);
     }
 }

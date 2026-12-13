@@ -53,7 +53,7 @@ pub fn run(
         Some(RecoverCommand::Verify { full, .. }) => {
             let (index, change_pending) = recovery.open_read_only()?;
             if change_pending? {
-                return Err(needs_maintenance(data_dir));
+                return Err(needs_maintenance(data_dir, "a passkey change is pending"));
             }
             recovery.verify(&index, archived_passkey, *full)
         }
@@ -398,8 +398,7 @@ impl Recovery<'_> {
         let change_pending = change_is_pending(&backups_dir);
         match open_index_read_only(&backups_dir.join("index.json")) {
             Err(outdated @ BackupError::IndexOutdated { .. }) => {
-                tracing::warn!(error = %error_chain(&outdated), "recover.maintenance_refused");
-                Err(needs_maintenance(self.data_dir))
+                Err(needs_maintenance(self.data_dir, &error_chain(&outdated)))
             }
             opened => Ok((
                 require_listed_backups(self.data_dir, opened)?,
@@ -477,8 +476,9 @@ fn require_listed_backups(
 }
 
 /// The refusal of an index that only a writing open can bring up to date, which the app runs
-/// after unlock and `rebuild-index` without one.
-fn needs_maintenance(data_dir: &Path) -> anyhow::Error {
+/// after unlock and `rebuild-index` without one. `reason` goes to the log.
+fn needs_maintenance(data_dir: &Path, reason: &str) -> anyhow::Error {
+    tracing::warn!(reason = reason, "recover.maintenance_refused");
     anyhow::anyhow!(
         "The backup index needs maintenance; unlock this data directory in Adamantine Chat or, if \
          it does not open, run `{} recover rebuild-index`, then run this again",

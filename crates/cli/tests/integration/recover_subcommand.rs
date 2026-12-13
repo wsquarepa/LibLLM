@@ -564,10 +564,14 @@ fn assert_refuses_maintenance(data_dir: &Path, encryption_args: &[&str], command
     let _writer_lock = WriterLock::acquire(data_dir).expect("hold app writer lock");
     let backups_dir = data_dir.join("backups");
     let before = backup_files(&backups_dir);
-    for &args in commands {
+    let logs = common::temp_dir();
+    for (number, &args) in commands.iter().enumerate() {
+        let log = logs.path().join(number.to_string());
         let output = Command::new(client_bin())
             .arg("-d")
             .arg(data_dir)
+            .arg("--debug")
+            .arg(&log)
             .args(encryption_args)
             .arg("recover")
             .args(args)
@@ -581,6 +585,11 @@ fn assert_refuses_maintenance(data_dir: &Path, encryption_args: &[&str], command
             !output.status.success() && unchanged && stdout.is_empty() && maintenance_message,
             "{args:?}: status={}, backups unchanged={unchanged}, stdout={stdout:?}, stderr={stderr:?}",
             output.status
+        );
+        let log = std::fs::read_to_string(log).expect("read debug log");
+        assert!(
+            log.contains("recover.maintenance_refused"),
+            "{args:?}: {log}"
         );
     }
 }

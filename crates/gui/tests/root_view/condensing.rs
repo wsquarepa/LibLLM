@@ -15,7 +15,7 @@ use adamantine_gui::chat_view::{
     edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
     summary_toggle_selector,
 };
-use adamantine_storage::db::{Database, Under};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tempfile::TempDir;
@@ -1613,7 +1613,7 @@ fn append_stored(id: &str, messages: &[(Role, &str)]) {
     let mut db = stored_database();
     for (role, text) in messages {
         let message = Message::new(*role, (*text).to_owned());
-        db.append_message(id, Under::Head, &[], &message, None)
+        db.append_message(id, Under::Head, &[], &message, &SessionChanges::default())
             .expect("the message is stored");
     }
 }

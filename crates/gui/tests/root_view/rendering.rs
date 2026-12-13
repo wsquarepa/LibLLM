@@ -18,7 +18,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use adamantine_storage::db::{Database, Under};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{
     Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -798,8 +798,14 @@ async fn with_show_thinking_saved_the_streaming_reasoning_starts_open_and_a_reco
     let question = Message::new(Role::User, "Before".to_owned());
     let reply =
         Message::new(Role::Assistant, THINKING_REPLY.to_owned()).with_thought_seconds(Some(42));
-    db.append_message(&id, Under::Head, &[question], &reply, None)
-        .expect("the messages are stored");
+    db.append_message(
+        &id,
+        Under::Head,
+        &[question],
+        &reply,
+        &SessionChanges::default(),
+    )
+    .expect("the messages are stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
 

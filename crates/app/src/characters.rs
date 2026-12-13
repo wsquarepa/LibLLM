@@ -703,7 +703,7 @@ pub(crate) mod tests {
     use image::ImageFormat;
     use tempfile::TempDir;
 
-    use adamantine_storage::db::Under;
+    use adamantine_storage::db::{SessionChanges, Under};
 
     use super::*;
     use crate::display::DisplaySettings;
@@ -951,7 +951,7 @@ pub(crate) mod tests {
         )
         .expect("session is created");
         let message = Message::new(Role::User, "Hi".to_owned());
-        db.append_message(&id, Under::Head, &[], &message, None)
+        db.append_message(&id, Under::Head, &[], &message, &SessionChanges::default())
             .expect("message is stored");
         delete_character(db, lost).expect("card is deleted");
         id

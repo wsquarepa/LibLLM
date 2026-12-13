@@ -8,7 +8,7 @@
 
 use adamantine_core::files::{snapshot_basename, snapshot_inner_text};
 use adamantine_core::session::{Message, NodeId, Role, Session, now_iso8601};
-use adamantine_storage::db::{Database, Under};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 
 use crate::attachments::Attachment;
 use crate::chat::{ChatContext, ChatError, Direction, open_session, snapshot_messages};
@@ -253,7 +253,7 @@ pub fn edit_reply(
     }
     let edited = edited(&original.message, new_text);
     let under = Under::Beside(node_id);
-    Ok(db.append_message(session_id, under, &[], &edited, None)?)
+    Ok(db.append_message(session_id, under, &[], &edited, &SessionChanges::default())?)
 }
 
 #[cfg(test)]
@@ -529,7 +529,13 @@ mod tests {
         let summary = Message::new(Role::Summary, "earlier events".to_owned());
         store
             .reader
-            .append_message(&store.session_id, Under::Head, &[], &summary, None)
+            .append_message(
+                &store.session_id,
+                Under::Head,
+                &[],
+                &summary,
+                &SessionChanges::default(),
+            )
             .expect("summary is stored");
 
         let blank = refusal(&ctx, &store.session_id, edit(0, " \n")).await;

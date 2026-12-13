@@ -600,11 +600,14 @@ pub struct CharacterBinding {
     pub name: String,
 }
 
-/// What a turn changes on its session besides adding messages. `None` keeps what is stored.
-#[derive(Debug, Default)]
+/// What is changed on a session together with a message appended to it. `None` keeps what is
+/// stored.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionChanges {
     pub persona: Option<PersonaId>,
     pub scenario: Option<String>,
+    /// Applied to the group's action values as they are stored at that moment.
+    pub action_values: Option<ActionValueChange>,
 }
 
 /// What an appended message goes on from.
@@ -1290,42 +1293,25 @@ impl Database {
 
     /// Stores `message` as the session head, below the messages `above` it, of which the first goes
     /// `under` the message it continues from and each of the others under the one before. Makes
-    /// each the branch its parent follows and applies `change` to the group's action values as
-    /// they are stored at that moment. All or nothing, and nothing else of the session is written,
-    /// so what another writer stored since the caller read it is kept: each takes the next free id.
-    /// Returns the id of `message`. Errors with [`DbError::SessionNotFound`] when no such session
-    /// exists, and with [`DbError::MessageNotFound`] when the message to continue from does not.
+    /// each the branch its parent follows and stores `changes` with them. All or nothing, and
+    /// nothing else of the session is written, so what another writer stored since the caller read
+    /// it is kept: each takes the next free id. Returns the id of `message`. Errors with
+    /// [`DbError::SessionNotFound`] when no such session exists, and with
+    /// [`DbError::MessageNotFound`] when the message to continue from does not.
     pub fn append_message(
         &mut self,
         session_id: &str,
         under: Under,
         above: &[Message],
         message: &Message,
-        change: Option<&ActionValueChange>,
+        changes: &SessionChanges,
     ) -> Result<NodeId> {
         let tx = begin_write(&mut self.conn)?;
         let id = write_appended(&tx, session_id, under, above, message)?;
-        if let Some(change) = change {
+        if let Some(change) = &changes.action_values {
             change_action_values(&tx, session_id, change)?;
         }
-        tx.commit()
-            .map_err(query_error("failed to commit append_message"))?;
-        Ok(id)
-    }
-
-    /// Stores `reply` and the messages `above` it as [`Self::append_message`] does and, in the
-    /// same transaction, `changes`.
-    pub fn append_turn(
-        &mut self,
-        session_id: &str,
-        changes: &SessionChanges,
-        under: Under,
-        above: &[Message],
-        reply: &Message,
-    ) -> Result<()> {
-        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.append_turn", session_id = session_id, node_count = above.len() + 1 ; {
-            let tx = begin_write(&mut self.conn)?;
-            write_appended(&tx, session_id, under, above, reply)?;
+        if changes.persona.is_some() || changes.scenario.is_some() {
             tx.execute(
                 "UPDATE sessions SET persona_id = COALESCE(?2, persona_id),
                         scenario = COALESCE(?3, scenario)
@@ -1339,8 +1325,10 @@ impl Database {
             .map_err(query_error(format_args!(
                 "failed to store the changes to session {session_id}"
             )))?;
-            tx.commit().map_err(query_error("failed to commit append_turn"))
-        })
+        }
+        tx.commit()
+            .map_err(query_error("failed to commit append_message"))?;
+        Ok(id)
     }
 
     /// Stores `message` between `parent` and the parent's children, all or nothing: the children
@@ -1795,12 +1783,24 @@ mod tests {
         let question = text(Role::User, "About the file");
 
         let question = db
-            .append_message("sess-append", Under::Head, &[file], &question, None)
+            .append_message(
+                "sess-append",
+                Under::Head,
+                &[file],
+                &question,
+                &SessionChanges::default(),
+            )
             .unwrap();
         // The reader of neither append read what the one before stored.
         let late_reply = Under::Message(Some(0));
         let reply = db
-            .append_message("sess-append", late_reply, &[], &reply(), None)
+            .append_message(
+                "sess-append",
+                late_reply,
+                &[],
+                &reply(),
+                &SessionChanges::default(),
+            )
             .unwrap();
 
         assert_eq!((question, reply), (3, 4));
@@ -1826,14 +1826,26 @@ mod tests {
             .unwrap();
 
         for (beside, branch) in [(1, vec![0, summary, 3]), (0, vec![4])] {
-            db.append_message("sess-edit", Under::Beside(beside), &[], &reply(), None)
-                .unwrap();
+            db.append_message(
+                "sess-edit",
+                Under::Beside(beside),
+                &[],
+                &reply(),
+                &SessionChanges::default(),
+            )
+            .unwrap();
 
             let tree = db.load_session("sess-edit").unwrap().tree;
             assert_eq!(tree.current_branch_ids(), branch, "beside {beside}");
         }
         assert!(matches!(
-            db.append_message("sess-edit", Under::Beside(9), &[], &reply(), None),
+            db.append_message(
+                "sess-edit",
+                Under::Beside(9),
+                &[],
+                &reply(),
+                &SessionChanges::default()
+            ),
             Err(DbError::MessageNotFound { node_id: 9, .. })
         ));
     }
@@ -1861,7 +1873,13 @@ mod tests {
         let before = preferred_child(&db);
 
         let error = db
-            .append_message("sess-append", Under::Message(Some(0)), &[], &reply(), None)
+            .append_message(
+                "sess-append",
+                Under::Message(Some(0)),
+                &[],
+                &reply(),
+                &SessionChanges::default(),
+            )
             .unwrap_err();
 
         assert!(error.to_string().contains("head"), "{error}");
@@ -1877,11 +1895,17 @@ mod tests {
     }
 
     #[test]
-    fn append_turn_adds_rows_and_rewrites_none() {
+    fn an_appended_message_with_changes_adds_rows_and_rewrites_none() {
         let mut db = setup_db();
         stored_group(&mut db);
-        db.append_message("group", Under::Message(Some(0)), &[], &reply(), None)
-            .unwrap();
+        db.append_message(
+            "group",
+            Under::Message(Some(0)),
+            &[],
+            &reply(),
+            &SessionChanges::default(),
+        )
+        .unwrap();
         db.rename_session("group", "Planning").unwrap();
         db.insert_pending_file_summary("group", "hash", "a.md")
             .unwrap();
@@ -1914,12 +1938,12 @@ mod tests {
         };
         let before = stored(&db);
         let changes = SessionChanges {
-            persona: None,
             scenario: Some("A cave.".to_owned()),
+            ..SessionChanges::default()
         };
         let question = Message::new(Role::User, "Anew".to_owned());
 
-        db.append_turn("group", &changes, Under::Message(None), &[], &question)
+        db.append_message("group", Under::Message(None), &[], &question, &changes)
             .unwrap();
 
         let mut after = stored(&db);
@@ -1992,7 +2016,11 @@ mod tests {
             speaker: character("alice"),
             elapsed: 1.5,
         };
-        db.append_message("group", Under::Head, &[], &reply(), Some(&change))
+        let changes = SessionChanges {
+            action_values: Some(change),
+            ..SessionChanges::default()
+        };
+        db.append_message("group", Under::Head, &[], &reply(), &changes)
             .unwrap();
 
         assert_eq!(action_values(&db), [2.0, 2.0]);
@@ -2005,10 +2033,14 @@ mod tests {
         use adamantine_core::group_chat::ActionValueChange;
         let mut db = setup_db();
         stored_group(&mut db);
-        let (gone, change) = (Under::Message(Some(9)), ActionValueChange::Renormalise);
+        let gone = Under::Message(Some(9));
+        let changes = SessionChanges {
+            action_values: Some(ActionValueChange::Renormalise),
+            ..SessionChanges::default()
+        };
 
         let error = db
-            .append_message("group", gone, &[], &reply(), Some(&change))
+            .append_message("group", gone, &[], &reply(), &changes)
             .unwrap_err();
 
         assert!(
@@ -2022,8 +2054,14 @@ mod tests {
     fn branching_session(db: &mut Database) {
         db.insert_session("sess-branch", &make_session_with_messages(), None)
             .unwrap();
-        db.append_message("sess-branch", Under::Message(Some(0)), &[], &reply(), None)
-            .unwrap();
+        db.append_message(
+            "sess-branch",
+            Under::Message(Some(0)),
+            &[],
+            &reply(),
+            &SessionChanges::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2650,8 +2688,14 @@ mod tests {
         let mut db = setup_db();
         db.insert_session("sess-upsert", &make_session_with_messages(), None)
             .unwrap();
-        db.append_message("sess-upsert", Under::Message(Some(0)), &[], &reply(), None)
-            .unwrap();
+        db.append_message(
+            "sess-upsert",
+            Under::Message(Some(0)),
+            &[],
+            &reply(),
+            &SessionChanges::default(),
+        )
+        .unwrap();
         db.select_branch("sess-upsert", &[(0, 1)], 1).unwrap();
         let mut edited = db
             .load_session("sess-upsert")

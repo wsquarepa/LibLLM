@@ -37,7 +37,7 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::client::ApiClient;
 use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, TokenizerBackend};
 use adamantine_storage::DbError;
-use adamantine_storage::db::{Database, Under};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -205,7 +205,7 @@ pub struct UnsavedReply {
     session_id: String,
     parent: Option<NodeId>,
     message: Message,
-    change: Option<ActionValueChange>,
+    changes: SessionChanges,
 }
 
 /// Which neighbour of a message to move to.
@@ -569,7 +569,7 @@ impl UnsavedReply {
             Under::Message(self.parent),
             &[],
             &self.message,
-            self.change.as_ref(),
+            &self.changes,
         )
     }
 }
@@ -664,7 +664,10 @@ async fn store_reply(
         session_id: storage.session_id,
         parent: storage.parent,
         message,
-        change: storage.group.and_then(|group| group.change),
+        changes: SessionChanges {
+            action_values: storage.group.and_then(|group| group.change),
+            ..SessionChanges::default()
+        },
     });
     let storing = reply.clone();
     match tokio::task::spawn_blocking(move || storing.store(&mut db)).await {
@@ -1510,7 +1513,13 @@ pub(crate) mod tests {
         for message in &messages {
             store
                 .reader
-                .append_message(&store.session_id, Under::Head, &[], message, None)
+                .append_message(
+                    &store.session_id,
+                    Under::Head,
+                    &[],
+                    message,
+                    &SessionChanges::default(),
+                )
                 .expect("message is stored");
         }
     }

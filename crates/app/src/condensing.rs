@@ -540,7 +540,7 @@ mod tests {
 
     use adamantine_core::files::{build_snapshot_body, content_hash_hex};
 
-    use adamantine_storage::db::Under;
+    use adamantine_storage::db::{SessionChanges, Under};
 
     use super::*;
     use crate::chat::SessionLane;
@@ -571,7 +571,13 @@ mod tests {
         let (reader, session_id) = (&mut store.reader, &store.session_id);
         let stored = messages.iter().map(|message| {
             reader
-                .append_message(session_id, Under::Head, &[], message, None)
+                .append_message(
+                    session_id,
+                    Under::Head,
+                    &[],
+                    message,
+                    &SessionChanges::default(),
+                )
                 .expect("the message is stored")
         });
         stored.collect()
@@ -631,7 +637,13 @@ mod tests {
         let under = Under::Message(Some(ids[3]));
         let other_branch = store
             .reader
-            .append_message(&store.session_id, under, &[], &grape, None)
+            .append_message(
+                &store.session_id,
+                under,
+                &[],
+                &grape,
+                &SessionChanges::default(),
+            )
             .expect("second branch is stored");
         store
             .reader

@@ -23,7 +23,7 @@ use adamantine_core::group_chat::{
 use adamantine_core::preset::ReasoningPreset;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_core::session::{Message, NodeId, Role, Session};
-use adamantine_storage::db::{Database, Under};
+use adamantine_storage::db::{Database, SessionChanges, Under};
 use futures_util::TryStreamExt as _;
 use tokio::sync::{OwnedMutexGuard, mpsc};
 
@@ -532,18 +532,18 @@ impl TurnSource {
         };
         let asked = asked(session, &source.turn.ask)?;
         let (posted, under) = (asked.posted.clone(), asked.under);
-        let mut change = None;
+        let mut changes = SessionChanges::default();
         if let (true, None, Placement::Next(_)) =
             (asked.session.is_group(), &asked.speaker, &asked.placement)
         {
             source.is_chain = true;
-            change = Some(&ActionValueChange::Renormalise);
+            changes.action_values = Some(ActionValueChange::Renormalise);
         } else {
             db = source.answer(db, asked)?.storage.db;
         }
         if let Some((message, files)) = posted.split_last() {
             let session_id = &source.turn.session_id;
-            source.head = Some(db.append_message(session_id, under, files, message, change)?);
+            source.head = Some(db.append_message(session_id, under, files, message, &changes)?);
         }
         source.turn.ask = source.turn.ask.after_failure(None);
         Ok(source)
@@ -1174,7 +1174,13 @@ mod tests {
             let elsewhere = Message::new(Role::User, "Elsewhere".to_owned());
             let mut other = Database::open(group.db.path(), None).unwrap();
             other
-                .append_message(SESSION, Under::Message(None), &[], &elsewhere, None)
+                .append_message(
+                    SESSION,
+                    Under::Message(None),
+                    &[],
+                    &elsewhere,
+                    &SessionChanges::default(),
+                )
                 .unwrap();
             drop(held);
             let events = all_events(&mut events).await;
@@ -1377,8 +1383,14 @@ mod tests {
             ..Message::new(Role::Assistant, "B".to_owned())
         };
         let mut db = Database::open(group.db.path(), None).unwrap();
-        db.append_message(SESSION, Under::Message(parent), &[], &by_bob, None)
-            .unwrap();
+        db.append_message(
+            SESSION,
+            Under::Message(parent),
+            &[],
+            &by_bob,
+            &SessionChanges::default(),
+        )
+        .unwrap();
         db.select_branch(SESSION, &[(parent.unwrap(), reply)], reply)
             .unwrap();
         let server = replying(&["Hi."]).await;

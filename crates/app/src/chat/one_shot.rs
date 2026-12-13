@@ -523,7 +523,9 @@ pub async fn send_one_shot(
             operation: "saving a session",
         })?;
         let saved = match stored_id {
-            Some(id) => db.append_turn(id, &changes, continued, &sent, &reply),
+            Some(id) => db
+                .append_message(id, continued, &sent, &reply, &changes)
+                .map(drop),
             None => {
                 session.tree.push(session.tree.head(), reply);
                 db.insert_session(id, &session, None)
@@ -834,6 +836,7 @@ fn session_changes(
     Ok(SessionChanges {
         persona,
         scenario: overrides.scenario.clone(),
+        action_values: None,
     })
 }
 
@@ -1276,7 +1279,7 @@ mod tests {
         continue_while(&mut db, CliOverrides::default(), None, |app| {
             let added = Message::new(Role::User, "From the app".to_owned());
             let under = Under::Message(Some(1));
-            app.append_message(CONTINUED, under, &[], &added, None)
+            app.append_message(CONTINUED, under, &[], &added, &SessionChanges::default())
                 .unwrap();
         })
         .await

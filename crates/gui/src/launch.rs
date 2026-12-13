@@ -384,7 +384,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join(".salt"), [0; 16]).unwrap();
             std::fs::create_dir(dir.path().join("backups")).unwrap();
-            std::fs::write(dir.path().join("backups/index.json"), "{}").unwrap();
+            let backup = "backups/20260414T153000Z-base.bak";
+            std::fs::write(dir.path().join(backup), "").unwrap();
             if emptied {
                 std::fs::write(dir.path().join("data.db"), "").unwrap();
             }

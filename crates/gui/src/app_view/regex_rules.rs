@@ -25,7 +25,7 @@ struct Stored {
 }
 
 fn list_rules(db: &Database) -> Listed {
-    regex_rules::list(db).inspect_err(|error| {
+    db.list_regex_rules().inspect_err(|error| {
         tracing::error!(error = %error_chain(error), "app_view.list_regex_rules");
     })
 }
@@ -61,11 +61,11 @@ fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
 fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
     let select = match request {
         RegexRequest::SetEnabled { id, enabled } => {
-            regex_rules::set_enabled(db, *id, *enabled)?;
+            db.set_regex_rule_enabled(*id, *enabled)?;
             None
         }
         RegexRequest::Save(_, RegexDraft { id: Some(id), rule }) => {
-            regex_rules::update(db, *id, rule)?;
+            db.update_regex_rule(*id, rule)?;
             Some(*id)
         }
         RegexRequest::Save(_, RegexDraft { id: None, rule }) => {
@@ -73,11 +73,11 @@ fn store(db: &mut Database, request: &RegexRequest) -> Result<Stored, DbError> {
         }
         RegexRequest::Duplicate(id) => Some(regex_rules::duplicate(db, *id)?),
         RegexRequest::Move { id, followers } => {
-            regex_rules::move_before(db, *id, followers)?;
+            db.move_regex_rule(*id, followers)?;
             None
         }
         RegexRequest::Delete { id, .. } => {
-            regex_rules::delete(db, *id)?;
+            db.delete_regex_rule(*id)?;
             None
         }
     };

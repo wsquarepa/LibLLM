@@ -20,7 +20,6 @@ use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
-use adamantine_app::macros;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::regex_rules;
@@ -3006,14 +3005,12 @@ pub(crate) fn startup_after(prepare: impl FnOnce(&mut Database)) -> Startup {
 }
 
 pub(crate) fn store_macro(name: &str, template: &str) {
-    macros::create(
-        &stored_database(),
-        &Macro {
+    stored_database()
+        .insert_macro(&Macro {
             name: name.to_owned(),
             template: template.to_owned(),
-        },
-    )
-    .expect("the macro is stored");
+        })
+        .expect("the macro is stored");
 }
 
 pub(crate) fn stored_database() -> Database {

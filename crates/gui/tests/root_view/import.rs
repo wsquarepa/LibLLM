@@ -508,7 +508,8 @@ async fn import_in_macros_reads_every_file_as_a_macro_and_lists_the_stored_one(
     click(&mut visual, IMPORT_BACK_SELECTOR);
 
     assert_eq!(
-        adamantine_app::macros::find(&stored_database(), "greet")
+        stored_database()
+            .find_macro("greet")
             .expect("the Macros are read")
             .map(|stored| stored.template),
         Some("Hello {{1}}".to_owned())

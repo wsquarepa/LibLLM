@@ -1599,9 +1599,7 @@ async fn macro_draft_creates_and_edits_a_stored_macro(cx: &mut TestAppContext) {
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, "library-macro-row-Welcome").is_some());
 
-    let stored = adamantine_app::macros::find(&stored_database(), "welcome")
-        .unwrap()
-        .unwrap();
+    let stored = stored_database().find_macro("welcome").unwrap().unwrap();
     assert_eq!(stored.name, "Welcome");
     assert_eq!(stored.template, "Welcome {{}}!");
 
@@ -1621,14 +1619,12 @@ async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     for (name, template) in [("greet", "Hi {{}}"), ("Translate", "Original")] {
-        adamantine_app::macros::create(
-            &stored_database(),
-            &adamantine_core::macros::Macro {
+        stored_database()
+            .insert_macro(&adamantine_core::macros::Macro {
                 name: name.to_owned(),
                 template: template.to_owned(),
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
     }
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
@@ -1645,7 +1641,8 @@ async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the
     assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
     assert!(rendered(&mut visual, "macro-editor").is_some());
     let stored = |name| {
-        adamantine_app::macros::find(&stored_database(), name)
+        stored_database()
+            .find_macro(name)
             .unwrap()
             .map(|stored| (stored.name, stored.template))
     };
@@ -1670,14 +1667,12 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
         ("Alpha", "First\nSecond"),
         ("broken", "{{0}}"),
     ] {
-        adamantine_app::macros::create(
-            &stored_database(),
-            &adamantine_core::macros::Macro {
+        stored_database()
+            .insert_macro(&adamantine_core::macros::Macro {
                 name: name.to_owned(),
                 template: template.to_owned(),
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
     }
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
@@ -1706,19 +1701,11 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     activate_focused(&mut visual);
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
-    assert!(
-        adamantine_app::macros::find(&stored_database(), "broken")
-            .unwrap()
-            .is_some()
-    );
+    assert!(stored_database().find_macro("broken").unwrap().is_some());
     keys(&mut visual, "delete");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert!(rendered(&mut visual, "library-macro-row-broken").is_none());
-    assert!(
-        adamantine_app::macros::find(&stored_database(), "broken")
-            .unwrap()
-            .is_none()
-    );
+    assert!(stored_database().find_macro("broken").unwrap().is_none());
 }
 
 #[gpui::test]
@@ -1726,13 +1713,10 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let db = stored_database();
-    adamantine_app::macros::create(
-        &db,
-        &adamantine_core::macros::Macro {
-            name: "greet".to_owned(),
-            template: "Hello {{}}".to_owned(),
-        },
-    )
+    db.insert_macro(&adamantine_core::macros::Macro {
+        name: "greet".to_owned(),
+        template: "Hello {{}}".to_owned(),
+    })
     .unwrap();
     drop(db);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -1746,7 +1730,8 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
         Some("Library / Macros / greet-copy")
     );
     assert!(
-        adamantine_app::macros::find(&stored_database(), "greet-copy")
+        stored_database()
+            .find_macro("greet-copy")
             .unwrap()
             .is_none()
     );
@@ -1761,7 +1746,8 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     );
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, "library-macro-row-greet-copy-2").is_some());
-    let stored = adamantine_app::macros::find(&stored_database(), "greet-copy-2")
+    let stored = stored_database()
+        .find_macro("greet-copy-2")
         .unwrap()
         .unwrap();
     assert_eq!(stored.template, "Hello {{}}");
@@ -1773,14 +1759,12 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
-    adamantine_app::macros::create(
-        &stored_database(),
-        &adamantine_core::macros::Macro {
+    stored_database()
+        .insert_macro(&adamantine_core::macros::Macro {
             name: "Translate".to_owned(),
             template: "Original".to_owned(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     click(&mut visual, "library-rail-macro");
@@ -1799,11 +1783,7 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     assert!(rendered(&mut visual, "macro-editor-preview-error").is_some());
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, "macro-editor").is_some());
-    assert!(
-        adamantine_app::macros::find(&stored_database(), "new-macro")
-            .unwrap()
-            .is_none()
-    );
+    assert!(stored_database().find_macro("new-macro").unwrap().is_none());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "# Translate *{{}}*\nfor {{char}}.");
     assert!(rendered(&mut visual, "macro-editor-template-error").is_none());
@@ -1832,7 +1812,8 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
     assert_eq!(
-        adamantine_app::macros::find(&stored_database(), "Translate")
+        stored_database()
+            .find_macro("Translate")
             .unwrap()
             .unwrap()
             .template,
@@ -1860,14 +1841,12 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
 async fn macro_detail_opens_only_allowed_links_and_the_preview_none(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
-    adamantine_app::macros::create(
-        &stored_database(),
-        &adamantine_core::macros::Macro {
+    stored_database()
+        .insert_macro(&adamantine_core::macros::Macro {
             name: "edit".to_owned(),
             template: "[Open](test-app://documentation)".to_owned(),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let click_link = |visual: &mut VisualTestContext, selector| {
         let origin = bounds_of(visual, selector).origin;
@@ -1901,13 +1880,10 @@ async fn macro_detail_opens_only_allowed_links_and_the_preview_none(cx: &mut Tes
 #[expect(clippy::unwrap_used, reason = "test fixture must seed the Macro")]
 fn store_greet_macro() {
     let db = stored_database();
-    adamantine_app::macros::create(
-        &db,
-        &adamantine_core::macros::Macro {
-            name: "Greet".to_owned(),
-            template: "Hi {{1}}\nsecond line".to_owned(),
-        },
-    )
+    db.insert_macro(&adamantine_core::macros::Macro {
+        name: "Greet".to_owned(),
+        template: "Hi {{1}}\nsecond line".to_owned(),
+    })
     .unwrap();
 }
 
@@ -1965,14 +1941,12 @@ async fn exporting_a_macro_with_an_invalid_template_says_importing_the_file_is_r
     let shown = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
-    adamantine_app::macros::create(
-        &stored_database(),
-        &adamantine_core::macros::Macro {
+    stored_database()
+        .insert_macro(&adamantine_core::macros::Macro {
             name: "broken".to_owned(),
             template: "{{0}}".to_owned(),
-        },
-    )
-    .expect("the Macro is stored");
+        })
+        .expect("the Macro is stored");
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, "library-rail-macro");
     click(&mut visual, "library-macro-row-broken");

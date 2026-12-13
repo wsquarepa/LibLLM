@@ -72,8 +72,10 @@ impl Write {
                 keys(visual, "delete");
             }
             Self::RegexRule => {
-                let rule =
-                    regex_rules::list(&stored_database()).expect("the rules are listed")[0].id;
+                let rule = stored_database()
+                    .list_regex_rules()
+                    .expect("the rules are listed")[0]
+                    .id;
                 show_library(visual, Kind::RegexRule);
                 click(visual, leak(regex_rule_row_selector(rule)));
             }
@@ -112,7 +114,7 @@ impl Write {
             }
             Self::SystemPrompt => db.load_system_prompt(PROMPT_ID).is_err(),
             Self::RegexRule => {
-                !regex_rules::list(db).expect("the rules are listed")[0]
+                !db.list_regex_rules().expect("the rules are listed")[0]
                     .rule
                     .enabled
             }

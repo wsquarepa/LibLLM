@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use adamantine_app::regex_rules;
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
@@ -77,7 +76,8 @@ fn three_rules() -> [RegexRule; 3] {
 }
 
 fn stored_rules() -> Vec<(Uuid, String, bool)> {
-    regex_rules::list(&stored_database())
+    stored_database()
+        .list_regex_rules()
         .expect("the rules are listed")
         .into_iter()
         .map(|stored| (stored.id, stored.rule.name, stored.rule.enabled))
@@ -393,7 +393,9 @@ async fn leaving_the_kind_dismisses_why_a_change_failed(cx: &mut TestAppContext)
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
     press(&mut visual, "space");
     assert!(list_error(&view, &visual).is_some());
 
@@ -557,7 +559,9 @@ async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
     click(&mut visual, rule_row(ids[0]));
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
     let (release, holder) = hold_write_lock();
     visual.simulate_keystrokes("space down space");
     visual.run_until_parked();
@@ -585,7 +589,9 @@ async fn a_failed_move_shows_the_rules_as_they_are_stored(cx: &mut TestAppContex
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
     click(&mut visual, rule_row(ids[1]));
-    regex_rules::delete(&stored_database(), ids[1]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[1])
+        .expect("the rule is deleted behind the app");
 
     press(&mut visual, "alt-up");
 
@@ -682,7 +688,9 @@ async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
 
     press(&mut visual, DUPLICATE_ITEM_KEYS);
 
@@ -694,7 +702,9 @@ async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppCo
     assert_eq!(stored_names(), ["broken", "shout"]);
 
     click(&mut visual, rule_row(ids[1]));
-    regex_rules::delete(&stored_database(), ids[1]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[1])
+        .expect("the rule is deleted behind the app");
     press(&mut visual, "delete");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
@@ -712,7 +722,9 @@ async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
     let feedback = capture_feedback(cx);
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
     let (release, holder) = hold_write_lock();
     visual.simulate_keystrokes("space");
     visual.run_until_parked();
@@ -773,7 +785,8 @@ fn preview(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String>
 }
 
 fn stored_rule(id: Uuid) -> RegexRule {
-    regex_rules::list(&stored_database())
+    stored_database()
+        .list_regex_rules()
         .expect("the rules are listed")
         .into_iter()
         .find(|stored| stored.id == id)
@@ -1027,7 +1040,9 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
 
     press(&mut visual, "f2");
     type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
 
     press(&mut visual, SAVE_DRAFT_KEYS);
 
@@ -1072,7 +1087,9 @@ async fn a_save_that_fails_after_its_editor_was_left_says_so_in_a_toast(cx: &mut
     click(&mut visual, rule_row(ids[0]));
     press(&mut visual, "f2");
     type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
-    regex_rules::delete(&stored_database(), ids[0]).expect("the rule is deleted behind the app");
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
     let (release, holder) = hold_write_lock();
 
     visual.simulate_keystrokes(&format!("{SAVE_DRAFT_KEYS} escape"));

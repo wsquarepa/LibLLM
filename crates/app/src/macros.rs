@@ -3,11 +3,10 @@
 
 use std::collections::HashSet;
 
-use adamantine_core::macros::{Macro, MacroError, expand, validate};
+use adamantine_core::macros::{MacroError, expand, validate};
 use adamantine_core::text::{first_free_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
-use adamantine_storage::error::Result;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -48,7 +47,7 @@ pub struct MacroExport {
 /// of a template that is not valid, such as one the migration of 3.x macros kept as written.
 /// Returns `MacroNotFound` when there is none.
 pub fn export(db: &Database, name: &str) -> std::result::Result<MacroExport, MacroExportError> {
-    let stored = find(db, name)?.ok_or_else(|| DbError::MacroNotFound {
+    let stored = db.find_macro(name)?.ok_or_else(|| DbError::MacroNotFound {
         name: name.to_owned(),
     })?;
     let template_error = validate(&stored.template).err();
@@ -90,7 +89,7 @@ pub fn expand_invocation(db: &Database, invocation: &str) -> std::result::Result
         .split_once(char::is_whitespace)
         .map_or("", |(_, rest)| rest.trim_start());
     let (name, arguments) = named.split_once(char::is_whitespace).unwrap_or((named, ""));
-    let stored = find(db, name)?.ok_or_else(|| RunError::UnknownName {
+    let stored = db.find_macro(name)?.ok_or_else(|| RunError::UnknownName {
         name: name.to_owned(),
     })?;
     let text = expand(&stored.template, arguments)?;
@@ -114,37 +113,9 @@ pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> 
     )
 }
 
-/// Every Macro, by name ignoring case. Returns a database error if the rows cannot be read.
-pub fn list(db: &Database) -> Result<Vec<Macro>> {
-    db.list_macros()
-}
-
-/// The Macro whose name equals `name` ignoring case and surrounding whitespace, if there is one.
-pub fn find(db: &Database, name: &str) -> Result<Option<Macro>> {
-    db.find_macro(name)
-}
-
-/// Stores `stored` as a new Macro. Returns `InvalidMacroName` when its name breaks the name rule,
-/// or `NameInUse` when another Macro has the name ignoring case.
-pub fn create(db: &Database, stored: &Macro) -> Result<()> {
-    db.insert_macro(stored)
-}
-
-/// Replaces the Macro named `name` (ignoring case) with `stored`, which may rename it. Returns
-/// `MacroNotFound`, `InvalidMacroName`, or `NameInUse` when another Macro has the new name
-/// ignoring case; nothing changes then.
-pub fn update(db: &Database, name: &str, stored: &Macro) -> Result<()> {
-    db.update_macro(name, stored)
-}
-
-/// Deletes the Macro named `name`, ignoring case. Returns `MacroNotFound`.
-pub fn delete(db: &Database, name: &str) -> Result<()> {
-    db.delete_macro(name)
-}
-
 #[cfg(test)]
 mod tests {
-    use adamantine_core::macros::MacroNameError;
+    use adamantine_core::macros::{Macro, MacroNameError};
     use adamantine_storage::{DbError, ObjectKind};
     use tempfile::TempDir;
 
@@ -182,11 +153,11 @@ mod tests {
     fn macros_are_listed_by_name_ignoring_case_with_their_templates() {
         let (_dir, db) = database();
         for (name, template) in [("beta", "b {{1}}"), ("Alpha", "a {{}}"), ("gamma", "{{0}}")] {
-            create(&db, &stored(name, template)).unwrap();
+            db.insert_macro(&stored(name, template)).unwrap();
         }
 
         assert_eq!(
-            list(&db).unwrap(),
+            db.list_macros().unwrap(),
             [
                 stored("Alpha", "a {{}}"),
                 stored("beta", "b {{1}}"),
@@ -198,7 +169,7 @@ mod tests {
     #[test]
     fn an_exported_macro_is_a_kind_name_template_object_named_after_the_macro() {
         let (_dir, db) = database();
-        create(&db, &stored("Greet", "Hi {{1}}\nbye")).unwrap();
+        db.insert_macro(&stored("Greet", "Hi {{1}}\nbye")).unwrap();
 
         let MacroExport {
             file: exported,
@@ -218,7 +189,7 @@ mod tests {
     #[test]
     fn a_macro_with_an_invalid_template_is_exported_as_stored_with_the_template_error() {
         let (_dir, db) = database();
-        create(&db, &stored("broken", "{{0}}")).unwrap();
+        db.insert_macro(&stored("broken", "{{0}}")).unwrap();
 
         let exported = export(&db, "broken").unwrap();
 
@@ -247,7 +218,8 @@ mod tests {
     #[test]
     fn an_invocation_expands_the_named_macro_in_any_case() {
         let (_dir, db) = database();
-        create(&db, &stored("Greet", "Hi {{1}}, from {{2..}}")).unwrap();
+        db.insert_macro(&stored("Greet", "Hi {{1}}, from {{2..}}"))
+            .unwrap();
 
         assert_eq!(
             expand_invocation(&db, "/macro gREET Ann  the   team").unwrap(),
@@ -262,7 +234,7 @@ mod tests {
     #[test]
     fn an_invocation_drops_only_the_one_separator_after_the_name() {
         let (_dir, db) = database();
-        create(&db, &stored("say", "[{{}}]")).unwrap();
+        db.insert_macro(&stored("say", "[{{}}]")).unwrap();
 
         assert_eq!(expand_invocation(&db, "/m say  a  b ").unwrap(), "[ a  b ]");
         assert_eq!(expand_invocation(&db, "/m say\n\tx").unwrap(), "[\tx]");
@@ -285,7 +257,7 @@ mod tests {
     #[test]
     fn an_invocation_of_an_invalid_template_gives_the_template_error() {
         let (_dir, db) = database();
-        create(&db, &stored("bad", "{{0}}")).unwrap();
+        db.insert_macro(&stored("bad", "{{0}}")).unwrap();
 
         let error = expand_invocation(&db, "/m bad x").unwrap_err();
 
@@ -299,7 +271,7 @@ mod tests {
     #[test]
     fn an_invocation_that_expands_to_blank_text_is_refused() {
         let (_dir, db) = database();
-        create(&db, &stored("Blank", " {{1}}\n")).unwrap();
+        db.insert_macro(&stored("Blank", " {{1}}\n")).unwrap();
 
         let error = expand_invocation(&db, "/m blank").unwrap_err();
 
@@ -317,23 +289,23 @@ mod tests {
     #[test]
     fn a_macro_is_found_by_its_name_in_any_case() {
         let (_dir, db) = database();
-        create(&db, &stored("Translate", "t {{}}")).unwrap();
+        db.insert_macro(&stored("Translate", "t {{}}")).unwrap();
 
         assert_eq!(
-            find(&db, "tRANSLATE").unwrap(),
+            db.find_macro("tRANSLATE").unwrap(),
             Some(stored("Translate", "t {{}}"))
         );
-        assert_eq!(find(&db, "translat").unwrap(), None);
+        assert_eq!(db.find_macro("translat").unwrap(), None);
     }
 
     #[test]
     fn a_name_taken_ignoring_case_is_refused_on_create_and_rename() {
         let (_dir, db) = database();
-        create(&db, &stored("one", "1")).unwrap();
-        create(&db, &stored("two", "2")).unwrap();
+        db.insert_macro(&stored("one", "1")).unwrap();
+        db.insert_macro(&stored("two", "2")).unwrap();
 
-        let created = create(&db, &stored("ONE", "x"));
-        let renamed = update(&db, "two", &stored("One", "2"));
+        let created = db.insert_macro(&stored("ONE", "x"));
+        let renamed = db.update_macro("two", &stored("One", "2"));
 
         for result in [created, renamed] {
             assert!(
@@ -341,33 +313,38 @@ mod tests {
                 "{result:?}"
             );
         }
-        assert_eq!(list(&db).unwrap(), [stored("one", "1"), stored("two", "2")]);
+        assert_eq!(
+            db.list_macros().unwrap(),
+            [stored("one", "1"), stored("two", "2")]
+        );
     }
 
     #[test]
     fn an_update_replaces_the_template_and_can_rename_including_a_change_of_case() {
         let (_dir, db) = database();
-        create(&db, &stored("greet", "hi {{1}}")).unwrap();
+        db.insert_macro(&stored("greet", "hi {{1}}")).unwrap();
 
-        update(&db, "GREET", &stored("Greet", "hello {{1}}")).unwrap();
-        assert_eq!(list(&db).unwrap(), [stored("Greet", "hello {{1}}")]);
-        update(&db, "greet", &stored("salute", "hello {{1}}")).unwrap();
+        db.update_macro("GREET", &stored("Greet", "hello {{1}}"))
+            .unwrap();
+        assert_eq!(db.list_macros().unwrap(), [stored("Greet", "hello {{1}}")]);
+        db.update_macro("greet", &stored("salute", "hello {{1}}"))
+            .unwrap();
 
-        assert_eq!(list(&db).unwrap(), [stored("salute", "hello {{1}}")]);
-        assert_eq!(find(&db, "greet").unwrap(), None);
+        assert_eq!(db.list_macros().unwrap(), [stored("salute", "hello {{1}}")]);
+        assert_eq!(db.find_macro("greet").unwrap(), None);
     }
 
     #[test]
     fn a_deleted_macro_is_gone_and_its_name_is_free_again() {
         let (_dir, db) = database();
-        create(&db, &stored("gone", "x")).unwrap();
-        create(&db, &stored("kept", "y")).unwrap();
+        db.insert_macro(&stored("gone", "x")).unwrap();
+        db.insert_macro(&stored("kept", "y")).unwrap();
 
-        delete(&db, "GONE").unwrap();
-        create(&db, &stored("Gone", "z")).unwrap();
+        db.delete_macro("GONE").unwrap();
+        db.insert_macro(&stored("Gone", "z")).unwrap();
 
         assert_eq!(
-            list(&db).unwrap(),
+            db.list_macros().unwrap(),
             [stored("Gone", "z"), stored("kept", "y")]
         );
     }
@@ -375,30 +352,30 @@ mod tests {
     #[test]
     fn updating_or_deleting_a_missing_macro_is_refused_as_not_found() {
         let (_dir, db) = database();
-        create(&db, &stored("present", "x")).unwrap();
+        db.insert_macro(&stored("present", "x")).unwrap();
 
         for result in [
-            update(&db, "absent", &stored("absent", "y")),
-            delete(&db, "absent"),
+            db.update_macro("absent", &stored("absent", "y")),
+            db.delete_macro("absent"),
         ] {
             assert!(
                 matches!(&result, Err(DbError::MacroNotFound { name }) if name == "absent"),
                 "{result:?}"
             );
         }
-        assert_eq!(list(&db).unwrap(), [stored("present", "x")]);
+        assert_eq!(db.list_macros().unwrap(), [stored("present", "x")]);
     }
 
     #[test]
     fn a_name_that_breaks_the_rule_is_refused_on_create_and_update() {
         let (_dir, db) = database();
-        create(&db, &stored("valid", "x")).unwrap();
+        db.insert_macro(&stored("valid", "x")).unwrap();
 
         let results = [
-            create(&db, &stored("two words", "x")),
-            create(&db, &stored("  ", "x")),
-            update(&db, "valid", &stored("tab\there", "x")),
-            update(&db, "valid", &stored("", "x")),
+            db.insert_macro(&stored("two words", "x")),
+            db.insert_macro(&stored("  ", "x")),
+            db.update_macro("valid", &stored("tab\there", "x")),
+            db.update_macro("valid", &stored("", "x")),
         ];
 
         let reasons: Vec<_> = results
@@ -417,6 +394,6 @@ mod tests {
                 MacroNameError::Empty,
             ]
         );
-        assert_eq!(list(&db).unwrap(), [stored("valid", "x")]);
+        assert_eq!(db.list_macros().unwrap(), [stored("valid", "x")]);
     }
 }

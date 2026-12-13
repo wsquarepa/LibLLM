@@ -1,20 +1,17 @@
 //! The regex rule store: the one ordered list of rules in the database.
 
-use adamantine_core::regex_rules::{
-    CompiledRule, RegexRule, SkipReason, StoredRegexRule, compile_rules,
-};
+use adamantine_core::regex_rules::{CompiledRule, RegexRule, SkipReason, compile_rules};
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 use uuid::Uuid;
 
-/// The rules in their order. Returns a database error if the rows cannot be read.
-pub fn list(db: &Database) -> Result<Vec<StoredRegexRule>> {
-    db.list_regex_rules()
-}
-
 /// The rules in their order without their UUIDs, as compiling and applying them takes them.
 pub fn rules(db: &Database) -> Result<Vec<RegexRule>> {
-    Ok(list(db)?.into_iter().map(|stored| stored.rule).collect())
+    Ok(db
+        .list_regex_rules()?
+        .into_iter()
+        .map(|stored| stored.rule)
+        .collect())
 }
 
 /// Stores `rule` under a new UUID after the last rule and returns the UUID.
@@ -24,33 +21,12 @@ pub fn create(db: &Database, rule: &RegexRule) -> Result<Uuid> {
     Ok(id)
 }
 
-/// Replaces every field of the rule, which keeps its place. Returns `RegexRuleNotFound`.
-pub fn update(db: &Database, id: Uuid, rule: &RegexRule) -> Result<()> {
-    db.update_regex_rule(id, rule)
-}
-
 /// Stores a disabled copy of the rule, named its name followed by " copy", directly below it and
 /// returns the copy's UUID. Returns `RegexRuleNotFound`.
 pub fn duplicate(db: &mut Database, id: Uuid) -> Result<Uuid> {
     let copy = Uuid::new_v4();
     db.duplicate_regex_rule(id, copy)?;
     Ok(copy)
-}
-
-/// Moves the rule to just before the first of `followers` that is stored, or last when none is.
-/// Returns `RegexRuleNotFound`.
-pub fn move_before(db: &mut Database, id: Uuid, followers: &[Uuid]) -> Result<()> {
-    db.move_regex_rule(id, followers)
-}
-
-/// Turns the rule on or off, its toggle. Returns `RegexRuleNotFound`.
-pub fn set_enabled(db: &Database, id: Uuid, enabled: bool) -> Result<()> {
-    db.set_regex_rule_enabled(id, enabled)
-}
-
-/// Returns `RegexRuleNotFound`.
-pub fn delete(db: &Database, id: Uuid) -> Result<()> {
-    db.delete_regex_rule(id)
 }
 
 /// Compiles `rules` as [`compile_rules`] does and logs each rule it leaves out by its place in
@@ -88,6 +64,8 @@ mod tests {
     use adamantine_storage::DbError;
     use tempfile::TempDir;
 
+    use adamantine_core::regex_rules::StoredRegexRule;
+
     use super::*;
 
     fn database() -> (TempDir, Database) {
@@ -108,7 +86,7 @@ mod tests {
     }
 
     fn names(db: &Database) -> Vec<String> {
-        list(db)
+        db.list_regex_rules()
             .unwrap()
             .into_iter()
             .map(|stored| stored.rule.name)
@@ -130,7 +108,7 @@ mod tests {
         let second = create(&db, &invalid).unwrap();
 
         assert_eq!(
-            list(&db).unwrap(),
+            db.list_regex_rules().unwrap(),
             [
                 StoredRegexRule {
                     id: first,
@@ -156,10 +134,10 @@ mod tests {
             ..rule("edited")
         };
 
-        update(&db, b, &edited).unwrap();
+        db.update_regex_rule(b, &edited).unwrap();
 
         assert_eq!(
-            list(&db).unwrap()[1],
+            db.list_regex_rules().unwrap()[1],
             StoredRegexRule {
                 id: b,
                 rule: edited
@@ -176,7 +154,7 @@ mod tests {
 
         let copy = duplicate(&mut db, a).unwrap();
 
-        let listed = list(&db).unwrap();
+        let listed = db.list_regex_rules().unwrap();
         assert_eq!(
             listed[1],
             StoredRegexRule {
@@ -199,15 +177,15 @@ mod tests {
         let [a, b, c] = store_three(&db);
         let mut db = db;
 
-        move_before(&mut db, c, &[a, b]).unwrap();
+        db.move_regex_rule(c, &[a, b]).unwrap();
         assert_eq!(names(&db), ["c", "a", "b"]);
-        move_before(&mut db, c, &[]).unwrap();
+        db.move_regex_rule(c, &[]).unwrap();
         assert_eq!(names(&db), ["a", "b", "c"]);
-        move_before(&mut db, a, &[Uuid::new_v4(), c]).unwrap();
+        db.move_regex_rule(a, &[Uuid::new_v4(), c]).unwrap();
         assert_eq!(names(&db), ["b", "a", "c"]);
-        move_before(&mut db, a, &[c]).unwrap();
+        db.move_regex_rule(a, &[c]).unwrap();
         assert_eq!(names(&db), ["b", "a", "c"]);
-        move_before(&mut db, b, &[Uuid::new_v4()]).unwrap();
+        db.move_regex_rule(b, &[Uuid::new_v4()]).unwrap();
         assert_eq!(names(&db), ["a", "c", "b"]);
     }
 
@@ -216,7 +194,7 @@ mod tests {
         let (_dir, db) = database();
         let [_, b, _] = store_three(&db);
 
-        set_enabled(&db, b, false).unwrap();
+        db.set_regex_rule_enabled(b, false).unwrap();
         assert_eq!(
             rules(&db).unwrap()[1],
             RegexRule {
@@ -224,7 +202,7 @@ mod tests {
                 ..rule("b")
             }
         );
-        set_enabled(&db, b, true).unwrap();
+        db.set_regex_rule_enabled(b, true).unwrap();
         assert_eq!(rules(&db).unwrap()[1], rule("b"));
     }
 
@@ -233,7 +211,7 @@ mod tests {
         let (_dir, db) = database();
         let [_, b, _] = store_three(&db);
 
-        delete(&db, b).unwrap();
+        db.delete_regex_rule(b).unwrap();
         create(&db, &rule("d")).unwrap();
 
         assert_eq!(names(&db), ["a", "c", "d"]);
@@ -251,10 +229,10 @@ mod tests {
             );
         };
 
-        not_found(update(&db, missing, &rule("x")));
-        not_found(set_enabled(&db, missing, false));
-        not_found(delete(&db, missing));
-        not_found(move_before(&mut db, missing, &[]));
+        not_found(db.update_regex_rule(missing, &rule("x")));
+        not_found(db.set_regex_rule_enabled(missing, false));
+        not_found(db.delete_regex_rule(missing));
+        not_found(db.move_regex_rule(missing, &[]));
         not_found(duplicate(&mut db, missing).map(drop));
         assert_eq!(names(&db), ["a", "b", "c"]);
     }

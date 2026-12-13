@@ -6,7 +6,6 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use adamantine_app::characters::encode_picture;
-use adamantine_app::macros;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_core::crypto::DerivedKey;
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
@@ -152,7 +151,7 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
                 name: name.to_owned(),
                 template: "Hi {{}}".to_owned(),
             };
-            macros::create(db, &stored).expect("the macro is stored");
+            db.insert_macro(&stored).expect("the macro is stored");
         }
     });
     allow_library_reads(&visual);

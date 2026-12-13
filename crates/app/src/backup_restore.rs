@@ -435,7 +435,7 @@ mod tests {
              (regex rules: 2, macros: 0)"
         );
         let untouched = Database::open_current(&dir.path().join("data.db"), None).unwrap();
-        assert_eq!(regex_rules::list(&untouched).unwrap().len(), 2);
+        assert_eq!(untouched.list_regex_rules().unwrap().len(), 2);
         drop(untouched);
         restore_backup(dir.path(), &id, None, None, NewerDataLoss::Accept).unwrap();
 

@@ -139,7 +139,6 @@ mod tests {
 
     use super::MacroMigrationReport;
     use crate::data_dir::{open_plaintext, set_up_plaintext};
-    use crate::macros;
 
     const KEPT_CONFIG: &str = "# Keep this comment\napi_url = \"http://example.test/v1\"\n";
 
@@ -208,7 +207,7 @@ TR = "{{0}} is not valid"
 
         let opened = open_plaintext(dir.path()).unwrap();
 
-        assert_eq!(macros::list(&opened.database).unwrap(), imported());
+        assert_eq!(opened.database.list_macros().unwrap(), imported());
         assert_eq!(
             fs::read_to_string(dir.path().join("config.toml")).unwrap(),
             KEPT_CONFIG
@@ -243,7 +242,7 @@ TR = "{{0}} is not valid"
 
         let opened = open_plaintext(dir.path()).unwrap();
 
-        assert_eq!(macros::list(&opened.database).unwrap(), imported());
+        assert_eq!(opened.database.list_macros().unwrap(), imported());
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
         assert!(opened.macro_migration.is_none());
     }
@@ -253,9 +252,9 @@ TR = "{{0}} is not valid"
     {
         let dir = tempfile::tempdir().unwrap();
         let db = set_up_plaintext(dir.path()).unwrap().database;
-        macros::create(&db, &stored("held", "same")).unwrap();
-        macros::create(&db, &stored("two-words", "dashed")).unwrap();
-        macros::create(&db, &stored("edited", "new text")).unwrap();
+        db.insert_macro(&stored("held", "same")).unwrap();
+        db.insert_macro(&stored("two-words", "dashed")).unwrap();
+        db.insert_macro(&stored("edited", "new text")).unwrap();
         drop(db);
         let config = dir.path().join("config.toml");
         fs::write(
@@ -271,7 +270,7 @@ TR = "{{0}} is not valid"
 
         assert_eq!(fs::read_to_string(&config).unwrap(), KEPT_CONFIG);
         assert_eq!(
-            macros::list(&opened.database).unwrap(),
+            opened.database.list_macros().unwrap(),
             [
                 stored("edited", "new text"),
                 stored("held", "same"),

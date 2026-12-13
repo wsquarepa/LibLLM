@@ -7,6 +7,7 @@ use adamantine_app::macros;
 use adamantine_core::macros::Macro;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
@@ -46,7 +47,7 @@ impl AppView {
         let library = library.downgrade();
         self.read(
             Read::LibraryMacros,
-            macros::list,
+            Database::list_macros,
             move |_, listed, _, cx| {
                 library
                     .update(cx, |library, cx| library.show_macros(listed, cx))
@@ -114,10 +115,10 @@ impl AppView {
             MacroRequest::Save(editor, draft.clone()),
             move |db| {
                 match draft.original_name {
-                    Some(original) => macros::update(db, &original, &draft.stored)?,
-                    None => macros::create(db, &draft.stored)?,
+                    Some(original) => db.update_macro(&original, &draft.stored)?,
+                    None => db.insert_macro(&draft.stored)?,
                 }
-                Ok::<_, DbError>(macros::list(db))
+                Ok::<_, DbError>(db.list_macros())
             },
             move |view, saved, window, cx| match saved {
                 Ok(listed) => {
@@ -183,8 +184,8 @@ impl AppView {
         self.write(
             MacroRequest::Delete(name.clone()),
             move |db| {
-                macros::delete(db, &name)?;
-                Ok::<_, DbError>(macros::list(db))
+                db.delete_macro(&name)?;
+                Ok::<_, DbError>(db.list_macros())
             },
             move |view, deleted, window, cx| match deleted {
                 Ok(listed) => {
@@ -242,7 +243,7 @@ impl AppView {
     pub(super) fn list_macros_for_drawer(&mut self, cx: &mut Context<Self>) {
         self.read(
             Read::MacroDrawer,
-            macros::list,
+            Database::list_macros,
             |view, listed, window, cx| {
                 view.chat
                     .update(cx, |chat, cx| chat.show_macro_list(listed, window, cx));

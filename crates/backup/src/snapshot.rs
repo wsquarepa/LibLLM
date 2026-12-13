@@ -276,7 +276,8 @@ pub fn rebuild_index(
 ///   of them can be read.
 /// - **No header, KEK decrypt fails (type-2):** the DEK is only in the old index. The base
 ///   gets a header that holds it, and then counts as one that had it. Without the old index, or
-///   the base in it, the file is skipped with a warning, because its DEK is lost.
+///   the base in it, the file is skipped with a warning, because its DEK is lost, and so it is
+///   when the old index has a DEK for this passkey that does not open.
 ///
 /// When `keys` is `None`, all encrypted entries are skipped with a warning.
 ///
@@ -447,10 +448,8 @@ impl Rebuild<'_> {
         };
         let current = Some(FingerprintField::Known(compute_kek_fingerprint(kek)));
 
-        let in_old_index = self
-            .old_index
-            .find_entry(&file.id)
-            .and_then(|entry| entry.wrapped_dek.clone());
+        let old_entry = self.old_index.find_entry(&file.id);
+        let in_old_index = old_entry.and_then(|entry| entry.wrapped_dek.clone());
 
         let Some((header, payload)) = decode_base_blob(stored) else {
             // 2.0 encrypted files with the backup key itself. A later file without a header has
@@ -459,6 +458,13 @@ impl Rebuild<'_> {
                 let wrapped = in_old_index.ok_or_else(|| {
                     Skipped("DEK unavailable (no header; index lost); cannot rebuild".to_owned())
                 })?;
+                // A key for another passkey cannot be tried here. One for this passkey must open
+                // before it goes into the file.
+                let made_with = old_entry.and_then(|entry| entry.kek_fingerprint.as_ref());
+                if made_with.is_none() || made_with == current.as_ref() {
+                    unwrap_dek(&wrapped, kek)
+                        .map_err(because("the key the old index has for it does not open"))?;
+                }
                 let with_header = encode_base_blob(&wrapped, stored)
                     .map_err(because("failed to encode base header"))?;
                 let entry = self.base(file, &with_header)?;

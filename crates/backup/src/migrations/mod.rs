@@ -190,6 +190,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuild_leaves_a_base_alone_when_the_old_index_has_a_damaged_key_for_it() {
+        let (dir, keys) = old_directory(2);
+        let backups_dir = dir.path().join("backups");
+        let index_path = backups_dir.join("index.json");
+        let mut index = load_index(&index_path).unwrap();
+        let base = &mut index.entries[3];
+        base.wrapped_dek.as_mut().unwrap().blob[0] ^= 1;
+        let file = backups_dir.join(&base.filename);
+        let before = std::fs::read(&file).unwrap();
+        save_index(&index_path, &index).unwrap();
+
+        let rebuilt = rebuild(dir.path(), &keys).unwrap();
+
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(rebuilt.find_entry(POINTS[3].0).is_none());
+    }
+
+    #[test]
     fn a_kill_after_any_step_of_a_migration_loses_no_chain() {
         let recoveries: [Recovery; 2] = [("open", open), ("rebuild", rebuild)];
         for (version, files_rewritten) in [(1, POINTS.len()), (2, 2)] {

@@ -2613,21 +2613,21 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_reply_that_breaks_off_is_stored_unless_nothing_readable_arrived() {
-        for (arrived, kept) in [("partial", Some("partial")), (" \n", None)] {
+        for (reasoning, arrived, kept) in [
+            (None, "partial", Some("partial")),
+            (Some(deepseek()), "plan", Some("<think>\nplan")),
+            (None, " \n", None),
+        ] {
             let store = store();
             let body = format!(
                 "{}data: {{\"error\":{{\"message\":\"model failed\"}}}}\n\n",
                 sse_line(arrived)
             );
             let server = mock_completions(ResponseTemplate::new(200).set_body_string(body)).await;
-            let mut generation = send(
-                &context(&store, &api_url(&server)),
-                &store.session_id,
-                "Hello",
-                &[],
-                StopHandle::default(),
-            )
-            .unwrap();
+            let mut ctx = context(&store, &api_url(&server));
+            ctx.reasoning_preset = reasoning;
+            let mut generation =
+                send(&ctx, &store.session_id, "Hello", &[], StopHandle::default()).unwrap();
 
             let events = all_events(&mut generation).await;
 

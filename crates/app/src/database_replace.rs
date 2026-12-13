@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 use crate::backup_points::IndexUnavailable;
-use crate::data_dir::{DATABASE_FILE, sidecar_paths, with_suffix};
+use crate::data_dir::{DATABASE_FILE, holds_database, sidecar_paths, with_suffix};
 
 const REPLACEMENT_SUFFIX: &str = ".import.tmp";
 
@@ -32,6 +32,12 @@ pub enum DatabaseReplaceError {
          cannot replace the database"
     )]
     SchemaMismatch { found: i64, expected: i64 },
+    #[error("failed to look for the database {}", .path.display())]
+    FindDatabase {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("the mandatory backup failed")]
     Backup(#[source] BackupError),
     #[error("the mandatory backup could not run")]
@@ -103,12 +109,12 @@ pub fn check_copy_version(copy: &Path) -> Result<(), DatabaseReplaceError> {
 /// no connection to the database open.
 ///
 /// In order: the copy's schema version is checked ([`check_copy_version`]); a backup of the live
-/// database is taken with `backup_config`, whatever its `enabled` says (ADR-0003), which fails
-/// with [`DatabaseReplaceError::IndexUnavailable`] when a journal that matches neither passkey
-/// keeps the backup index from opening; the copy is exported into a new file beside the live
-/// database; the live database's WAL and SHM files are removed; and the new file is renamed over
-/// the live one. An error at any step before the rename leaves the live database as it was, the
-/// WAL and SHM aside, which hold nothing the backup does not.
+/// database is taken with `backup_config`, whatever its `enabled` says (ADR-0003), unless the file
+/// is missing or empty, which fails with [`DatabaseReplaceError::IndexUnavailable`] when a journal
+/// that matches neither passkey keeps the backup index from opening; the copy is exported into a
+/// new file beside the live database; the live database's WAL and SHM files are removed; and the
+/// new file is renamed over the live one. An error at any step before the rename leaves the live
+/// database as it was, the WAL and SHM aside, which hold nothing the backup does not.
 pub fn replace_database(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -117,7 +123,12 @@ pub fn replace_database(
 ) -> Result<(), DatabaseReplaceError> {
     check_copy_version(copy)?;
     let live = data_dir.join(DATABASE_FILE);
-    if live.exists() {
+    let has_database =
+        holds_database(&live).map_err(|source| DatabaseReplaceError::FindDatabase {
+            path: live.clone(),
+            source,
+        })?;
+    if has_database {
         create_snapshot(data_dir, keys, backup_config).map_err(|error| {
             match IndexUnavailable::from_backup_error(error) {
                 Ok(unavailable) => DatabaseReplaceError::IndexUnavailable(unavailable),
@@ -205,6 +216,7 @@ fn discard_replacement(replacement: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_backup::index::load_index;
     use adamantine_core::persona::PersonaFile;
     use adamantine_storage::db::Database;
 
@@ -247,6 +259,30 @@ mod tests {
         let replaced = Database::open(&dir.path().join(DATABASE_FILE), None).expect("it opens");
         let personas = replaced.list_personas().expect("personas are listed");
         assert_eq!(personas.len(), 1, "{personas:?}");
+    }
+
+    #[test]
+    fn an_empty_database_file_is_replaced_without_becoming_the_newest_backup() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = tempfile::tempdir().expect("temp dir");
+        let copy = plaintext_copy(source.path(), "from-the-copy");
+        let live = dir.path().join(DATABASE_FILE);
+        drop(Database::open(&live, None).expect("a live database"));
+        let config = BackupConfig::default();
+        create_snapshot(dir.path(), None, &config).expect("a backup of it");
+        let newest_point = || {
+            let index = load_index(&dir.path().join("backups").join("index.json"))
+                .expect("the index is read");
+            index.entries.last().expect("a point").id.clone()
+        };
+        let before = newest_point();
+        std::fs::write(&live, b"").expect("the database is emptied");
+
+        replace_database(dir.path(), None, &copy, &config).expect("the database is replaced");
+
+        assert_eq!(newest_point(), before);
+        let replaced = Database::open(&live, None).expect("it opens");
+        assert_eq!(replaced.list_personas().expect("personas").len(), 1);
     }
 
     #[test]

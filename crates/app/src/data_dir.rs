@@ -135,22 +135,26 @@ pub struct DatabaseLost {
 }
 
 impl DatabaseLost {
-    /// Whether the directory `path` lost its database. An empty `data.db` counts as none: a
-    /// database in use holds at least its first page, and SQLite would start a new one in it.
-    /// Files of 3.x awaiting migration never had one.
+    /// Whether the directory `path` lost its database: `data.db` is missing or empty. Files of 3.x
+    /// awaiting migration never had one.
     pub fn find(path: &Path) -> io::Result<Option<Self>> {
-        let has_database = match std::fs::metadata(path.join(DATABASE_FILE)) {
-            Ok(file) => file.len() > 0,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        };
-        if has_database || has_legacy_data(path) {
+        if holds_database(&path.join(DATABASE_FILE))? || has_legacy_data(path) {
             return Ok(None);
         }
         Ok(way_back(path)?.map(|way_back| Self {
             path: path.to_path_buf(),
             way_back,
         }))
+    }
+}
+
+/// Whether there is a database in the file `path`. An empty file counts as none: a database in use
+/// holds at least its first page, and SQLite would start a new one in it.
+pub(crate) fn holds_database(path: &Path) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(file) => Ok(file.len() > 0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

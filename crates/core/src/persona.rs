@@ -37,7 +37,7 @@ impl std::fmt::Display for PersonaId {
 }
 
 /// A user persona with a display name and freeform persona description text.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersonaFile {
     pub name: String,
     pub persona: String,

@@ -78,7 +78,7 @@ impl std::fmt::Display for CharacterId {
 }
 
 /// A character card following the SillyTavern V2 spec, with optional V1 fallback fields.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CharacterCard {
     pub name: String,
     pub description: String,

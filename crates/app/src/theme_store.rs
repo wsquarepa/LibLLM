@@ -930,7 +930,7 @@ fn shown_paths(paths: &[PathBuf]) -> String {
 
 /// What a save expects the theme file it writes to hold still: what the theme editor last saw
 /// in it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ThemeBaseline {
     /// A theme set of one theme whose object is this. A file that only reformats the object or
     /// reorders its keys still holds it.

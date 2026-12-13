@@ -4,9 +4,6 @@
 //! never becomes an entry, and its refusal is kept to be shown instead. The per-message cap is
 //! decided in the order the files were attached, whichever is read first.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
 use gpui::{FocusHandle, SharedString, Task};
@@ -16,10 +13,6 @@ use super::file_rows::{AttachedFile, SEPARATOR, sized, token_count};
 const READING: &str = "Reading\u{2026}";
 /// What a thumbnail says in place of the count of a kept file that could not be counted.
 const NOT_COUNTED: &str = "tokens not counted";
-
-/// Names one pending entry for as long as it exists, wherever it moves in the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct EntryId(u64);
 
 /// What a read of one file came to: the attachment, or the refusal to show.
 pub(super) type ReadOutcome = Result<Attachment, String>;
@@ -36,9 +29,9 @@ pub(super) enum EntryState {
     Read(Attachment),
 }
 
-/// One thumbnail: a file being read or read, with the focus its thumbnail takes.
+/// One thumbnail: a file being read or read, with the focus its thumbnail takes, which also tells
+/// it from every other thumbnail, wherever it moves.
 pub(super) struct PendingEntry {
-    pub(super) id: EntryId,
     pub(super) focus: FocusHandle,
     pub(super) state: EntryState,
 }
@@ -85,9 +78,6 @@ pub(super) struct PendingAttachments {
     entries: Vec<PendingEntry>,
     /// Why files were refused since the last attach began, shown in the attachment area.
     refusals: Vec<SharedString>,
-    /// The last id given, shared with every list set aside from this one, so no two entries of
-    /// either ever have the same id.
-    last_id: Rc<Cell<u64>>,
 }
 
 impl PendingAttachments {
@@ -95,31 +85,21 @@ impl PendingAttachments {
         &self.entries
     }
 
-    pub(super) fn ids(&self) -> Vec<EntryId> {
-        self.entries.iter().map(|entry| entry.id).collect()
+    /// Which thumbnails these are, in order.
+    pub(super) fn thumbnails(&self) -> Vec<FocusHandle> {
+        self.entries
+            .iter()
+            .map(|entry| entry.focus.clone())
+            .collect()
     }
 
     pub(super) fn refusals(&self) -> &[SharedString] {
         &self.refusals
     }
 
-    /// An id no entry has had.
-    pub(super) fn new_id(&mut self) -> EntryId {
-        let id = self.last_id.get() + 1;
-        self.last_id.set(id);
-        EntryId(id)
-    }
-
     /// Adds a thumbnail for the file `name` being read by `read`, after the others.
-    pub(super) fn push_reading(
-        &mut self,
-        id: EntryId,
-        name: String,
-        focus: FocusHandle,
-        read: Task<()>,
-    ) {
+    pub(super) fn push_reading(&mut self, name: String, focus: FocusHandle, read: Task<()>) {
         self.entries.push(PendingEntry {
-            id,
             focus,
             state: EntryState::Reading { name, _read: read },
         });
@@ -137,7 +117,6 @@ impl PendingAttachments {
         let restored: Vec<PendingEntry> = attachments
             .into_iter()
             .map(|attachment| PendingEntry {
-                id: self.new_id(),
                 focus: focus(),
                 state: EntryState::Waiting(attachment),
             })
@@ -156,12 +135,17 @@ impl PendingAttachments {
         self.decide(per_message_bytes);
     }
 
-    /// Ends the read of entry `id`. A refused file loses its thumbnail and its refusal is kept.
+    /// Ends the read of `thumbnail`. A refused file loses its thumbnail and its refusal is kept.
     /// A file read whole is decided once every file attached before it is: it is kept unless it
     /// takes the extracted text of the files kept before it over `per_message_bytes`. A read
     /// whose thumbnail was removed meanwhile is forgotten.
-    pub(super) fn finish(&mut self, id: EntryId, outcome: ReadOutcome, per_message_bytes: usize) {
-        let Some(position) = self.entries.iter().position(|entry| entry.id == id) else {
+    pub(super) fn finish(
+        &mut self,
+        thumbnail: &FocusHandle,
+        outcome: ReadOutcome,
+        per_message_bytes: usize,
+    ) {
+        let Some(position) = self.position(thumbnail) else {
             return;
         };
         match outcome {
@@ -200,27 +184,11 @@ impl PendingAttachments {
         }
     }
 
-    /// Whether entry `id` is one of these.
-    pub(super) fn holds(&self, id: EntryId) -> bool {
-        self.entries.iter().any(|entry| entry.id == id)
-    }
-
-    /// Takes every entry and the refusals away, files still being read included, to be put back
-    /// later with [`Self::put_back`]. Both lists give their ids from one counter, so no id given
-    /// by either is ever given by the other.
-    pub(super) fn set_aside(&mut self) -> Self {
-        Self {
-            entries: std::mem::take(&mut self.entries),
-            refusals: std::mem::take(&mut self.refusals),
-            last_id: Rc::clone(&self.last_id),
-        }
-    }
-
-    /// Replaces the entries and the refusals with those `aside` holds, dropping the reads of
-    /// those replaced.
-    pub(super) fn put_back(&mut self, aside: Self) {
-        self.entries = aside.entries;
-        self.refusals = aside.refusals;
+    /// Where `thumbnail` is, if it is one of these.
+    pub(super) fn position(&self, thumbnail: &FocusHandle) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.focus == *thumbnail)
     }
 
     /// Shows `refusal` with the others.
@@ -232,10 +200,14 @@ impl PendingAttachments {
         self.refusals.clear();
     }
 
-    /// Removes entry `id`, returning where it was, then decides the files that waited behind
+    /// Removes `thumbnail`, returning where it was, then decides the files that waited behind
     /// it under `per_message_bytes`, as [`Self::finish`] does.
-    pub(super) fn remove(&mut self, id: EntryId, per_message_bytes: usize) -> Option<usize> {
-        let position = self.entries.iter().position(|entry| entry.id == id)?;
+    pub(super) fn remove(
+        &mut self,
+        thumbnail: &FocusHandle,
+        per_message_bytes: usize,
+    ) -> Option<usize> {
+        let position = self.position(thumbnail)?;
         self.entries.remove(position);
         self.decide(per_message_bytes);
         Some(position)
@@ -263,22 +235,5 @@ impl PendingAttachments {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.refusals.clear();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::PendingAttachments;
-
-    #[test]
-    fn a_list_set_aside_and_the_one_it_left_never_give_the_same_id() {
-        let mut live = PendingAttachments::default();
-        live.new_id();
-        let mut aside = live.set_aside();
-        let ids = [aside.new_id(), live.new_id(), aside.new_id()];
-        live.put_back(aside);
-        let after = live.new_id();
-        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
-        assert!(!ids.contains(&after), "{ids:?} {after:?}");
     }
 }

@@ -7,14 +7,14 @@
 use adamantine_app::chat::ChatConnection;
 use adamantine_core::session::NodeId;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
-use super::pending_attachments::{EntryId, PendingAttachments};
+use super::pending_attachments::PendingAttachments;
 use super::{COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_EDIT_SELECTOR, ChatView};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -32,7 +32,7 @@ pub(super) struct ComposerEdit {
     node_id: NodeId,
     /// The message's stored text, and the thumbnails its stored files were given.
     original: String,
-    original_files: Vec<EntryId>,
+    original_files: Vec<FocusHandle>,
     set_aside_text: String,
     set_aside_files: PendingAttachments,
 }
@@ -54,7 +54,7 @@ impl ChatView {
     pub(super) fn unsaved_composer_edit(&self, cx: &App) -> Option<String> {
         let edit = self.composer_edit.as_ref()?;
         let text = self.composer_text(cx);
-        let changed = text != edit.original || self.attachments.ids() != edit.original_files;
+        let changed = text != edit.original || self.attachments.thumbnails() != edit.original_files;
         changed.then_some(text)
     }
 
@@ -82,7 +82,7 @@ impl ChatView {
         self.begin_composer_edit(node_id, text, window, cx);
         self.keep_stored_files(files, connection, cx);
         if let Some(edit) = self.composer_edit.as_mut() {
-            edit.original_files = self.attachments.ids();
+            edit.original_files = self.attachments.thumbnails();
         }
     }
 
@@ -102,7 +102,7 @@ impl ChatView {
             .row_of(node_id)
             .map_or_else(String::new, |row| self.messages()[row].stored_text.clone());
         let set_aside_text = self.composer.read(cx).value().to_string();
-        let set_aside_files = self.attachments.set_aside();
+        let set_aside_files = std::mem::take(&mut self.attachments);
         self.composer_edit = Some(ComposerEdit {
             node_id,
             original,
@@ -138,7 +138,7 @@ impl ChatView {
         self.composer.update(cx, |composer, cx| {
             composer.set_value(edit.set_aside_text, window, cx);
         });
-        self.attachments.put_back(edit.set_aside_files);
+        self.attachments = edit.set_aside_files;
         self.forget_command_listing();
         self.open.note = None;
         self.recount_prompt(cx);

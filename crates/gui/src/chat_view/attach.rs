@@ -9,16 +9,16 @@ use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::file_rows::AttachedFile;
-use super::pending_attachments::{EntryId, PendingEntry, ReadOutcome};
+use super::pending_attachments::{PendingEntry, ReadOutcome};
 use super::viewer_summary::Holding;
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
@@ -230,52 +230,71 @@ impl ChatView {
         &mut self,
         name: String,
         read: impl Future<Output = ReadOutcome> + Send + 'static,
-        finish: fn(&mut Self, EntryId, ReadOutcome, &mut Context<Self>),
+        finish: fn(&mut Self, &FocusHandle, ReadOutcome, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
-        let id = self.attachments.new_id();
+        let thumbnail = cx.focus_handle().tab_stop(true);
+        let read_for = thumbnail.clone();
         let read = tokio_bridge::spawn(cx, read);
         let task = cx.spawn(async move |this, cx| {
             let outcome = read.await.unwrap_or_else(|error| Err(error_chain(&error)));
-            this.update(cx, |view, cx| finish(view, id, outcome, cx))
+            this.update(cx, |view, cx| finish(view, &read_for, outcome, cx))
                 .ok();
         });
-        self.attachments
-            .push_reading(id, name, cx.focus_handle().tab_stop(true), task);
+        self.attachments.push_reading(name, thumbnail, task);
     }
 
-    /// Ends the read of attached file `id` under the `[files]` settings as they are now, so a
+    /// Ends the read of attached file `thumbnail` under the `[files]` settings as they are now, so a
     /// file read after attachments were turned off is refused.
-    fn finish_attached_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
+    fn finish_attached_read(
+        &mut self,
+        thumbnail: &FocusHandle,
+        outcome: ReadOutcome,
+        cx: &mut Context<Self>,
+    ) {
         let outcome = if self.files.enabled {
             outcome
         } else {
             Err(ATTACHMENTS_OFF.to_owned())
         };
-        self.finish_read(id, outcome, cx);
+        self.finish_read(thumbnail, outcome, cx);
     }
 
-    /// Ends the read of thumbnail `id` with `outcome`.
-    fn finish_read(&mut self, id: EntryId, outcome: ReadOutcome, cx: &mut Context<Self>) {
+    /// Ends the read of `thumbnail` with `outcome`.
+    fn finish_read(
+        &mut self,
+        thumbnail: &FocusHandle,
+        outcome: ReadOutcome,
+        cx: &mut Context<Self>,
+    ) {
         let per_message_bytes = self.files.per_message_bytes;
         // A draft set aside by an edit keeps reading its files meanwhile.
         match self.composer_edit.as_mut() {
-            Some(edit) if !self.attachments.holds(id) => {
+            Some(edit) if self.attachments.position(thumbnail).is_none() => {
                 edit.set_aside_files_mut()
-                    .finish(id, outcome, per_message_bytes);
+                    .finish(thumbnail, outcome, per_message_bytes);
             }
             _ => {
-                self.attachments.finish(id, outcome, per_message_bytes);
+                self.attachments
+                    .finish(thumbnail, outcome, per_message_bytes);
                 self.recount_prompt(cx);
             }
         }
         cx.notify();
     }
 
-    /// Removes thumbnail `id`, moving the focus it had to the thumbnail now in its place, the
+    /// Removes `thumbnail`, moving the focus it had to the thumbnail now in its place, the
     /// one before it, or the draft text.
-    fn remove_attachment(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(position) = self.attachments.remove(id, self.files.per_message_bytes) else {
+    fn remove_attachment(
+        &mut self,
+        thumbnail: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(position) = self
+            .attachments
+            .remove(thumbnail, self.files.per_message_bytes)
+        else {
             return;
         };
         let entries = self.attachments.entries();
@@ -293,19 +312,21 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Opens the viewer on thumbnail `id` once its file is read, and gives the focus back to
+    /// Opens the viewer on `thumbnail` once its file is read, and gives the focus back to
     /// the thumbnail. A file still being read has no text to show yet.
-    fn open_thumbnail(&mut self, id: EntryId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((file, focus)) = self
+    fn open_thumbnail(
+        &mut self,
+        thumbnail: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = self
             .attachments
-            .entries()
-            .iter()
-            .find(|entry| entry.id == id)
-            .and_then(|entry| Some((entry.viewed()?, entry.focus.clone())))
-        else {
-            return;
-        };
-        self.open_attachment_viewer(file, Holding::Pending, &focus, window, cx);
+            .position(thumbnail)
+            .and_then(|position| self.attachments.entries()[position].viewed());
+        if let Some(file) = file {
+            self.open_attachment_viewer(file, Holding::Pending, thumbnail, window, cx);
+        }
     }
 
     /// The paperclip at the start of the composer footer, while attachments are turned on.
@@ -371,7 +392,7 @@ impl ChatView {
     }
 
     fn thumbnail(&self, index: usize, entry: &PendingEntry, cx: &mut Context<Self>) -> AnyElement {
-        let id = entry.id;
+        let [crossed_out, opened, deleted] = [(); 3].map(|()| entry.focus.clone());
         let label: SharedString = entry.label().into();
         let theme = cx.theme();
         let remove = Button::new(("chat-attachment-remove", index))
@@ -382,7 +403,7 @@ impl ChatView {
             .tab_stop(false)
             .accessibility_label("Remove attachment")
             .on_click(cx.listener(move |view, _, window, cx| {
-                view.remove_attachment(id, window, cx);
+                view.remove_attachment(&crossed_out, window, cx);
             }));
         h_flex()
             .id(("chat-attachment", index))
@@ -394,11 +415,11 @@ impl ChatView {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |view, _: &RemoveChip, window, cx| {
-                view.remove_attachment(id, window, cx);
+                view.remove_attachment(&deleted, window, cx);
             }))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, window, cx| {
-                view.open_thumbnail(id, window, cx);
+                view.open_thumbnail(&opened, window, cx);
             }))
             .h(THUMBNAIL_HEIGHT)
             .max_w(THUMBNAIL_MAX_WIDTH)

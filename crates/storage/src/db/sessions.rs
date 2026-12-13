@@ -2878,6 +2878,29 @@ mod tests {
     }
 
     #[test]
+    fn splicing_moves_every_branch_under_the_new_message_and_keeps_the_one_shown() {
+        let mut db = setup_db();
+        branching_session(&mut db);
+        db.select_branch("sess-branch", &[(0, 1)], 1).unwrap();
+
+        db.splice_message("sess-branch", 3, 0, &summary_message())
+            .unwrap();
+
+        let mut tree = db.load_session("sess-branch").unwrap().tree;
+        assert_eq!(tree.head(), Some(1));
+        assert_eq!(tree.current_branch_ids(), [0, 3, 1]);
+        assert_eq!(tree.node(0).unwrap().children, [3]);
+        assert_eq!(tree.node(3).unwrap().children, [1, 2]);
+        assert_eq!(tree.node(3).unwrap().message.content, "They said hello.");
+        tree.switch_to(0);
+        assert_eq!(
+            tree.head(),
+            Some(1),
+            "the branch followed is still followed"
+        );
+    }
+
+    #[test]
     fn loading_a_session_not_stored_says_so() {
         let loaded = setup_db().load_session("nope");
 

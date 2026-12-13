@@ -76,8 +76,8 @@ impl ExportCancel {
 /// - [`DbError::ExportOntoSource`] when `destination` is `source` or one of its WAL files
 ///   ([`refuse_source_as_destination`]), before anything is written;
 /// - [`DbError::ExportCancelled`] when `cancel` was cancelled;
-/// - [`DbError::SchemaOutdated`] when the source's schema is older than this build's, before
-///   anything is copied;
+/// - [`DbError::SchemaOutdated`] when the source's schema is older than this build's, and
+///   [`DbError::SchemaNewer`] when it is newer, before anything is copied;
 /// - [`DbError::Query`] when the source cannot be attached (missing file, wrong key) or read, or
 ///   the copy cannot be written;
 /// - [`DbError::Io`] when a file cannot be inspected, removed, restricted or renamed.

@@ -1,7 +1,8 @@
 //! Character card rows keyed by UUID (ADR-0018).
 //!
-//! Names are unique among live cards: their unique index leaves out deleted characters. A deleted character keeps its UUID and name so that the sessions and messages
-//! naming it still read; it can be loaded by id but is never listed, found by name or changed.
+//! Names are unique among live cards: their unique index leaves out deleted characters. A deleted
+//! character keeps its UUID and name so that the sessions and messages naming it still read; it
+//! can be loaded by id but is never listed, found by name or changed.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 

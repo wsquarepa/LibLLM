@@ -235,15 +235,16 @@ impl Database {
     }
 
     /// Opens an existing database read-only and requires the current schema.
-    /// Returns [`DbError::Missing`] for a missing file or [`DbError::SchemaOutdated`] for an
-    /// older schema. Other errors include failed reads and incorrect keys.
+    /// Returns [`DbError::Missing`] for a missing file, [`DbError::SchemaOutdated`] for an older
+    /// schema or [`DbError::SchemaNewer`] for a newer one. Other errors include failed reads and incorrect keys.
     pub fn open_for_reading(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         Self::open_read_only(path, key)
     }
 
     /// Opens a connection without running migrations. The caller must hold the writer lock
     /// to write through this handle. Returns [`DbError::SchemaOutdated`] if the main connection
-    /// has yet to apply the latest migration, plus any errors opening the connection.
+    /// has yet to apply the latest migration, [`DbError::SchemaNewer`] if a newer build wrote the
+    /// database, plus any errors opening the connection.
     pub fn open_current(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         suppress_sqlcipher_log();
         let encrypted = key.is_some();
@@ -264,7 +265,7 @@ impl Database {
     /// Opens an existing database through a read-only connection, for a process that holds no
     /// writer lock and must leave the directory as it found it: nothing is created or migrated and
     /// the database file is never written. SQLite may still create the WAL sidecar files. Returns
-    /// the schema error of [`Self::open_for_reading`], plus the errors of reading the database,
+    /// the schema errors of [`Self::open_for_reading`], plus the errors of reading the database,
     /// which include a key that does not open it.
     pub fn open_read_only(path: &Path, key: Option<&DerivedKey>) -> Result<Self> {
         let (database, version) = Self::open_read_only_at_any_version(path, key)?;

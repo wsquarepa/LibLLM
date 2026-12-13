@@ -78,7 +78,8 @@ fn named(id: Uuid, name: &str, sampling: &SamplingParams) -> SamplingPreset {
 }
 
 impl Database {
-    /// Every sampling preset, ordered by name ignoring case.
+    /// Every sampling preset, ordered by name ignoring case, while the other preset kinds list by
+    /// exact name.
     pub fn list_sampling_presets(&self) -> Result<Vec<SamplingPreset>> {
         let mut presets: Vec<SamplingPreset> = self
             .list_presets()?

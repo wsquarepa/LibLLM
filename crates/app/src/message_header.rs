@@ -94,7 +94,7 @@ impl MessageAuthors {
     ) -> Result<Self, DbError> {
         let (persona, persona_deleted) = match session.persona.as_ref() {
             Some(id) => {
-                let loaded = load_active_persona(session, Some(db))?;
+                let loaded = load_active_persona(session, db)?;
                 (
                     Some(Member {
                         id: id.clone(),

@@ -27,26 +27,25 @@ pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
     .map(|candidates| candidates.likely().clone())
 }
 
-/// The session's persona, or `None` when it has none, there is no database, or the persona no
-/// longer exists. A persona that exists but cannot be read is the error.
+/// The session's persona, or `None` when it has none or the persona no longer exists. A persona
+/// that exists but cannot be read is the error.
 pub fn load_active_persona(
     session: &Session,
-    db: Option<&Database>,
+    db: &Database,
 ) -> Result<Option<PersonaFile>, DbError> {
-    match (session.persona.as_ref(), db) {
-        (Some(id), Some(db)) => optional(db.load_persona(id)),
-        _ => Ok(None),
+    match &session.persona {
+        Some(id) => optional(db.load_persona(id)),
+        None => Ok(None),
     }
 }
 
-/// The author's note of the session's character card, or `None` when the session has no
-/// character, there is no database, or the card has no note. Errors when the card cannot be
-/// read.
+/// The author's note of the session's character card, or `None` when the session has no character
+/// or the card has no note. Errors when the card cannot be read.
 pub fn load_active_card_author_note(
     session: &Session,
-    db: Option<&Database>,
+    db: &Database,
 ) -> Result<Option<adamantine_core::author_note::AuthorNote>, DbError> {
-    let (Some(character), Some(db)) = (session.character(), db) else {
+    let Some(character) = session.character() else {
         return Ok(None);
     };
     Ok(db.load_character(character)?.author_note)

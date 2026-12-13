@@ -323,7 +323,7 @@ fn user_name(db: &Database, id: Option<&PersonaId>) -> Option<String> {
         persona: id.cloned(),
         ..Session::default()
     };
-    persona_name(&session, Some(db))
+    persona_name(&session, db)
         .inspect_err(|error| {
             tracing::warn!(persona = id.map(tracing::field::display), error = %error_chain(&error), "sessions_store.persona_unreadable");
         })

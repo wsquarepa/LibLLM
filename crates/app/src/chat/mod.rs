@@ -534,10 +534,10 @@ pub(crate) fn load_turn_prompt(
             },
         )?,
         None => {
-            let card = session_card(session, Some(db))?;
+            let card = session_card(session, db)?;
             TurnPrompt::load(
                 session,
-                Some(db),
+                db,
                 &context,
                 &global_worldbooks,
                 &ctx.regex,

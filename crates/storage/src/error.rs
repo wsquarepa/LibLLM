@@ -132,11 +132,6 @@ pub enum DbError {
     #[error("the built-in system prompt {id} cannot be deleted")]
     DeleteBuiltinSystemPrompt { id: Uuid },
 
-    /// `operation` needs the database, and this run has no handle to it (e.g. a session saved
-    /// or a group turn read in a mode without one).
-    #[error("{operation} needs the database, and this run has none")]
-    DatabaseNotAvailable { operation: &'static str },
-
     /// A serde_json serialization or deserialization error.
     #[error("{context}")]
     Json {

@@ -77,7 +77,7 @@ pub(crate) fn load_group_turn(
     };
     let prompt = TurnPrompt::load(
         session,
-        Some(db),
+        db,
         settings.context,
         settings.global_worldbooks,
         settings.regex,

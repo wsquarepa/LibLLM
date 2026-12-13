@@ -33,16 +33,13 @@ use crate::message_header::role_name;
 use crate::sessions::{load_active_card_author_note, load_active_persona};
 
 /// The card of the session's single character, live or deleted: a deleted character's card
-/// carries its name and no content. `None` for a session without a single character or without a
-/// database. Errors when the card cannot be read.
-pub fn session_card(
-    session: &Session,
-    db: Option<&Database>,
-) -> Result<Option<CharacterCard>, DbError> {
-    let (Some(character), Some(db)) = (session.character(), db) else {
-        return Ok(None);
-    };
-    db.load_character(character).map(Some)
+/// carries its name and no content. `None` for a session without a single character. Errors when
+/// the card cannot be read.
+pub fn session_card(session: &Session, db: &Database) -> Result<Option<CharacterCard>, DbError> {
+    session
+        .character()
+        .map(|character| db.load_character(character))
+        .transpose()
 }
 
 const CHAR_PLACEHOLDER: &str = "{{char}}";
@@ -91,10 +88,7 @@ impl RoleNames {
         if character.deleted {
             return Ok(None);
         }
-        Ok(Some(Self::new(
-            character.name,
-            persona_name(session, Some(db))?,
-        )))
+        Ok(Some(Self::new(character.name, persona_name(session, db)?)))
     }
 
     pub fn fill(&self, text: &str) -> String {
@@ -106,17 +100,17 @@ impl RoleNames {
 
 /// The name that fills `{{char}}` for the session's single character: the name on `card`, the
 /// card the turn renders, else the name stored for the character. `None` for a session without a
-/// single character, one whose card is neither given nor stored, or one whose character is a
-/// deleted character. Errors when the stored name cannot be read.
+/// single character, or one whose character is a deleted character. Errors when the stored name
+/// cannot be read.
 fn solo_character_name(
     session: &Session,
-    db: Option<&Database>,
+    db: &Database,
     card: Option<&CharacterCard>,
 ) -> Result<Option<String>, DbError> {
-    match (session.character(), card, db) {
-        (None, _, _) | (Some(_), None, None) => Ok(None),
-        (Some(_), Some(card), _) => Ok(Some(card.name.clone())),
-        (Some(character), None, Some(db)) => {
+    match (session.character(), card) {
+        (None, _) => Ok(None),
+        (Some(_), Some(card)) => Ok(Some(card.name.clone())),
+        (Some(character), None) => {
             let character = db.resolve_character(character)?;
             Ok((!character.deleted).then_some(character.name))
         }
@@ -124,7 +118,7 @@ fn solo_character_name(
 }
 
 /// The name of the session's persona, or the unnamed user's when it has none.
-pub(crate) fn persona_name(session: &Session, db: Option<&Database>) -> Result<String, DbError> {
+pub(crate) fn persona_name(session: &Session, db: &Database) -> Result<String, DbError> {
     Ok(user_name(load_active_persona(session, db)?.as_ref()))
 }
 
@@ -252,10 +246,7 @@ struct TurnReads {
 
 /// The World books `ids`, in order, ready to scan, and the UUIDs among them that name no book.
 /// A book that exists but cannot be read is the error.
-fn load_runtime_worldbooks(
-    ids: &[Uuid],
-    db: Option<&Database>,
-) -> Result<RuntimeWorldBooks, DbError> {
+fn load_runtime_worldbooks(ids: &[Uuid], db: &Database) -> Result<RuntimeWorldBooks, DbError> {
     let _span = tracing::info_span!(
         "worldbook.runtime",
         phase = "hydrate",
@@ -266,7 +257,6 @@ fn load_runtime_worldbooks(
         loaded: Vec::new(),
         missing: Vec::new(),
     };
-    let Some(db) = db else { return Ok(books) };
     for &id in ids {
         match optional(db.get_worldbook(id))? {
             Some(book) => books.loaded.push(LoadedWorldBook::new(id, book)),
@@ -392,12 +382,10 @@ impl TurnPrompt {
     /// When `system.group` is set the prompt is a group turn's, spoken by `system.card`:
     /// `{{char}}` is the speaker's name, the speaker's card author's note applies, each reply on
     /// the branch that records its speaker is sent after that speaker's name and `: `, and the
-    /// prompt ends with the speaker's name and `: `, which opens the reply. A group turn needs
-    /// `db` to name the replies' speakers: without it the turn is refused with
-    /// [`DbError::DatabaseNotAvailable`].
+    /// prompt ends with the speaker's name and `: `, which opens the reply.
     pub fn load(
         session: &Session,
-        db: Option<&Database>,
+        db: &Database,
         context: &ContextManager,
         global_worldbooks: &[Uuid],
         regex: &[RegexRule],
@@ -412,12 +400,7 @@ impl TurnPrompt {
             Some(_) => TurnReads {
                 names: system.card.map(|card| RoleNames::new(&card.name, user)),
                 card_note: system.card.and_then(|card| card.author_note.clone()),
-                reply_speakers: Some(reply_speakers(
-                    session,
-                    db.ok_or(DbError::DatabaseNotAvailable {
-                        operation: "naming a group's reply speakers",
-                    })?,
-                )?),
+                reply_speakers: Some(reply_speakers(session, db)?),
                 persona,
                 worldbooks,
             },
@@ -900,7 +883,6 @@ mod tests {
     use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::persona::PersonaId;
     use adamantine_core::preset::builtin_context_presets;
-    use adamantine_core::system_block::GroupCast;
     use adamantine_core::worldinfo::Entry;
     use adamantine_storage::DbError;
 
@@ -954,7 +936,7 @@ mod tests {
 
         let prompt = TurnPrompt::load(
             &session,
-            None,
+            &Database::open_in_memory().unwrap(),
             &ContextManager::new(4096),
             &[],
             &[],
@@ -990,7 +972,7 @@ mod tests {
     fn rendered_with(session: &Session, files: &FilesConfig) -> String {
         TurnPrompt::load(
             session,
-            None,
+            &Database::open_in_memory().unwrap(),
             &ContextManager::new(4096),
             &[],
             &[],
@@ -1043,7 +1025,7 @@ mod tests {
         let session = session_with_an_attachment("read @notes.md", "again");
         let prompt = TurnPrompt::load(
             &session,
-            None,
+            &Database::open_in_memory().unwrap(),
             &ContextManager::new(4096),
             &[],
             &[],
@@ -1147,7 +1129,7 @@ mod tests {
             None
         );
         assert_eq!(
-            solo_character_name(&session, Some(&db), None).expect("the name is read"),
+            solo_character_name(&session, &db, None).expect("the name is read"),
             None
         );
     }
@@ -1177,7 +1159,7 @@ mod tests {
 
         let error = TurnPrompt::load(
             &session,
-            Some(&db),
+            &db,
             &ContextManager::new(4096),
             &[],
             &[],
@@ -1192,44 +1174,6 @@ mod tests {
         .expect("the unreadable persona is reported");
 
         assert!(matches!(error, DbError::Query { .. }), "{error:?}");
-    }
-
-    #[test]
-    fn a_group_turn_without_a_database_is_refused() {
-        let members = [named_card("Ada"), named_card("Bob")];
-
-        let error = TurnPrompt::load(
-            &Session::default(),
-            None,
-            &ContextManager::new(4096),
-            &[],
-            &[],
-            &TurnPresets {
-                instruct: &InstructPreset::default(),
-                reasoning: None,
-                context: &default_context(),
-            },
-            &SystemBlockInputs {
-                card: members.first(),
-                group: Some(GroupCast {
-                    members: &members,
-                    scenario: None,
-                }),
-                ..SystemBlockInputs::default()
-            },
-        )
-        .err()
-        .expect("a group turn names its replies' speakers from the database");
-
-        assert!(
-            matches!(
-                error,
-                DbError::DatabaseNotAvailable {
-                    operation: "naming a group's reply speakers"
-                }
-            ),
-            "{error:?}"
-        );
     }
 
     #[test]
@@ -1248,7 +1192,7 @@ mod tests {
         let prompt = |session: &Session, card| {
             TurnPrompt::load(
                 session,
-                Some(&db),
+                &db,
                 &ContextManager::new(4096),
                 &[],
                 &[],
@@ -1317,7 +1261,7 @@ mod tests {
 
         let rendered = TurnPrompt::load(
             &session,
-            Some(&db),
+            &db,
             &ContextManager::new(4096),
             &[global],
             &[],
@@ -1381,7 +1325,7 @@ mod tests {
 
         let prompt = TurnPrompt::load(
             &session,
-            Some(&db),
+            &db,
             &ContextManager::new(4096),
             &[],
             &[],
@@ -1439,7 +1383,7 @@ mod tests {
         };
         TurnPrompt::load(
             session,
-            Some(db),
+            db,
             &ContextManager::new(4096),
             &[],
             &[],
@@ -1471,7 +1415,7 @@ mod tests {
             &card_with_instructions("Ada", "Stay in character as {{char}}, talking to {{user}}."),
         );
         let session = solo_session(&ada);
-        let card = session_card(&session, Some(&db)).expect("card is read");
+        let card = session_card(&session, &db).expect("card is read");
 
         let text = turn_prompt(&session, &db, card.as_ref()).render(0).text;
 
@@ -1490,7 +1434,7 @@ mod tests {
             session.tree.head(),
             Message::new(Role::Assistant, "Hi, I".to_owned()),
         );
-        let card = session_card(&session, Some(&db)).expect("card is read");
+        let card = session_card(&session, &db).expect("card is read");
 
         let text = turn_prompt(&session, &db, card.as_ref())
             .continuing()
@@ -1506,7 +1450,7 @@ mod tests {
         let render = |name: &str, instructions: &str| {
             let ada = store_card(&db, &card_with_instructions(name, instructions));
             let session = solo_session(&ada);
-            let card = session_card(&session, Some(&db)).expect("card is read");
+            let card = session_card(&session, &db).expect("card is read");
             turn_prompt(&session, &db, card.as_ref()).render(0).text
         };
 

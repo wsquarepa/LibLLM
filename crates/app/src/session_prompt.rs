@@ -125,7 +125,7 @@ pub fn choices_for_session(
     let (card, card_note) = if session.is_group() {
         (CardSlot::EachSpeaker, CardNote::EachSpeaker)
     } else {
-        match session_card(&session, Some(db)) {
+        match session_card(&session, db) {
             Ok(card) => {
                 let card = session.character().zip(card.as_ref());
                 (card_slot(card), card_note(card))

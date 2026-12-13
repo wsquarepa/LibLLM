@@ -31,25 +31,15 @@ fn session_metadata_loads_without_interface_state() {
         ..common::linear_session(vec![common::user_msg("hello")])
     };
     db.insert_session("metadata", &session, None).unwrap();
-    let persona = sessions::load_active_persona(&session, Some(&db))
+    let persona = sessions::load_active_persona(&session, &db)
         .unwrap()
         .unwrap();
     assert_eq!(persona.name, "Player");
     assert_eq!(persona.persona, "A traveller.");
     assert!(
-        sessions::load_active_card_author_note(&session, Some(&db))
+        sessions::load_active_card_author_note(&session, &db)
             .unwrap()
             .is_some()
-    );
-    assert!(
-        sessions::load_active_persona(&session, None)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        sessions::load_active_card_author_note(&session, None)
-            .unwrap()
-            .is_none()
     );
 }
 

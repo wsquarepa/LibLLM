@@ -143,7 +143,10 @@ impl Question {
         if let Some(passkey) = &self.passkey
             && passkey.read(cx).text().len() == 0
         {
-            self.refuse(EMPTY_PASSKEY.into(), window, cx);
+            // A key held since the passkey was refused must not hide why it was.
+            if let Stage::Asking { refused: None } = self.stage {
+                self.refuse(EMPTY_PASSKEY.into(), window, cx);
+            }
             return false;
         }
         self.stage = Stage::Working;
@@ -170,18 +173,19 @@ impl Question {
     }
 }
 
-/// Answers `question` with `chosen`, unless its confirmed work runs.
+/// Answers `question` with `chosen`, unless its confirmed work runs or, for work, has failed.
 fn choose(question: &Entity<Question>, chosen: &Chosen, window: &mut Window, cx: &mut App) {
     let asked = question.read(cx);
-    let (false, Some(dialog)) = (matches!(asked.stage, Stage::Working), asked.dialog) else {
+    let Some(dialog) = asked.dialog else {
         return;
     };
-    match chosen {
-        Chosen::Closes(run) => {
+    match (chosen, &asked.stage) {
+        (_, Stage::Working) | (Chosen::Works(_), Stage::Failed(_)) => {}
+        (Chosen::Closes(run), Stage::Asking { .. } | Stage::Failed(_)) => {
             window.close_dialog_by_id(dialog, cx);
             run(window, cx);
         }
-        Chosen::Works(run) => {
+        (Chosen::Works(run), Stage::Asking { .. }) => {
             let reported = Reported {
                 title: asked.title,
                 question: question.downgrade(),
@@ -497,7 +501,7 @@ impl Render for Question {
                 .pt_3()
                 .child(
                     Input::new(passkey)
-                        .disabled(working)
+                        .disabled(!matches!(self.stage, Stage::Asking { .. }))
                         .aria_label("Passkey of the chain"),
                 )
         });

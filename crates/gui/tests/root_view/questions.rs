@@ -35,7 +35,7 @@ use gpui::{ClipboardItem, Entity, FocusHandle, TestAppContext, VisualTestContext
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::restore::rewind_to_before_the_preset_import;
+use crate::restore::{rewind_to_before_the_preset_import, safety_copies};
 use crate::support::*;
 use crate::verify::open_with_an_archived_chain;
 
@@ -397,6 +397,7 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
     ];
 
     assert_keys(&mut visual, &shown, &questions);
+    assert_eq!(safety_copies(), 0, "no Enter replaced or restored anything");
 }
 
 /// Opens Settings with every listed backup point in view.
@@ -556,6 +557,11 @@ async fn a_working_question_takes_no_key_and_nothing_in_it_moves(cx: &mut TestAp
             assert_eq!(taken.as_deref().map(String::as_str), kind.map(|_| PASSKEY));
             assert_eq!(places(&mut visual), asking, "after it was refused");
             assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());
+            let with_details = 3 + usize::from(kind.is_some());
+            if kind.is_none() {
+                press(&mut visual, "tab");
+            }
+            assert_tab_order(&mut visual, with_details, "after it was refused");
             if kind.is_some() {
                 activate_focused(&mut visual);
                 assert_eq!(started.borrow().len(), 1, "the field is empty again");
@@ -567,6 +573,9 @@ async fn a_working_question_takes_no_key_and_nothing_in_it_moves(cx: &mut TestAp
             visual.update(|window, cx| question.fail(reason.clone(), window, cx));
             assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
             assert_eq!(rendered(&mut visual, CONFIRM_BODY_SELECTOR), asking[0]);
+            if kind.is_some() {
+                click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
+            }
             activate_focused(&mut visual);
             assert!(!question_open(&mut visual), "Enter presses Close");
         }

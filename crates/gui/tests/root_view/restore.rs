@@ -89,7 +89,7 @@ fn sidebar_session_ids(view: &Entity<AppView>, visual: &VisualTestContext) -> Ve
     })
 }
 
-fn safety_copies() -> usize {
+pub(crate) fn safety_copies() -> usize {
     match std::fs::read_dir(adamantine_config::data_dir().join("pre_restore")) {
         Ok(entries) => entries.count(),
         Err(_) => 0,

@@ -322,7 +322,6 @@ pub struct AppView {
     loan_progress: Option<DialogId>,
     /// The files dragged from the platform, while they are over the window.
     file_drag: Option<ExternalPaths>,
-    _import_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     _screen_subscription: Option<Subscription>,
     _passkey_subscription: Option<Subscription>,
@@ -496,7 +495,6 @@ impl AppView {
             pending_discard: None,
             loan_progress: None,
             file_drag: None,
-            _import_subscription: None,
             _subscriptions: subscriptions,
             _screen_subscription: None,
             _passkey_subscription: None,

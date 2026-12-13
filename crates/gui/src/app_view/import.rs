@@ -219,7 +219,7 @@ impl AppView {
         );
         let operations = self.data_operations.clone();
         let import = cx.new(|cx| ImportView::new(paths, forced, operations, window, cx));
-        self._import_subscription = Some(cx.subscribe_in(
+        cx.subscribe_in(
             &import,
             window,
             |view, import, event: &ImportViewEvent, window, cx| match event {
@@ -228,7 +228,8 @@ impl AppView {
                     view.confirm_import_replace(import.clone(), *id, *kind, name.clone(), cx);
                 }
             },
-        ));
+        )
+        .detach();
         // The open failure has no `ImportError` of its own, so it is shown as it is.
         let themes = self.theme_store.clone();
         let showing = import.downgrade();

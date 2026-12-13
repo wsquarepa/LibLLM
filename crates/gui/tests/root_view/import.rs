@@ -847,7 +847,7 @@ async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
 
 #[cfg(unix)]
 #[gpui::test]
-async fn a_replace_aborted_after_the_library_closed_is_a_toast_that_says_why(
+async fn a_replace_aborted_after_the_library_closed_is_a_toast_whose_details_try_again(
     cx: &mut TestAppContext,
 ) {
     use std::os::unix::fs::PermissionsExt;
@@ -894,12 +894,23 @@ async fn a_replace_aborted_after_the_library_closed_is_a_toast_that_says_why(
     );
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     advance_feedback_clock(&visual, Duration::from_secs(1));
+    // Another import in the meantime takes nothing from the aborted one.
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     let status = import_status(&view, &visual).expect("the abort is reported");
     assert!(
         status.starts_with("The backup taken before replacing failed, so nothing was imported: "),
         "{status}"
     );
+
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755))
+        .expect("the backups directory is writable");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        import_status(&view, visual).is_some_and(|now| now != status)
+    });
 }
 
 #[gpui::test]

@@ -2,7 +2,7 @@
 //! and Expand, the switches, Depth and Order.
 
 use adamantine_core::worldinfo::Entry;
-use gpui::{AnyElement, AppContext as _, Context, Role, SharedString, Window, div, prelude::*};
+use gpui::{AppContext as _, Context, Role, SharedString, Window, div, prelude::*};
 use gpui_component::input::Input;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::chip_field::ChipField;
 use crate::library::detail::marked;
+use crate::library::editor::editor_error;
 use crate::library::world_book_draft::never_activates_hint;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
@@ -142,25 +143,6 @@ impl WorldBookEditor {
         )
     }
 
-    /// The error under a number field, named by `selector`, which also keeps its accessibility
-    /// node apart from the other field's.
-    fn field_error(
-        error: Option<DraftError>,
-        selector: &'static str,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        error.map(|error| {
-            div()
-                .id(selector)
-                .debug_selector(|| selector.to_owned())
-                .role(Role::Alert)
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(error.to_string())
-                .into_any_element()
-        })
-    }
-
     /// The content field alone, filling the editor.
     pub(super) fn expanded_content(&self) -> impl IntoElement {
         v_flex().flex_1().min_h_0().child(self.form.content.clone())
@@ -234,14 +216,20 @@ impl WorldBookEditor {
                     .text_color(cx.theme().warning)
                     .child(SharedString::from(hint))
             }))
-            .children(Self::field_error(
-                unparsed.depth.is_some().then_some(DraftError::Depth),
+            .children(editor_error(
                 ENTRY_DEPTH_ERROR_SELECTOR,
+                unparsed
+                    .depth
+                    .is_some()
+                    .then(|| DraftError::Depth.to_string().into()),
                 cx,
             ))
-            .children(Self::field_error(
-                unparsed.order.is_some().then_some(DraftError::Order),
+            .children(editor_error(
                 ENTRY_ORDER_ERROR_SELECTOR,
+                unparsed
+                    .order
+                    .is_some()
+                    .then(|| DraftError::Order.to_string().into()),
                 cx,
             ))
     }

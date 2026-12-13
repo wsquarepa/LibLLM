@@ -8,30 +8,22 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
-use super::global_preset_list::GlobalDraft;
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
 use super::preset_form::{PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
+use super::{Kind, LibraryEvent};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
-pub const INSTRUCT_EDITOR_NAME_SELECTOR: &str = "instruct-editor-name";
-pub const INSTRUCT_EDITOR_ERROR_SELECTOR: &str = "instruct-editor-error";
-pub const INSTRUCT_EDITOR_CANCEL_SELECTOR: &str = "instruct-editor-cancel";
-pub const INSTRUCT_EDITOR_SAVE_SELECTOR: &str = "instruct-editor-save";
 pub const INSTRUCT_STOP_ADD_SELECTOR: &str = "instruct-editor-stop-add";
 pub const INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR: &str = "instruct-editor-system-same-as-user";
 pub const INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR: &str =
     "instruct-editor-sequences-as-stop-strings";
-
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: INSTRUCT_EDITOR_CANCEL_SELECTOR,
-    save: INSTRUCT_EDITOR_SAVE_SELECTOR,
-};
 
 /// A text field of an instruct preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,12 +212,9 @@ impl InstructEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (form, relay) = PresetForm::new(original, window, cx);
+        let form = PresetForm::new(original, window, cx);
         let preset = form.original().clone();
-        let mut subscriptions = vec![
-            relay,
-            cx.subscribe(form.name_input(), Self::changed_on_input),
-        ];
+        let mut subscriptions = vec![cx.subscribe(form.head.input(), Self::changed_on_input)];
         let fields = InstructField::ALL.map(|field| {
             let input = text_input(field.value(&preset), window, cx);
             subscriptions.push(cx.subscribe(&input, Self::changed_on_input));
@@ -272,13 +261,9 @@ impl InstructEditor {
         });
     }
 
-    /// The name field, the refusal of the last save and the preview.
+    /// What the three kinds of preset editor share: the head of the form and the preview.
     pub fn form(&self) -> &PresetForm<InstructPreset> {
         &self.form
-    }
-
-    pub(super) fn form_mut(&mut self) -> &mut PresetForm<InstructPreset> {
-        &mut self.form
     }
 
     /// The text `field` holds.
@@ -297,7 +282,7 @@ impl InstructEditor {
     /// The preset the form spells.
     fn preset(&self, cx: &App) -> InstructPreset {
         let mut preset = InstructPreset {
-            name: self.form.name(cx),
+            name: self.form.head.name(cx),
             stop_sequence: stop_sequences(self.stop_rows(cx)),
             system_same_as_user: self.system_same_as_user,
             sequences_as_stop_strings: self.sequences_as_stop_strings,
@@ -307,15 +292,6 @@ impl InstructEditor {
             *field.slot(&mut preset) = self.value(field, cx);
         }
         preset
-    }
-
-    /// What a save stores.
-    pub(super) fn draft(&self, cx: &App) -> GlobalDraft<InstructPreset> {
-        self.form.draft(self.preset(cx))
-    }
-
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.form.is_dirty(&self.preset(cx))
     }
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
@@ -480,21 +456,45 @@ impl InstructEditor {
     }
 }
 
+impl LibraryEditor for InstructEditor {
+    const KIND: Kind = InstructPreset::LIBRARY_KIND;
+
+    fn head(&self) -> &DraftHead {
+        &self.form.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.form.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.preset(cx) != *self.form.original()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.form.opened(cx);
+    }
+}
+
 impl Render for InstructEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
             .id("instruct-editor-fields")
             .flex_1()
             .min_h_0()
+            .track_scroll(self.form.head.page())
             .overflow_y_scroll()
             .gap_4()
-            .child(
-                v_flex().gap_1().child(div().text_sm().child("Name")).child(
-                    div()
-                        .debug_selector(|| INSTRUCT_EDITOR_NAME_SELECTOR.to_owned())
-                        .child(Input::new(self.form.name_input()).aria_label("Name")),
-                ),
-            )
+            .child(self.form.head.name_field(div().text_sm(), cx))
             .children(
                 GROUPS
                     .iter()
@@ -506,17 +506,13 @@ impl Render for InstructEditor {
             .size_full()
             .gap_3()
             .child(fields)
-            .children(editor_error(
-                INSTRUCT_EDITOR_ERROR_SELECTOR,
-                self.form.error().map(SharedString::new),
-                cx,
-            ));
+            .children(self.form.head.error_line(cx));
         v_flex()
             .debug_selector(|| INSTRUCT_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
             .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(FOOTER_SELECTORS, None, cx))
+            .child(editor_footer(None, cx))
     }
 }
 

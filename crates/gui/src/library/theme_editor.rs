@@ -8,36 +8,27 @@ use std::sync::Arc;
 
 use adamantine_app::theme_store::{Mode, ThemeBaseline, ThemeEdit, same_theme_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role, SharedString,
+    Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::InputEvent;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::ColourKey;
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
 use super::theme_colours::{ColourChanged, ThemeColours};
+use super::{Kind, LibraryEvent, ThemeDraftRequest};
 use crate::confirm;
-use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const THEME_EDITOR_SELECTOR: &str = "theme-editor";
-pub const THEME_EDITOR_NAME_SELECTOR: &str = "theme-editor-name";
-pub const THEME_EDITOR_NAME_ERROR_SELECTOR: &str = "theme-editor-name-error";
 pub const THEME_EDITOR_MODE_SELECTOR: &str = "theme-editor-mode";
-pub const THEME_EDITOR_ERROR_SELECTOR: &str = "theme-editor-error";
 pub const THEME_EDITOR_RESET_COLOURS_SELECTOR: &str = "theme-editor-reset-colours";
-pub const THEME_EDITOR_CANCEL_SELECTOR: &str = "theme-editor-cancel";
-pub const THEME_EDITOR_SAVE_SELECTOR: &str = "theme-editor-save";
 
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: THEME_EDITOR_CANCEL_SELECTOR,
-    save: THEME_EDITOR_SAVE_SELECTOR,
-};
 pub const THEME_FILE_NOTICE_SELECTOR: &str = "theme-editor-file-notice";
 pub const THEME_FILE_RELOAD_SELECTOR: &str = "theme-editor-file-reload";
 pub const THEME_FILE_KEEP_EDITING_SELECTOR: &str = "theme-editor-file-keep-editing";
@@ -271,15 +262,11 @@ pub struct ThemeEditor {
     /// What the user last saw the file hold, while it is not what the draft started from: the
     /// `on_disk` they kept editing over. A save requires the file to hold it still.
     accepted: Option<ThemeFile>,
-    name: Entity<InputState>,
+    head: DraftHead,
     mode: Mode,
     /// One per mode of [`MODES`], in order.
     mode_focus: [FocusHandle; MODES.len()],
     colours: Entity<ThemeColours>,
-    /// Why the name typed cannot be saved.
-    name_error: Option<SharedString>,
-    /// Why the last save was refused.
-    error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -287,25 +274,20 @@ impl EventEmitter<EditorEvent> for ThemeEditor {}
 
 impl ThemeEditor {
     pub(super) fn new(start: ThemeStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Theme name"));
-        name.update(cx, |name, cx| {
-            name.set_value(start.name.clone(), window, cx)
-        });
-        let mut subscriptions =
-            vec![
-                cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        editor.error = None;
-                        editor.name_error = editor.name_clash(cx);
-                        cx.notify();
-                    }
-                }),
-            ];
+        let head = DraftHead::new(&start.name, NEW_THEME_TITLE, "Theme name", window, cx);
+        let mut subscriptions = vec![cx.subscribe(
+            head.input(),
+            |editor: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    editor.check_name(cx);
+                }
+            },
+        )];
         let colours = cx.new(|cx| ThemeColours::new(&start.theme, &BASE_COLOURS, window, cx));
         subscriptions.push(cx.subscribe(
             &colours,
             |editor: &mut Self, _, _: &ColourChanged, cx| {
-                editor.error = None;
+                editor.check_name(cx);
                 editor.preview(cx);
             },
         ));
@@ -316,10 +298,8 @@ impl ThemeEditor {
             on_disk: None,
             notice: false,
             accepted: None,
-            name,
+            head,
             colours,
-            name_error: None,
-            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -372,9 +352,11 @@ impl ThemeEditor {
     /// the notice about what it holds now.
     pub(super) fn file_changed_under_save(&mut self, cx: &mut Context<Self>) {
         if self.on_disk.is_some() {
+            self.head.clear();
             self.notice = true;
         } else {
-            self.error = Some(format!("{FILE_CHANGED}. {SAVE_AGAIN}").into());
+            let reason = format!("{FILE_CHANGED}. {SAVE_AGAIN}");
+            self.head.refuse(Refusal::Form(reason));
         }
         cx.notify();
     }
@@ -409,21 +391,8 @@ impl ThemeEditor {
         }
     }
 
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new theme when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.start.name.is_empty() {
-            NEW_THEME_TITLE
-        } else {
-            &self.start.name
-        }
-    }
-
     fn typed_name(&self, cx: &App) -> String {
-        self.name.read(cx).value().trim().to_owned()
+        self.head.name(cx).trim().to_owned()
     }
 
     /// The name, mode and colours of the form that differ from what the draft started with.
@@ -449,7 +418,7 @@ impl ThemeEditor {
     /// The draft as one theme object: the edit written into the theme object the draft started
     /// from, or, once the user kept editing over a changed file, what a save writes into that
     /// file's theme object.
-    pub(super) fn theme(&self, cx: &App) -> Map<String, Value> {
+    fn theme(&self, cx: &App) -> Map<String, Value> {
         let (mut theme, edit) = match self.kept_theme() {
             Some(kept) => (kept.clone(), self.saved_edit(cx)),
             None => ((*self.start.theme).clone(), self.edit(cx)),
@@ -458,50 +427,23 @@ impl ThemeEditor {
         theme
     }
 
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        let edit = self.edit(cx);
-        edit.name != self.start.name || edit.mode != self.start.mode || !edit.colours.is_empty()
-    }
-
     /// Why the name typed cannot be saved because another theme has it, ignoring case.
-    fn name_clash(&self, cx: &App) -> Option<SharedString> {
+    fn name_clash(&self, cx: &App) -> Option<String> {
         let name = self.typed_name(cx);
         self.start
             .taken
             .iter()
             .find(|taken| same_theme_name(taken, &name))
-            .map(|taken| format!("A theme called {taken:?} already exists").into())
+            .map(|taken| format!("A theme called {taken:?} already exists"))
     }
 
-    /// What the form spells, or why it cannot be saved, which the form then shows by the fields
-    /// at fault.
-    pub(super) fn draft(&mut self, cx: &mut Context<Self>) -> Result<ThemeDraft, String> {
-        let unreadable = self
-            .colours
-            .update(cx, |colours, cx| colours.invalid_count(cx));
-        self.name_error = if self.typed_name(cx).is_empty() {
-            Some("A theme needs a name".into())
-        } else {
-            self.name_clash(cx)
-        };
-        cx.notify();
-        if let Some(error) = &self.name_error {
-            return Err(error.to_string());
+    /// Says at once whether another theme has the name typed, in place of why the last save was
+    /// refused, as the draft that was about changed.
+    fn check_name(&mut self, cx: &mut Context<Self>) {
+        self.head.clear();
+        if let Some(clash) = self.name_clash(cx) {
+            self.head.refuse(Refusal::Name(clash));
         }
-        match unreadable {
-            0 => Ok(ThemeDraft {
-                stored: self.stored_draft(),
-                theme: self.theme(cx),
-                edit: self.saved_edit(cx),
-            }),
-            1 => Err("A colour cannot be read; fix it to save".to_owned()),
-            count => Err(format!("{count} colours cannot be read; fix them to save")),
-        }
-    }
-
-    /// Says why the draft was not stored.
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
         cx.notify();
     }
 
@@ -516,31 +458,9 @@ impl ThemeEditor {
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
-            self.error = None;
+            self.check_name(cx);
             self.preview(cx);
         }
-    }
-
-    fn name_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
-            .gap_1()
-            .child(beside(
-                div().text_sm().child("Name"),
-                self.name_error.clone().map(|error| {
-                    feedback_line(
-                        THEME_EDITOR_NAME_ERROR_SELECTOR,
-                        "Name",
-                        error,
-                        Tone::Failed,
-                        cx,
-                    )
-                }),
-            ))
-            .child(
-                div()
-                    .debug_selector(|| THEME_EDITOR_NAME_SELECTOR.to_owned())
-                    .child(Input::new(&self.name).aria_label("Name")),
-            )
     }
 
     fn mode_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -577,7 +497,11 @@ impl ThemeEditor {
 
     fn confirm_reset_colours(&self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.typed_name(cx);
-        let name = if name.is_empty() { self.title() } else { &name };
+        let name = if name.is_empty() {
+            self.head.title()
+        } else {
+            &name
+        };
         let editor = cx.entity().downgrade();
         confirm::destructive(
             RESET_COLOURS,
@@ -593,7 +517,7 @@ impl ThemeEditor {
                         editor
                             .colours
                             .update(cx, |colours, cx| colours.reset(window, cx));
-                        editor.error = None;
+                        editor.check_name(cx);
                         editor.preview(cx);
                     });
                 }
@@ -660,7 +584,7 @@ impl ThemeEditor {
                     })),
             )
             .into_any_element();
-        editor_footer(FOOTER_SELECTORS, Some(reset), cx)
+        editor_footer(Some(reset), cx)
     }
 }
 
@@ -673,15 +597,73 @@ fn file_change_reason(on_disk: &ThemeFile) -> Option<SharedString> {
     }
 }
 
+impl LibraryEditor for ThemeEditor {
+    const KIND: Kind = Kind::Theme;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        let edit = self.edit(cx);
+        edit.name != self.start.name || edit.mode != self.start.mode || !edit.colours.is_empty()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        // The fields of the colours that cannot be read say so even when the name is refused.
+        let unreadable = self
+            .colours
+            .update(cx, |colours, cx| colours.invalid_count(cx));
+        if self.typed_name(cx).is_empty() {
+            return Err(Refusal::Name("A theme needs a name".to_owned()));
+        }
+        if let Some(clash) = self.name_clash(cx) {
+            return Err(Refusal::Name(clash));
+        }
+        match unreadable {
+            0 => {
+                let draft = ThemeDraft {
+                    stored: self.stored_draft(),
+                    theme: self.theme(cx),
+                    edit: self.saved_edit(cx),
+                };
+                Ok(LibraryEvent::ThemeDraft(ThemeDraftRequest::Save(
+                    editor, draft,
+                )))
+            }
+            1 => Err(Refusal::Form(
+                "A colour cannot be read; fix it to save".to_owned(),
+            )),
+            count => Err(Refusal::Form(format!(
+                "{count} colours cannot be read; fix them to save"
+            ))),
+        }
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.preview(cx);
+    }
+}
+
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
             .id("theme-editor-fields")
             .flex_1()
             .min_h_0()
+            .track_scroll(self.head.page())
             .overflow_y_scroll()
             .gap_3()
-            .child(self.name_field(cx))
+            .child(self.head.name_field(div().text_sm(), cx))
             .child(self.mode_field(cx))
             .child(self.colours.clone());
         v_flex()
@@ -690,11 +672,7 @@ impl Render for ThemeEditor {
             .gap_3()
             .children(self.file_notice_view(cx))
             .child(fields)
-            .children(editor_error(
-                THEME_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
-                cx,
-            ))
+            .children(self.head.error_line(cx))
             .child(self.footer(cx))
     }
 }

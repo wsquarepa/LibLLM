@@ -4,26 +4,18 @@ use std::path::Path;
 
 use adamantine_app::worldbooks::{self, WorldBookError, WorldBookSummary};
 use adamantine_core::text::error_chain;
-use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
 use super::export::report_export_failure;
+use super::library::refusal;
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{Arrival, EditorId, Library, WorldBookDraft, WorldBookRequest};
 
 const WORLD_BOOK_EXPORT_FAILED: &str = "Could not export the World book";
-
-/// Whether a save failed on the book's name, which the editor shows at its Name field.
-fn refuses_the_name(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<DbError>(),
-        Some(DbError::NameInUse { .. } | DbError::BlankName { .. })
-    )
-}
 
 /// The stored World books, or why they could not be listed.
 type Listed = Result<Vec<WorldBookSummary>, WorldBookError>;
@@ -247,18 +239,18 @@ impl AppView {
                     }
                     view.world_books_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.world_book_saved(editor, id, window, cx);
+                        library.saved(
+                            editor,
+                            |library, _, cx| library.select_world_book(id, cx),
+                            window,
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_save");
-                    let message = format!("{error:#}");
                     library.update(cx, |library, cx| {
-                        if refuses_the_name(&error) {
-                            library.world_book_name_refused(editor, message, window, cx);
-                        } else {
-                            library.draft_save_failed(editor, message, window, cx);
-                        }
+                        library.refused(editor, refusal(&error), window, cx);
                     });
                 }
             },

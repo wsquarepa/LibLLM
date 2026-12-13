@@ -1,15 +1,15 @@
-//! What the character and persona editors share: the picture of a draft, the errors a refused
-//! save shows, and the identity header with the portrait, Change picture… and the Name field.
+//! What the character and persona editors share: the picture of a draft, and the identity header
+//! with the portrait, Change picture… and the Name field.
 
 use std::sync::Arc;
 
 use adamantine_app::characters::RoleId;
-use gpui::{App, Context, Div, Entity, Image, Pixels, Role, SharedString, div, prelude::*, px};
-use gpui_component::input::{Input, InputState};
+use gpui::{Context, Div, Image, Pixels, SharedString, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
+use super::editor::DraftHead;
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::{MonogramText, rounded_portrait, shown_picture};
@@ -110,65 +110,20 @@ impl DraftPicture {
     }
 }
 
-/// Why the last save was refused: at the foot of the form, or, when it was the name, at the
-/// Name field.
-#[derive(Default)]
-pub(super) struct DraftErrors {
-    form: Option<SharedString>,
-    name: Option<SharedString>,
-}
-
-impl DraftErrors {
-    pub(super) fn form(&self) -> Option<&SharedString> {
-        self.form.as_ref()
-    }
-
-    pub(super) fn name(&self) -> Option<&SharedString> {
-        self.name.as_ref()
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>) {
-        self.form = Some(message.into());
-    }
-
-    pub(super) fn fail_name(&mut self, message: impl Into<SharedString>) {
-        self.name = Some(message.into());
-    }
-
-    /// Forgets both. Returns whether either was shown.
-    pub(super) fn clear(&mut self) -> bool {
-        self.form.take().is_some() | self.name.take().is_some()
-    }
-}
-
 /// The names headless tests find the identity header's parts by.
 #[derive(Clone, Copy)]
 pub(super) struct IdentitySelectors {
     pub(super) picture: &'static str,
-    pub(super) name: &'static str,
-    pub(super) name_error: &'static str,
     pub(super) picture_error: &'static str,
 }
 
-/// Why something was refused, named by `selector`, under what it refused.
-pub(super) fn alert(selector: &'static str, message: SharedString, cx: &App) -> impl IntoElement {
-    div()
-        .id(selector)
-        .debug_selector(move || selector.to_owned())
-        .role(Role::Alert)
-        .text_sm()
-        .text_color(cx.theme().danger)
-        .child(message)
-}
-
-/// The draft's portrait, with Change picture… under it, beside the Name field and, under that
-/// field, why a picture or the name was refused. `monogram_name` is what the portrait shows without a
+/// The draft's portrait, with Change picture… under it, beside the Name field of `head` and, under
+/// that field, why a picture was refused. `monogram_name` is what the portrait shows without a
 /// picture, and `choose` runs when Change picture… is pressed.
 pub(super) fn identity_header<T: 'static>(
     monogram_name: &str,
-    name: &Entity<InputState>,
+    head: &DraftHead,
     picture: &DraftPicture,
-    errors: &DraftErrors,
     selectors: IdentitySelectors,
     choose: impl Fn(&mut T, &mut Context<T>) + 'static,
     cx: &Context<T>,
@@ -191,17 +146,10 @@ pub(super) fn identity_header<T: 'static>(
         .disabled(picture.choosing)
         .on_click(cx.listener(move |editor, _, _, cx| choose(editor, cx))),
     );
-    let name = v_flex()
+    let name = head
+        .name_field(div().text_sm(), cx)
         .flex_1()
         .min_w_0()
-        .gap_1()
-        .child(div().text_sm().child("Name"))
-        .child(marked(selectors.name, Input::new(name).aria_label("Name")))
-        .children(
-            errors
-                .name()
-                .map(|error| alert(selectors.name_error, error.clone(), cx).into_any_element()),
-        )
         .children(picture.error().map(|error| {
             feedback_line(
                 selectors.picture_error,

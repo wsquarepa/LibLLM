@@ -5,14 +5,14 @@
 use adamantine_app::preset_store::{self, GlobalPreset, Origin, PresetEntry};
 use adamantine_core::preset::{ContextPreset, InstructPreset, NamedPreset, ReasoningPreset};
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Pixels, Point, Role, SharedString, Stateful,
-    Subscription, Window, div, prelude::*,
+    App, ClickEvent, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div,
+    prelude::*,
 };
 use gpui_component::ActiveTheme as _;
 use uuid::Uuid;
 
 use super::context_editor::ContextEditor;
-use super::editing::{EditorForm, EditorId};
+use super::editor::{EditorId, LibraryEditor};
 use super::instruct_editor::InstructEditor;
 use super::preset_list::PRESET_NOT_RENAMED;
 use super::reasoning_editor::ReasoningEditor;
@@ -53,7 +53,7 @@ pub(crate) struct GlobalDraft<T> {
 /// A change to the stored presets of one kind that the user asked for.
 #[derive(PartialEq)]
 pub(crate) enum GlobalPresetChange<T> {
-    /// Answered by [`Library::global_preset_saved`] or [`Library::draft_save_failed`].
+    /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, GlobalDraft<T>),
     /// Answered by [`Library::global_preset_renamed`] or [`Library::fail_global_rename`].
     Rename {
@@ -81,13 +81,14 @@ pub(crate) trait LibraryPreset: GlobalPreset + Default + Send + 'static {
     fn shelf(library: &Library) -> &PresetShelf<Self>;
     fn shelf_mut(library: &mut Library) -> &mut PresetShelf<Self>;
     fn request(change: GlobalPresetChange<Self>) -> LibraryEvent;
-    /// The kind's editor, open on `draft`, with the subscription that carries out what it asks.
-    fn form(
-        library: &mut Library,
+    type Editor: LibraryEditor;
+
+    /// The kind's editor, starting as `draft`.
+    fn editor(
         draft: GlobalDraft<Self>,
         window: &mut Window,
-        cx: &mut Context<Library>,
-    ) -> (EditorForm, Subscription);
+        cx: &mut Context<Self::Editor>,
+    ) -> Self::Editor;
 }
 
 impl LibraryPreset for InstructPreset {
@@ -106,15 +107,14 @@ impl LibraryPreset for InstructPreset {
         LibraryEvent::InstructPreset(change)
     }
 
-    fn form(
-        library: &mut Library,
+    type Editor = InstructEditor;
+
+    fn editor(
         draft: GlobalDraft<Self>,
         window: &mut Window,
-        cx: &mut Context<Library>,
-    ) -> (EditorForm, Subscription) {
-        let form = cx.new(|cx| InstructEditor::new(draft, window, cx));
-        let subscription = library.subscribe_to_form(&form, window, cx);
-        (EditorForm::Instruct(form), subscription)
+        cx: &mut Context<Self::Editor>,
+    ) -> Self::Editor {
+        InstructEditor::new(draft, window, cx)
     }
 }
 
@@ -134,15 +134,14 @@ impl LibraryPreset for ContextPreset {
         LibraryEvent::ContextPreset(change)
     }
 
-    fn form(
-        library: &mut Library,
+    type Editor = ContextEditor;
+
+    fn editor(
         draft: GlobalDraft<Self>,
         window: &mut Window,
-        cx: &mut Context<Library>,
-    ) -> (EditorForm, Subscription) {
-        let form = cx.new(|cx| ContextEditor::new(draft, window, cx));
-        let subscription = library.subscribe_to_form(&form, window, cx);
-        (EditorForm::Context(form), subscription)
+        cx: &mut Context<Self::Editor>,
+    ) -> Self::Editor {
+        ContextEditor::new(draft, window, cx)
     }
 }
 
@@ -162,15 +161,14 @@ impl LibraryPreset for ReasoningPreset {
         LibraryEvent::ReasoningPreset(change)
     }
 
-    fn form(
-        library: &mut Library,
+    type Editor = ReasoningEditor;
+
+    fn editor(
         draft: GlobalDraft<Self>,
         window: &mut Window,
-        cx: &mut Context<Library>,
-    ) -> (EditorForm, Subscription) {
-        let form = cx.new(|cx| ReasoningEditor::new(draft, window, cx));
-        let subscription = library.subscribe_to_form(&form, window, cx);
-        (EditorForm::Reasoning(form), subscription)
+        cx: &mut Context<Self::Editor>,
+    ) -> Self::Editor {
+        ReasoningEditor::new(draft, window, cx)
     }
 }
 

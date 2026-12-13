@@ -2,12 +2,11 @@
 //! outside the Library, or on a new or duplicated one that only a save stores.
 
 use adamantine_core::persona::{PersonaFile, PersonaId};
-use gpui::{AppContext as _, Context, Window};
+use gpui::{Context, Window};
 
 use super::draft_identity::StartingPicture;
-use super::editing::EditorForm;
 use super::persona_editor::{PersonaDraft, PersonaEditor};
-use super::{Arrival, Kind, Library, LibraryEvent, PersonaRequest};
+use super::{Arrival, Library, LibraryEvent, PersonaRequest};
 use crate::portrait::shown_picture;
 
 impl Library {
@@ -94,20 +93,8 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.holds_editor_or_import() {
-            return;
-        }
-        self.switch_kind(Kind::Persona, window, cx);
-        self.close_card_menu(cx);
-        let form = cx.new(|cx| PersonaEditor::new(draft, window, cx));
-        let subscription = self.subscribe_to_form(&form, window, cx);
-        self.open_editor(
-            EditorForm::Persona(form),
-            arrival,
-            None,
-            subscription,
-            window,
-            cx,
-        );
+        self.open_editor(arrival, window, cx, |window, cx| {
+            PersonaEditor::new(draft, window, cx)
+        });
     }
 }

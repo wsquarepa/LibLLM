@@ -30,18 +30,17 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    CONTEXT_EDITOR_ERROR_SELECTOR, CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
     EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
     GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR,
     GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
-    INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR, INSTRUCT_EDITOR_SAVE_SELECTOR,
-    INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructField, Kind,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR,
-    PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR, PreviewSourceKind,
-    REASONING_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR, TurnPromptPreviewPane,
-    editor_diagnostic_selector, global_preset_row_selector, instruct_field_selector, rail_selector,
-    slider_selector,
+    INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
+    InstructField, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR,
+    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PRESET_RENAME_ERROR_SELECTOR,
+    PreviewSourceKind, REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor, SamplingEditor,
+    TurnPromptPreviewPane, editor_diagnostic_selector, global_preset_row_selector,
+    instruct_field_selector, rail_selector, slider_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -57,15 +56,10 @@ fn editor_value(
     parameter: Parameter,
 ) -> String {
     library(view, visual).read_with(visual, |library, cx| {
-        let editor = library.sampling_editor().expect("the editor is open");
+        let editor = library
+            .editor::<SamplingEditor>()
+            .expect("the editor is open");
         editor.read(cx).value(parameter, cx)
-    })
-}
-
-fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, cx| {
-        let editor = library.sampling_editor().expect("the editor is open");
-        editor.read(cx).error().map(str::to_owned)
     })
 }
 
@@ -445,7 +439,7 @@ async fn a_save_from_the_guard_that_is_refused_keeps_the_editor(cx: &mut TestApp
     click(&mut visual, UNSAVED_SAVE_SELECTOR);
 
     assert!(!guard_open(&mut visual));
-    assert!(editor_error(&view, &visual).is_some_and(|error| error.contains("already exists")),);
+    assert!(editor_error(&view, &visual).is_some_and(|error| error.contains("already exists")));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Sampling presets / New preset")
@@ -1079,7 +1073,7 @@ async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_withou
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
 
     let states = watch_library(&view, &mut visual, |library| {
-        library.sampling_editor().is_some()
+        library.editor::<SamplingEditor>().is_some()
     });
     click(&mut visual, leak(sampling_edit_selector(creative)));
     wait_until(&mut visual, |visual| {
@@ -1220,7 +1214,7 @@ fn instruct_row(id: Uuid) -> &'static str {
 fn instruct_editor_stops(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library
-            .instruct_editor()
+            .editor::<InstructEditor>()
             .expect("the instruct editor is open");
         editor.read(cx).stop_rows(cx)
     })
@@ -1244,13 +1238,13 @@ fn chatml_id() -> Uuid {
 /// Scrolls the instruct editor's fields until `selector` is above its footer, then clicks it.
 fn click_in_instruct_editor(visual: &mut VisualTestContext, selector: &'static str) {
     for _ in 0..20 {
-        let footer = rendered(visual, INSTRUCT_EDITOR_CANCEL_SELECTOR).expect("the editor is open");
+        let footer = rendered(visual, EDITOR_CANCEL_SELECTOR).expect("the editor is open");
         let control = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
         let overflow = control.bottom() - (footer.top() - px(16.));
         if overflow <= px(0.) {
             return click(visual, selector);
         }
-        let over = rendered(visual, INSTRUCT_EDITOR_NAME_SELECTOR)
+        let over = rendered(visual, EDITOR_NAME_SELECTOR)
             .expect("the name field is drawn")
             .center();
         visual.simulate_event(ScrollEvent {
@@ -1361,7 +1355,7 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
         before.stop_sequence.as_vec().len() + 2
     );
     click_in_instruct_editor(&mut visual, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR);
-    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| !view.work_busy())
     });
@@ -1387,7 +1381,7 @@ fn instruct_preview(
 ) -> Entity<TurnPromptPreviewPane> {
     library(view, visual).read_with(visual, |library, cx| {
         library
-            .instruct_editor()
+            .editor::<InstructEditor>()
             .expect("the instruct editor is open")
             .read(cx)
             .form()
@@ -1506,7 +1500,7 @@ fn context_diagnostics(
 ) -> Vec<(Severity, String)> {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library
-            .context_editor()
+            .editor::<ContextEditor>()
             .expect("the context editor is open");
         editor
             .read(cx)
@@ -1523,7 +1517,7 @@ fn reasoning_diagnostics(
 ) -> Vec<(Severity, String)> {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library
-            .reasoning_editor()
+            .editor::<ReasoningEditor>()
             .expect("the reasoning editor is open");
         editor
             .read(cx)
@@ -1627,7 +1621,7 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].0, Severity::Error);
     assert!(rendered(&mut visual, leak(editor_diagnostic_selector(0))).is_some());
-    click(&mut visual, CONTEXT_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert!(
@@ -1635,14 +1629,9 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
         "Save is blocked"
     );
     assert_eq!(stored_context(DEFAULT_CONTEXT_PRESET_ID), before);
-    let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
-        let editor = library
-            .context_editor()
-            .expect("the context editor is open");
-        editor.read(cx).form().error().map(str::to_owned)
-    });
+    let refusal = editor_error(&view, &visual);
     assert_eq!(refusal.as_deref(), Some(BLOCKED_STORY_STRING));
-    assert!(rendered(&mut visual, CONTEXT_EDITOR_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some());
 
     keys(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "{{persona}}{{mood}}");
@@ -1653,7 +1642,7 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
             "Unknown variable {{mood}} renders as nothing.".to_owned()
         )]
     );
-    click(&mut visual, CONTEXT_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -1699,7 +1688,7 @@ async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_r
         )]
     );
     assert!(rendered(&mut visual, leak(editor_diagnostic_selector(0))).is_some());
-    click(&mut visual, REASONING_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -2230,17 +2219,14 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
     let (view, mut visual) = open_instruct_library(cx);
     click(&mut visual, instruct_row(chatml_id()));
     click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
-    click(&mut visual, INSTRUCT_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "alpaca");
 
-    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
-    let refusal = library(&view, &visual).read_with(&visual, |library, cx| {
-        let editor = library.instruct_editor().expect("the editor stays open");
-        editor.read(cx).form().error().map(str::to_owned)
-    });
+    let refusal = editor_error(&view, &visual);
     assert_eq!(
         refusal.as_deref(),
         Some("another instruct preset is named \"alpaca\"")

@@ -1,0 +1,362 @@
+//! What every editor of the Library has in common: the head of its form, the footer and error
+//! lines, what a form asks of the Library, and how the Library handles it whatever it edits.
+
+use adamantine_core::preset::{Diagnostic, Severity};
+use gpui::{
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable as _, FontWeight, Point, Render, Role, ScrollHandle, SharedString,
+    Subscription, Window, div, prelude::*,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+
+use super::detail::marked;
+use super::turn_prompt_preview::PreviewWanted;
+use super::{Kind, LibraryEvent};
+use crate::feedback_line::{Tone, beside, feedback_line};
+
+pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
+pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
+/// Why the last save was refused for another reason than the name.
+pub const EDITOR_ERROR_SELECTOR: &str = "library-editor-error";
+pub const EDITOR_CANCEL_SELECTOR: &str = "library-editor-cancel";
+pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
+
+/// Names the open editor that asked for a save, so that the answer reaches it and no editor opened
+/// since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditorId(EntityId);
+
+/// Why a draft was not stored.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// Its name was refused, which the editor says at its Name field.
+    Name(String),
+    /// Anything else, which the editor says above its footer.
+    Form(String),
+}
+
+impl Refusal {
+    pub(super) fn into_reason(self) -> String {
+        match self {
+            Self::Name(reason) | Self::Form(reason) => reason,
+        }
+    }
+}
+
+/// What an editor's form asks of the Library.
+pub(crate) enum EditorEvent {
+    Save,
+    Cancel,
+    /// Show this theme object on the window while the theme editor is open.
+    Preview(serde_json::Map<String, serde_json::Value>),
+    /// Discard the theme draft and open the editor again on its file as the folder now holds it.
+    Reload,
+    /// Ask the user for a picture for the character or persona draft.
+    ChoosePicture,
+    /// Render the editor's turn prompt preview.
+    TurnPrompt(PreviewWanted),
+}
+
+/// The head of an editor's form: its title, its Name field, and why its last save was refused.
+pub struct DraftHead {
+    title: SharedString,
+    name: Entity<InputState>,
+    name_error: Option<SharedString>,
+    error: Option<SharedString>,
+    /// Scrolls the page that the Name field is at the top of, in a form that scrolls.
+    page: ScrollHandle,
+    _name_changes: Subscription,
+}
+
+impl DraftHead {
+    /// The head of the form `E`, whose draft starts called `name`, or is titled `untitled` when
+    /// that is empty. Typing in the Name field clears what the last refusal said.
+    pub(super) fn new<E: LibraryEditor>(
+        name: &str,
+        untitled: &'static str,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<E>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder(placeholder);
+            input.set_value(name.to_owned(), window, cx);
+            input
+        });
+        let title = if name.is_empty() { untitled } else { name };
+        Self {
+            title: title.to_owned().into(),
+            _name_changes: cx.subscribe(&input, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    editor.head_mut().clear();
+                    cx.notify();
+                }
+            }),
+            name: input,
+            name_error: None,
+            error: None,
+            page: ScrollHandle::new(),
+        }
+    }
+
+    /// The name the draft started with, or what stands for it while it has none.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The text the Name field holds.
+    pub fn name(&self, cx: &App) -> String {
+        self.name.read(cx).value().to_string()
+    }
+
+    /// Why the last save refused the name.
+    pub fn name_error(&self) -> Option<&str> {
+        self.name_error.as_deref()
+    }
+
+    /// Why the last save was refused, unless it was the name.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(super) fn input(&self) -> &Entity<InputState> {
+        &self.name
+    }
+
+    pub(super) fn page(&self) -> &ScrollHandle {
+        &self.page
+    }
+
+    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.name.read(cx).focus_handle(cx)
+    }
+
+    /// Says why the draft was refused in place of what the refusal before said.
+    pub(super) fn refuse(&mut self, refusal: Refusal) {
+        self.clear();
+        match refusal {
+            Refusal::Name(reason) => self.name_error = Some(reason.into()),
+            Refusal::Form(reason) => self.error = Some(reason.into()),
+        }
+    }
+
+    /// Forgets why the last save was refused, as the draft it was about changed.
+    pub(super) fn clear(&mut self) {
+        self.name_error = None;
+        self.error = None;
+    }
+
+    /// The Name field under `label`, with why the name was refused beside that.
+    pub(super) fn name_field(&self, label: Div, cx: &App) -> Div {
+        self.name_field_as(label, Input::new(&self.name), cx)
+    }
+
+    /// [`Self::name_field`] drawn as `input`, which shows [`Self::input`].
+    pub(super) fn name_field_as(&self, label: Div, input: Input, cx: &App) -> Div {
+        let error = self.name_error.clone().map(|error| {
+            feedback_line(EDITOR_NAME_ERROR_SELECTOR, "Name", error, Tone::Failed, cx)
+        });
+        v_flex()
+            .gap_1()
+            .child(beside(label.child("Name"), error))
+            .child(marked(EDITOR_NAME_SELECTOR, input.aria_label("Name")))
+    }
+
+    /// Why the last save was refused, unless it was the name.
+    pub(super) fn error_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        editor_error(EDITOR_ERROR_SELECTOR, self.error.clone(), cx)
+    }
+}
+
+/// The form of an editor the Library opens on a draft of one kind of object.
+pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
+    const KIND: Kind;
+
+    fn head(&self) -> &DraftHead;
+
+    fn head_mut(&mut self) -> &mut DraftHead;
+
+    /// Whether the form differs from the draft it opened on.
+    fn is_dirty(&self, cx: &App) -> bool;
+
+    /// The request that stores what the form spells for `editor`, which is this one, or why that
+    /// cannot be stored.
+    fn save(
+        &mut self,
+        editor: EditorId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal>;
+
+    /// What takes the focus as the form opens.
+    fn initial_focus(&self, cx: &App) -> FocusHandle {
+        self.head().focus_handle(cx)
+    }
+
+    /// Asks for what the form shows besides the draft, once the Library hears it.
+    fn opened(&mut self, _: &mut Context<Self>) {}
+
+    /// Leaves the field that fills the form for the whole of it. Returns whether one did.
+    fn collapse(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        false
+    }
+}
+
+/// An open editor of any kind.
+pub(super) trait EditorForm {
+    fn id(&self) -> EditorId;
+    fn kind(&self) -> Kind;
+    fn view(&self) -> AnyView;
+    fn head<'a>(&self, cx: &'a App) -> &'a DraftHead;
+    fn is_dirty(&self, cx: &App) -> bool;
+    /// What [`LibraryEditor::save`] returns for this editor.
+    fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal>;
+    /// Says in the form why its draft was not stored, with the focus in the Name field when it was
+    /// the name.
+    fn refuse(&self, refusal: Refusal, window: &mut Window, cx: &mut App);
+    fn collapse(&self, window: &mut Window, cx: &mut App) -> bool;
+}
+
+impl<E: LibraryEditor> EditorForm for Entity<E> {
+    fn id(&self) -> EditorId {
+        EditorId(self.entity_id())
+    }
+
+    fn kind(&self) -> Kind {
+        E::KIND
+    }
+
+    fn view(&self) -> AnyView {
+        self.clone().into()
+    }
+
+    fn head<'a>(&self, cx: &'a App) -> &'a DraftHead {
+        self.read(cx).head()
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.read(cx).is_dirty(cx)
+    }
+
+    fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal> {
+        self.update(cx, |form, cx| form.save(EditorForm::id(self), window, cx))
+    }
+
+    fn refuse(&self, refusal: Refusal, window: &mut Window, cx: &mut App) {
+        self.update(cx, |form, cx| {
+            if matches!(refusal, Refusal::Name(_)) {
+                form.collapse(window, cx);
+                form.head().page.set_offset(Point::default());
+                window.focus(&form.head().focus_handle(cx), cx);
+            }
+            form.head_mut().refuse(refusal);
+            cx.notify();
+        });
+    }
+
+    fn collapse(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.update(cx, |form, cx| form.collapse(window, cx))
+    }
+}
+
+/// Why something was refused, as an alert named `selector`.
+pub(super) fn editor_error(
+    selector: &'static str,
+    error: Option<SharedString>,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    let danger = cx.theme().danger;
+    error.map(|error| {
+        div()
+            .id(selector)
+            .debug_selector(move || selector.to_owned())
+            .role(Role::Alert)
+            .text_sm()
+            .text_color(danger)
+            .child(error)
+    })
+}
+
+/// Names the diagnostic at `position` in the open editor's list so headless tests can find it.
+pub fn editor_diagnostic_selector(position: usize) -> String {
+    format!("library-editor-diagnostic-{position}")
+}
+
+/// How assistive technology announces a diagnostic line: an error that blocks Save as an alert,
+/// like the form's own error line, and a warning as a status.
+fn diagnostic_role(severity: Severity) -> Role {
+    match severity {
+        Severity::Error => Role::Alert,
+        Severity::Warning => Role::Status,
+    }
+}
+
+/// What is wrong with an editor's draft, one line each under the form: an error says the draft
+/// cannot be saved, a warning that it can. `None` when nothing is wrong.
+pub(super) fn editor_diagnostics(
+    diagnostics: &[Diagnostic],
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    if diagnostics.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let lines = diagnostics
+        .iter()
+        .enumerate()
+        .map(|(position, diagnostic)| {
+            let (label, colour) = match diagnostic.severity {
+                Severity::Error => ("Error", theme.danger),
+                Severity::Warning => ("Warning", theme.warning),
+            };
+            let selector = editor_diagnostic_selector(position);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(diagnostic_role(diagnostic.severity))
+                .gap_2()
+                .text_sm()
+                .text_color(colour)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(diagnostic.message.clone())
+        });
+    Some(v_flex().gap_1().children(lines))
+}
+
+/// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
+/// Save at the end, each asking the Library through [`EditorEvent`].
+pub(super) fn editor_footer<E: LibraryEditor>(
+    leading: Option<AnyElement>,
+    cx: &Context<E>,
+) -> impl IntoElement + use<E> {
+    h_flex()
+        .gap_2()
+        .justify_end()
+        .children(leading.map(|leading| div().mr_auto().child(leading)))
+        .child(marked(
+            EDITOR_CANCEL_SELECTOR,
+            Button::new(EDITOR_CANCEL_SELECTOR)
+                .label("Cancel")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
+        ))
+        .child(marked(
+            EDITOR_SAVE_SELECTOR,
+            Button::new(EDITOR_SAVE_SELECTOR)
+                .primary()
+                .label("Save")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_that_blocks_save_is_an_alert_and_a_warning_a_status() {
+        assert_eq!(diagnostic_role(Severity::Error), Role::Alert);
+        assert_eq!(diagnostic_role(Severity::Warning), Role::Status);
+    }
+}

@@ -9,16 +9,16 @@ use adamantine_app::theme_store::{Mode, copy_name, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeChoice};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    App, Context, Div, Pixels, Point, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 
-use super::editing::{Arrival, EditorForm, EditorId, OpenEditor};
+use super::editing::{Arrival, OpenEditor};
+use super::editor::{EditorId, Refusal};
 use super::row_list::{Row, RowList, RowListView, row_frame};
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
-use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem, ThemeDraftRequest};
+use super::{DuplicateItem, Kind, Layout, Library, LibraryEvent, NewItem};
 use crate::theme::{InvalidTheme, ThemePreview, ThemeSource, built_in_names, mode_label};
 
 const ROW_HEIGHT: Pixels = px(60.);
@@ -297,7 +297,7 @@ impl Library {
         if self.editor.as_ref().is_some_and(OpenEditor::saving) {
             return;
         }
-        let Some(form) = self.theme_editor() else {
+        let Some(form) = self.editor::<ThemeEditor>() else {
             return;
         };
         let Some(path) = form.read(cx).file().map(Path::to_owned) else {
@@ -316,7 +316,7 @@ impl Library {
     /// has it. Does nothing unless the file holds a valid theme.
     pub(super) fn reload_theme_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self
-            .theme_editor()
+            .editor::<ThemeEditor>()
             .and_then(|form| form.read(cx).file().map(Path::to_owned))
         else {
             return;
@@ -509,15 +509,13 @@ impl Library {
         }
         self.switch_kind(Kind::Theme, window, cx);
         let (ThemeEditorStart::Edit(name) | ThemeEditorStart::Duplicate(name)) = &start;
-        self.themes.select_id(ThemeRowId::Name(name.clone()));
+        self.select_theme(name);
         match &start {
             ThemeEditorStart::Edit(name) => self.edit_theme(name, arrival, window, cx),
             ThemeEditorStart::Duplicate(name) => self.duplicate_theme(name, arrival, window, cx),
         }
     }
 
-    /// Opens the theme editor on `start` and shows its draft on the window. Returns whether it
-    /// opened: not while another editor is open.
     fn open_theme_draft(
         &mut self,
         start: ThemeStart,
@@ -525,23 +523,9 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.holds_editor_or_import() {
-            return false;
-        }
-        self.themes.close_menu(cx);
-        let form = cx.new(|cx| ThemeEditor::new(start, window, cx));
-        let subscription = self.subscribe_to_form(&form, window, cx);
-        let theme = form.read(cx).theme(cx);
-        self.open_editor(
-            EditorForm::Theme(form),
-            arrival,
-            None,
-            subscription,
-            window,
-            cx,
-        );
-        cx.emit(LibraryEvent::ThemeDraft(ThemeDraftRequest::Preview(theme)));
-        true
+        self.open_editor(arrival, window, cx, |window, cx| {
+            ThemeEditor::new(start, window, cx)
+        })
     }
 
     /// Keeps the theme editor open after its save was refused for `reason`, that the draft's file
@@ -553,33 +537,17 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.refuse_save(
-            editor,
-            reason,
-            |form, _, _, cx| {
-                if let EditorForm::Theme(form) = form {
-                    form.update(cx, |form, cx| form.file_changed_under_save(cx));
-                }
-            },
-            window,
-            cx,
-        );
+        let form = self
+            .editor::<ThemeEditor>()
+            .filter(|_| self.holds_editor(editor));
+        self.refused(editor, Refusal::Form(reason), window, cx);
+        if let Some(form) = form {
+            form.update(cx, |form, cx| form.file_changed_under_save(cx));
+        }
     }
 
-    /// Records that the draft was stored as the theme called `name`, and leaves for where the
-    /// save was headed.
-    pub(crate) fn theme_saved(
-        &mut self,
-        editor: EditorId,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(then) = self.finish_save(editor) else {
-            return;
-        };
+    pub(crate) fn select_theme(&mut self, name: &str) {
         self.themes.select_id(ThemeRowId::Name(name.to_owned()));
-        self.leave(then, window, cx);
     }
 
     fn open_theme_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {

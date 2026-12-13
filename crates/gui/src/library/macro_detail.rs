@@ -6,7 +6,7 @@ use gpui_component::{ActiveTheme as _, Icon};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
-use super::editing::editor_error;
+use super::editor::editor_error;
 use super::row_list::Row;
 use super::{Layout, Library};
 use crate::detail_panel;

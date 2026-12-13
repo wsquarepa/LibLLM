@@ -10,9 +10,12 @@ use gpui_component::text::TextViewState;
 use uuid::Uuid;
 
 use super::detail::marked;
-use super::editing::{EditorId, open_once_stored};
+use super::editing::open_once_stored;
+use super::editor::EditorId;
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
-use super::system_prompt_editor::{Draft, EditorDraft, SystemPromptEditorStart};
+use super::system_prompt_editor::{
+    Draft, EditorDraft, SystemPromptEditor, SystemPromptEditorStart,
+};
 use super::{Arrival, Kind, Layout, Library, LibraryEvent, usage_label};
 use crate::confirm;
 use crate::detail_panel;
@@ -174,6 +177,30 @@ impl Library {
         list.rows.select_id(id);
         list.render_selected(cx);
         cx.notify();
+    }
+
+    /// Leaves `editor` once its draft is stored as prompt `id`, then tells whoever asked for the
+    /// prompt from outside the Library.
+    pub(crate) fn system_prompt_saved(
+        &mut self,
+        editor: EditorId,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_saved = self
+            .editor::<SystemPromptEditor>()
+            .filter(|_| self.holds_editor(editor))
+            .and_then(|form| form.update(cx, |form, _| form.on_saved.take()));
+        self.saved(
+            editor,
+            |library, _, cx| library.select_system_prompt(id, cx),
+            window,
+            cx,
+        );
+        if let Some(on_saved) = on_saved {
+            window.defer(cx, move |window, cx| on_saved(id, window, cx));
+        }
     }
 
     pub(super) fn new_system_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {

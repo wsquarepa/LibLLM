@@ -24,6 +24,7 @@ use super::{AppView, feedback};
 use crate::confirm;
 use crate::library::{
     Arrival, EditorId, EditorRefused, GlobalDraft, GlobalPresetChange, Library, LibraryPreset,
+    Refusal,
 };
 use crate::settings_modal::Section;
 
@@ -281,13 +282,19 @@ impl AppView {
                 }) => {
                     view.global_presets_changed(listed, presets, window, cx);
                     library.update(cx, |library, cx| {
-                        library.global_preset_saved::<T>(editor, id, window, cx);
+                        library.saved(
+                            editor,
+                            |library, _, cx| library.select_global_preset::<T>(id, cx),
+                            window,
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
                     log_failure::<T>("save", &error);
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(editor, format!("{error:#}"), window, cx);
+                        let refusal = Refusal::Form(format!("{error:#}"));
+                        library.refused(editor, refusal, window, cx);
                     });
                 }
             },

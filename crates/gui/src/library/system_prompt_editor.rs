@@ -2,26 +2,18 @@
 
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window,
+    div, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
-use super::detail::marked;
-use super::editing::{EditorEvent, FooterSelectors, editor_footer};
-use super::usage_label;
-use crate::feedback_line::{Tone, beside, feedback_line};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::{Kind, LibraryEvent, SystemPromptRequest, usage_label};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
-const NAME: &str = "system-prompt-editor-name";
-const ERROR: &str = "system-prompt-editor-error";
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: "system-prompt-editor-cancel",
-    save: "system-prompt-editor-save",
-};
 const USAGE: &str = "system-prompt-editor-usage";
 const BODY_SELECTORS: LongTextSelectors =
     LongTextSelectors::new("system-prompt-editor-body", "system-prompt-editor-expand");
@@ -65,12 +57,13 @@ impl EditorDraft {
 
 pub(crate) struct SystemPromptEditor {
     original: Draft,
-    name: Entity<InputState>,
+    head: DraftHead,
     body: Entity<LongTextField>,
     builtin: bool,
     usage: Option<usize>,
-    error: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    /// Called once the draft is stored.
+    pub(super) on_saved: Option<SystemPromptSaved>,
+    _body_events: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for SystemPromptEditor {}
@@ -82,70 +75,30 @@ impl SystemPromptEditor {
             builtin,
             usage,
         }: EditorDraft,
+        on_saved: Option<SystemPromptSaved>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| {
-            let mut input = InputState::new(window, cx);
-            input.set_value(draft.name.clone(), window, cx);
-            input
-        });
+        let head = DraftHead::new(&draft.name, "New system prompt", "", window, cx);
         let body = cx
             .new(|cx| LongTextField::new(&draft.content, "Body", BODY_SELECTORS, None, window, cx));
-        let name_changed = cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                editor.error = None;
+        let body_events = cx.subscribe(&body, |editor: &mut Self, _, event, cx| match event {
+            LongTextEvent::Changed => {
+                editor.head.clear();
                 cx.notify();
             }
-        });
-        let body_resized = cx.subscribe(&body, |_, _, event: &LongTextEvent, cx| {
-            if matches!(event, LongTextEvent::Resized) {
-                cx.notify();
-            }
+            LongTextEvent::Resized => cx.notify(),
+            LongTextEvent::Blurred => {}
         });
         Self {
             original: draft,
-            name,
+            head,
             body,
             builtin,
             usage,
-            error: None,
-            _subscriptions: [name_changed, body_resized],
+            on_saved,
+            _body_events: body_events,
         }
-    }
-
-    pub(super) fn title(&self) -> &str {
-        if self.original.name.is_empty() {
-            "New system prompt"
-        } else {
-            &self.original.name
-        }
-    }
-
-    pub(super) fn initial_focus(&self, cx: &App) -> FocusHandle {
-        if self.builtin {
-            self.body.read(cx).focus_handle(cx)
-        } else {
-            self.name.read(cx).focus_handle(cx)
-        }
-    }
-
-    pub(super) fn draft(&self, cx: &App) -> Draft {
-        Draft {
-            id: self.original.id,
-            name: self.name.read(cx).value().to_string(),
-            content: self.body.read(cx).value(cx),
-        }
-    }
-
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.name.read(cx).value().as_str() != self.original.name
-            || self.body.read(cx).value(cx) != self.original.content
-    }
-
-    pub(super) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
     }
 }
 
@@ -159,33 +112,64 @@ impl From<SystemPrompt> for Draft {
     }
 }
 
+impl LibraryEditor for SystemPromptEditor {
+    const KIND: Kind = Kind::SystemPrompt;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.head.name(cx) != self.original.name
+            || self.body.read(cx).value(cx) != self.original.content
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        Ok(LibraryEvent::SystemPrompt(SystemPromptRequest::Save {
+            editor,
+            id: self.original.id,
+            name: self.head.name(cx),
+            content: self.body.read(cx).value(cx),
+        }))
+    }
+
+    fn initial_focus(&self, cx: &App) -> FocusHandle {
+        if self.builtin {
+            self.body.read(cx).focus_handle(cx)
+        } else {
+            self.head.focus_handle(cx)
+        }
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.body.update(cx, |field, cx| field.collapse(window, cx))
+    }
+}
+
 impl Render for SystemPromptEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let expanded = self.body.read(cx).is_expanded();
-        let error = self
-            .error
-            .clone()
-            .map(|error| feedback_line(ERROR, "System prompt", error, Tone::Failed, cx));
-        let (beside_name, below_body) = if expanded {
-            (None, error)
-        } else {
-            (error, None)
-        };
         v_flex()
             .debug_selector(|| EDITOR.to_owned())
             .size_full()
             .gap_3()
             .when(!expanded, |form| {
                 form.child(
-                    v_flex()
-                        .gap_1()
-                        .child(beside(div().child("Name"), beside_name))
-                        .child(marked(
-                            NAME,
-                            Input::new(&self.name)
-                                .aria_label("Name")
-                                .readonly(self.builtin),
-                        ))
+                    self.head
+                        .name_field_as(
+                            div(),
+                            Input::new(self.head.input()).readonly(self.builtin),
+                            cx,
+                        )
                         .when_some(self.usage, |field, usage| {
                             field.child(
                                 div()
@@ -201,9 +185,7 @@ impl Render for SystemPromptEditor {
                 )
             })
             .child(self.body.clone())
-            .children(below_body)
-            .when(!expanded, |form| {
-                form.child(editor_footer(FOOTER_SELECTORS, None, cx))
-            })
+            .children(self.head.error_line(cx))
+            .when(!expanded, |form| form.child(editor_footer(None, cx)))
     }
 }

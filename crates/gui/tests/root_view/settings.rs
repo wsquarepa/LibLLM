@@ -17,9 +17,8 @@ use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, OPEN_SETTINGS_KEYS};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::{
-    CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
-    INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, PERSONA_EDITOR_CANCEL_SELECTOR,
-    REASONING_EDITOR_CANCEL_SELECTOR,
+    ContextEditor, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
+    InstructEditor, Kind, PersonaEditor, ReasoningEditor,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -2177,7 +2176,7 @@ async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without
     );
 
     let states = watch_library(&view, &mut visual, |library| {
-        library.persona_editor().is_some()
+        library.editor::<PersonaEditor>().is_some()
     });
     click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
     wait_until(&mut visual, |visual| {
@@ -2226,9 +2225,9 @@ async fn an_editor_in_place_of_settings_hands_on_the_focus_settings_was_to_give_
         open(&mut visual);
         click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
         wait_until(&mut visual, |visual| {
-            rendered(visual, PERSONA_EDITOR_CANCEL_SELECTOR).is_some()
+            rendered(visual, EDITOR_CANCEL_SELECTOR).is_some()
         });
-        click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+        click(&mut visual, EDITOR_CANCEL_SELECTOR);
         assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
         keys(&mut visual, "escape");
 
@@ -2290,7 +2289,7 @@ async fn edit_beside_the_default_persona_opens_its_editor_and_finishing_returns_
     );
 
     click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
-    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual), "Cancel closes it too");
     assert_eq!(breadcrumb(&view, &visual), "Settings / General");
 }
@@ -2321,7 +2320,7 @@ async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_return
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
-                .is_some_and(|library| library.read(cx).instruct_editor().is_some())
+                .is_some_and(|library| library.read(cx).editor::<InstructEditor>().is_some())
         })
     });
 
@@ -2330,7 +2329,7 @@ async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_return
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Instruct presets / ChatML")
     );
-    click(&mut visual, INSTRUCT_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
 }
@@ -2480,7 +2479,7 @@ async fn edit_beside_the_context_default_opens_its_editor_and_closing_it_returns
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
-                .is_some_and(|library| library.read(cx).context_editor().is_some())
+                .is_some_and(|library| library.read(cx).editor::<ContextEditor>().is_some())
         })
     });
 
@@ -2489,7 +2488,7 @@ async fn edit_beside_the_context_default_opens_its_editor_and_closing_it_returns
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Context presets / Default")
     );
-    click(&mut visual, CONTEXT_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
 }
@@ -2515,7 +2514,7 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
-                .is_some_and(|library| library.read(cx).reasoning_editor().is_some())
+                .is_some_and(|library| library.read(cx).editor::<ReasoningEditor>().is_some())
         })
     });
 
@@ -2535,7 +2534,7 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
                 .is_empty()
         });
     }
-    click(&mut visual, REASONING_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
 }
 
@@ -2573,14 +2572,14 @@ async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             view.library()
-                .is_some_and(|library| library.read(cx).instruct_editor().is_some())
+                .is_some_and(|library| library.read(cx).editor::<InstructEditor>().is_some())
         })
     });
-    click(&mut visual, INSTRUCT_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "My Tekken");
 
-    click(&mut visual, INSTRUCT_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     wait_until(&mut visual, |visual| library_closed(&view, visual));
 
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");

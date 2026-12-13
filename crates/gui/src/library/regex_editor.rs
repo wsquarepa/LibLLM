@@ -6,35 +6,27 @@ use std::collections::BTreeSet;
 
 use adamantine_core::regex_rules::{RegexRule, RuleError, Scope, StoredRegexRule, Target};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Role,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
+    div, prelude::*,
 };
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
 use super::regex_list::{scope_label, target_label};
+use super::{Kind, LibraryEvent, RegexRequest};
 use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const REGEX_EDITOR_SELECTOR: &str = "regex-editor";
-pub const REGEX_EDITOR_NAME_SELECTOR: &str = "regex-editor-name";
 pub const REGEX_EDITOR_PATTERN_SELECTOR: &str = "regex-editor-pattern";
 pub const REGEX_EDITOR_PATTERN_ERROR_SELECTOR: &str = "regex-editor-pattern-error";
 pub const REGEX_EDITOR_REPLACEMENT_SELECTOR: &str = "regex-editor-replacement";
 pub const REGEX_EDITOR_ENABLED_SELECTOR: &str = "regex-editor-enabled";
 pub const REGEX_EDITOR_SAMPLE_SELECTOR: &str = "regex-editor-sample";
 pub const REGEX_EDITOR_PREVIEW_SELECTOR: &str = "regex-editor-preview";
-pub const REGEX_EDITOR_ERROR_SELECTOR: &str = "regex-editor-error";
-pub const REGEX_EDITOR_CANCEL_SELECTOR: &str = "regex-editor-cancel";
-pub const REGEX_EDITOR_SAVE_SELECTOR: &str = "regex-editor-save";
-
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: REGEX_EDITOR_CANCEL_SELECTOR,
-    save: REGEX_EDITOR_SAVE_SELECTOR,
-};
 
 const NEW_RULE_TITLE: &str = "New rule";
 const PATTERN_HELP: &str = "Uses the Rust regex syntax. Start the pattern with (?i) to ignore \
@@ -114,7 +106,7 @@ enum Preview {
 pub struct RegexEditor {
     /// The draft as it started, which the form is compared with to tell whether it changed.
     original: RegexDraft,
-    name: Entity<InputState>,
+    head: DraftHead,
     pattern: Entity<InputState>,
     replacement: Entity<TextareaState>,
     /// Only ever previewed on; never part of the draft.
@@ -123,8 +115,6 @@ pub struct RegexEditor {
     targets: BTreeSet<Target>,
     enabled: bool,
     preview: Preview,
-    /// Why the last save was refused.
-    error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,8 +124,7 @@ impl RegexEditor {
     /// A form that starts as `original` and is unchanged until the user changes it.
     pub(super) fn new(original: RegexDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rule = &original.rule;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Rule name"));
-        name.update(cx, |name, cx| name.set_value(rule.name.clone(), window, cx));
+        let head = DraftHead::new(&rule.name, NEW_RULE_TITLE, "Rule name", window, cx);
         let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("Pattern"));
         pattern.update(cx, |pattern, cx| {
             pattern.set_value(rule.pattern.clone(), window, cx);
@@ -150,14 +139,9 @@ impl RegexEditor {
                 .placeholder("Sample text")
         });
         let subscriptions = vec![
-            cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.clear_error(cx);
-                }
-            }),
             cx.subscribe(&pattern, |editor: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    editor.clear_error(cx);
+                    editor.head.clear();
                     editor.refresh_preview(cx);
                 }
             }),
@@ -165,7 +149,7 @@ impl RegexEditor {
                 &replacement,
                 |editor: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        editor.clear_error(cx);
+                        editor.head.clear();
                         editor.refresh_preview(cx);
                     }
                 },
@@ -181,34 +165,15 @@ impl RegexEditor {
             targets: rule.targets.clone(),
             enabled: rule.enabled,
             original,
-            name,
+            head,
             pattern,
             replacement,
             sample,
             preview: Preview::Result(String::new()),
-            error: None,
             _subscriptions: subscriptions,
         };
         editor.preview = editor.preview_of(cx);
         editor
-    }
-
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the rule started with, or that it is a new rule when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.original.rule.name.is_empty() {
-            NEW_RULE_TITLE
-        } else {
-            &self.original.rule.name
-        }
-    }
-
-    /// The text the name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
     }
 
     /// The text the pattern field holds.
@@ -255,15 +220,10 @@ impl RegexEditor {
         }
     }
 
-    /// Why the last save was refused.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
     /// The rule the form spells, with the name as typed.
     fn rule(&self, cx: &App) -> RegexRule {
         RegexRule {
-            name: self.name(cx),
+            name: self.head.name(cx),
             pattern: self.pattern(cx),
             replacement: self.replacement(cx),
             scopes: self.scopes.clone(),
@@ -272,12 +232,8 @@ impl RegexEditor {
         }
     }
 
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.rule(cx) != self.original.rule
-    }
-
     /// What the form spells, with the name trimmed, or why it cannot be saved.
-    pub(super) fn draft(&self, cx: &App) -> Result<RegexDraft, RuleError> {
+    fn draft(&self, cx: &App) -> Result<RegexDraft, RuleError> {
         let mut rule = self.rule(cx);
         rule.name = rule.name.trim().to_owned();
         rule.validate()?;
@@ -285,17 +241,6 @@ impl RegexEditor {
             id: self.original.id,
             rule,
         })
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
-    }
-
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
-            cx.notify();
-        }
     }
 
     fn preview_of(&self, cx: &App) -> Preview {
@@ -316,7 +261,7 @@ impl RegexEditor {
     /// describes.
     fn change_option(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
         change(self);
-        self.error = None;
+        self.head.clear();
         cx.notify();
     }
 
@@ -465,6 +410,33 @@ fn option_row(label: &'static str, boxes: [impl IntoElement; 4]) -> impl IntoEle
         .child(h_flex().gap_4().flex_wrap().children(boxes))
 }
 
+impl LibraryEditor for RegexEditor {
+    const KIND: Kind = Kind::RegexRule;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.rule(cx) != self.original.rule
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        self.draft(cx)
+            .map(|draft| LibraryEvent::RegexRule(RegexRequest::Save(editor, draft)))
+            .map_err(|error| Refusal::Form(error.to_string()))
+    }
+}
+
 impl Render for RegexEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
@@ -472,13 +444,10 @@ impl Render for RegexEditor {
             .id("regex-editor-fields")
             .flex_1()
             .min_h_0()
+            .track_scroll(self.head.page())
             .overflow_y_scroll()
             .gap_3()
-            .child(Self::field(
-                "Name",
-                REGEX_EDITOR_NAME_SELECTOR,
-                Input::new(&self.name).aria_label("Name"),
-            ))
+            .child(self.head.name_field(div().text_sm(), cx))
             .child(self.pattern_field(cx))
             .child(Self::field(
                 "Replacement",
@@ -507,11 +476,7 @@ impl Render for RegexEditor {
             .size_full()
             .gap_3()
             .child(fields)
-            .children(editor_error(
-                REGEX_EDITOR_ERROR_SELECTOR,
-                self.error.clone(),
-                cx,
-            ))
-            .child(editor_footer(FOOTER_SELECTORS, None, cx))
+            .children(self.head.error_line(cx))
+            .child(editor_footer(None, cx))
     }
 }

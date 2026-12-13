@@ -15,6 +15,7 @@ mod context_editor;
 mod detail;
 mod draft_identity;
 mod editing;
+mod editor;
 mod global_preset_detail;
 mod global_preset_list;
 mod grid;
@@ -72,28 +73,29 @@ use uuid::Uuid;
 
 pub(crate) use self::character_editor::CharacterSave;
 pub use self::character_editor::{
-    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_CANCEL_SELECTOR,
-    CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
-    CHARACTER_EDITOR_ERROR_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
-    CHARACTER_EDITOR_GREETINGS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
-    CHARACTER_EDITOR_NAME_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR,
-    CHARACTER_EDITOR_SAVE_SELECTOR, CHARACTER_EDITOR_SELECTOR, CharacterEditor, CharacterField,
-    alternate_greeting_selector, remove_greeting_selector,
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
+    CHARACTER_EDITOR_GREETINGS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CHARACTER_EDITOR_SELECTOR,
+    CharacterEditor, CharacterField, alternate_greeting_selector, remove_greeting_selector,
 };
 pub use self::colour_field::{
     colour_derived_selector, colour_error_selector, colour_field_selector,
 };
 pub use self::context_editor::{
-    CONTEXT_EDITOR_CANCEL_SELECTOR, CONTEXT_EDITOR_ERROR_SELECTOR, CONTEXT_EDITOR_EXPAND_SELECTOR,
-    CONTEXT_EDITOR_NAME_SELECTOR, CONTEXT_EDITOR_SAVE_SELECTOR, CONTEXT_EDITOR_SELECTOR,
-    CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor,
+    CONTEXT_EDITOR_EXPAND_SELECTOR, CONTEXT_EDITOR_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
+    ContextEditor,
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 pub(crate) use self::draft_identity::RoleSave;
 use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, EditorId, EditorRefused, EditorStart, Leave};
-pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR, editor_diagnostic_selector};
+pub(crate) use self::editing::{Arrival, EditorRefused, EditorStart, Leave};
+pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
+pub use self::editor::{
+    DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
+};
+pub(crate) use self::editor::{EditorId, Refusal};
 pub use self::global_preset_detail::{
     GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
     GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
@@ -111,22 +113,18 @@ pub(crate) use self::grid::{
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
 pub use self::instruct_editor::{
-    INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_ERROR_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
-    INSTRUCT_EDITOR_SAVE_SELECTOR, INSTRUCT_EDITOR_SELECTOR,
-    INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR, INSTRUCT_STOP_ADD_SELECTOR,
-    INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor, InstructField, instruct_field_selector,
-    instruct_stop_remove_selector, instruct_stop_selector,
+    INSTRUCT_EDITOR_SELECTOR, INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR,
+    INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
+    InstructField, instruct_field_selector, instruct_stop_remove_selector, instruct_stop_selector,
 };
 pub(crate) use self::macro_editor::MacroDraft;
+pub use self::macro_editor::MacroEditor;
 use self::macro_list::MacroList;
 pub(crate) use self::macro_list::MacroRequest;
 pub(crate) use self::persona_editor::PersonaSave;
 pub use self::persona_editor::{
-    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
-    PERSONA_EDITOR_ERROR_SELECTOR, PERSONA_EDITOR_NAME_ERROR_SELECTOR,
-    PERSONA_EDITOR_NAME_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SAVE_SELECTOR, PERSONA_EDITOR_SELECTOR,
-    PersonaEditor,
+    PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SELECTOR, PersonaEditor,
 };
 pub use self::preset_detail::{
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
@@ -134,9 +132,7 @@ pub use self::preset_detail::{
 use self::preset_list::PresetList;
 pub use self::preset_list::{PRESET_RENAME_ERROR_SELECTOR, preset_row_selector};
 pub use self::reasoning_editor::{
-    REASONING_EDITOR_CANCEL_SELECTOR, REASONING_EDITOR_ERROR_SELECTOR,
-    REASONING_EDITOR_NAME_SELECTOR, REASONING_EDITOR_PREFIX_SELECTOR,
-    REASONING_EDITOR_SAVE_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
+    REASONING_EDITOR_PREFIX_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
     ReasoningEditor,
 };
 pub use self::regex_detail::{
@@ -144,11 +140,10 @@ pub use self::regex_detail::{
 };
 pub(crate) use self::regex_editor::RegexDraft;
 pub use self::regex_editor::{
-    REGEX_EDITOR_CANCEL_SELECTOR, REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_ERROR_SELECTOR,
-    REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR, REGEX_EDITOR_PATTERN_SELECTOR,
-    REGEX_EDITOR_PREVIEW_SELECTOR, REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR,
-    REGEX_EDITOR_SAVE_SELECTOR, REGEX_EDITOR_SELECTOR, RegexEditor, regex_scope_selector,
-    regex_target_selector,
+    REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
+    REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
+    REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_EDITOR_SELECTOR,
+    RegexEditor, regex_scope_selector, regex_target_selector,
 };
 use self::regex_list::RegexList;
 pub use self::regex_list::{
@@ -156,8 +151,7 @@ pub use self::regex_list::{
 };
 pub(crate) use self::sampling_editor::PresetDraft;
 pub use self::sampling_editor::{
-    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_RESET_SELECTOR,
-    EDITOR_SAVE_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
+    EDITOR_RESET_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
 pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
 use self::system_prompts::SystemPromptList;
@@ -166,9 +160,7 @@ pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
 pub(crate) use self::theme_editor::ThemeDraft;
 pub use self::theme_editor::{
-    THEME_EDITOR_CANCEL_SELECTOR, THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR,
-    THEME_EDITOR_NAME_ERROR_SELECTOR, THEME_EDITOR_NAME_SELECTOR,
-    THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SAVE_SELECTOR, THEME_EDITOR_SELECTOR,
+    THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
     ThemeEditor, theme_mode_selector,
 };
@@ -190,9 +182,7 @@ pub use self::world_book_editor::{
     ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
-    WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
-    WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
-    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WorldBookEditor, entry_row_selector, key_chip_selector,
+    WorldBookEditor, entry_row_selector, key_chip_selector,
 };
 use self::world_book_list::WorldBookList;
 pub use self::world_book_list::{WORLD_BOOK_RENAME_ERROR_SELECTOR, world_book_row_selector};
@@ -488,8 +478,7 @@ pub(crate) enum CharacterRequest {
     /// [`Library::open_duplicate_editor`], or by a toast when the card cannot be read.
     Duplicate(CharacterId),
     /// Store the editor's draft, as a new character when it has no id. Answered by
-    /// [`Library::role_saved`], or, when it is not stored, by
-    /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
+    /// [`Library::saved`] or [`Library::refused`].
     Save(EditorId, Box<CharacterSave>),
 }
 
@@ -503,15 +492,14 @@ pub(crate) enum PersonaRequest {
     /// by [`Library::open_persona_duplicate`], or by a toast when the persona cannot be read.
     Duplicate(PersonaId),
     /// Store the editor's draft, as a new persona when it has no id. Answered by
-    /// [`Library::role_saved`], or, when it is not stored, by
-    /// [`Library::role_name_refused`] or [`Library::draft_save_failed`].
+    /// [`Library::saved`] or [`Library::refused`].
     Save(EditorId, Box<PersonaSave>),
 }
 
 /// A change to the stored sampling presets that the user asked for.
 #[derive(PartialEq)]
 pub(crate) enum PresetRequest {
-    /// Answered by [`Library::preset_saved`] or [`Library::draft_save_failed`].
+    /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, PresetDraft),
     /// Answered by [`Library::preset_renamed`] or [`Library::fail_rename`].
     Rename {
@@ -529,8 +517,7 @@ pub(crate) enum ThemeDraftRequest {
     Preview(serde_json::Map<String, serde_json::Value>),
     /// The editor closed: show the configured theme again.
     EndPreview,
-    /// Store the draft. Answered by [`Library::theme_saved`] or, when it is not stored, by
-    /// [`Library::draft_save_failed`].
+    /// Store the draft. Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, ThemeDraft),
 }
 
@@ -542,8 +529,7 @@ pub(crate) enum RegexRequest {
         id: Uuid,
         enabled: bool,
     },
-    /// Store the editor's draft. Answered by [`Library::regex_rule_saved`] or, when it is not
-    /// stored, by [`Library::draft_save_failed`].
+    /// Store the editor's draft. Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, RegexDraft),
     Duplicate(Uuid),
     /// Move the rule to just before `followers`, the rules the list already shows after it, in
@@ -568,7 +554,7 @@ pub(crate) enum WorldBookRequest {
     /// Open the editor on the stored book. Answered by [`Library::open_world_book_editor`], or
     /// by a toast when the book cannot be read.
     Edit(Uuid),
-    /// Answered by [`Library::world_book_saved`] or [`Library::draft_save_failed`].
+    /// Answered by [`Library::saved`] or [`Library::refused`].
     Save(EditorId, WorldBookDraft),
     /// Answered by [`Library::world_book_renamed`] or
     /// [`Library::fail_world_book_rename`].
@@ -1016,7 +1002,7 @@ impl Library {
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An open editor has taken the filter off screen, except for the one of its own.
-        match self.world_book_editor() {
+        match self.editor::<WorldBookEditor>() {
             Some(editor) => {
                 editor.update(cx, |editor, cx| editor.focus_filter(window, cx));
                 return;

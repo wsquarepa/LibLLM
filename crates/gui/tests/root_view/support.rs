@@ -64,8 +64,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, card_selector, parameter_selector,
-    preset_row_selector, rail_selector,
+    DraftHead, Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, card_selector,
+    parameter_selector, preset_row_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -81,7 +81,7 @@ use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_se
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
-    AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
+    App, AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
     FileDropEvent, Focusable as _, Global, InputEvent as _, InteractiveElement as _, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement as _, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
@@ -3144,11 +3144,29 @@ pub(crate) fn editor_breadcrumb(
     library(view, visual).read_with(visual, |library, cx| library.breadcrumb(cx))
 }
 
-pub(crate) fn editor_name(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+fn of_draft<T>(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    read: impl FnOnce(&DraftHead, &App) -> T,
+) -> T {
     library(view, visual).read_with(visual, |library, cx| {
-        let editor = library.sampling_editor().expect("the editor is open");
-        editor.read(cx).name(cx)
+        read(library.draft_head(cx).expect("an editor is open"), cx)
     })
+}
+
+/// What the Name field of the open editor holds.
+pub(crate) fn editor_name(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    of_draft(view, visual, DraftHead::name)
+}
+
+/// Why the open editor says its name was refused.
+pub(crate) fn name_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    of_draft(view, visual, |head, _| head.name_error().map(str::to_owned))
+}
+
+/// Why the open editor says its draft was refused for another reason than the name.
+pub(crate) fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    of_draft(view, visual, |head, _| head.error().map(str::to_owned))
 }
 
 /// What a Library that had its dialog showed each time it changed since [`watch_library`]: its

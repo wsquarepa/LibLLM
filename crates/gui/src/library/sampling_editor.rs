@@ -5,9 +5,10 @@ use adamantine_app::sampling_parameters::{
     Parameter, ParameterError, parameters_changed, read_parameters,
 };
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
+use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -15,20 +16,13 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::{Kind, LibraryEvent, PresetRequest};
 use crate::dialog_controls::pointer_slider;
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
-pub const EDITOR_NAME_SELECTOR: &str = "sampling-editor-name";
-pub const EDITOR_ERROR_SELECTOR: &str = "sampling-editor-error";
 pub const EDITOR_RESET_SELECTOR: &str = "sampling-editor-reset";
-pub const EDITOR_CANCEL_SELECTOR: &str = "sampling-editor-cancel";
-pub const EDITOR_SAVE_SELECTOR: &str = "sampling-editor-save";
 
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: EDITOR_CANCEL_SELECTOR,
-    save: EDITOR_SAVE_SELECTOR,
-};
 const NEW_PRESET_TITLE: &str = "New preset";
 const LABEL_WIDTH: Pixels = px(200.);
 const NUMBER_WIDTH: Pixels = px(96.);
@@ -79,9 +73,8 @@ struct ParameterRow {
 pub struct SamplingEditor {
     /// The draft as it started, which the form is compared with to tell whether it changed.
     original: PresetDraft,
-    name: Entity<InputState>,
+    head: DraftHead,
     rows: [ParameterRow; Parameter::COUNT],
-    error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -90,18 +83,8 @@ impl EventEmitter<EditorEvent> for SamplingEditor {}
 impl SamplingEditor {
     /// A form that starts as `original` and is unchanged until the user changes it.
     pub(super) fn new(original: PresetDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Preset name"));
-        name.update(cx, |name, cx| {
-            name.set_value(original.name.clone(), window, cx);
-        });
-        let mut subscriptions =
-            vec![
-                cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        editor.clear_error(cx);
-                    }
-                }),
-            ];
+        let head = DraftHead::new(&original.name, NEW_PRESET_TITLE, "Preset name", window, cx);
+        let mut subscriptions = Vec::new();
         let rows = Parameter::ALL.map(|parameter| {
             let range = parameter.slider();
             let slider = cx.new(|_| {
@@ -141,39 +124,15 @@ impl SamplingEditor {
         });
         Self {
             original,
-            name,
+            head,
             rows,
-            error: None,
             _subscriptions: subscriptions,
         }
-    }
-
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new preset when it started unnamed.
-    pub(super) fn title(&self) -> &str {
-        if self.original.name.is_empty() {
-            NEW_PRESET_TITLE
-        } else {
-            &self.original.name
-        }
-    }
-
-    /// The text the name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
     }
 
     /// The text the parameter's number box holds.
     pub fn value(&self, parameter: Parameter, cx: &App) -> String {
         self.row(parameter).number.read(cx).value().to_string()
-    }
-
-    /// Why the last save was refused.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
     }
 
     fn row(&self, parameter: Parameter) -> &ParameterRow {
@@ -184,30 +143,14 @@ impl SamplingEditor {
         Parameter::ALL.map(|parameter| self.value(parameter, cx))
     }
 
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.name(cx) != self.original.name
-            || parameters_changed(&self.original.params, &self.texts(cx))
-    }
-
     /// What the form spells, or why its numbers cannot be saved.
-    pub(super) fn draft(&self, cx: &App) -> Result<PresetDraft, ParameterError> {
+    fn draft(&self, cx: &App) -> Result<PresetDraft, ParameterError> {
         let params = read_parameters(&self.original.params, &self.texts(cx))?;
         Ok(PresetDraft {
             id: self.original.id,
-            name: self.name(cx),
+            name: self.head.name(cx),
             params,
         })
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
-        cx.notify();
-    }
-
-    fn clear_error(&mut self, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
-            cx.notify();
-        }
     }
 
     fn slider_moved(
@@ -221,7 +164,7 @@ impl SamplingEditor {
         self.row(parameter)
             .number
             .update(cx, |number, cx| number.set_value(text, window, cx));
-        self.clear_error(cx);
+        self.head.clear();
         cx.notify();
     }
 
@@ -234,7 +177,7 @@ impl SamplingEditor {
                 .slider
                 .update(cx, |slider, cx| slider.set_value(position, window, cx));
         }
-        self.clear_error(cx);
+        self.head.clear();
         cx.notify();
     }
 
@@ -250,7 +193,7 @@ impl SamplingEditor {
                 slider.set_value(parameter.slider_position(&defaults), window, cx);
             });
         }
-        self.clear_error(cx);
+        self.head.clear();
         cx.notify();
     }
 
@@ -289,7 +232,35 @@ impl SamplingEditor {
                     .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx))),
             )
             .into_any_element();
-        editor_footer(FOOTER_SELECTORS, Some(reset), cx)
+        editor_footer(Some(reset), cx)
+    }
+}
+
+impl LibraryEditor for SamplingEditor {
+    const KIND: Kind = Kind::SamplingPreset;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.head.name(cx) != self.original.name
+            || parameters_changed(&self.original.params, &self.texts(cx))
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        self.draft(cx)
+            .map(|draft| LibraryEvent::SamplingPreset(PresetRequest::Save(editor, draft)))
+            .map_err(|error| Refusal::Form(error_chain(&error)))
     }
 }
 
@@ -299,22 +270,17 @@ impl Render for SamplingEditor {
             .id("sampling-editor-fields")
             .flex_1()
             .min_h_0()
+            .track_scroll(self.head.page())
             .overflow_y_scroll()
             .gap_3()
-            .child(
-                v_flex().gap_1().child(div().text_sm().child("Name")).child(
-                    div()
-                        .debug_selector(|| EDITOR_NAME_SELECTOR.to_owned())
-                        .child(Input::new(&self.name).aria_label("Name")),
-                ),
-            )
+            .child(self.head.name_field(div().text_sm(), cx))
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
         v_flex()
             .debug_selector(|| EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
             .child(fields)
-            .children(editor_error(EDITOR_ERROR_SELECTOR, self.error.clone(), cx))
+            .children(self.head.error_line(cx))
             .child(self.footer(cx))
     }
 }

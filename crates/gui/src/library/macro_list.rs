@@ -11,7 +11,8 @@ use gpui::{
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::editing::{Arrival, EditorForm, EditorId, open_once_stored};
+use super::editing::{Arrival, open_once_stored};
+use super::editor::EditorId;
 use super::macro_editor::{MacroDraft, MacroEditor};
 use super::row_list::{Row, RowList, RowListView, menu_item, row_frame};
 use super::{Kind, Layout, Library, LibraryEvent};
@@ -134,7 +135,7 @@ impl Library {
         }
     }
 
-    pub(super) fn select_macro(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(crate) fn select_macro(&mut self, key: String, cx: &mut Context<Self>) {
         if self.macros.rows.select_id(key) {
             self.macros.render_selected(cx);
         }
@@ -147,10 +148,6 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.holds_editor_or_import() {
-            return;
-        }
-        self.switch_kind(Kind::Macro, window, cx);
         let stored = Macro {
             name: String::new(),
             template: String::new(),
@@ -226,20 +223,9 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.holds_editor_or_import() {
-            return;
-        }
-        self.macros.rows.close_menu(cx);
-        let form = cx.new(|cx| MacroEditor::new(draft, window, cx));
-        let subscription = self.subscribe_to_form(&form, window, cx);
-        self.open_editor(
-            EditorForm::Macro(form),
-            arrival,
-            None,
-            subscription,
-            window,
-            cx,
-        );
+        self.open_editor(arrival, window, cx, |window, cx| {
+            MacroEditor::new(draft, window, cx)
+        });
     }
 
     pub(super) fn export_macro(&mut self, key: String, _: &mut Window, cx: &mut Context<Self>) {

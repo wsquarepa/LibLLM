@@ -10,11 +10,12 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::db::StoredPicture;
 use gpui::{Context, Entity, EntityId, Window};
 
+use super::library::refusal;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, CharacterRequest, CharacterSave, EditorId, Library, PersonaSave, RoleSave,
+    Arrival, CharacterRequest, CharacterSave, EditorId, Library, PersonaSave, Refusal, RoleSave,
 };
 use crate::portrait::PortraitId;
 
@@ -89,17 +90,19 @@ fn persona_deletion_question(usage: &PersonaUsage) -> String {
     question
 }
 
-/// What the editor says at its Name field about a save of a character or persona that refused
-/// the name, or `None` when the save failed for another reason.
-fn name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Option<String> {
-    match error.downcast_ref::<RoleSaveError<Id>>()? {
-        RoleSaveError::NameRequired => Some("Name is required".to_owned()),
-        RoleSaveError::NameTaken { name } => {
-            Some(format!("A {} named {name} already exists", Id::KIND))
+/// What the editor says about a save of a character or persona that failed with `error`.
+fn role_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Refusal {
+    match error.downcast_ref::<RoleSaveError<Id>>() {
+        Some(RoleSaveError::NameRequired) => Refusal::Name("Name is required".to_owned()),
+        Some(RoleSaveError::NameTaken { name }) => {
+            Refusal::Name(format!("A {} named {name} already exists", Id::KIND))
         }
-        RoleSaveError::NotFound { .. }
-        | RoleSaveError::Storage { .. }
-        | RoleSaveError::NotStored { .. } => None,
+        Some(
+            RoleSaveError::NotFound { .. }
+            | RoleSaveError::Storage { .. }
+            | RoleSaveError::NotStored { .. },
+        )
+        | None => refusal(error),
     }
 }
 
@@ -306,7 +309,13 @@ impl AppView {
         }
         self.relist_new_chat(&entries, window, cx);
         library.update(cx, |library, cx| {
-            library.role_saved(editor, card, entries, window, cx);
+            library.load(entries, cx);
+            library.saved(
+                editor,
+                |library, _, cx| library.select_card(&card, cx),
+                window,
+                cx,
+            );
         });
         self.relist_sessions(cx);
     }
@@ -446,9 +455,8 @@ pub(super) fn role_save_refused<Id: RoleId + Send + Sync + 'static>(
         error = %error_chain(error.as_ref()),
         "app_view.role_save"
     );
-    library.update(cx, |library, cx| match name_refusal::<Id>(error) {
-        Some(message) => library.role_name_refused(editor, message, window, cx),
-        None => library.draft_save_failed(editor, format!("{error:#}"), window, cx),
+    library.update(cx, |library, cx| {
+        library.refused(editor, role_refusal::<Id>(error), window, cx);
     });
 }
 

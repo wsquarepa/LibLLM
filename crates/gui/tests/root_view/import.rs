@@ -24,7 +24,7 @@ use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    rail_selector,
+    SamplingEditor, rail_selector,
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 use adamantine_storage::ObjectKind;
@@ -261,10 +261,9 @@ async fn a_drop_on_a_changed_draft_asks_first_and_cancel_drops_the_import(cx: &m
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     let rows = import_rows(&view, &mut visual);
     assert_eq!(rows.len(), 1);
-    assert!(
-        library(&view, &visual)
-            .read_with(&visual, |library, _| library.sampling_editor().is_none())
-    );
+    assert!(library(&view, &visual).read_with(&visual, |library, _| {
+        library.editor::<SamplingEditor>().is_none()
+    }));
 }
 
 #[gpui::test]

@@ -3,28 +3,24 @@
 use adamantine_core::macros::{self, MacroError};
 use adamantine_core::macros::{Macro, check_macro_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Render,
-    SharedString, Subscription, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::v_flex;
 
 use super::detail::marked;
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::{Kind, LibraryEvent, MacroRequest};
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
-const NAME_ERROR: &str = "macro-editor-name-error";
 const TEMPLATE_ERROR: &str = "macro-editor-template-error";
 const PREVIEW: &str = "macro-editor-preview";
 const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors =
     LongTextSelectors::new("macro-editor-template", "macro-editor-expand");
-const FOOTER: FooterSelectors = FooterSelectors {
-    cancel: "macro-editor-cancel",
-    save: "macro-editor-save",
-};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MacroDraft {
@@ -32,29 +28,23 @@ pub(crate) struct MacroDraft {
     pub(crate) stored: Macro,
 }
 
-pub(crate) struct MacroEditor {
+pub struct MacroEditor {
     original: MacroDraft,
-    name: Entity<InputState>,
+    head: DraftHead,
     template: Entity<LongTextField>,
     arguments: Entity<InputState>,
     /// Why the template cannot expand, or `None` when `preview_text` holds its expansion.
     preview_error: Option<MacroError>,
     /// The expansion as plain text, whitespace kept, in a read-only field so it can be selected.
     preview_text: Entity<TextareaState>,
-    name_error: Option<SharedString>,
-    save_error: Option<SharedString>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<EditorEvent> for MacroEditor {}
 
 impl MacroEditor {
     pub(super) fn new(original: MacroDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(original.stored.name.clone(), window, cx);
-            state
-        });
+        let head = DraftHead::new(&original.stored.name, "New macro", "", window, cx);
         let template = cx.new(|cx| {
             LongTextField::new(
                 &original.stored.template,
@@ -66,17 +56,14 @@ impl MacroEditor {
             )
         });
         let arguments = cx.new(|cx| InputState::new(window, cx));
-        let name_changed = cx.subscribe(&name, |form: &mut Self, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                form.name_error = None;
-                cx.notify();
-            }
-        });
         let template_changed = cx.subscribe_in(
             &template,
             window,
             |form: &mut Self, _, event, window, cx| match event {
-                LongTextEvent::Changed => form.update_preview(window, cx),
+                LongTextEvent::Changed => {
+                    form.head.clear();
+                    form.update_preview(window, cx);
+                }
                 LongTextEvent::Resized => cx.notify(),
                 LongTextEvent::Blurred => {}
             },
@@ -103,39 +90,15 @@ impl MacroEditor {
             preview_error,
             preview_text,
             original,
-            name,
+            head,
             template,
             arguments,
-            name_error: None,
-            save_error: None,
-            _subscriptions: [name_changed, template_changed, arguments_changed],
+            _subscriptions: [template_changed, arguments_changed],
         }
-    }
-
-    pub(super) fn title(&self) -> &str {
-        if self.original.stored.name.is_empty() {
-            "New macro"
-        } else {
-            &self.original.stored.name
-        }
-    }
-
-    pub(super) fn initial_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.name.read(cx).value().as_str() != self.original.stored.name
-            || self.template.read(cx).value(cx) != self.original.stored.template
-    }
-
-    pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.template
-            .update(cx, |field, cx| field.collapse(window, cx))
     }
 
     /// The text the preview field shows, or `None` while it shows the template's error instead.
-    pub(super) fn preview(&self, cx: &App) -> Option<String> {
+    pub fn preview(&self, cx: &App) -> Option<String> {
         self.preview_error
             .is_none()
             .then(|| self.preview_text.read(cx).value().to_string())
@@ -158,31 +121,44 @@ impl MacroEditor {
         }
         cx.notify();
     }
+}
 
-    pub(super) fn prepare_save(&mut self, cx: &mut Context<Self>) -> Option<MacroDraft> {
-        let name = self.name.read(cx).value().to_string();
-        let template = self.template.read(cx).value(cx);
-        self.name_error = check_macro_name(&name)
-            .err()
-            .map(|error| error.to_string().into());
-        self.save_error = None;
-        cx.notify();
-        if self.name_error.is_some() || macros::validate(&template).is_err() {
-            return None;
-        }
-        Some(MacroDraft {
-            original_name: self.original.original_name.clone(),
-            stored: Macro { name, template },
-        })
+impl LibraryEditor for MacroEditor {
+    const KIND: Kind = Kind::Macro;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
     }
 
-    pub(super) fn fail(&mut self, message: String, at_name: bool, cx: &mut Context<Self>) {
-        if at_name {
-            self.name_error = Some(message.into());
-        } else {
-            self.save_error = Some(message.into());
-        }
-        cx.notify();
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.head.name(cx) != self.original.stored.name
+            || self.template.read(cx).value(cx) != self.original.stored.template
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        let name = self.head.name(cx);
+        let template = self.template.read(cx).value(cx);
+        check_macro_name(&name).map_err(|error| Refusal::Name(error.to_string()))?;
+        macros::validate(&template).map_err(|error| Refusal::Form(error.to_string()))?;
+        let draft = MacroDraft {
+            original_name: self.original.original_name.clone(),
+            stored: Macro { name, template },
+        };
+        Ok(LibraryEvent::Macro(MacroRequest::Save(editor, draft)))
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.template
+            .update(cx, |field, cx| field.collapse(window, cx))
     }
 }
 
@@ -204,9 +180,12 @@ impl Render for MacroEditor {
             .clone()
             .map(|error| line(TEMPLATE_ERROR, "Template", error));
         if self.template.read(cx).is_expanded() {
-            return form
-                .child(template.flex_1().min_h_0())
-                .children(beside_arguments);
+            return form.child(template.flex_1().min_h_0()).children(
+                match self.head.error_line(cx) {
+                    Some(refused) => Some(refused.into_any_element()),
+                    None => beside_arguments.map(IntoElement::into_any_element),
+                },
+            );
         }
 
         // The field keeps its space under the error that stands for the expansion.
@@ -228,47 +207,37 @@ impl Render for MacroEditor {
                     error,
                 ))
             }));
+        let page = self.head.page();
+        let fields = v_flex()
+            .gap_3()
+            .child(self.head.name_field(div(), cx))
+            .child(template)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(beside(div().child("Try with arguments"), beside_arguments))
+                    .child(marked(
+                        "macro-editor-arguments",
+                        Input::new(&self.arguments).aria_label("Try with arguments"),
+                    ))
+                    .child(preview),
+            );
         form.child(
             div()
-                .id("macro-editor-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
                 .child(
-                    v_flex()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(beside(
-                                    div().child("Name"),
-                                    self.name_error.clone().map(|error| {
-                                        feedback_line(NAME_ERROR, "Name", error, Tone::Failed, cx)
-                                    }),
-                                ))
-                                .child(marked(
-                                    "macro-editor-name",
-                                    Input::new(&self.name).aria_label("Name"),
-                                )),
-                        )
-                        .child(template)
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(beside(div().child("Try with arguments"), beside_arguments))
-                                .child(marked(
-                                    "macro-editor-arguments",
-                                    Input::new(&self.arguments).aria_label("Try with arguments"),
-                                ))
-                                .child(preview),
-                        )
-                        .children(editor_error(
-                            "macro-editor-error",
-                            self.save_error.clone(),
-                            cx,
-                        )),
-                ),
+                    div()
+                        .id("macro-editor-scroll")
+                        .size_full()
+                        .track_scroll(page)
+                        .overflow_y_scroll()
+                        .child(fields),
+                )
+                .vertical_scrollbar(page),
         )
-        .child(editor_footer(FOOTER, None, cx))
+        .children(self.head.error_line(cx))
+        .child(editor_footer(None, cx))
     }
 }

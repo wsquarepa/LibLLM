@@ -6,42 +6,31 @@ use std::sync::Arc;
 
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Image,
-    SharedString, Subscription, Window, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Subscription, Window,
+    prelude::*,
 };
-use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::v_flex;
 
 use super::draft_identity::{
-    DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
+    DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
 };
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
-use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::{Kind, LibraryEvent, PersonaRequest};
+use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
-pub const PERSONA_EDITOR_NAME_SELECTOR: &str = "persona-editor-name";
-pub const PERSONA_EDITOR_NAME_ERROR_SELECTOR: &str = "persona-editor-name-error";
 /// The editor's Change picture…, which changes the draft's picture.
 pub const PERSONA_EDITOR_PICTURE_SELECTOR: &str = "persona-editor-picture";
 pub const PERSONA_EDITOR_PICTURE_ERROR_SELECTOR: &str = "persona-editor-picture-error";
 pub const PERSONA_EDITOR_DESCRIPTION_SELECTOR: &str = "persona-editor-description";
-pub const PERSONA_EDITOR_ERROR_SELECTOR: &str = "persona-editor-error";
-pub const PERSONA_EDITOR_CANCEL_SELECTOR: &str = "persona-editor-cancel";
-pub const PERSONA_EDITOR_SAVE_SELECTOR: &str = "persona-editor-save";
 
 const DESCRIPTION_EXPAND_SELECTOR: &str = "persona-editor-description-expand";
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: PERSONA_EDITOR_CANCEL_SELECTOR,
-    save: PERSONA_EDITOR_SAVE_SELECTOR,
-};
 const DESCRIPTION_SELECTORS: LongTextSelectors = LongTextSelectors::new(
     PERSONA_EDITOR_DESCRIPTION_SELECTOR,
     DESCRIPTION_EXPAND_SELECTOR,
 );
 const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
     picture: PERSONA_EDITOR_PICTURE_SELECTOR,
-    name: PERSONA_EDITOR_NAME_SELECTOR,
-    name_error: PERSONA_EDITOR_NAME_ERROR_SELECTOR,
     picture_error: PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
 };
 const NEW_PERSONA_TITLE: &str = "New persona";
@@ -61,10 +50,9 @@ pub struct PersonaEditor {
     /// The persona as it started, which the form is compared with to tell whether it changed.
     original: PersonaFile,
     picture: DraftPicture,
-    name: Entity<InputState>,
+    head: DraftHead,
     description: Entity<LongTextField>,
-    errors: DraftErrors,
-    _subscriptions: Vec<Subscription>,
+    _description_events: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for PersonaEditor {}
@@ -77,10 +65,7 @@ impl PersonaEditor {
             persona,
             picture,
         } = draft;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Persona name"));
-        name.update(cx, |name, cx| {
-            name.set_value(persona.name.clone(), window, cx)
-        });
+        let head = DraftHead::new(&persona.name, NEW_PERSONA_TITLE, "Persona name", window, cx);
         let description = cx.new(|cx| {
             LongTextField::new(
                 &persona.persona,
@@ -91,49 +76,26 @@ impl PersonaEditor {
                 cx,
             )
         });
-        let subscriptions = vec![
-            cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.clear_errors(cx);
-                }
-            }),
+        let description_events =
             cx.subscribe(
                 &description,
-                |editor, _, event: &LongTextEvent, cx| match event {
-                    LongTextEvent::Changed => editor.clear_errors(cx),
+                |editor: &mut Self, _, event, cx| match event {
+                    LongTextEvent::Changed => {
+                        editor.head.clear();
+                        cx.notify();
+                    }
                     LongTextEvent::Resized => cx.notify(),
                     LongTextEvent::Blurred => {}
                 },
-            ),
-        ];
+            );
         Self {
             id,
             original: persona,
             picture: DraftPicture::new(picture),
-            name,
+            head,
             description,
-            errors: DraftErrors::default(),
-            _subscriptions: subscriptions,
+            _description_events: description_events,
         }
-    }
-
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new persona when it started unnamed. The
-    /// breadcrumb and the unsaved-changes guard use it.
-    pub(super) fn title(&self) -> &str {
-        if self.original.name.is_empty() {
-            NEW_PERSONA_TITLE
-        } else {
-            &self.original.name
-        }
-    }
-
-    /// The text the Name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
     }
 
     /// The text the Description field holds.
@@ -161,50 +123,16 @@ impl PersonaEditor {
         self.picture.error().map(SharedString::as_ref)
     }
 
-    /// Why the last save refused the name.
-    pub fn name_error(&self) -> Option<&str> {
-        self.errors.name().map(SharedString::as_ref)
-    }
-
-    /// Why the last save was refused, unless it was the name.
-    pub fn error(&self) -> Option<&str> {
-        self.errors.form().map(SharedString::as_ref)
-    }
-
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.name(cx) != self.original.name
-            || self.description(cx) != self.original.persona
-            || self.picture.is_changed()
-    }
-
     /// What the form spells.
-    pub(super) fn draft(&self, cx: &App) -> PersonaSave {
+    fn draft(&self, cx: &App) -> PersonaSave {
         PersonaSave {
             id: self.id.clone(),
             document: PersonaFile {
-                name: self.name(cx),
+                name: self.head.name(cx),
                 persona: self.description(cx),
             },
             picture_png: self.picture.png_to_store(),
         }
-    }
-
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.errors.fail(message);
-        cx.notify();
-    }
-
-    /// Shows at the Name field why the name was refused, with the focus there to change it.
-    pub(super) fn fail_name(
-        &mut self,
-        message: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.collapse(window, cx);
-        self.errors.fail_name(message);
-        self.name.update(cx, |name, cx| name.focus(window, cx));
-        cx.notify();
     }
 
     /// Shows the picture chosen for the draft: `Ok(None)` when the user chose no file, or why
@@ -223,15 +151,36 @@ impl PersonaEditor {
         cx.emit(EditorEvent::ChoosePicture);
         cx.notify();
     }
+}
 
-    fn clear_errors(&mut self, cx: &mut Context<Self>) {
-        if self.errors.clear() {
-            cx.notify();
-        }
+impl LibraryEditor for PersonaEditor {
+    const KIND: Kind = Kind::Persona;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
     }
 
-    /// Leaves the expanded Description for the form. Returns whether it was expanded.
-    pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.head.name(cx) != self.original.name
+            || self.description(cx) != self.original.persona
+            || self.picture.is_changed()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        let request = PersonaRequest::Save(editor, Box::new(self.draft(cx)));
+        Ok(LibraryEvent::Persona(request))
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.description
             .update(cx, |field, cx| field.collapse(window, cx))
     }
@@ -254,9 +203,8 @@ impl Render for PersonaEditor {
                 .gap_3()
                 .child(identity_header(
                     &self.original.name,
-                    &self.name,
+                    &self.head,
                     &self.picture,
-                    &self.errors,
                     IDENTITY_SELECTORS,
                     Self::choose_picture,
                     cx,
@@ -268,25 +216,8 @@ impl Render for PersonaEditor {
             .debug_selector(|| PERSONA_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .when(expanded, |editor| {
-                editor.capture_action(cx.listener(|editor, _: &Escape, window, cx| {
-                    editor.collapse(window, cx);
-                    cx.stop_propagation();
-                }))
-            })
-            // The field toggles itself while it has the focus; anywhere else in the editor the
-            // shortcut only collapses it.
-            .on_action(cx.listener(|editor, _: &ExpandLongText, window, cx| {
-                if !editor.collapse(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .child(body)
-            .children(editor_error(
-                PERSONA_EDITOR_ERROR_SELECTOR,
-                self.errors.form().cloned(),
-                cx,
-            ))
-            .child(editor_footer(FOOTER_SELECTORS, None, cx))
+            .children(self.head.error_line(cx))
+            .child(editor_footer(None, cx))
     }
 }

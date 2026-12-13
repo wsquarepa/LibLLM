@@ -24,6 +24,7 @@ use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
+use adamantine_gui::library::EDITOR_NAME_SELECTOR;
 
 /// Replaces the whole of the focused composer's text with `text`, as selecting it and typing does.
 fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {
@@ -1110,7 +1111,7 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
     );
 
     press(&mut visual, "tab");
-    click(&mut visual, "macro-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     type_into_focus(&mut visual, "welcome");
     click(&mut visual, "macro-editor-template");
     type_into_focus(&mut visual, "Welcome {{}}!");

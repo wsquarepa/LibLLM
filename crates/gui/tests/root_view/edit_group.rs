@@ -25,7 +25,7 @@ use adamantine_gui::group_settings::{
     SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
 };
 use adamantine_gui::launch::{self, Target};
-use adamantine_gui::library::CHARACTER_EDITOR_CANCEL_SELECTOR;
+use adamantine_gui::library::EDITOR_CANCEL_SELECTOR;
 use gpui::{
     Bounds, Entity, Hsla, Keystroke, Modifiers, MouseButton, Pixels, ScaledPixels, TestAppContext,
     VisualTestContext, point, px,
@@ -642,14 +642,14 @@ async fn a_cast_members_row_is_its_one_edit_control_and_enter_and_f2_open_it_too
             None => click(&mut visual, leak(cast_member_selector(ada.uuid()))),
         }
         wait_until(&mut visual, |visual| {
-            rendered(visual, CHARACTER_EDITOR_CANCEL_SELECTOR).is_some()
+            rendered(visual, EDITOR_CANCEL_SELECTOR).is_some()
         });
         assert_eq!(
             editor_breadcrumb(&view, &visual).as_deref(),
             Some("Library / Characters / Ada Lovelace"),
             "{keys:?}"
         );
-        click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        click(&mut visual, EDITOR_CANCEL_SELECTOR);
     }
 }
 

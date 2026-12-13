@@ -5,11 +5,7 @@ use gpui_component::button::Button;
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::{
-    ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
-    WORLD_BOOK_EDITOR_NAME_SELECTOR, WorldBookEditor, entry_row_selector,
-};
-use crate::feedback_line::{Tone, beside, feedback_line};
+use super::{ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WorldBookEditor, entry_row_selector};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -155,27 +151,7 @@ impl WorldBookEditor {
             .flex_shrink_0()
             .h_full()
             .gap_2()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(beside(
-                        div().text_sm().child("Name"),
-                        self.name_error.clone().map(|error| {
-                            feedback_line(
-                                WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR,
-                                "Name",
-                                error,
-                                Tone::Failed,
-                                cx,
-                            )
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .debug_selector(|| WORLD_BOOK_EDITOR_NAME_SELECTOR.to_owned())
-                            .child(Input::new(&self.name).aria_label("Name")),
-                    ),
-            )
+            .child(self.head.name_field(div().text_sm(), cx))
             .child(
                 after_form("world-book-entry-filter-group")
                     .debug_selector(|| ENTRY_FILTER_SELECTOR.to_owned())

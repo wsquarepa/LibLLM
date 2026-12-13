@@ -31,18 +31,17 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, ENTRY_CASE_SELECTOR,
-    ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR, ENTRY_DEPTH_ERROR_SELECTOR,
-    ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR,
-    ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
-    ENTRY_SECONDARY_KEYS_SELECTOR, ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart,
-    IMPORT_BACK_SELECTOR, Kind, NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
-    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
-    WORLD_BOOK_EDITOR_CANCEL_SELECTOR, WORLD_BOOK_EDITOR_ERROR_SELECTOR,
-    WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR, WORLD_BOOK_EDITOR_NAME_SELECTOR,
-    WORLD_BOOK_EDITOR_SAVE_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR,
-    WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR, WorldBookEditor,
-    entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
+    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
+    ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
+    ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
+    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
+    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR,
+    WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR, WORLD_BOOK_EXPORT_SELECTOR,
+    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WORLD_BOOK_RENAME_ERROR_SELECTOR,
+    WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
     world_book_row_selector,
 };
 use adamantine_gui::sidebar::row_selector;
@@ -701,7 +700,7 @@ fn store_atlas(db: &Database) -> Uuid {
 fn editor_of(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<WorldBookEditor> {
     library(view, visual).read_with(visual, |library, _| {
         library
-            .world_book_editor()
+            .editor::<WorldBookEditor>()
             .expect("the World book editor is open")
             .clone()
     })
@@ -717,7 +716,9 @@ fn editor_value<T>(
 }
 
 fn editor_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    library(view, visual).read_with(visual, |library, _| library.world_book_editor().is_some())
+    library(view, visual).read_with(visual, |library, _| {
+        library.editor::<WorldBookEditor>().is_some()
+    })
 }
 
 fn entry_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -726,16 +727,6 @@ fn entry_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<Strin
 
 fn editor_entries(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<Entry> {
     editor_value(view, visual, |editor, _| editor.entries())
-}
-
-fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    editor_value(view, visual, |editor, _| editor.error().map(str::to_owned))
-}
-
-fn name_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    editor_value(view, visual, |editor, _| {
-        editor.name_error().map(str::to_owned)
-    })
 }
 
 fn editor_part(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Option<EditorPart> {
@@ -781,10 +772,7 @@ async fn edit_opens_the_book_in_place_and_every_field_of_an_entry_is_saved(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / Atlas")
     );
-    assert_eq!(
-        editor_value(&view, &visual, |editor, cx| editor.name(cx)),
-        "Atlas"
-    );
+    assert_eq!(editor_name(&view, &visual), "Atlas");
     assert_eq!(
         entry_labels(&view, &visual),
         [
@@ -872,7 +860,7 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
 
-    replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "");
+    replace_text(&mut visual, EDITOR_NAME_SELECTOR, "");
     let below = bounds_of(&mut visual, ENTRY_FILTER_SELECTOR);
     press(&mut visual, SAVE_DRAFT_KEYS);
 
@@ -882,18 +870,18 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
         name_error(&view, &visual).as_deref(),
         Some("a World book needs a name")
     );
-    assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     assert_eq!(
         editor_error(&view, &visual),
         None,
         "the foot is left to other errors"
     );
-    assert!(rendered(&mut visual, WORLD_BOOK_EDITOR_ERROR_SELECTOR).is_none());
+    assert!(rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_none());
     assert_eq!(stored_book(atlas).name, "Atlas");
 
-    replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "BETA");
+    replace_text(&mut visual, EDITOR_NAME_SELECTOR, "BETA");
     assert_eq!(name_error(&view, &visual), None, "typing dismisses it");
-    click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
 
     assert_eq!(
         name_error(&view, &visual).as_deref(),
@@ -906,11 +894,7 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     );
     assert_eq!(stored_book(atlas).name, "Atlas");
 
-    replace_text(
-        &mut visual,
-        WORLD_BOOK_EDITOR_NAME_SELECTOR,
-        "Atlas of the coast",
-    );
+    replace_text(&mut visual, EDITOR_NAME_SELECTOR, "Atlas of the coast");
     press(&mut visual, SAVE_DRAFT_KEYS);
 
     assert!(!editor_open(&view, &visual));
@@ -937,10 +921,7 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / New World book")
     );
-    assert_eq!(
-        editor_value(&view, &visual, |editor, cx| editor.name(cx)),
-        "New World book"
-    );
+    assert_eq!(editor_name(&view, &visual), "New World book");
     assert!(entry_labels(&view, &visual).is_empty());
     assert_eq!(stored_database().list_worldbooks().expect("books").len(), 3);
 
@@ -965,11 +946,11 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
     press(&mut visual, NEW_ITEM_KEYS);
 
     assert_eq!(
-        editor_value(&view, &visual, |editor, cx| editor.name(cx)),
+        editor_name(&view, &visual),
         "New World book 2",
         "the key works in the focused list"
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(
         !editor_open(&view, &visual),
         "an untouched draft leaves at once"
@@ -994,19 +975,19 @@ async fn leaving_a_changed_draft_by_any_route_asks_first(cx: &mut TestAppContext
         edit_book(&mut visual, atlas);
         type_into(&mut visual, ENTRY_TITLE_SELECTOR, "Changed");
 
-        take_route(&mut visual, route, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         assert!(guard_open(&mut visual), "{route:?}");
 
         activate_focused(&mut visual);
         assert!(!guard_open(&mut visual), "Cancel has the focus: {route:?}");
         assert!(editor_open(&view, &visual), "{route:?}");
 
-        take_route(&mut visual, route, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         press(&mut visual, "escape");
         assert!(!guard_open(&mut visual), "{route:?}");
         assert!(editor_open(&view, &visual), "{route:?}");
 
-        take_route(&mut visual, route, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert_eq!(stored_book(atlas).entries[0].title, "Harbour", "{route:?}");
         if matches!(route, Route::CloseButton) {
@@ -1315,7 +1296,7 @@ async fn tab_goes_from_the_name_to_the_entry_list_to_the_form(cx: &mut TestAppCo
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
 
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Name));
     press(&mut visual, "tab");
     assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::EntryList));
@@ -1437,7 +1418,7 @@ async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContex
     click(&mut visual, ENTRY_EXPAND_SELECTOR);
 
     let content = rendered(&mut visual, ENTRY_CONTENT_SELECTOR).expect("the field is drawn");
-    let save = rendered(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR).expect("Save is drawn");
+    let save = rendered(&mut visual, EDITOR_SAVE_SELECTOR).expect("Save is drawn");
     let below = save.top() - content.bottom();
     assert!(
         gpui::px(0.) < below && below < gpui::px(BELOW_A_FILLING_FIELD),
@@ -1455,13 +1436,13 @@ async fn a_name_refused_while_the_content_is_expanded_is_shown_at_the_name_field
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
-    replace_text(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR, "BETA");
+    replace_text(&mut visual, EDITOR_NAME_SELECTOR, "BETA");
     click(&mut visual, ENTRY_EXPAND_SELECTOR);
 
     press(&mut visual, SAVE_DRAFT_KEYS);
 
     assert!(
-        rendered(&mut visual, WORLD_BOOK_EDITOR_NAME_ERROR_SELECTOR).is_some(),
+        rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some(),
         "the refusal is on screen"
     );
     assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Name));
@@ -1521,7 +1502,7 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
         ["Harbour, entry 1 of 3", "lighthouse, entry 2 of 3"],
         "the selected entry is hidden"
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "tab");
     assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 3");
 
@@ -1540,7 +1521,7 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
     select_entry(&mut visual, 0);
     press(&mut visual, filter_shortcut());
     type_into_focus(&mut visual, "LIGHT");
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "tab");
     assert_focused_row(&view, &mut visual, 1, "lighthouse, entry 2 of 3");
 
@@ -1566,7 +1547,7 @@ async fn the_list_keys_act_on_the_focused_row_when_the_filter_hides_the_selected
     );
 
     type_into_focus(&mut visual, "O");
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "tab");
     assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 2");
     press(&mut visual, "delete");
@@ -1599,13 +1580,13 @@ async fn deleting_under_a_filter_selects_the_next_shown_entry(cx: &mut TestAppCo
         Some("No entries. Add one with + New entry."),
         "a book without entries says so"
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     edit_book(&mut visual, atlas);
     activate_window(&mut visual);
 
     press(&mut visual, filter_shortcut());
     type_into_focus(&mut visual, "O");
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "tab");
     assert_focused_row(&view, &mut visual, 0, "Harbour, entry 1 of 3");
     press(&mut visual, "delete");
@@ -2078,7 +2059,7 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / Alpha")
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
@@ -2132,7 +2113,7 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
     );
     assert_eq!(open_menu(&view, &visual), None);
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
@@ -2143,10 +2124,10 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
         Some("Library / World books / beta"),
         "Enter opens the highlighted book"
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, "Beta renamed");
-    click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
     assert!(back_on_the_chip(&view, &mut visual, ChipKind::WorldBooks));
     assert_eq!(stored_book(books.beta).name, "Beta renamed");
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
@@ -2172,7 +2153,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / New World book")
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(
         stored_database().list_worldbooks().expect("listed").len(),
@@ -2186,7 +2167,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
     type_into_focus(&mut visual, "Harbour");
     click(&mut visual, NEW_ENTRY_SELECTOR);
     type_into_focus(&mut visual, "ignored");
-    click(&mut visual, WORLD_BOOK_EDITOR_SAVE_SELECTOR);
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
 
     assert!(back_in_the_composer(&view, &mut visual));
     let harbour = stored_database()
@@ -2420,7 +2401,7 @@ async fn space_on_a_focused_button_of_the_menu_activates_it_and_picks_no_row(
         Some("Library / World books / beta")
     );
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_on_the_chip(&view, &mut visual, ChipKind::WorldBooks));
 
     // Three Edit buttons, then "New World book…".
@@ -2565,7 +2546,7 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
         editor_value(&view, &visual, |editor, _| editor.selected_entry()),
         Some(1)
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
 
     // The book lost the entry since the turn, so the editor opens at its first one.
@@ -2580,7 +2561,7 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
         editor_value(&view, &visual, |editor, _| editor.selected_entry()),
         Some(0)
     );
-    click(&mut visual, WORLD_BOOK_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
 
     // With no entry left, the editor opens with none selected.

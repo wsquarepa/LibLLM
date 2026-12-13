@@ -13,7 +13,7 @@ use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
 use crate::confirm;
-use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest};
+use crate::library::{EditorId, EditorStart, Library, PresetDraft, PresetRequest, Refusal};
 
 /// What a delete confirmation says: the preset, and what happens to the sessions that use it.
 fn deletion_consequence(name: &str, sessions: usize) -> String {
@@ -220,13 +220,19 @@ impl AppView {
                     }
                     view.sampling_presets_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.preset_saved(editor, id, window, cx);
+                        library.saved(
+                            editor,
+                            |library, _, cx| library.select_preset(id, cx),
+                            window,
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_save");
                     library.update(cx, |library, cx| {
-                        library.draft_save_failed(editor, format!("{error:#}"), window, cx);
+                        let refusal = Refusal::Form(format!("{error:#}"));
+                        library.refused(editor, refusal, window, cx);
                     });
                 }
             },

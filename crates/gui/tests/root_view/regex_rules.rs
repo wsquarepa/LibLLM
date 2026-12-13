@@ -14,14 +14,15 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR,
-    EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR, REGEX_DELETE_SELECTOR,
-    REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR, REGEX_EDITOR_CANCEL_SELECTOR,
-    REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_NAME_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR,
+    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
+    REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
     REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
     REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_ERROR_SELECTOR,
-    ordered_handle_selector, ordered_row_selector, rail_selector, regex_rule_row_selector,
-    regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
+    RegexEditor, ordered_handle_selector, ordered_row_selector, rail_selector,
+    regex_rule_row_selector, regex_rule_switch_selector, regex_scope_selector,
+    regex_target_selector,
 };
 use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
@@ -759,17 +760,17 @@ fn editor_value<T>(
     read: impl FnOnce(&adamantine_gui::library::RegexEditor, &gpui::App) -> T,
 ) -> T {
     library(view, visual).read_with(visual, |library, cx| {
-        let editor = library.regex_editor().expect("the rule editor is open");
+        let editor = library
+            .editor::<RegexEditor>()
+            .expect("the rule editor is open");
         read(editor.read(cx), cx)
     })
 }
 
 fn editor_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    library(view, visual).read_with(visual, |library, _| library.regex_editor().is_some())
-}
-
-fn editor_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    editor_value(view, visual, |editor, _| editor.error().map(str::to_owned))
+    library(view, visual).read_with(visual, |library, _| {
+        library.editor::<RegexEditor>().is_some()
+    })
 }
 
 fn pattern_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -815,7 +816,7 @@ async fn new_opens_an_editor_whose_save_appends_the_rule_and_the_chat_shows_it(
         )),
         (vec![Scope::Display], vec![RuleTarget::Assistant], true)
     );
-    type_in_field(&mut visual, REGEX_EDITOR_NAME_SELECTOR, "  blue  ");
+    type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "  blue  ");
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "red");
     type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "blue");
     assert_eq!(stored_names(), ["american-spelling", "broken", "shout"]);
@@ -849,7 +850,7 @@ async fn ctrl_n_and_the_empty_states_new_open_the_editor_and_cancel_leaves_it(
 
     click(&mut visual, EMPTY_NEW_SELECTOR);
     assert!(editor_open(&view, &visual));
-    click(&mut visual, REGEX_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_names(), Vec::<String>::new());
 
@@ -872,24 +873,20 @@ async fn edit_opens_the_rule_from_f2_the_detail_panel_and_the_context_menu(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Regex rules / american-spelling")
     );
+    assert_eq!(editor_name(&view, &visual), "american-spelling");
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| (
-            editor.name(cx),
             editor.pattern(cx),
             editor.replacement(cx)
         )),
-        (
-            "american-spelling".to_owned(),
-            "colour".to_owned(),
-            "color".to_owned()
-        )
+        ("colour".to_owned(), "color".to_owned())
     );
     click(&mut visual, EDITOR_BACK_SELECTOR);
     assert!(!editor_open(&view, &visual));
 
     click(&mut visual, REGEX_EDIT_SELECTOR);
     assert!(editor_open(&view, &visual));
-    click(&mut visual, REGEX_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
 
     right_click(&mut visual, rule_row(ids[2]));
     choose_from_menu(&mut visual, 1);
@@ -931,7 +928,7 @@ async fn the_compile_error_shows_while_typing_and_a_save_that_cannot_be_stored_i
         editor_error(&view, &visual).as_deref(),
         Some("Name the rule")
     );
-    type_in_field(&mut visual, REGEX_EDITOR_NAME_SELECTOR, "fresh");
+    type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "fresh");
     assert_eq!(editor_error(&view, &visual), None);
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
@@ -1087,9 +1084,9 @@ async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &m
     assert!(!editor_open(&view, &visual));
 
     click(&mut visual, NEW_SELECTOR);
-    type_in_field(&mut visual, REGEX_EDITOR_NAME_SELECTOR, "kept");
+    type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "kept");
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "red");
-    click(&mut visual, REGEX_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(guard_open(&mut visual));
     assert!(editor_open(&view, &visual));
 
@@ -1098,7 +1095,7 @@ async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &m
     assert_eq!(stored_names(), ["american-spelling", "broken", "shout"]);
 
     click(&mut visual, NEW_SELECTOR);
-    type_in_field(&mut visual, REGEX_EDITOR_NAME_SELECTOR, "kept");
+    type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "kept");
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "red");
     click(&mut visual, EDITOR_BACK_SELECTOR);
     click(&mut visual, UNSAVED_SAVE_SELECTOR);

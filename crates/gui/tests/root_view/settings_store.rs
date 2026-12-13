@@ -22,8 +22,7 @@ use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 #[cfg(unix)]
 use adamantine_gui::launch::Startup;
 use adamantine_gui::library::{
-    Kind, THEME_EDIT_SELECTOR, THEME_EDITOR_NAME_SELECTOR, global_preset_row_selector,
-    rail_selector,
+    EDITOR_NAME_SELECTOR, Kind, THEME_EDIT_SELECTOR, global_preset_row_selector, rail_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
@@ -320,7 +319,7 @@ impl OutsideChange {
             Self::DeleteChosenTheme => keys(visual, "delete"),
             Self::RenameChosenTheme => {
                 click(visual, THEME_EDIT_SELECTOR);
-                click(visual, THEME_EDITOR_NAME_SELECTOR);
+                click(visual, EDITOR_NAME_SELECTOR);
                 keys(visual, "ctrl-a");
                 type_text(visual, "Parchment");
             }

@@ -19,12 +19,12 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_
 use adamantine_gui::library::{
     BACK_SELECTOR, CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR,
     CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
-    CHARACTER_EDITOR_CANCEL_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
-    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
     CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
     CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR, CharacterEditor, CharacterField,
-    DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DELETE_SELECTOR,
-    alternate_greeting_selector, rail_selector, remove_greeting_selector,
+    DETAIL_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind,
+    NEW_SELECTOR, PERSONA_DELETE_SELECTOR, alternate_greeting_selector, rail_selector,
+    remove_greeting_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -49,14 +49,16 @@ fn in_editor<T>(
 ) -> T {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library
-            .character_editor()
+            .editor::<CharacterEditor>()
             .expect("the character editor is open");
         read(editor.read(cx), cx)
     })
 }
 
 fn editor_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    library(view, visual).read_with(visual, |library, _| library.character_editor().is_some())
+    library(view, visual).read_with(visual, |library, _| {
+        library.editor::<CharacterEditor>().is_some()
+    })
 }
 
 fn stored_card(id: &CharacterId) -> CharacterCard {
@@ -136,7 +138,7 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
     press(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "Ada King");
     assert_eq!(
-        in_editor(&view, &visual, |editor, cx| editor.name(cx)),
+        editor_name(&view, &visual),
         "Ada King",
         "F2 puts the focus in Name"
     );
@@ -215,10 +217,7 @@ async fn saving_a_character_deleted_meanwhile_says_so_without_its_id(cx: &mut Te
 
     assert!(editor_open(&view, &visual), "the draft is kept");
     assert_eq!(
-        in_editor(&view, &visual, |editor, _| editor
-            .error()
-            .map(str::to_owned))
-        .as_deref(),
+        editor_error(&view, &visual).as_deref(),
         Some("this character no longer exists, so the changes cannot be saved to it")
     );
 }
@@ -339,11 +338,6 @@ async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppCon
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let ada = character_id(ADA_NAME);
-    let name_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        in_editor(view, visual, |editor, _| {
-            editor.name_error().map(str::to_owned)
-        })
-    };
     edit_ada(&mut visual);
 
     press(&mut visual, SELECT_ALL_KEYS);
@@ -353,7 +347,7 @@ async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppCon
         name_error(&view, &visual).as_deref(),
         Some("Name is required")
     );
-    assert!(rendered(&mut visual, CHARACTER_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
 
     type_into_focus(&mut visual, "bob builder");
     assert_eq!(name_error(&view, &visual), None, "typing clears the error");
@@ -388,7 +382,7 @@ async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppC
         edit_ada(&mut visual);
         write_field(&mut visual, CharacterField::Personality, "Curious.");
 
-        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         assert!(guard_open(&mut visual), "{route:?}");
         press(&mut visual, "escape");
         assert!(!guard_open(&mut visual), "{route:?}");
@@ -399,7 +393,7 @@ async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppC
             "{route:?}"
         );
 
-        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert_eq!(stored_card(&ada).personality, "", "{route:?}");
         if matches!(route, Route::CloseButton) {
@@ -501,7 +495,7 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     edit_ada(&mut visual);
     click(&mut visual, CHARACTER_EDITOR_PICTURE_SELECTOR);
     assert!(visual.did_prompt_for_paths(), "the file dialog opens");
-    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!editor_open(&view, &visual), "a clean draft closes at once");
     click(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
     click(&mut visual, CHARACTER_EDIT_SELECTOR);
@@ -513,13 +507,13 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     visual.executor().allow_parking();
     for _ in 0..STALE_PICTURE_POLLS {
         visual.run_until_parked();
+        assert_eq!(editor_name(&view, &visual), BOB_NAME);
         assert_eq!(
-            in_editor(&view, &visual, |editor, cx| (
-                editor.name(cx),
+            in_editor(&view, &visual, |editor, _| (
                 editor.picture().is_some(),
                 editor.picture_error().is_some(),
             )),
-            (BOB_NAME.to_owned(), false, false),
+            (false, false),
             "Ada's picture stays out of Bob's draft"
         );
         std::thread::sleep(WAIT_STEP);
@@ -753,7 +747,7 @@ async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppC
     );
     type_into_focus(&mut visual, "Grace Hopper");
     assert_eq!(
-        in_editor(&view, &visual, |editor, cx| editor.name(cx)),
+        editor_name(&view, &visual),
         "Grace Hopper",
         "New puts the focus in Name"
     );
@@ -804,7 +798,7 @@ async fn new_is_offered_in_the_toolbar_and_the_empty_state_and_an_abandoned_draf
     for route in [Route::Back, Route::Cancel, Route::Escape] {
         click(&mut visual, NEW_SELECTOR);
         type_into_focus(&mut visual, "Grace Hopper");
-        take_route(&mut visual, route, CHARACTER_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         assert!(guard_open(&mut visual), "{route:?}");
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert!(!editor_open(&view, &visual), "{route:?}");
@@ -834,11 +828,6 @@ async fn a_new_character_is_refused_an_empty_or_taken_name(cx: &mut TestAppConte
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let name_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        in_editor(view, visual, |editor, _| {
-            editor.name_error().map(str::to_owned)
-        })
-    };
 
     click(&mut visual, NEW_SELECTOR);
     save(&mut visual);
@@ -883,16 +872,15 @@ async fn a_duplicate_opens_as_an_unsaved_copy_of_every_field_and_the_picture(
         editor_breadcrumb(&view, &visual),
         copy_breadcrumb("Ada Lovelace (copy)")
     );
+    assert_eq!(editor_name(&view, &visual), "Ada Lovelace (copy)");
     assert_eq!(
         in_editor(&view, &visual, |editor, cx| (
-            editor.name(cx),
             editor.value(CharacterField::About, cx),
             editor.value(CharacterField::Description, cx),
             editor.value(CharacterField::FirstMessage, cx),
             editor.picture().is_some(),
         )),
         (
-            "Ada Lovelace (copy)".to_owned(),
             "A **pioneer** of computing.".to_owned(),
             "The model-facing definition.".to_owned(),
             "Good day. Shall we *compute*?".to_owned(),

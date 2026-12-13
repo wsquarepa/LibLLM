@@ -25,10 +25,10 @@ use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
     CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EDITOR_BACK_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
-    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
+    EDITOR_BACK_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR,
+    EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
-    IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
+    IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, MacroEditor,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR,
     PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
     PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
@@ -1167,15 +1167,15 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     let body = bounds_of(&mut visual, "system-prompt-editor-body");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "system-prompt-editor-error").is_some()
+        rendered(visual, EDITOR_NAME_ERROR_SELECTOR).is_some()
     });
     assert_eq!(bounds_of(&mut visual, "system-prompt-editor-body"), body);
 
-    click(&mut visual, "system-prompt-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     type_text(&mut visual, "aSSIsTANT");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "system-prompt-editor-error").is_some()
+        rendered(visual, EDITOR_NAME_ERROR_SELECTOR).is_some()
     });
 
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -1202,7 +1202,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     click(&mut visual, row);
     keys(&mut visual, "f2");
     assert!(rendered(&mut visual, PROMPT_USAGE).is_some());
-    click(&mut visual, "system-prompt-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Directions revised");
     keys(&mut visual, SAVE_DRAFT_KEYS);
@@ -1352,9 +1352,9 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
             "ctrl-shift-e"
         },
     );
-    assert!(rendered(&mut visual, "system-prompt-editor-name").is_none());
+    assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_none());
     keys(&mut visual, "escape");
-    assert!(rendered(&mut visual, "system-prompt-editor-name").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_some());
     assert!(!guard_open(&mut visual));
     keys(&mut visual, "escape");
     assert!(guard_open(&mut visual));
@@ -1593,7 +1593,7 @@ async fn macro_draft_creates_and_edits_a_stored_macro(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, "library-macro-row-welcome").is_some());
     click(&mut visual, "library-macro-row-welcome");
     keys(&mut visual, "f2");
-    assert!(rendered(&mut visual, "macro-editor-name").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Welcome");
     keys(&mut visual, SAVE_DRAFT_KEYS);
@@ -1631,14 +1631,14 @@ async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the
     click(&mut visual, "library-rail-macro");
     click(&mut visual, "library-macro-row-greet");
     keys(&mut visual, "f2");
-    assert!(rendered(&mut visual, "macro-editor-name").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "tRANSLATE");
     let below = bounds_of(&mut visual, "macro-editor-arguments");
     keys(&mut visual, SAVE_DRAFT_KEYS);
 
     assert_eq!(bounds_of(&mut visual, "macro-editor-arguments"), below);
-    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     assert!(rendered(&mut visual, "macro-editor").is_some());
     let stored = |name| {
         stored_database()
@@ -1770,10 +1770,10 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     click(&mut visual, "library-rail-macro");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     type_text(&mut visual, "two words");
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "new-macro");
 
@@ -1791,8 +1791,10 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     click(&mut visual, "macro-editor-arguments");
     type_text(&mut visual, "one  two");
     let sent = "# Translate *one  two*\nfor {{char}}.";
-    let preview =
-        library(&view, &visual).read_with(&visual, |library, cx| library.macro_preview(cx));
+    let preview = library(&view, &visual).read_with(&visual, |library, cx| {
+        let editor = library.editor::<MacroEditor>()?;
+        editor.read(cx).preview(cx)
+    });
     assert_eq!(preview.as_deref(), Some(sent));
     click(&mut visual, "macro-editor-preview");
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -1806,11 +1808,11 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
         "the preview is selectable plain text, not Markdown, with its spaces and line break"
     );
 
-    click(&mut visual, "macro-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "tRANSLATE");
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "macro-editor-name-error").is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     assert_eq!(
         stored_database()
             .find_macro("Translate")

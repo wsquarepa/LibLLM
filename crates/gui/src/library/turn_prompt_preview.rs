@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::editing::EditorEvent;
+use super::editor::EditorEvent;
 use crate::chat_view::{thought_label, token_count};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 

@@ -25,8 +25,8 @@ use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, SAVE_DRAFT_KEYS};
 #[cfg(unix)]
 use adamantine_gui::library::{
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
-    CHARACTER_EDITOR_NAME_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
+    CharacterEditor, EDITOR_NAME_ERROR_SELECTOR,
 };
 use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
@@ -527,7 +527,7 @@ fn save_a_later_picture(
     press_unsettled(visual, "f2");
     let has_picture = |visual: &mut VisualTestContext| {
         library(view, visual).read_with(visual, |library, cx| {
-            let editor = library.character_editor()?.read(cx);
+            let editor = library.editor::<CharacterEditor>()?.read(cx);
             Some(editor.picture().is_some())
         })
     };
@@ -573,7 +573,7 @@ async fn a_refused_save_of_a_later_picture_lets_another_be_chosen(cx: &mut TestA
 
     save_a_later_picture(&view, &mut visual, BOB_NAME, later);
     wait_until(&mut visual, |visual| {
-        rendered(visual, CHARACTER_EDITOR_NAME_ERROR_SELECTOR).is_some()
+        rendered(visual, EDITOR_NAME_ERROR_SELECTOR).is_some()
     });
     press_unsettled(&mut visual, "escape");
     click_unsettled(&mut visual, UNSAVED_DISCARD_SELECTOR);

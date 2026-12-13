@@ -22,7 +22,8 @@ use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, EditorId, Library, ThemeDraft, ThemeDraftRequest, ThemeEditorStart, ThemeRequest,
+    Arrival, EditorId, Library, Refusal, ThemeDraft, ThemeDraftRequest, ThemeEditorStart,
+    ThemeRequest,
 };
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
@@ -367,7 +368,12 @@ impl AppView {
             self.theme_preview = None;
         }
         library.update(cx, |library, cx| {
-            library.theme_saved(*editor, name, window, cx);
+            library.saved(
+                *editor,
+                |library, _, _| library.select_theme(name),
+                window,
+                cx,
+            );
         });
         self.apply_theme(window, cx);
         if let Some(LeftoverThemeFile { path, error }) = leftover {
@@ -409,7 +415,7 @@ impl AppView {
         }
         tracing::warn!(name = %saving.name, error = %error_chain(error), "theme.save");
         saving.library.update(cx, |library, cx| {
-            library.draft_save_failed(saving.editor, error_chain(error), window, cx);
+            library.refused(saving.editor, Refusal::Form(error_chain(error)), window, cx);
         });
     }
 

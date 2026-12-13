@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use adamantine_app::macros;
 use adamantine_core::macros::Macro;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::library::LibraryStart;
+use super::library::refusal;
 use super::work::{Exported, Read};
 use super::{AppView, Screen};
 use crate::confirm::{self, Reported};
@@ -125,23 +126,18 @@ impl AppView {
                     tracing::info!("app_view.macro_save");
                     view.macros_changed(listed, cx);
                     library.update(cx, |library, cx| {
-                        library.macro_saved(editor, &name, window, cx);
+                        library.saved(
+                            editor,
+                            |library, _, cx| library.select_macro(folded_name(&name), cx),
+                            window,
+                            cx,
+                        );
                     });
                 }
                 Err(error) => {
                     tracing::warn!(error = %error_chain(error.as_ref()), "app_view.macro_save");
-                    let at_name = matches!(
-                        error.downcast_ref::<DbError>(),
-                        Some(DbError::NameInUse { .. } | DbError::InvalidMacroName { .. })
-                    );
                     library.update(cx, |library, cx| {
-                        library.macro_save_refused(
-                            editor,
-                            format!("{error:#}"),
-                            at_name,
-                            window,
-                            cx,
-                        );
+                        library.refused(editor, refusal(&error), window, cx);
                     });
                 }
             },

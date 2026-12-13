@@ -5,10 +5,10 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
-    EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR,
-    PERSONA_EDITOR_CANCEL_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
-    PERSONA_EDITOR_NAME_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor, rail_selector,
+    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
+    PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
+    PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
+    rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -29,14 +29,16 @@ fn in_editor<T>(
 ) -> T {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library
-            .persona_editor()
+            .editor::<PersonaEditor>()
             .expect("the persona editor is open");
         read(editor.read(cx), cx)
     })
 }
 
 fn editor_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    library(view, visual).read_with(visual, |library, _| library.persona_editor().is_some())
+    library(view, visual).read_with(visual, |library, _| {
+        library.editor::<PersonaEditor>().is_some()
+    })
 }
 
 fn stored_persona(id: &PersonaId) -> PersonaFile {
@@ -102,7 +104,7 @@ async fn a_persona_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCont
     press(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "Charles Babbage");
     assert_eq!(
-        in_editor(&view, &visual, |editor, cx| editor.name(cx)),
+        editor_name(&view, &visual),
         "Charles Babbage",
         "F2 puts the focus in Name"
     );
@@ -188,11 +190,6 @@ async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppCon
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_personas(cx);
     let charles = persona_id(CHARLES_NAME);
-    let name_error = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        in_editor(view, visual, |editor, _| {
-            editor.name_error().map(str::to_owned)
-        })
-    };
     edit_charles(&mut visual);
 
     press(&mut visual, SELECT_ALL_KEYS);
@@ -202,7 +199,7 @@ async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppCon
         name_error(&view, &visual).as_deref(),
         Some("Name is required")
     );
-    assert!(rendered(&mut visual, PERSONA_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
 
     type_into_focus(&mut visual, "dANA");
     assert_eq!(name_error(&view, &visual), None, "typing clears the error");
@@ -265,17 +262,13 @@ async fn every_way_out_of_a_changed_persona_draft_asks_first(cx: &mut TestAppCon
         press(&mut visual, SELECT_ALL_KEYS);
         type_into_focus(&mut visual, "Changed");
 
-        take_route(&mut visual, route, PERSONA_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         assert!(guard_open(&mut visual), "{route:?}");
         press(&mut visual, "escape");
         assert!(!guard_open(&mut visual), "{route:?}");
-        assert_eq!(
-            in_editor(&view, &visual, |editor, cx| editor.name(cx)),
-            "Changed",
-            "{route:?}"
-        );
+        assert_eq!(editor_name(&view, &visual), "Changed", "{route:?}");
 
-        take_route(&mut visual, route, PERSONA_EDITOR_CANCEL_SELECTOR);
+        take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
         assert_eq!(stored_persona(&charles).name, CHARLES_NAME, "{route:?}");
         if matches!(route, Route::CloseButton) {
@@ -406,23 +399,17 @@ async fn new_is_offered_in_the_toolbar_and_an_abandoned_or_refused_draft_stores_
     click(&mut visual, NEW_SELECTOR);
     save(&mut visual);
     assert_eq!(
-        in_editor(&view, &visual, |editor, _| editor
-            .name_error()
-            .map(str::to_owned))
-        .as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("Name is required")
     );
     type_into_focus(&mut visual, "charles");
     save(&mut visual);
     assert_eq!(
-        in_editor(&view, &visual, |editor, _| editor
-            .name_error()
-            .map(str::to_owned))
-        .as_deref(),
+        name_error(&view, &visual).as_deref(),
         Some("A persona named Charles already exists")
     );
     assert!(editor_open(&view, &visual));
-    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_names(), [CHARLES_NAME, DANA_NAME]);
@@ -464,17 +451,13 @@ async fn a_duplicate_opens_as_an_unsaved_copy_with_the_picture(cx: &mut TestAppC
         editor_breadcrumb(&view, &visual),
         copy_breadcrumb("Charles (copy)")
     );
+    assert_eq!(editor_name(&view, &visual), "Charles (copy)");
     assert_eq!(
         in_editor(&view, &visual, |editor, cx| (
-            editor.name(cx),
             editor.description(cx),
             editor.picture().is_some(),
         )),
-        (
-            "Charles (copy)".to_owned(),
-            "An inventor of engines.".to_owned(),
-            true,
-        )
+        ("An inventor of engines.".to_owned(), true)
     );
     assert_eq!(stored_names(), [CHARLES_NAME], "nothing is stored yet");
     press(&mut visual, "escape");
@@ -513,7 +496,7 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     edit_charles(&mut visual);
     click(&mut visual, PERSONA_EDITOR_PICTURE_SELECTOR);
     assert!(visual.did_prompt_for_paths(), "the file dialog opens");
-    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!editor_open(&view, &visual), "a clean draft closes at once");
     click(&mut visual, leak(library_card(Kind::Persona, DANA_NAME)));
     click(&mut visual, PERSONA_EDIT_SELECTOR);
@@ -525,13 +508,13 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     visual.executor().allow_parking();
     for _ in 0..STALE_PICTURE_POLLS {
         visual.run_until_parked();
+        assert_eq!(editor_name(&view, &visual), DANA_NAME);
         assert_eq!(
-            in_editor(&view, &visual, |editor, cx| (
-                editor.name(cx),
+            in_editor(&view, &visual, |editor, _| (
                 editor.picture().is_some(),
                 editor.picture_error().is_some(),
             )),
-            (DANA_NAME.to_owned(), false, false),
+            (false, false),
             "Charles's picture stays out of Dana's draft"
         );
         std::thread::sleep(WAIT_STEP);

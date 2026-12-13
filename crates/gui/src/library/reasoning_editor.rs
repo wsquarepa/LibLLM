@@ -2,36 +2,27 @@
 //! suffix that closes a thinking block, with the draft's diagnostics under them.
 
 use adamantine_core::preset::{Diagnostic, NamedPreset as _, ReasoningPreset};
-use gpui::{
-    App, Context, Entity, EventEmitter, Render, SharedString, Subscription, Window, div, prelude::*,
-};
-use gpui_component::input::{Input, InputEvent, Textarea, TextareaState};
+use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::v_flex;
 
-use super::editing::{
-    EditorEvent, FooterSelectors, editor_diagnostics, editor_error, editor_footer,
+use super::editor::{
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
 };
-use super::global_preset_list::GlobalDraft;
+use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
 use super::preset_form::{PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
+use super::{Kind, LibraryEvent};
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
-pub const REASONING_EDITOR_NAME_SELECTOR: &str = "reasoning-editor-name";
 pub const REASONING_EDITOR_PREFIX_SELECTOR: &str = "reasoning-editor-prefix";
 pub const REASONING_EDITOR_SUFFIX_SELECTOR: &str = "reasoning-editor-suffix";
-pub const REASONING_EDITOR_ERROR_SELECTOR: &str = "reasoning-editor-error";
-pub const REASONING_EDITOR_CANCEL_SELECTOR: &str = "reasoning-editor-cancel";
-pub const REASONING_EDITOR_SAVE_SELECTOR: &str = "reasoning-editor-save";
 
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: REASONING_EDITOR_CANCEL_SELECTOR,
-    save: REASONING_EDITOR_SAVE_SELECTOR,
-};
 pub struct ReasoningEditor {
     form: PresetForm<ReasoningPreset>,
     prefix: Entity<TextareaState>,
     suffix: Entity<TextareaState>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<EditorEvent> for ReasoningEditor {}
@@ -45,12 +36,11 @@ impl ReasoningEditor {
     ) -> Self {
         let prefix = text_input(&original.preset.prefix, window, cx);
         let suffix = text_input(&original.preset.suffix, window, cx);
-        let (form, relay) = PresetForm::new(original, window, cx);
+        let form = PresetForm::new(original, window, cx);
         let subscriptions = [
-            cx.subscribe(form.name_input(), Self::draft_changed),
+            cx.subscribe(form.head.input(), Self::draft_changed),
             cx.subscribe(&prefix, Self::draft_changed),
             cx.subscribe(&suffix, Self::draft_changed),
-            relay,
         ];
         Self {
             form,
@@ -67,13 +57,9 @@ impl ReasoningEditor {
         }
     }
 
-    /// The name field, the refusal of the last save and the preview.
+    /// What the three kinds of preset editor share: the head of the form and the preview.
     pub fn form(&self) -> &PresetForm<ReasoningPreset> {
         &self.form
-    }
-
-    pub(super) fn form_mut(&mut self) -> &mut PresetForm<ReasoningPreset> {
-        &mut self.form
     }
 
     /// The text the prefix field holds.
@@ -89,24 +75,15 @@ impl ReasoningEditor {
     /// The preset the form spells.
     fn preset(&self, cx: &App) -> ReasoningPreset {
         ReasoningPreset {
-            name: self.form.name(cx),
+            name: self.form.head.name(cx),
             prefix: self.prefix(cx),
             suffix: self.suffix(cx),
         }
     }
 
-    /// What a save stores.
-    pub(super) fn draft(&self, cx: &App) -> GlobalDraft<ReasoningPreset> {
-        self.form.draft(self.preset(cx))
-    }
-
     /// What is wrong with the prefix and suffix as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
         self.preset(cx).diagnostics()
-    }
-
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.form.is_dirty(&self.preset(cx))
     }
 
     fn field(
@@ -122,6 +99,35 @@ impl ReasoningEditor {
     }
 }
 
+impl LibraryEditor for ReasoningEditor {
+    const KIND: Kind = ReasoningPreset::LIBRARY_KIND;
+
+    fn head(&self) -> &DraftHead {
+        &self.form.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.form.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.preset(cx) != *self.form.original()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.form.opened(cx);
+    }
+}
+
 impl Render for ReasoningEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let diagnostics = self.diagnostics(cx);
@@ -133,15 +139,10 @@ impl Render for ReasoningEditor {
                     .id("reasoning-editor-fields")
                     .flex_1()
                     .min_h_0()
+                    .track_scroll(self.form.head.page())
                     .overflow_y_scroll()
                     .gap_4()
-                    .child(
-                        v_flex().gap_1().child(div().child("Name")).child(
-                            div()
-                                .debug_selector(|| REASONING_EDITOR_NAME_SELECTOR.to_owned())
-                                .child(Input::new(self.form.name_input()).aria_label("Name")),
-                        ),
-                    )
+                    .child(self.form.head.name_field(div(), cx))
                     .child(Self::field(
                         "Prefix",
                         REASONING_EDITOR_PREFIX_SELECTOR,
@@ -154,16 +155,12 @@ impl Render for ReasoningEditor {
                     )),
             )
             .children(editor_diagnostics(&diagnostics, cx))
-            .children(editor_error(
-                REASONING_EDITOR_ERROR_SELECTOR,
-                self.form.error().map(SharedString::new),
-                cx,
-            ));
+            .children(self.form.head.error_line(cx));
         v_flex()
             .debug_selector(|| REASONING_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
             .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(FOOTER_SELECTORS, None, cx))
+            .child(editor_footer(None, cx))
     }
 }

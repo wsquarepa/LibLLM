@@ -9,30 +9,30 @@ use adamantine_app::session_prompt::{InvalidNoteDepth, parse_note_depth};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    FontWeight, Image, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    Image, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::detail::marked;
 use super::draft_identity::{
-    DraftErrors, DraftPicture, IdentitySelectors, RoleSave, StartingPicture, alert, identity_header,
+    DraftPicture, IdentitySelectors, RoleSave, StartingPicture, identity_header,
 };
-use super::editing::{EditorEvent, FooterSelectors, editor_error, editor_footer};
+use super::editor::{
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
+};
+use super::{CharacterRequest, Kind, LibraryEvent};
 use crate::dialog_controls::icon_button;
-use crate::long_text::{ExpandLongText, LongTextEvent, LongTextField, LongTextSelectors};
+use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const CHARACTER_EDITOR_SELECTOR: &str = "character-editor";
 /// The scrolling page that holds the sections.
 pub const CHARACTER_EDITOR_FIELDS_SELECTOR: &str = "character-editor-fields";
-pub const CHARACTER_EDITOR_NAME_SELECTOR: &str = "character-editor-name";
-pub const CHARACTER_EDITOR_NAME_ERROR_SELECTOR: &str = "character-editor-name-error";
 /// The editor's Change picture…, which changes the draft's picture.
 pub const CHARACTER_EDITOR_PICTURE_SELECTOR: &str = "character-editor-picture";
 pub const CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR: &str = "character-editor-picture-error";
@@ -41,19 +41,10 @@ pub const CHARACTER_EDITOR_ADD_GREETING_SELECTOR: &str = "character-editor-add-g
 pub const CHARACTER_EDITOR_DEPTH_SELECTOR: &str = "character-editor-note-depth";
 pub const CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR: &str = "character-editor-note-depth-error";
 pub const CHARACTER_EDITOR_PIN_SELECTOR: &str = "character-editor-note-pin";
-pub const CHARACTER_EDITOR_ERROR_SELECTOR: &str = "character-editor-error";
-pub const CHARACTER_EDITOR_CANCEL_SELECTOR: &str = "character-editor-cancel";
-pub const CHARACTER_EDITOR_SAVE_SELECTOR: &str = "character-editor-save";
 
 const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
     picture: CHARACTER_EDITOR_PICTURE_SELECTOR,
-    name: CHARACTER_EDITOR_NAME_SELECTOR,
-    name_error: CHARACTER_EDITOR_NAME_ERROR_SELECTOR,
     picture_error: CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-};
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: CHARACTER_EDITOR_CANCEL_SELECTOR,
-    save: CHARACTER_EDITOR_SAVE_SELECTOR,
 };
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
@@ -259,7 +250,7 @@ pub struct CharacterEditor {
     /// The card as it started, which the form is compared with to tell whether it changed.
     original: CharacterCard,
     picture: DraftPicture,
-    name: Entity<InputState>,
+    head: DraftHead,
     fields: [Entity<LongTextField>; CharacterField::ALL.len()],
     greetings: Vec<GreetingRow>,
     greeting_order: Entity<OrderedList>,
@@ -268,8 +259,6 @@ pub struct CharacterEditor {
     add_greeting_focus: FocusHandle,
     depth: Entity<InputState>,
     pinned: bool,
-    page: ScrollHandle,
-    errors: DraftErrors,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -279,8 +268,13 @@ impl CharacterEditor {
     /// A form that starts as `draft` and is unchanged until the user changes it.
     pub(super) fn new(draft: CharacterDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let CharacterDraft { id, card, picture } = draft;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Character name"));
-        name.update(cx, |name, cx| name.set_value(card.name.clone(), window, cx));
+        let head = DraftHead::new(
+            &card.name,
+            NEW_CHARACTER_TITLE,
+            "Character name",
+            window,
+            cx,
+        );
         let fields = CharacterField::ALL.map(|field| {
             cx.new(|cx| {
                 LongTextField::new(
@@ -300,18 +294,14 @@ impl CharacterEditor {
             input.set_value(shown.to_string(), window, cx);
             input
         });
-        let mut subscriptions = vec![
-            cx.subscribe(&name, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.clear_errors(cx);
-                }
-            }),
-            cx.subscribe(&depth, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.clear_errors(cx);
-                }
-            }),
-        ];
+        let mut subscriptions =
+            vec![
+                cx.subscribe(&depth, |editor: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        editor.changed(cx);
+                    }
+                }),
+            ];
         subscriptions.extend(
             fields
                 .iter()
@@ -332,36 +322,15 @@ impl CharacterEditor {
             pinned: note.is_some_and(|note| note.at_top),
             original: card,
             picture: DraftPicture::new(picture),
-            name,
+            head,
             fields,
             greetings,
             greeting_order,
             greeting_scroll: ScrollHandle::new(),
             add_greeting_focus: cx.focus_handle().tab_stop(true),
             depth,
-            page: ScrollHandle::new(),
-            errors: DraftErrors::default(),
             _subscriptions: subscriptions,
         }
-    }
-
-    pub(super) fn name_focus(&self, cx: &App) -> FocusHandle {
-        self.name.read(cx).focus_handle(cx)
-    }
-
-    /// The name the draft started with, or that it is a new character when it started unnamed.
-    /// The breadcrumb and the unsaved-changes guard use it.
-    pub(super) fn title(&self) -> &str {
-        if self.original.name.is_empty() {
-            NEW_CHARACTER_TITLE
-        } else {
-            &self.original.name
-        }
-    }
-
-    /// The text the Name field holds.
-    pub fn name(&self, cx: &App) -> String {
-        self.name.read(cx).value().to_string()
     }
 
     /// The text `field` holds.
@@ -427,16 +396,6 @@ impl CharacterEditor {
         self.picture.error().map(SharedString::as_ref)
     }
 
-    /// Why the last save refused the name.
-    pub fn name_error(&self) -> Option<&str> {
-        self.errors.name().map(SharedString::as_ref)
-    }
-
-    /// Why the last save was refused, unless it was the name.
-    pub fn error(&self) -> Option<&str> {
-        self.errors.form().map(SharedString::as_ref)
-    }
-
     fn field(&self, field: CharacterField) -> &Entity<LongTextField> {
         &self.fields[field.index()]
     }
@@ -459,29 +418,13 @@ impl CharacterEditor {
             .map_or(DEFAULT_DEPTH, |note| note.depth)
     }
 
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.name(cx) != self.original.name
-            || CharacterField::ALL
-                .into_iter()
-                .any(|field| self.value(field, cx) != field.of(&self.original))
-            || self.depth(cx) != self.original_depth().to_string()
-            || self.pinned
-                != self
-                    .original
-                    .author_note
-                    .as_ref()
-                    .is_some_and(|note| note.at_top)
-            || self.alternate_greetings(cx) != self.original.alternate_greetings
-            || self.picture.is_changed()
-    }
-
     /// What the form spells, or why its depth cannot be saved. An author's note with blank text
     /// is no note, and a blank alternate greeting is left out.
-    pub(super) fn draft(&self, cx: &App) -> Result<CharacterSave, InvalidNoteDepth> {
+    fn draft(&self, cx: &App) -> Result<CharacterSave, InvalidNoteDepth> {
         let depth = self.typed_depth(cx)?;
         let about = self.value(CharacterField::About, cx);
         let card = CharacterCard {
-            name: self.name(cx),
+            name: self.head.name(cx),
             description: self.value(CharacterField::Description, cx),
             creator_notes: (!about.trim().is_empty()).then_some(about),
             personality: self.value(CharacterField::Personality, cx),
@@ -508,26 +451,6 @@ impl CharacterEditor {
         })
     }
 
-    pub(super) fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.errors.fail(message);
-        cx.notify();
-    }
-
-    /// Shows at the Name field why the name was refused, with the focus there to change it and
-    /// the page back at its top, where the field is.
-    pub(super) fn fail_name(
-        &mut self,
-        message: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.collapse(window, cx);
-        self.errors.fail_name(message);
-        self.page.set_offset(gpui::Point::default());
-        self.name.update(cx, |name, cx| name.focus(window, cx));
-        cx.notify();
-    }
-
     /// Shows the picture chosen for the draft: `Ok(None)` when the user chose no file, or why
     /// the file could not be used.
     pub(super) fn picture_chosen(
@@ -552,7 +475,7 @@ impl CharacterEditor {
         cx: &mut Context<Self>,
     ) {
         match event {
-            LongTextEvent::Changed => self.clear_errors(cx),
+            LongTextEvent::Changed => self.changed(cx),
             LongTextEvent::Resized => cx.notify(),
             LongTextEvent::Blurred => {}
         }
@@ -576,8 +499,7 @@ impl CharacterEditor {
         let row = GreetingRow::new("", self.greetings.len(), window, cx);
         row.focus_text(window, cx);
         self.greetings.push(row);
-        self.clear_errors(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Removes the alternate greeting at `index`. The focus moves to the greeting that takes its
@@ -592,8 +514,7 @@ impl CharacterEditor {
             Some(row) => row.focus_text(window, cx),
             None => window.focus(&self.add_greeting_focus, cx),
         }
-        self.clear_errors(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn move_greeting(&mut self, RowMoved(from, to): RowMoved, cx: &mut Context<Self>) {
@@ -603,28 +524,18 @@ impl CharacterEditor {
         let row = self.greetings.remove(from);
         self.greetings.insert(to, row);
         self.renumber_greetings(cx);
-        self.clear_errors(cx);
+        self.changed(cx);
+    }
+
+    /// Clears the refusal of the last save, as the draft it was about changed.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.head.clear();
         cx.notify();
-    }
-
-    fn clear_errors(&mut self, cx: &mut Context<Self>) {
-        if self.errors.clear() {
-            cx.notify();
-        }
-    }
-
-    /// Leaves the expanded field for the form. Returns whether one was expanded.
-    pub(super) fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(field) = self.expanded(cx) else {
-            return false;
-        };
-        field.update(cx, |field, cx| field.collapse(window, cx))
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {
         self.pinned = !self.pinned;
-        self.clear_errors(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn section(title: &'static str, cx: &App) -> impl IntoElement {
@@ -638,9 +549,8 @@ impl CharacterEditor {
     fn identity(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         identity_header(
             &self.original.name,
-            &self.name,
+            &self.head,
             &self.picture,
-            &self.errors,
             IDENTITY_SELECTORS,
             Self::choose_picture,
             cx,
@@ -755,9 +665,11 @@ impl CharacterEditor {
         v_flex()
             .gap_2()
             .child(h_flex().gap_4().flex_wrap().child(depth).child(pin))
-            .children(depth_error.map(|error| {
-                alert(CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR, error.into(), cx).into_any_element()
-            }))
+            .children(editor_error(
+                CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+                depth_error.map(SharedString::from),
+                cx,
+            ))
     }
 
     /// The four sections on one scrolling page.
@@ -766,7 +678,7 @@ impl CharacterEditor {
         v_flex()
             .id(CHARACTER_EDITOR_FIELDS_SELECTOR)
             .debug_selector(|| CHARACTER_EDITOR_FIELDS_SELECTOR.to_owned())
-            .track_scroll(&self.page)
+            .track_scroll(self.head.page())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -790,11 +702,57 @@ impl CharacterEditor {
     }
 }
 
+impl LibraryEditor for CharacterEditor {
+    const KIND: Kind = Kind::Character;
+
+    fn head(&self) -> &DraftHead {
+        &self.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.head.name(cx) != self.original.name
+            || CharacterField::ALL
+                .into_iter()
+                .any(|field| self.value(field, cx) != field.of(&self.original))
+            || self.depth(cx) != self.original_depth().to_string()
+            || self.pinned
+                != self
+                    .original
+                    .author_note
+                    .as_ref()
+                    .is_some_and(|note| note.at_top)
+            || self.alternate_greetings(cx) != self.original.alternate_greetings
+            || self.picture.is_changed()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        let save = self
+            .draft(cx)
+            .map_err(|error| Refusal::Form(error.to_string()))?;
+        Ok(LibraryEvent::Character(CharacterRequest::Save(
+            editor,
+            Box::new(save),
+        )))
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.expanded(cx)
+            .is_some_and(|field| field.update(cx, |field, cx| field.collapse(window, cx)))
+    }
+}
+
 impl Render for CharacterEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.expanded(cx);
-        let is_expanded = expanded.is_some();
-        let body = match expanded {
+        let body = match self.expanded(cx) {
             Some(field) => v_flex().flex_1().min_h_0().child(field).into_any_element(),
             None => self.page(cx),
         };
@@ -802,25 +760,8 @@ impl Render for CharacterEditor {
             .debug_selector(|| CHARACTER_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
-            .when(is_expanded, |editor| {
-                editor.capture_action(cx.listener(|editor, _: &Escape, window, cx| {
-                    editor.collapse(window, cx);
-                    cx.stop_propagation();
-                }))
-            })
-            // The field toggles itself while it has the focus; anywhere else in the editor the
-            // shortcut only collapses it.
-            .on_action(cx.listener(|editor, _: &ExpandLongText, window, cx| {
-                if !editor.collapse(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .child(body)
-            .children(editor_error(
-                CHARACTER_EDITOR_ERROR_SELECTOR,
-                self.errors.form().cloned(),
-                cx,
-            ))
-            .child(editor_footer(FOOTER_SELECTORS, None, cx))
+            .children(self.head.error_line(cx))
+            .child(editor_footer(None, cx))
     }
 }

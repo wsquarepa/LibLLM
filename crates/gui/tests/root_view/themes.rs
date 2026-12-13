@@ -18,12 +18,13 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    EDITOR_BACK_SELECTOR, SystemPromptEditorStart, THEME_COLOUR_FILTER_SELECTOR,
-    THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR, THEME_EDITOR_CANCEL_SELECTOR,
-    THEME_EDITOR_ERROR_SELECTOR, THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_NAME_ERROR_SELECTOR,
-    THEME_EDITOR_NAME_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
+    EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR,
+    EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, SystemPromptEditorStart,
+    THEME_COLOUR_FILTER_SELECTOR, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
+    THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
-    colour_derived_selector, colour_error_selector, colour_field_selector, theme_mode_selector,
+    ThemeEditor, colour_derived_selector, colour_error_selector, colour_field_selector,
+    theme_mode_selector,
 };
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
@@ -1740,7 +1741,7 @@ fn set_colour(visual: &mut VisualTestContext, key: &str, text: &str) {
 
 /// Replaces the editor's name with `name`.
 fn set_theme_name(visual: &mut VisualTestContext, name: &str) {
-    click(visual, THEME_EDITOR_NAME_SELECTOR);
+    click(visual, EDITOR_NAME_SELECTOR);
     keys(visual, SELECT_ALL_KEYS);
     keys(visual, "backspace");
     type_text(visual, name);
@@ -1784,7 +1785,7 @@ async fn a_colour_change_previews_on_the_window_and_cancel_restores_the_configur
         "a preview writes nothing"
     );
 
-    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(guard_open(&mut visual));
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
 
@@ -1848,7 +1849,7 @@ async fn the_mode_is_one_tab_stop_whose_arrow_keys_move_the_choice(cx: &mut Test
     let Opened { mut visual, .. } =
         open_with_theme_files(cx, Config::default(), &[("paper.json", paper("#123456"))]);
     edit_theme(&mut visual, "Paper");
-    click(&mut visual, THEME_EDITOR_NAME_SELECTOR);
+    click(&mut visual, EDITOR_NAME_SELECTOR);
 
     keys(&mut visual, "tab right");
     assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
@@ -1969,7 +1970,7 @@ async fn an_unreadable_colour_is_refused_when_its_field_loses_focus_and_save_is_
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / Paper")
     );
-    assert!(rendered(&mut visual, THEME_EDITOR_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some());
     assert_eq!(
         fs::read(adamantine_config::data_dir().join("themes/paper.json")).unwrap(),
         paper("#123456")
@@ -2015,7 +2016,7 @@ async fn a_name_another_theme_has_in_any_case_is_refused_inline(cx: &mut TestApp
 
     set_theme_name(&mut visual, "dark");
     assert_eq!(bounds_of(&mut visual, THEME_EDITOR_MODE_SELECTOR), below);
-    assert!(rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     save_draft(&mut visual);
 
     assert_eq!(
@@ -2026,7 +2027,7 @@ async fn a_name_another_theme_has_in_any_case_is_refused_inline(cx: &mut TestApp
 
     set_theme_name(&mut visual, "PAPER");
     assert!(
-        rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_none(),
+        rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_none(),
         "the theme's own name is no clash"
     );
 }
@@ -2058,7 +2059,7 @@ async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_wri
         editor_breadcrumb(&view, &visual).is_some(),
         "a theme needs a name"
     );
-    assert!(rendered(&mut visual, THEME_EDITOR_NAME_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
     assert_eq!(theme_files(), Vec::<String>::new());
 
     set_theme_name(&mut visual, "Fresh");
@@ -2193,7 +2194,7 @@ async fn edit_beside_the_appearance_select_opens_the_chosen_theme_or_a_duplicate
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / Paper")
     );
-    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Appearance");
 
@@ -2311,7 +2312,7 @@ async fn reset_all_colours_requires_confirmation_and_discard_restores_the_config
         serde_json::from_slice::<Value>(&paper("#123456")).unwrap()
     );
 
-    click(&mut visual, THEME_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(guard_open(&mut visual));
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     assert_eq!(active_look(&mut visual), original);
@@ -2397,7 +2398,7 @@ async fn an_invalid_colour_remains_reachable_across_filters_and_after_a_refused_
     keys(&mut visual, "backspace");
     save_draft(&mut visual);
 
-    assert!(rendered(&mut visual, THEME_EDITOR_ERROR_SELECTOR).is_some());
+    assert!(rendered(&mut visual, EDITOR_ERROR_SELECTOR).is_some());
     assert!(
         rendered(&mut visual, button).is_some(),
         "the invalid group stays expanded"
@@ -2440,7 +2441,9 @@ async fn an_invalid_colour_remains_reachable_across_filters_and_after_a_refused_
 /// it shows.
 fn file_notice(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     library(view, visual).read_with(visual, |library, cx| {
-        let editor = library.theme_editor().expect("the theme editor is open");
+        let editor = library
+            .editor::<ThemeEditor>()
+            .expect("the theme editor is open");
         editor.read(cx).file_notice()
     })
 }

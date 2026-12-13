@@ -24,9 +24,22 @@ use super::{AppView, feedback, system_prompts};
 use crate::dialog_controls::modal_frame;
 use crate::library::{
     Arrival, CardGridHost, DIALOG_MINIMUM_SIZE, EditorStart, Library, LibraryEvent, PictureRequest,
-    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
+    Refusal, SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart,
 };
 use crate::portrait::PortraitId;
+
+/// What an editor says about its draft, which `error` kept from being stored.
+pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
+    let reason = format!("{error:#}");
+    match error.downcast_ref() {
+        Some(
+            DbError::NameInUse { .. }
+            | DbError::BlankName { .. }
+            | DbError::InvalidMacroName { .. },
+        ) => Refusal::Name(reason),
+        _ => Refusal::Form(reason),
+    }
+}
 
 pub(super) enum LibraryStart {
     Browse,

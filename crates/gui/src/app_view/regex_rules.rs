@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::confirm;
-use crate::library::{Kind, Library, RegexDraft, RegexRequest};
+use crate::library::{Kind, Library, Refusal, RegexDraft, RegexRequest};
 
 /// The stored rules, or why they could not be listed.
 type Listed = Result<Vec<StoredRegexRule>, DbError>;
@@ -169,7 +169,14 @@ impl AppView {
                     if let Some(id) = select {
                         library.update(cx, |library, cx| match request {
                             RegexRequest::Save(editor, _) => {
-                                library.regex_rule_saved(editor, id, window, cx);
+                                library.saved(
+                                    editor,
+                                    |library, window, cx| {
+                                        library.select_regex_rule(id, window, cx);
+                                    },
+                                    window,
+                                    cx,
+                                );
                             }
                             _ => library.select_regex_rule(id, window, cx),
                         });
@@ -231,7 +238,7 @@ impl AppView {
         }
         if let RegexRequest::Save(editor, _) = request {
             library.update(cx, |library, cx| {
-                library.draft_save_failed(*editor, message, window, cx);
+                library.refused(*editor, Refusal::Form(message), window, cx);
             });
         } else if self.shows_library(library) {
             library.update(cx, |library, cx| {

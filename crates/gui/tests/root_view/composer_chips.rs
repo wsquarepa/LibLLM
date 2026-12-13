@@ -30,7 +30,7 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::CHARACTER_EDITOR_CANCEL_SELECTOR;
+use adamantine_gui::library::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
@@ -1169,7 +1169,7 @@ async fn new_from_the_chip_links_the_saved_prompt_and_returns_to_the_chat(cx: &m
         rendered(visual, "system-prompt-editor").is_some()
     });
     assert_eq!(open_menu(&view, &visual), None);
-    click(&mut visual, "system-prompt-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     type_text(&mut visual, "Directions");
     click(&mut visual, "system-prompt-editor-body");
     type_text(&mut visual, NEW_PROMPT_BODY);
@@ -1238,7 +1238,7 @@ async fn edit_from_the_chip_opens_the_linked_prompt_and_keeps_the_link(cx: &mut 
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()
     });
-    click(&mut visual, "system-prompt-editor-name");
+    click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(
         &mut visual,
         if cfg!(target_os = "macos") {
@@ -2039,7 +2039,7 @@ async fn f2_edits_the_highlighted_row_and_new_item_keys_start_a_new_one_in_the_c
         Some("Library / Characters / Bob Builder")
     );
     assert_eq!(open_menu(&view, &visual), None);
-    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
 
     click(&mut visual, CHARACTER_CHIP_SELECTOR);
@@ -2048,7 +2048,7 @@ async fn f2_edits_the_highlighted_row_and_new_item_keys_start_a_new_one_in_the_c
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Characters / New character")
     );
-    click(&mut visual, CHARACTER_EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
 }
 

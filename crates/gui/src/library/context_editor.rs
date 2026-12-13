@@ -4,32 +4,25 @@
 
 use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Subscription,
-    Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, div,
+    prelude::*,
 };
-use gpui_component::input::{Input, InputEvent};
+use gpui_component::input::InputEvent;
 use gpui_component::v_flex;
 
-use super::editing::{
-    EditorEvent, FooterSelectors, editor_diagnostics, editor_error, editor_footer,
+use super::editor::{
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
 };
-use super::global_preset_list::GlobalDraft;
+use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
 use super::preset_form::PresetForm;
 use super::turn_prompt_preview::beside_preview;
+use super::{Kind, LibraryEvent};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
-pub const CONTEXT_EDITOR_NAME_SELECTOR: &str = "context-editor-name";
-pub const CONTEXT_EDITOR_ERROR_SELECTOR: &str = "context-editor-error";
-pub const CONTEXT_EDITOR_CANCEL_SELECTOR: &str = "context-editor-cancel";
-pub const CONTEXT_EDITOR_SAVE_SELECTOR: &str = "context-editor-save";
 pub const CONTEXT_EDITOR_STORY_SELECTOR: &str = "context-editor-story-string";
 pub const CONTEXT_EDITOR_EXPAND_SELECTOR: &str = "context-editor-expand";
 
-const FOOTER_SELECTORS: FooterSelectors = FooterSelectors {
-    cancel: CONTEXT_EDITOR_CANCEL_SELECTOR,
-    save: CONTEXT_EDITOR_SAVE_SELECTOR,
-};
 const STORY_SELECTORS: LongTextSelectors = LongTextSelectors::new(
     CONTEXT_EDITOR_STORY_SELECTOR,
     CONTEXT_EDITOR_EXPAND_SELECTOR,
@@ -37,7 +30,7 @@ const STORY_SELECTORS: LongTextSelectors = LongTextSelectors::new(
 pub struct ContextEditor {
     form: PresetForm<ContextPreset>,
     story: Entity<LongTextField>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<EditorEvent> for ContextEditor {}
@@ -59,9 +52,9 @@ impl ContextEditor {
                 cx,
             )
         });
-        let (form, relay) = PresetForm::new(original, window, cx);
+        let form = PresetForm::new(original, window, cx);
         let name_changed = cx.subscribe(
-            form.name_input(),
+            form.head.input(),
             |editor: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     editor.draft_changed(cx);
@@ -78,7 +71,7 @@ impl ContextEditor {
         Self {
             form,
             story,
-            _subscriptions: [name_changed, story_changed, relay],
+            _subscriptions: [name_changed, story_changed],
         }
     }
 
@@ -87,13 +80,9 @@ impl ContextEditor {
         self.form.draft_changed(preset, cx);
     }
 
-    /// The name field, the refusal of the last save and the preview.
+    /// What the three kinds of preset editor share: the head of the form and the preview.
     pub fn form(&self) -> &PresetForm<ContextPreset> {
         &self.form
-    }
-
-    pub(super) fn form_mut(&mut self) -> &mut PresetForm<ContextPreset> {
-        &mut self.form
     }
 
     /// The text the story string field holds.
@@ -104,23 +93,48 @@ impl ContextEditor {
     /// The preset the form spells.
     fn preset(&self, cx: &App) -> ContextPreset {
         ContextPreset {
-            name: self.form.name(cx),
+            name: self.form.head.name(cx),
             story_string: self.story_string(cx),
         }
-    }
-
-    /// What a save stores.
-    pub(super) fn draft(&self, cx: &App) -> GlobalDraft<ContextPreset> {
-        self.form.draft(self.preset(cx))
     }
 
     /// What is wrong with the story string as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
         self.preset(cx).diagnostics()
     }
+}
 
-    pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.form.is_dirty(&self.preset(cx))
+impl LibraryEditor for ContextEditor {
+    const KIND: Kind = ContextPreset::LIBRARY_KIND;
+
+    fn head(&self) -> &DraftHead {
+        &self.form.head
+    }
+
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.form.head
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.preset(cx) != *self.form.original()
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        Ok(self.form.save(editor, self.preset(cx)))
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.form.opened(cx);
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.story
+            .update(cx, |field, cx| field.collapse(window, cx))
     }
 }
 
@@ -132,28 +146,16 @@ impl Render for ContextEditor {
             .size_full()
             .gap_3()
             .when(!expanded, |form| {
-                form.child(
-                    v_flex().gap_1().child(div().child("Name")).child(
-                        div()
-                            .debug_selector(|| CONTEXT_EDITOR_NAME_SELECTOR.to_owned())
-                            .child(Input::new(self.form.name_input()).aria_label("Name")),
-                    ),
-                )
+                form.child(self.form.head.name_field(div(), cx))
             })
             .child(self.story.clone())
             .children(editor_diagnostics(&diagnostics, cx))
-            .children(editor_error(
-                CONTEXT_EDITOR_ERROR_SELECTOR,
-                self.form.error().map(SharedString::new),
-                cx,
-            ));
+            .children(self.form.head.error_line(cx));
         v_flex()
             .debug_selector(|| CONTEXT_EDITOR_SELECTOR.to_owned())
             .size_full()
             .gap_3()
             .child(beside_preview(form, self.form.preview()))
-            .when(!expanded, |editor| {
-                editor.child(editor_footer(FOOTER_SELECTORS, None, cx))
-            })
+            .when(!expanded, |editor| editor.child(editor_footer(None, cx)))
     }
 }

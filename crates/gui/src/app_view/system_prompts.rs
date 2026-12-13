@@ -9,6 +9,7 @@ use adamantine_storage::error::DbError;
 use gpui::{App, Context, Entity, Window};
 use uuid::Uuid;
 
+use super::library::refusal;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
@@ -189,10 +190,7 @@ impl AppView {
                 move |saved, window, cx| {
                     library.update(cx, |library, cx| match saved {
                         Ok(id) => library.system_prompt_saved(editor, id, window, cx),
-                        Err(error) => {
-                            let report = error_chain(error.as_ref());
-                            library.draft_save_failed(editor, report, window, cx);
-                        }
+                        Err(error) => library.refused(editor, refusal(&error), window, cx),
                     });
                 },
                 cx,

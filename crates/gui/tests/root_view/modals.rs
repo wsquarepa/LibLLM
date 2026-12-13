@@ -17,18 +17,30 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::confirm::{
     UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
-use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{EDITOR_BACK_SELECTOR, Kind, rail_selector};
-use adamantine_gui::new_chat::{
-    NewChatWizard, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
+use adamantine_gui::edit_group::EDIT_GROUP_CLOSE_SELECTOR;
+use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, Kind, THEME_DUPLICATE_SELECTOR,
+    rail_selector,
 };
-use adamantine_gui::settings_modal::{Field, Section};
+use adamantine_gui::new_chat::{
+    NewChatWizard, WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR,
+    WIZARD_PRESET_SELECTOR,
+};
+use adamantine_gui::settings_modal::{
+    CLOSE_SELECTOR as SETTINGS_CLOSE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Section,
+    section_selector,
+};
 use adamantine_storage::db::Database;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyWeakEntity, Entity, Hsla, Modifiers, TestAppContext, VisualTestContext, point, px, size,
+};
+use gpui_component::ActiveTheme as _;
 
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::late_answers::{change_the_group, open_app_with_settings_toast, store_group};
 use crate::support::*;
+use crate::themes::set_colour;
 
 /// The stored database of an app that [`open_app_with_settings_toast`] opened with `key`.
 fn unlocked_database(key: &DerivedKey) -> Database {
@@ -100,6 +112,16 @@ async fn a_world_book_made_after_the_chips_editor_was_left_goes_to_no_chat(
     assert_eq!(stored, (vec!["Harbour".to_owned()], 0));
 }
 
+/// Takes the open wizard to its last step and opens the Library from there at a new preset.
+fn new_preset_from_the_wizard(visual: &mut VisualTestContext) {
+    press(visual, "tab");
+    press(visual, "space");
+    click(visual, WIZARD_NEXT_SELECTOR);
+    click(visual, WIZARD_NEXT_SELECTOR);
+    let new = WIZARD_NEW_PRESET_SELECTOR.to_owned();
+    pick(visual, WIZARD_PRESET_SELECTOR, new);
+}
+
 #[gpui::test]
 async fn a_preset_is_chosen_in_the_wizard_only_when_the_editor_it_opened_saved_it(
     cx: &mut TestAppContext,
@@ -112,14 +134,7 @@ async fn a_preset_is_chosen_in_the_wizard_only_when_the_editor_it_opened_saved_i
         }),
     );
     open_wizard(&view, &mut visual);
-    click(&mut visual, leak(new_chat_card(BOB_NAME)));
-    click(&mut visual, WIZARD_NEXT_SELECTOR);
-    click(&mut visual, WIZARD_NEXT_SELECTOR);
-    pick(
-        &mut visual,
-        WIZARD_PRESET_SELECTOR,
-        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
-    );
+    new_preset_from_the_wizard(&mut visual);
 
     click(&mut visual, EDITOR_BACK_SELECTOR);
     press(&mut visual, NEW_ITEM_KEYS);
@@ -308,4 +323,213 @@ async fn settings_in_place_of_a_rebuilds_question_keeps_the_old_index(cx: &mut T
         "nothing can begin while the rebuild holds its operation"
     );
     assert_eq!(backup_index_bytes(), index);
+}
+
+fn window_colour(visual: &mut VisualTestContext) -> Hsla {
+    visual.update(|_, cx| cx.theme().background)
+}
+
+/// Opens the Library at a new copy of the Dark theme, which the window previews.
+fn edit_a_copy_of_dark(visual: &mut VisualTestContext) {
+    let configured = window_colour(visual);
+    press_library_button(visual);
+    click(visual, leak(rail_selector(Kind::Theme)));
+    click(visual, "library-theme-row-Dark");
+    click(visual, THEME_DUPLICATE_SELECTOR);
+    assert_ne!(window_colour(visual), configured);
+}
+
+/// Opens one modal, or one over another, from the sidebar row that has the focus.
+struct Opened {
+    name: &'static str,
+    open: fn(&Entity<AppView>, &mut VisualTestContext),
+    /// Whether it is asked for by key, so that the row gets the focus back. One opened by mouse
+    /// gives it to the composer.
+    by_key: bool,
+    /// Whether it has changes to ask about.
+    changed: bool,
+}
+
+const OPENED: [Opened; 7] = [
+    Opened {
+        name: "the Library at a theme",
+        open: |_, visual| edit_a_copy_of_dark(visual),
+        by_key: false,
+        changed: false,
+    },
+    Opened {
+        name: "the Library at a changed theme",
+        open: |_, visual| {
+            edit_a_copy_of_dark(visual);
+            set_colour(visual, "background", "#123456");
+        },
+        by_key: false,
+        changed: true,
+    },
+    Opened {
+        name: "Settings",
+        open: |_, visual| press(visual, OPEN_SETTINGS_KEYS),
+        by_key: true,
+        changed: false,
+    },
+    Opened {
+        name: "Settings at the passkey form",
+        open: |_, visual| {
+            press(visual, OPEN_SETTINGS_KEYS);
+            click(visual, section_selector(Section::DataSecurity));
+            click(visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+        },
+        by_key: true,
+        changed: false,
+    },
+    Opened {
+        name: "the wizard",
+        open: |_, visual| press(visual, NEW_ITEM_KEYS),
+        by_key: true,
+        changed: false,
+    },
+    Opened {
+        name: "the Library over the wizard",
+        open: |_, visual| {
+            press(visual, NEW_ITEM_KEYS);
+            new_preset_from_the_wizard(visual);
+        },
+        by_key: true,
+        changed: false,
+    },
+    Opened {
+        name: "Edit group",
+        open: change_the_group,
+        by_key: false,
+        changed: true,
+    },
+];
+
+/// The views of the open modals.
+fn open_modals(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<AnyWeakEntity> {
+    view.read_with(visual, |view, cx| {
+        let views: [Option<AnyWeakEntity>; 5] = [
+            view.library().map(|view| view.downgrade().into()),
+            view.settings_modal().map(|view| view.downgrade().into()),
+            view.passkey_dialog(cx).map(|view| view.downgrade().into()),
+            view.new_chat_wizard().map(|view| view.downgrade().into()),
+            view.edit_group_dialog().map(|view| view.downgrade().into()),
+        ];
+        views.into_iter().flatten().collect()
+    })
+}
+
+/// Answers Discard if the unsaved-changes guard asks, and returns whether it did.
+fn discard_changes(visual: &mut VisualTestContext) -> bool {
+    let asked = guard_open(visual);
+    if asked {
+        click(visual, UNSAVED_DISCARD_SELECTOR);
+    }
+    asked
+}
+
+/// Clicks the close button of the modal on top, and returns whether that asked about changes.
+fn click_close(visual: &mut VisualTestContext) -> bool {
+    let top = [
+        LIBRARY_CLOSE_SELECTOR,
+        SETTINGS_CLOSE_SELECTOR,
+        WIZARD_CLOSE_SELECTOR,
+        EDIT_GROUP_CLOSE_SELECTOR,
+    ]
+    .into_iter()
+    .find(|button| rendered(visual, button).is_some())
+    .expect("a modal has a close button");
+    click(visual, top);
+    discard_changes(visual)
+}
+
+/// Presses Escape, and returns whether that asked about changes.
+fn press_escape(visual: &mut VisualTestContext) -> bool {
+    press(visual, "escape");
+    discard_changes(visual)
+}
+
+/// Opens Settings in place of every modal from its toast and closes it again, and returns whether
+/// that asked about changes.
+fn open_settings_instead(visual: &mut VisualTestContext) -> bool {
+    click(visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    let asked = discard_changes(visual);
+    assert!(rendered(visual, SETTINGS_CLOSE_SELECTOR).is_some());
+    assert_eq!(rendered(visual, LIBRARY_CLOSE_SELECTOR), None);
+    assert_eq!(rendered(visual, WIZARD_CLOSE_SELECTOR), None);
+    assert_eq!(rendered(visual, EDIT_GROUP_CLOSE_SELECTOR), None);
+    press(visual, "escape");
+    asked
+}
+
+#[gpui::test]
+async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) {
+    // The headless toast takes a click only over the first modal, so Settings comes first.
+    let ways: [(&str, fn(&mut VisualTestContext) -> bool); 3] = [
+        ("Settings in its place", open_settings_instead),
+        ("its close button", click_close),
+        ("Escape", press_escape),
+    ];
+    for Opened {
+        name,
+        open,
+        by_key,
+        changed,
+    } in OPENED
+    {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _) = open_app_with_settings_toast(cx, store_group);
+        // So tall that the toast is above every modal and covers none of their buttons.
+        visual.simulate_resize(size(px(1200.), px(4000.)));
+        activate_window(&mut visual);
+        allow_library_reads(&visual);
+        let configured = window_colour(&mut visual);
+        for (way, leave) in ways {
+            press(&mut visual, PANE_FOCUS_KEYS[0]);
+            press(&mut visual, "down");
+            let row = visual.update(|window, cx| window.focused(cx));
+            open(&view, &mut visual);
+            let views = open_modals(&view, &visual);
+            assert!(!views.is_empty(), "{name} opens");
+
+            let corner = visual.update(|window, _| window.viewport_size().height - px(4.));
+            visual.simulate_click(point(px(4.), corner), Modifiers::none());
+            settle_stored_work(&mut visual);
+            assert_eq!(open_modals(&view, &visual), views, "{name}: click outside");
+
+            // One over another, and an editor or form in a modal, each go on their own.
+            let mut asked = false;
+            for _ in 0..4 {
+                if dialog_open(&mut visual) {
+                    asked |= leave(&mut visual);
+                }
+            }
+
+            let left = format!("{name}, left by {way}");
+            assert_eq!(asked, changed, "{left}");
+            assert!(!dialog_open(&mut visual), "{left}");
+            assert_eq!(open_modals(&view, &visual), [], "{left}");
+            assert!(!views.iter().any(AnyWeakEntity::is_upgradable), "{left}");
+            assert_eq!(window_colour(&mut visual), configured, "{left}");
+            let running = view.read_with(&visual, |view, _| view.data_operations().running());
+            assert_eq!(running, None, "{left}");
+            if by_key {
+                assert_eq!(
+                    visual.update(|window, cx| window.focused(cx)),
+                    row,
+                    "{left}"
+                );
+            } else {
+                assert!(composer_focused(&view, &mut visual), "{left}");
+            }
+        }
+
+        open(&view, &mut visual);
+        assert!(!visual.simulate_close());
+        visual.run_until_parked();
+        if changed {
+            assert!(discard_changes(&mut visual), "{name}");
+        }
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
 }

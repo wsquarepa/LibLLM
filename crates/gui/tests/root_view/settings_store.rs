@@ -505,6 +505,7 @@ async fn nothing_is_written_once_a_restore_has_lost_the_database(cx: &mut TestAp
     std::fs::write(dir.join("data.db"), b"not a database").expect("the database is damaged");
     held.release();
     wait_until(&mut visual, |visual| shows_the_error_screen(&view, visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     assert!(!adamantine_config::config_path().exists());
 
     visual.simulate_resize(size(px(1000.), px(700.)));

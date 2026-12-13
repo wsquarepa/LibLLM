@@ -1730,7 +1730,7 @@ fn colour_field(key: &str) -> &'static str {
 }
 
 /// Replaces what the colour field of `key` holds with `text`, leaving the focus in it.
-fn set_colour(visual: &mut VisualTestContext, key: &str, text: &str) {
+pub(crate) fn set_colour(visual: &mut VisualTestContext, key: &str, text: &str) {
     click(visual, colour_field(key));
     keys(visual, SELECT_ALL_KEYS);
     keys(visual, "backspace");

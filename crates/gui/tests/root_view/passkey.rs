@@ -233,6 +233,7 @@ async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_l
         })
     });
     assert!(!dialog_open(&mut visual));
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     WriterLock::acquire(data_dir.path()).expect("the failed worker released the writer lock");
 }
 

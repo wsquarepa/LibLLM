@@ -143,7 +143,7 @@ impl AppView {
 
     /// Drops the rebuilt index waiting for an answer, if any, keeping the old one, and ends the
     /// operation it held.
-    fn keep_old_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_old_index(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(PendingRebuild {
             rebuilt, operation, ..
         }) = self.pending_rebuild.take()

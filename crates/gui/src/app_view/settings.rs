@@ -414,8 +414,9 @@ impl AppView {
             });
             return;
         }
-        let returns_focus = if window.has_active_dialog(cx) {
-            self.close_every_dialog(window, cx);
+        let replaces_dialog = window.has_active_dialog(cx);
+        self.close_every_dialog(window, cx);
+        let returns_focus = if replaces_dialog {
             self.focus_or_composer(window, cx)
         } else {
             self.focus_after_modal(window, cx)
@@ -482,7 +483,7 @@ impl AppView {
     }
 
     /// Closing the dialog must not lose what was typed into a field and not yet committed.
-    fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal { view: modal, .. }) = self.settings_modal.take() else {
             return;
         };

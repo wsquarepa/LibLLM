@@ -988,7 +988,7 @@ const NEW_PROMPT_BODY: &str = "Answer in rhyme.";
 /// A plaintext start-up with the cards Ada (no system prompt), Grace (whose system prompt
 /// overrides) and Margaret (whose system prompt extends), the prompt "Muse", and one blank
 /// session. Returns the session and "Muse".
-fn startup_with_prompts() -> (Startup, String, Uuid) {
+pub(crate) fn startup_with_prompts() -> (Startup, String, Uuid) {
     startup_with_prompts_for(None)
 }
 
@@ -1032,7 +1032,7 @@ fn linked_prompt(session_id: &str) -> adamantine_core::system_prompt::SystemProm
         .expect("the session links a prompt")
 }
 
-fn prompt_option(id: Uuid) -> String {
+pub(crate) fn prompt_option(id: Uuid) -> String {
     prompt_option_selector(id)
 }
 
@@ -1442,7 +1442,7 @@ fn select_all() -> &'static str {
 }
 
 /// Opens the Prompt menu, focuses the note field and puts `text` in it, replacing what it held.
-fn write_note(visual: &mut VisualTestContext, text: &str) {
+pub(crate) fn write_note(visual: &mut VisualTestContext, text: &str) {
     click(visual, PROMPT_NOTE_SELECTOR);
     press(visual, select_all());
     paste_into_focus(visual, text);

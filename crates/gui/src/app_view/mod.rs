@@ -573,14 +573,18 @@ impl AppView {
     /// Closes every dialog and forgets what was shown in them, which closing them one at a time
     /// would do through their close callbacks.
     fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.close_all_dialogs(cx);
+        // Closing none would still forget that a field outside the dialogs has the focus.
+        if window.has_active_dialog(cx) {
+            window.close_all_dialogs(cx);
+        }
         self.put_library_away(cx);
         self.end_theme_preview(window, cx);
         self.new_chat = None;
         self.work.forget_read(&Read::NewChat);
         self.edit_group = None;
         self.work.forget_read(&Read::EditGroup);
-        self.forget_passkey_form();
+        self.settings_closed(window, cx);
+        self.keep_old_index(window, cx);
         self.pending_discard = None;
     }
 

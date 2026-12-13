@@ -230,12 +230,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_settings(window, cx);
         let start = LibraryStart::Card(
             CardStart::EditPersona(id),
             Arrival::Settings(Section::General),
         );
-        self.open_library_editing(start, window, cx);
+        self.open_library_for_settings(start, window, cx);
     }
 
     pub(super) fn publish_presets(
@@ -440,11 +439,13 @@ impl AppView {
             });
             return;
         }
-        if window.has_active_dialog(cx) {
+        let returns_focus = if window.has_active_dialog(cx) {
             self.close_every_dialog(window, cx);
-        }
+            self.focus_or_composer(window, cx)
+        } else {
+            self.focus_after_modal(window, cx)
+        };
         // The dialog hands the focus back to whatever holds it as it opens.
-        let returns_focus = self.focus_after_modal(window, cx);
         window.focus(&returns_focus, cx);
 
         let about = About {

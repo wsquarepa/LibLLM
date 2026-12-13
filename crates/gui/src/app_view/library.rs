@@ -63,7 +63,7 @@ impl LibraryStart {
 /// A Library that is built but has no dialog yet, because the editor it starts on is still being
 /// read. Showing it earlier would paint its default section for the time the read takes.
 pub(super) struct HiddenLibrary {
-    /// [`AppView::focus_after_modal`] as the Library was asked for.
+    /// What gets the focus back when the Library closes.
     returns_focus: FocusHandle,
 }
 
@@ -358,14 +358,39 @@ impl AppView {
         }
     }
 
-    /// Opens the Library at the editor `start` asks for, or at its default section for a plain
-    /// browse. Its first frame is always final: a start whose editor needs a read (a stored
-    /// object, or a listing) builds the Library without a dialog and shows it once the read has
-    /// opened the editor, so no other section is painted meanwhile. The other starts open their
-    /// editor before the dialog opens. Why not open at the section with a loading line: the
-    /// editor would then replace that line a frame or two later, which is the flash again.
+    /// Opens the Library at `start` as [`Self::open_library_editing`] does, in place of Settings.
+    pub(super) fn open_library_for_settings(
+        &mut self,
+        start: LibraryStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings(window, cx);
+        let returns_focus = self.focus_or_composer(window, cx);
+        self.open_library_returning_to(returns_focus, start, window, cx);
+    }
+
+    /// Opens the Library at `start`, over the chat or over another dialog.
     pub(super) fn open_library_editing(
         &mut self,
+        start: LibraryStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let returns_focus = self.focus_after_modal(window, cx);
+        self.open_library_returning_to(returns_focus, start, window, cx);
+    }
+
+    /// Opens the Library at the editor `start` asks for, or at its default section for a plain
+    /// browse, and gives the focus to `returns_focus` once it closes. Its first frame is always
+    /// final: a start whose editor needs a read (a stored object, or a listing) builds the
+    /// Library without a dialog and shows it once the read has opened the editor, so no other
+    /// section is painted meanwhile. The other starts open their editor before the dialog opens.
+    /// Why not open at the section with a loading line: the editor would then replace that line
+    /// a frame or two later, which is the flash again.
+    fn open_library_returning_to(
+        &mut self,
+        returns_focus: FocusHandle,
         start: LibraryStart,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -379,7 +404,6 @@ impl AppView {
         self.chat
             .update(cx, |chat, cx| chat.abandon_composer_edit(window, cx));
         let reads = start.reads_before_opening();
-        let returns_focus = self.focus_after_modal(window, cx);
         let operations = self.data_operations.clone();
         let library = cx.new(|cx| Library::new(operations, window, cx));
         self._library_subscription = Some(cx.subscribe_in(

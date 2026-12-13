@@ -710,8 +710,7 @@ impl AppView {
         };
         let id = chat_library.presets.chosen_id(T::KIND, &self.saved_config);
         let pending = PendingEditor::new::<T>(id, Arrival::Settings(Section::Generation));
-        self.close_settings(window, cx);
-        self.open_library_editing(LibraryStart::GlobalPreset(pending), window, cx);
+        self.open_library_for_settings(LibraryStart::GlobalPreset(pending), window, cx);
     }
 }
 

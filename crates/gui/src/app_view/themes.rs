@@ -321,8 +321,7 @@ impl AppView {
             Some(name) => ThemeEditorStart::Edit(name),
             None => ThemeEditorStart::Duplicate(theme::built_in_name_for(choice, window, cx)),
         };
-        self.close_settings(window, cx);
-        self.open_library_editing(
+        self.open_library_for_settings(
             LibraryStart::Theme(start, Arrival::Settings(Section::Appearance)),
             window,
             cx,

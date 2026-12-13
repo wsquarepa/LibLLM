@@ -68,9 +68,19 @@ impl AppView {
         let keeps_focus = window.last_input_was_keyboard()
             || window.has_focused_input(cx)
             || window.has_active_dialog(cx);
+        if keeps_focus {
+            self.focus_or_composer(window, cx)
+        } else {
+            self.chat.read(cx).composer_focus(cx)
+        }
+    }
+
+    /// What has the focus, or the composer when nothing in the window has. A modal that takes
+    /// the place of one just closed gives the focus back to this, where that one returned it.
+    pub(super) fn focus_or_composer(&self, window: &Window, cx: &Context<Self>) -> FocusHandle {
         window
             .focused(cx)
-            .filter(|focused| keeps_focus && *focused != self.focus_handle)
+            .filter(|focused| *focused != self.focus_handle)
             .unwrap_or_else(|| self.chat.read(cx).composer_focus(cx))
     }
 

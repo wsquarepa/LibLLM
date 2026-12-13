@@ -13,12 +13,13 @@ use adamantine_core::preset::{
     InstructPreset, OFF_REASONING_PRESET_ID, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::ATTACH_FILES_KEYS;
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, OPEN_SETTINGS_KEYS};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::{
     CONTEXT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_CANCEL_SELECTOR, INSTRUCT_EDITOR_NAME_SELECTOR,
-    INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, REASONING_EDITOR_CANCEL_SELECTOR,
+    INSTRUCT_EDITOR_SAVE_SELECTOR, Kind, PERSONA_EDITOR_CANCEL_SELECTOR,
+    REASONING_EDITOR_CANCEL_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -33,7 +34,7 @@ use adamantine_gui::settings_modal::{
     prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
     settings_status_details_selector, theme_option_selector,
 };
-use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
+use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_protocol::client::ApiClient;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
@@ -2142,6 +2143,53 @@ async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without
 }
 
 #[gpui::test]
+async fn an_editor_in_place_of_settings_hands_on_the_focus_settings_was_to_give_back(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = default_persona_startup();
+    adamantine_config::save(&Config {
+        default_persona: Some(persona_id("Dana")),
+        ..Config::default()
+    })
+    .expect("config is saved");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let from_the_search_field: fn(&mut VisualTestContext) = |visual| {
+        click(visual, SEARCH_FIELD_SELECTOR);
+        click(visual, SETTINGS_BUTTON_SELECTOR);
+    };
+    let from_a_row: fn(&mut VisualTestContext) = |visual| {
+        keys(visual, PANE_FOCUS_KEYS[0]);
+        keys(visual, "down");
+        keys(visual, OPEN_SETTINGS_KEYS);
+    };
+    for (origin, open) in [("search", from_the_search_field), ("row", from_a_row)] {
+        open(&mut visual);
+        // Where the focus is to return is known once Settings closes.
+        keys(&mut visual, "escape");
+        let focused = visual.update(|window, cx| window.focused(cx));
+        assert!(!composer_focused(&view, &mut visual), "{origin}");
+
+        open(&mut visual);
+        click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
+        wait_until(&mut visual, |visual| {
+            rendered(visual, PERSONA_EDITOR_CANCEL_SELECTOR).is_some()
+        });
+        click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
+        assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
+        keys(&mut visual, "escape");
+
+        assert!(!dialog_open(&mut visual));
+        assert_eq!(
+            visual.update(|window, cx| window.focused(cx)),
+            focused,
+            "{origin}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn edit_beside_the_default_persona_opens_its_editor_and_finishing_returns_to_settings(
     cx: &mut TestAppContext,
 ) {
@@ -2190,10 +2238,7 @@ async fn edit_beside_the_default_persona_opens_its_editor_and_finishing_returns_
     );
 
     click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
-    click(
-        &mut visual,
-        adamantine_gui::library::PERSONA_EDITOR_CANCEL_SELECTOR,
-    );
+    click(&mut visual, PERSONA_EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual), "Cancel closes it too");
     assert_eq!(breadcrumb(&view, &visual), "Settings / General");
 }

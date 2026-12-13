@@ -71,7 +71,7 @@ mod tests {
         BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, SCHEMA_VERSION,
         backup_filename, chain_key, load_index, open_index, save_index,
     };
-    use crate::kill_point::recording::states_during;
+    use crate::kill_point::{reached, recording::states_during};
     use crate::restore::replay;
     use crate::test_support::key_set;
     use crate::verify::verify_chain;
@@ -191,23 +191,22 @@ mod tests {
 
     #[test]
     fn a_kill_after_any_step_of_a_migration_loses_no_chain() {
-        // A rebuild cannot read a base of format 2, whose key only the index holds.
-        let cases: [(u32, usize, &[Recovery]); 2] = [
-            (1, POINTS.len(), &[("open", open), ("rebuild", rebuild)]),
-            (2, 2, &[("open", open)]),
-        ];
-        for (version, files_rewritten, recoveries) in cases {
+        let recoveries: [Recovery; 2] = [("open", open), ("rebuild", rebuild)];
+        for (version, files_rewritten) in [(1, POINTS.len()), (2, 2)] {
             for (recovery, recover) in recoveries {
                 let (dir, keys) = old_directory(version);
 
-                let (migrated, states) = states_during(dir.path(), || open(dir.path(), &keys));
+                let (migrated, states) = states_during(dir.path(), || {
+                    reached("nothing");
+                    open(dir.path(), &keys)
+                });
 
                 assert_every_point_opens(dir.path(), &keys, &migrated.unwrap(), "not killed");
-                let changes: Vec<_> = states.iter().map(|state| state.change).collect();
+                let changes: Vec<_> = states[1..].iter().map(|state| state.change).collect();
                 assert_eq!(changes, vec!["backup file rewritten"; files_rewritten]);
                 for (n, state) in states.iter().enumerate() {
                     let dir = state.dir.path();
-                    let name = format!("{recovery} of format {version}, change {n}");
+                    let name = format!("{recovery} of format {version} after {n} changes");
                     let (recovered, again) = states_during(dir, || recover(dir, &keys));
                     let index = recovered.unwrap_or_else(|error| panic!("{name}: {error:?}"));
                     assert_every_point_opens(dir, &keys, &index, &name);

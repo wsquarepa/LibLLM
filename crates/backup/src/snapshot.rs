@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use crate::BackupConfig;
 use crate::crypto::{compute_kek_fingerprint, decrypt_payload, encrypt_payload, unwrap_dek};
 use crate::error::{BackupError, Result};
-use crate::format::{decode_base_blob, seal_base};
+use crate::format::{decode_base_blob, encode_base_blob, seal_base};
 use crate::hash::hash_bytes;
 use crate::index::{
     BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, Point, backup_file_ids,
@@ -274,8 +274,9 @@ pub fn rebuild_index(
 ///   it are kept as an archived chain whose key is unknown (`FingerprintField::Unknown`), with
 ///   the base's wrapped DEK from the header and no recorded plaintext hash or size, since nothing
 ///   of them can be read.
-/// - **No header, KEK decrypt fails (type-2 orphaned, index lost):** skips with an
-///   honest warning; the DEK is gone with the lost index and cannot be recovered.
+/// - **No header, KEK decrypt fails (type-2):** the DEK is only in the old index. The base
+///   gets a header that holds it, and then counts as one that had it. Without the old index, or
+///   the base in it, the file is skipped with a warning, because its DEK is lost.
 ///
 /// When `keys` is `None`, all encrypted entries are skipped with a warning.
 ///
@@ -446,12 +447,24 @@ impl Rebuild<'_> {
         };
         let current = Some(FingerprintField::Known(compute_kek_fingerprint(kek)));
 
+        let in_old_index = self
+            .old_index
+            .find_entry(&file.id)
+            .and_then(|entry| entry.wrapped_dek.clone());
+
         let Some((header, payload)) = decode_base_blob(stored) else {
-            // 2.0 encrypted files with the backup key itself. A later file without a header had
+            // 2.0 encrypted files with the backup key itself. A later file without a header has
             // its key only in the index.
-            let compressed = decrypt_payload(stored, kek).map_err(|_| {
-                Skipped("DEK unavailable (no header; index lost); cannot rebuild".to_owned())
-            })?;
+            let Ok(compressed) = decrypt_payload(stored, kek) else {
+                let wrapped = in_old_index.ok_or_else(|| {
+                    Skipped("DEK unavailable (no header; index lost); cannot rebuild".to_owned())
+                })?;
+                let with_header = encode_base_blob(&wrapped, stored)
+                    .map_err(because("failed to encode base header"))?;
+                let entry = self.base(file, &with_header)?;
+                self.rewrite(file, &with_header)?;
+                return Ok(entry);
+            };
             let plaintext = unpack(&compressed)?;
             let sealed = seal_base(&compressed, kek).map_err(because("re-encryption failed"))?;
             self.rewrite(file, &sealed.file)?;
@@ -462,10 +475,6 @@ impl Rebuild<'_> {
             });
         };
 
-        let in_old_index = self
-            .old_index
-            .find_entry(&file.id)
-            .and_then(|entry| entry.wrapped_dek.clone());
         let opened = std::iter::once(header.clone())
             .chain(in_old_index)
             .find_map(|wrapped| Some((unwrap_dek(&wrapped, kek).ok()?, wrapped)));

@@ -44,13 +44,13 @@ fn shown_at_once(request: &RegexRequest) -> bool {
     }
 }
 
-/// What the Library says when `request` was not stored: inside the open editor for a Save, above
-/// its list otherwise.
+/// What the Library says when `request` was not stored: above its list what could not be done and
+/// why, and for a Save only why, since its editor or the title of its toast says what.
 fn failure_message(request: &RegexRequest, error: &anyhow::Error) -> String {
     let what = match request {
         RegexRequest::SetEnabled { enabled: true, .. } => "Could not turn the rule on",
         RegexRequest::SetEnabled { enabled: false, .. } => "Could not turn the rule off",
-        RegexRequest::Save(..) => "Could not save the rule",
+        RegexRequest::Save(..) => return format!("{error:#}"),
         RegexRequest::Duplicate(_) => "Could not duplicate the rule",
         RegexRequest::Move { .. } => "Could not move the rule",
         RegexRequest::Delete { .. } => "Could not delete the rule",

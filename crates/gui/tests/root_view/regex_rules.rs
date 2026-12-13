@@ -1047,11 +1047,9 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
     press(&mut visual, SAVE_DRAFT_KEYS);
 
     assert!(editor_open(&view, &visual));
-    assert!(
-        editor_error(&view, &visual)
-            .is_some_and(|error| error.starts_with("Could not save the rule: ")),
-        "{:?}",
-        editor_error(&view, &visual)
+    assert_eq!(
+        editor_error(&view, &visual),
+        Some(format!("regex rule not found: {}", ids[0]))
     );
     assert_eq!(list_error(&view, &visual), None);
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The COLOR is red"]);
@@ -1103,6 +1101,18 @@ async fn a_save_that_fails_after_its_editor_was_left_says_so_in_a_toast(cx: &mut
     settle_stored_work(&mut visual);
 
     assert_toast_text(&shown, "Could not save the rule");
+    advance_feedback_clock(&visual, std::time::Duration::from_secs(1));
+    click(
+        &mut visual,
+        adamantine_gui::app_view::FEEDBACK_DETAILS_SELECTOR,
+    );
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&adamantine_gui::app_view::FeedbackText::Report {
+            title: "Could not save the rule",
+            body: format!("regex rule not found: {}", ids[0]).into(),
+        })
+    );
 }
 
 #[gpui::test]

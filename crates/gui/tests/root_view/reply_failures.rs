@@ -25,7 +25,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::message_edits::two_chats;
+use crate::message_edits::{edit_row, two_chats};
 use crate::message_search::jump_to_first_hit;
 use crate::support::*;
 
@@ -739,4 +739,36 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, "A reply is not saved", &["Half a"]);
     }
+}
+
+#[gpui::test]
+async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_each(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Half a");
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &FOUR_MESSAGES);
+    refuse_replies();
+    send_message(&view, &mut visual, "Hello");
+    let reason = shown_failure(&view, &visual);
+
+    edit_row(&mut visual, 1, ", edited");
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(shown_failure(&view, &visual), reason);
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+    let note = chat_note(&view, &visual).expect("a note says why the edit is refused");
+    assert!(note.contains("injected reply failure"), "{note}");
+
+    for title in ["The edit is not saved", "The reply is not saved"] {
+        assert!(!visual.simulate_close());
+        settle_stored_work(&mut visual);
+        assert_report_text(&feedback, title, &[]);
+    }
+    visual.simulate_close();
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }

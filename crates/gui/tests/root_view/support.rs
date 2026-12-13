@@ -2158,8 +2158,8 @@ pub(crate) fn startup_with_roles(messages: &[(Role, &str)]) -> (Startup, String)
 /// When each message [`store_cast_session`] stores was sent.
 pub(crate) const SENT_AT: &str = "2020-03-04T12:00:00Z";
 
-/// Stores a session of the characters `characters`, with `persona` and the `(role, speaker)` messages, all sent
-/// at [`SENT_AT`].
+/// Stores a session of the characters `characters`, with `persona` and the `(role, speaker)`
+/// messages, all sent at [`SENT_AT`].
 pub(crate) fn store_cast_session(
     characters: &[&str],
     persona: Option<&str>,

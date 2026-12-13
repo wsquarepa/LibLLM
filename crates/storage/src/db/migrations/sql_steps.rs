@@ -170,7 +170,9 @@ pub(super) const V24: &str = "ALTER TABLE sessions DROP COLUMN template;";
 /// Up to v27 the app read a one-character session's character from the column and a group's from
 /// its cast rows, so where the two disagree each session keeps the characters it was shown with: a
 /// group's column is ignored, and a single cast row that is not the column's character is replaced
-/// by it. A column with no cast row gets the row a new one-character session stores.
+/// by it. A column with no cast row gets the row a new one-character session stores. A single cast
+/// row with no column, which no known build wrote and the app showed as no character, becomes the
+/// session's character.
 ///
 /// Only a writer with foreign keys off can have left a column naming no stored character. It
 /// becomes a deleted character under the name the session derived from it, as v22 made one of

@@ -239,9 +239,7 @@ pub(crate) trait CardGridHost: Render {
         None
     }
 
-    /// How wide the grid draws a card in `state`. No state is wider than
-    /// [`CardState::Selected`].
-    fn card_width(&self, state: CardState) -> Pixels;
+    fn card_width(&self) -> Pixels;
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
 
@@ -339,7 +337,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
     cx: &Context<H>,
 ) -> impl IntoElement + use<H> {
     let width = (width - RING * 2.).max(px(0.));
-    let columns = column_count(width, host.card_width(CardState::Selected));
+    let columns = column_count(width, host.card_width());
     let state = host.card_grid();
     let rows = state.filtered.len().div_ceil(columns);
     let grid = div()
@@ -397,7 +395,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         );
     }
 
-    let row_height = portrait_card::MAX_HEIGHT + GAP;
+    let row_height = portrait_card::HEIGHT + GAP;
     grid.child(
         v_virtual_list(
             cx.entity(),
@@ -442,31 +440,15 @@ fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
     }
 }
 
-/// How the card at `position`, whose object is `id`, is drawn.
-fn card_state<H: CardGridHost>(host: &H, position: usize, id: &H::Id) -> CardState {
-    match host.card_mark(id) {
-        Some(true) => CardState::Picked,
-        _ if host.card_grid().cursor == Some(position) => CardState::Selected,
-        _ => CardState::Rest,
-    }
-}
-
 /// Where a menu opened by key goes for the card at `position` in rows of `columns`: the top left
-/// corner of the card, kept below the top of the grid when the card is scrolled above it. Each
-/// row is as tall as the virtual list draws it, and the card sits after the cards before it in
-/// its row at the widths their states draw them.
+/// corner of the card, kept below the top of the grid when the card is scrolled above it.
 fn menu_origin<H: CardGridHost>(host: &H, position: usize, columns: usize) -> Point<Pixels> {
     let grid = host.card_grid();
     let scroll = grid.scroll.base_handle();
     let bounds = scroll.bounds();
     let row = position / columns;
-    let left = (row * columns..position)
-        .filter_map(|before| {
-            let entry = grid.entry(host.all_cards(), before)?;
-            Some(host.card_width(card_state(host, before, &entry.id)) + GAP)
-        })
-        .fold(bounds.left(), |left, width| left + width);
-    let top = bounds.top() + scroll.offset().y + (portrait_card::MAX_HEIGHT + GAP) * row as f32;
+    let left = bounds.left() + (host.card_width() + GAP) * (position % columns) as f32;
+    let top = bounds.top() + scroll.offset().y + (portrait_card::HEIGHT + GAP) * row as f32;
     point(left, top.max(bounds.top()))
 }
 
@@ -481,13 +463,16 @@ fn card<H: CardGridHost>(
     let entry = grid.entry(host.all_cards(), position)?;
     let mark = host.card_mark(&entry.id);
     let at_cursor = grid.cursor == Some(position);
-    let state = card_state(host, position, &entry.id);
+    let state = CardState {
+        highlighted: at_cursor,
+        picked: mark == Some(true),
+    };
     let selector = host.card_element_selector(cards, &entry.id);
     let portrait = entry.id.clone().into();
     let picture = portrait.and_then(|id| grid.picture(&id).cloned());
     let (clicked, pressed) = (entry.id.clone(), entry.id.clone());
     Some(
-        portrait_card(&entry.name, picture, host.card_width(state), state, cx)
+        portrait_card(&entry.name, picture, host.card_width(), state, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)

@@ -1,6 +1,7 @@
 //! The card that stands for a Character or a Persona: a bordered tile holding the rounded 2:3
 //! picture with the name below. The caller gives it a width and says what state it is in, and
-//! adds the id, role and handlers that make it a control.
+//! adds the id, role and handlers that make it a control. No state changes a card's size or moves
+//! what it draws.
 
 use std::sync::Arc;
 
@@ -15,24 +16,28 @@ pub const PICKED_BADGE_SELECTOR: &str = "portrait-card-picked-badge";
 
 const PICTURE_WIDTH: Pixels = px(72.);
 const PICTURE_RADIUS: Pixels = px(12.);
-const PADDING: Pixels = px(8.);
+/// From the card's outer edge, which its border is inside of, to what it draws.
+const INSET: Pixels = px(10.);
 const GAP: Pixels = px(6.);
-const MARKED_BORDER: Pixels = px(2.);
+const BORDER: Pixels = px(1.);
+const HIGHLIGHT_BORDER: Pixels = px(2.);
 const BADGE_SIZE: Pixels = px(20.);
-/// From the badge to the inside of the card's top and right borders.
-const BADGE_INSET: Pixels = px(4.);
+/// From the badge to the card's outer top and right edges.
+const BADGE_INSET: Pixels = px(6.);
 const BADGE_ICON_SIZE: Pixels = px(12.);
-/// The height of a selected or picked card, the tallest, for layouts with rows of fixed height:
-/// both borders, both paddings, the picture, the gap and the name.
-pub(crate) const MAX_HEIGHT: Pixels = px(2. * 2. + 2. * 8. + 72. * PORTRAIT_ASPECT + 6. + 18.);
+/// The width of a card that hugs its picture.
+pub(crate) const SNUG_WIDTH: Pixels = px(2. * 10. + 72.);
+/// The height of a card: both insets, the picture, the gap and the name.
+pub(crate) const HEIGHT: Pixels = px(2. * 10. + 72. * PORTRAIT_ASPECT + 6. + 18.);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CardState {
-    Rest,
-    /// The card a keyboard cursor or a selection is on.
-    Selected,
-    /// Selected, and badged as a choice the user made.
-    Picked,
+/// What a card shows of itself besides its object. The two are drawn apart, the highlight as a
+/// heavier frame and the pick as a fill with a badge, so that a card shows either or both.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CardState {
+    /// The keyboard cursor is on the card, which is the one Enter acts on.
+    pub(crate) highlighted: bool,
+    /// The user chose the card.
+    pub(crate) picked: bool,
 }
 
 /// The tile for `name` at `width`. A missing picture draws the name's monogram.
@@ -45,6 +50,11 @@ pub(crate) fn portrait_card(
 ) -> Div {
     let theme = cx.theme();
     let name = SharedString::from(name.to_owned());
+    let (border, border_color) = if state.highlighted {
+        (HIGHLIGHT_BORDER, theme.primary)
+    } else {
+        (BORDER, theme.border)
+    };
     div()
         .relative()
         .flex()
@@ -53,16 +63,12 @@ pub(crate) fn portrait_card(
         .w(width)
         .flex_shrink_0()
         .gap(GAP)
-        .p(PADDING)
+        .border(border)
+        .border_color(border_color)
+        .p(INSET - border)
         .rounded(theme.radius_lg)
         .cursor_pointer()
-        .map(|card| match state {
-            CardState::Rest => card.border_1().border_color(theme.border),
-            CardState::Selected | CardState::Picked => card
-                .border(MARKED_BORDER)
-                .border_color(theme.primary)
-                .bg(theme.accent),
-        })
+        .when(state.picked, |card| card.bg(theme.accent))
         .hover(|card| card.bg(theme.accent))
         .child(rounded_portrait(
             &name,
@@ -81,17 +87,18 @@ pub(crate) fn portrait_card(
                 .truncate()
                 .child(name),
         )
-        .when(state == CardState::Picked, |card| {
-            card.child(picked_badge(cx))
+        .when(state.picked, |card| {
+            card.child(picked_badge(BADGE_INSET - border, cx))
         })
 }
 
-fn picked_badge(cx: &App) -> impl IntoElement + use<> {
+/// The badge of a pick, `inset` from the inside of the card's top and right borders.
+fn picked_badge(inset: Pixels, cx: &App) -> impl IntoElement + use<> {
     div()
         .debug_selector(|| PICKED_BADGE_SELECTOR.to_owned())
         .absolute()
-        .top(BADGE_INSET)
-        .right(BADGE_INSET)
+        .top(inset)
+        .right(inset)
         .size(BADGE_SIZE)
         .flex()
         .items_center()

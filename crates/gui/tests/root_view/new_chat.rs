@@ -37,7 +37,10 @@ use adamantine_gui::settings_modal::{
 };
 use adamantine_gui::sidebar::{EMPTY_NEW_CHAT_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Focusable as _, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -658,34 +661,60 @@ async fn the_persona_step_shows_the_picture_of_a_default_persona_below_the_drawn
 }
 
 #[gpui::test]
-async fn the_wizard_draws_characters_as_cards_and_badges_the_picked_one(cx: &mut TestAppContext) {
+async fn the_wizard_marks_the_picked_card_and_frames_the_highlighted_one(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     open_wizard(&view, &mut visual);
-    let ada = leak(new_chat_card(ADA_NAME));
-    let rest = bounds_of(&mut visual, ada);
-    let neighbour = bounds_of(&mut visual, leak(new_chat_card(BOB_NAME)));
-    assert_eq!(rest.size, size(px(104.), px(150.)));
-    assert_eq!(neighbour.left() - rest.right(), px(12.));
-    assert_eq!(rendered(&mut visual, PICKED_BADGE_SELECTOR), None);
+    let cards @ [ada, _] = [ADA_NAME, BOB_NAME].map(|name| leak(new_chat_card(name)));
+    let places = cards.map(|card| bounds_of(&mut visual, card));
+    assert_eq!(places[0].size, size(px(104.), px(152.)));
+    assert_eq!(places[1].left() - places[0].right(), px(12.));
+
+    // What each card shows: the frame of the highlight, the fill and the badge of a pick.
+    let marks = |visual: &mut VisualTestContext| {
+        assert_eq!(
+            cards.map(|card| bounds_of(visual, card)),
+            places,
+            "none moves"
+        );
+        let badge = rendered(visual, PICKED_BADGE_SELECTOR);
+        let (quads, scale) =
+            visual.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        places.map(|place| {
+            let drawn = || {
+                quads
+                    .iter()
+                    .filter(|quad| quad.bounds == place.scale(scale))
+            };
+            let framed = drawn().any(|quad| quad.border_widths.top > ScaledPixels(scale));
+            let filled = drawn().any(|quad| !quad.background.is_transparent());
+            let badged = badge.is_some_and(|badge| place.contains(&badge.center()));
+            (framed, filled, badged)
+        })
+    };
+    assert_eq!(marks(&mut visual), [(false, false, false); 2]);
 
     click(&mut visual, ada);
-
-    let picked = bounds_of(&mut visual, ada);
-    assert_eq!(picked.size, size(px(104.), px(152.)));
-    let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
-    assert_eq!(badge.size, size(px(20.), px(20.)));
-    assert_eq!(badge.top() - picked.top(), px(6.));
-    assert_eq!(picked.right() - badge.right(), px(6.));
+    hover(&mut visual, WIZARD_HEADER_SELECTOR);
+    draw_again(&mut visual);
+    assert_eq!(
+        marks(&mut visual),
+        [(true, true, true), (false, false, false)]
+    );
 
     keys(&mut visual, "right");
+    assert_eq!(
+        marks(&mut visual),
+        [(false, true, true), (true, false, false)]
+    );
 
-    let focused = bounds_of(&mut visual, leak(new_chat_card(BOB_NAME)));
-    assert_eq!(focused.size, size(px(104.), px(152.)), "the cursor shows");
-    let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
-    assert!(
-        badge.right() < focused.left(),
-        "the badge stays on the picked card"
+    click(&mut visual, ada);
+    hover(&mut visual, WIZARD_HEADER_SELECTOR);
+    draw_again(&mut visual);
+    assert_eq!(
+        marks(&mut visual),
+        [(true, false, false), (false, false, false)],
+        "a dropped card keeps the highlight alone"
     );
 }
 
@@ -765,8 +794,6 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     );
     let rest = bounds_of(&mut visual, without);
     let picked = bounds_of(&mut visual, charles);
-    assert_eq!(rest.size, size(px(104.), px(150.)));
-    assert_eq!(picked.size, size(px(104.), px(152.)));
     assert_eq!(picked.left() - rest.right(), px(12.));
     let badge = bounds_of(&mut visual, PICKED_BADGE_SELECTOR);
     assert_eq!(picked.right() - badge.right(), px(6.));

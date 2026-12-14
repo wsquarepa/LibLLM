@@ -548,7 +548,7 @@ async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
     let at_rest = bounds_of(&mut visual, character_card(BOB_NAME));
 
     assert_eq!(at_cursor.size, size(px(92.), px(152.)));
-    assert_eq!(at_rest.size, size(px(90.), px(150.)));
+    assert_eq!(at_rest.size, at_cursor.size);
 }
 
 #[gpui::test]

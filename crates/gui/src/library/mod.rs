@@ -88,7 +88,7 @@ use crate::dialog_controls::{
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
 use crate::portrait::PortraitId;
-use crate::portrait_card::CardState;
+use crate::portrait_card;
 use crate::settings::SettingsStore;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
@@ -127,10 +127,6 @@ const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
 const DETAIL_WIDTH: Pixels = px(300.);
-// The card's picture with its padding and border, so a card hugs the picture and widens by its
-// border when it is selected.
-const CARD_WIDTH_AT_REST: Pixels = px(90.);
-const CARD_WIDTH_SELECTED: Pixels = px(92.);
 
 actions!(
     library,
@@ -997,11 +993,8 @@ impl CardGridHost for Library {
         object_selector(kind.kind(), id.uuid())
     }
 
-    fn card_width(&self, state: CardState) -> Pixels {
-        match state {
-            CardState::Rest => CARD_WIDTH_AT_REST,
-            CardState::Selected | CardState::Picked => CARD_WIDTH_SELECTED,
-        }
+    fn card_width(&self) -> Pixels {
+        portrait_card::SNUG_WIDTH
     }
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {

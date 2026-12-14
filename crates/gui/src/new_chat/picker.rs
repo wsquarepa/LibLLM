@@ -29,7 +29,6 @@ use crate::library::grid::{
 };
 use crate::library::{CardKind, PictureRequest, card_label};
 use crate::portrait::PortraitId;
-use crate::portrait_card::CardState;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 /// The panel beside the grid.
@@ -374,7 +373,7 @@ impl CardGridHost for CardPicker {
         Some(self.chosen.contains(id))
     }
 
-    fn card_width(&self, _: CardState) -> Pixels {
+    fn card_width(&self) -> Pixels {
         CARD_WIDTH
     }
 

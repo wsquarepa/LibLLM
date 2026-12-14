@@ -959,6 +959,7 @@ impl ChatView {
         );
         let changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
             view.keep_focus_on_drawn_rows(window, cx);
+            view.keep_focus_off_disabled_send(window, cx);
             view.show_chain_turn(cx);
             view.drop_stale_note(cx);
         });
@@ -2082,6 +2083,17 @@ impl ChatView {
         if focus_goes_with_a_row {
             self.row_menu.update(cx, |menu, cx| menu.close(cx));
             window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    /// Stop becomes a Send that cannot be pressed when the reply ends without a draft in the
+    /// composer. The composer then takes the focus, since the button answers no key.
+    fn keep_focus_off_disabled_send(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_focused(window)
+            && !self.is_generating()
+            && self.send_unavailable_reason(cx).is_some()
+        {
+            window.focus(&self.composer_focus(cx), cx);
         }
     }
 

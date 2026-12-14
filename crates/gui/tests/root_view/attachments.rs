@@ -20,6 +20,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::import_view::{
     ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, RowState,
 };
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
@@ -1778,7 +1779,7 @@ async fn a_lookup_that_ends_after_the_focus_left_the_composer_asks_nothing(
     visual.write_to_clipboard(ClipboardItem::new_string(text.clone()));
 
     dispatch_key(&mut visual, PASTE_KEYS);
-    visual.update(|window, cx| window.blur(cx));
+    dispatch_key(&mut visual, PANE_FOCUS_KEYS[1]);
     let_lookups_end(&mut visual);
 
     assert_eq!(paste_confirm(&view, &visual), None);

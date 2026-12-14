@@ -325,6 +325,7 @@ impl AppView {
             cx.observe_window_bounds(window, |view, window, cx| {
                 view.window_bounds_changed(window, cx);
             }),
+            cx.on_focus_lost(window, Self::focus_lost),
             window.observe_window_appearance({
                 let this = cx.weak_entity();
                 move |window, cx| {

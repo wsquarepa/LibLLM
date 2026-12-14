@@ -158,7 +158,6 @@ impl ChatView {
             return;
         }
         self.open.condense_failure = None;
-        window.focus(&self.composer_focus(cx), cx);
         self.start_condensing(Wanted::IfDue, window, cx);
     }
 

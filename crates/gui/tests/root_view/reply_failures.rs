@@ -110,6 +110,23 @@ async fn a_reply_that_breaks_off_is_kept_with_the_reason_and_retry_makes_a_sibli
 }
 
 #[gpui::test]
+async fn the_composer_has_the_keyboard_after_retry_is_pressed_by_key(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &["Whole answer"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    send_message(&view, &mut visual, "Hello");
+
+    press(&mut visual, "shift-tab");
+    activate_focused(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "Whole answer"]);
+    assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
 async fn a_failed_continue_keeps_both_parts_and_retry_continues_from_them(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, " a time", SERVER_ERROR, &[" there was"]);

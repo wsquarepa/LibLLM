@@ -65,6 +65,20 @@ impl AppView {
         }
     }
 
+    /// Puts the keyboard in the composer when the control that had it is gone from the window, as a
+    /// pressed Retry is. Without a focus no key does anything. A dialog that closes also leaves
+    /// nothing focused, but gives the focus back by itself.
+    pub(super) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone_from_here = window
+            .focus_lost_restore_target(cx)
+            .is_some_and(|left| self.focus_handle.contains(&left, window));
+        if gone_from_here {
+            self.focus_shown_chat(window, cx);
+            // A focus that moves here is drawn with the next frame, which nothing else asks for.
+            window.defer(cx, |window, _| window.refresh());
+        }
+    }
+
     /// What gets the focus back when the modal being asked for closes: what has it now if the
     /// modal is asked for by key, from a field being typed in or from another dialog, otherwise
     /// the composer. A press of a button leaves the focus on whatever was clicked before it,

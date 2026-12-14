@@ -126,7 +126,8 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once upon a time");
 
-    click(&mut visual, STOP_SELECTOR);
+    tab_past_the_chips(&view, &mut visual);
+    activate_focused(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
 
     let expected = [
@@ -137,6 +138,7 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
     assert_eq!(shown_messages(&view, &visual), expected);
     assert_eq!(chat_error(&view, &visual), None);
     assert!(rendered(&mut visual, SEND_SELECTOR).is_some());
+    assert_typing_reaches_the_composer(&view, &mut visual);
     wait_until(&mut visual, |_| stream.client_left());
 }
 

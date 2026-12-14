@@ -14,7 +14,6 @@ use gpui_component::WindowExt as _;
 use super::modals::Modal;
 use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
-use super::work::Read;
 use super::{AppView, feedback};
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, Next, StoredGroup};
 
@@ -65,8 +64,7 @@ impl AppView {
         let live = self.portraits.live_keys();
         let session_id = id.to_owned();
         let read_id = session_id.clone();
-        self.read(
-            Read::EditGroup,
+        self.read_to_open(
             move |db| read_group(db, &read_id, &live),
             move |view, read, window, cx| match read {
                 Ok((group, pictures)) => {

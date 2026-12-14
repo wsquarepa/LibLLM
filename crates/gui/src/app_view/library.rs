@@ -212,8 +212,8 @@ impl AppView {
     /// it, so its first frame is final. A Library that is open lists every change already, once
     /// those asked for before are stored, which this waits for.
     ///
-    /// Only the last one asked for opens, and none after the user went to another modal or another
-    /// section meanwhile. When the database cannot be opened or `read` fails, a toast titled
+    /// Nothing opens after the user went to another modal or another section meanwhile, as
+    /// [`Self::read_to_open`] says. When the database cannot be opened or `read` fails, a toast titled
     /// `failed` says why and nothing opens; a list that cannot be read says so in its own section.
     pub(super) fn open_library_on<T, E>(
         &mut self,
@@ -233,8 +233,7 @@ impl AppView {
             None => &StoredList::ALL,
         };
         let config_path = self.config_path(cx);
-        self.read(
-            Read::OpensNext,
+        self.read_to_open(
             move |db| {
                 let start = read(db)?;
                 let listings: Vec<_> = lists

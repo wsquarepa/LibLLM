@@ -40,7 +40,7 @@ use adamantine_gui::library::{
     rail_selector,
 };
 use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
-use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
+use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use uuid::Uuid;
@@ -473,6 +473,66 @@ async fn an_editor_that_cannot_open_opens_no_library_nor_the_editor_asked_for_be
 
     assert_toast_text(&shown, "Could not duplicate the preset");
     assert!(library_closed(&view, &visual));
+}
+
+#[gpui::test]
+async fn of_the_library_the_wizard_and_edit_group_the_last_one_asked_for_opens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut book = None;
+    let startup = startup_after(|db| {
+        store_group(db);
+        let lore = WorldBook {
+            name: "Lore".to_owned(),
+            entries: Vec::new(),
+        };
+        book = Some(db.insert_worldbook(&lore).expect("the book is stored"));
+    });
+    let book = book.expect("the book has an id");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    activate_window(&mut visual);
+    allow_library_reads(&visual);
+    let library: &[&str] = &[LIBRARY_BUTTON_SELECTOR];
+    let wizard: &[&str] = &[NEW_CHAT_SELECTOR];
+    let group: &[&str] = &[CHARACTER_CHIP_SELECTOR, CAST_EDIT_GROUP_SELECTOR];
+
+    let opened = [
+        (library, wizard),
+        (library, group),
+        (wizard, library),
+        (wizard, group),
+        (group, library),
+        (group, wizard),
+    ]
+    .map(|(first, last)| {
+        click(&mut visual, WORLD_BOOKS_CHIP_SELECTOR);
+        let held = hold_write_lock();
+        click_unsettled(&mut visual, leak(world_book_option_selector(book)));
+        press_unsettled(&mut visual, "escape");
+        for selector in first.iter().chain(last) {
+            click_unsettled(&mut visual, selector);
+        }
+        store_what_waits(held, &mut visual);
+        let open = view.read_with(&visual, |view, _| {
+            (
+                view.library().is_some(),
+                view.new_chat_wizard().is_some(),
+                view.edit_group_dialog().is_some(),
+            )
+        });
+        while dialog_open(&mut visual) {
+            press(&mut visual, "escape");
+        }
+        open
+    });
+
+    let (library, wizard, group) = (
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    );
+    assert_eq!(opened, [wizard, group, library, group, library, wizard]);
 }
 
 #[gpui::test]

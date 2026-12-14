@@ -86,8 +86,7 @@ impl AppView {
         let returns_focus = self.focus_after_modal(window, cx);
         let config_path = self.config_path(cx);
         let live = self.portraits.live_keys();
-        self.read(
-            Read::NewChat,
+        self.read_to_open(
             move |db| -> anyhow::Result<_> {
                 let saved = adamantine_config::load_at(&config_path)?;
                 let offer = read_offer(db)?;

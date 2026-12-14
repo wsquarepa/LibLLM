@@ -63,16 +63,13 @@ pub(super) enum Read {
     SamplingChip,
     PromptChip,
     WorldBookChip,
-    /// What the new-chat wizard opens with.
-    NewChat,
     WizardCast,
     /// The cards an open wizard refuses.
     UnreadableCards,
-    /// What Edit group… opens with.
-    EditGroup,
     /// A list of the open Library again, and for the characters and personas the wizard's too.
     LibraryList(StoredList),
-    /// The Library, or the editor or question in it, that opens next: the last one asked for.
+    /// What opens next, the last one asked for: the Library, an editor or question in it, the
+    /// new-chat wizard or Edit group….
     OpensNext,
     /// The pictures a view shows its cards with.
     Pictures(EntityId, Vec<PictureRequest>),

@@ -3,6 +3,8 @@
 
 use std::mem;
 
+use adamantine_storage::DbError;
+use adamantine_storage::db::Database;
 use gpui::{
     AnyView, App, Context, Entity, EntityId, FocusHandle, Styled as _, Subscription, Window,
 };
@@ -111,6 +113,20 @@ impl AppView {
         })
     }
 
+    /// Reads what the Library, the wizard or Edit group… opens with and gives it to `open`, unless
+    /// another of them is asked for meanwhile: the last one asked for opens.
+    pub(super) fn read_to_open<T, E>(
+        &mut self,
+        read: impl FnOnce(&Database) -> Result<T, E> + Send + 'static,
+        open: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: From<DbError> + Into<anyhow::Error> + 'static,
+    {
+        self.read(Read::OpensNext, read, open, cx);
+    }
+
     /// Opens `modal` in a dialog. It gives the focus to `returns_focus` once it closes, and
     /// `events` ends with it.
     pub(super) fn open_modal(
@@ -172,8 +188,6 @@ impl AppView {
         for open in mem::take(&mut self.modals) {
             self.modal_closed(&open.modal, window, cx);
         }
-        self.work.forget_read(&Read::NewChat);
-        self.work.forget_read(&Read::EditGroup);
         self.work.forget_read(&Read::OpensNext);
         self.keep_old_index(window, cx);
         self.pending_discard = None;

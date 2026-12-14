@@ -13,14 +13,16 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, Window};
+use gpui::{
+    AppContext as _, Context, Div, Entity, ExternalPaths, PathPromptOptions, Stateful, Window,
+};
 use gpui_component::WindowExt as _;
 
 use super::work::Read;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::edit_group::Next;
-use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
+use crate::import_view::{self, CommitItem, DropAction, ImportView, ImportViewEvent, ItemId};
 use crate::library::{Arrival, Library, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -77,27 +79,30 @@ enum CommitEnd {
 }
 
 impl AppView {
-    /// Whether files dropped on the window outside the composer import now: the layout shows,
-    /// no data operation runs, and no dialog is open, since a dialog takes its own drops.
+    /// Whether the window takes files dropped on it now: the layout shows, no data operation runs,
+    /// and no dialog is open, since a dialog takes its own drops.
     fn window_accepts_drop(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         matches!(self.screen, Screen::Main)
             && self.data_operations.running().is_none()
             && !window.has_active_dialog(cx)
     }
 
-    /// Whether the "Drop to import" overlay covers the window: files dragged from the platform
-    /// are over it, outside the composer, and a drop there would import them.
-    pub(super) fn shows_drop_overlay(
+    /// The overlay that says what a drop does, while files dragged from the platform are over the
+    /// window and a drop does anything there. The composer says it itself.
+    pub(super) fn drop_overlay(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Stateful<Div>> {
         if !cx.has_active_drag() {
             self.file_drag = None;
         }
-        self.file_drag.is_some()
-            && !self.chat.read(cx).file_drag_over_composer()
-            && self.window_accepts_drop(window, cx)
+        let action = DropAction::beside_chat(self.file_drag.as_ref()?.paths());
+        let chat = self.chat.read(cx);
+        let taken = !chat.file_drag_over_composer()
+            && (action == DropAction::Import || chat.attachments_enabled())
+            && self.window_accepts_drop(window, cx);
+        taken.then(|| import_view::drop_overlay(action, cx))
     }
 
     /// Keeps the files dragged from the platform for the drop.
@@ -108,8 +113,8 @@ impl AppView {
         }
     }
 
-    /// Takes the files dropped on the window: onto the composer they attach, anywhere else they
-    /// import, in the Library it opens.
+    /// Takes the files dropped on the window: onto the composer they attach, and anywhere else
+    /// [`DropAction::beside_chat`] says whether they import, in the Library it opens, or attach.
     pub(super) fn files_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(paths) = self.file_drag.take() else {
             return;
@@ -123,12 +128,18 @@ impl AppView {
             );
             return;
         }
-        if self.chat.read(cx).file_drag_over_composer() {
-            self.chat
-                .update(cx, |chat, cx| chat.attach_paths(paths.paths().to_vec(), cx));
-            return;
+        let paths = paths.paths().to_vec();
+        let action = if self.chat.read(cx).file_drag_over_composer() {
+            DropAction::Attach
+        } else {
+            DropAction::beside_chat(&paths)
+        };
+        match action {
+            DropAction::Attach => self
+                .chat
+                .update(cx, |chat, cx| chat.attach_paths(paths, cx)),
+            DropAction::Import => self.import_files(paths, None, Arrival::Outside, window, cx),
         }
-        self.import_files(paths.paths().to_vec(), None, Arrival::Outside, window, cx);
     }
 
     /// Asks for files with the platform's dialog and imports them, opened from the list of

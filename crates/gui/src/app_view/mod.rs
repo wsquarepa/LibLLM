@@ -570,9 +570,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drop_overlay = self
-            .shows_drop_overlay(window, cx)
-            .then(|| crate::import_view::drop_overlay(cx));
+        let drop_overlay = self.drop_overlay(window, cx);
         let content = match &self.screen {
             Screen::FirstRun(screen) => screen.clone().into_any_element(),
             Screen::Unlock(screen) => screen.clone().into_any_element(),

@@ -24,8 +24,8 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
 };
 
-pub use self::drop::IMPORT_DROP_OVERLAY_SELECTOR;
-pub(crate) use self::drop::{drop_overlay, file_drop_layer};
+pub use self::drop::{ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR};
+pub(crate) use self::drop::{DropAction, drop_overlay, file_drop_layer};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use crate::tokio_bridge::{self, TokioBridgeError};
 

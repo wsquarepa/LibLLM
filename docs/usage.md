@@ -244,7 +244,10 @@ template sends for sample arguments.
 
 Drop character cards, World books, personas, system prompts, preset files, Macro files or theme
 files anywhere on the window outside the composer, and the Library opens at the **Import
-view**. A drop on the composer attaches the files instead. **Import…** on the Library's Characters, Personas, World
+view**. A drop on the composer attaches the files instead, and so does a drop anywhere else
+when no import reads any of its files, such as a `.csv` dropped on the messages; the window
+says which of the two a drop would do. When only some of the files can be imported, the Import
+view lists the others with the reason. **Import…** on the Library's Characters, Personas, World
 books, System prompts, Macros, Themes, Instruct, Context and Reasoning lists opens the file
 dialog. Each file is imported as what it holds, whichever list it was picked from, so a World
 book picked in Characters is still a World book, and a SillyTavern master export of presets

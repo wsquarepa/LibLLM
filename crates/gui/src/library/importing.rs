@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 
 use super::editing::{Arrival, Leave};
 use super::{GAP, Kind, Library, LibraryEvent};
-use crate::import_view::{ImportView, drop_overlay};
+use crate::import_view::{DropAction, ImportView, drop_overlay};
 
 pub const IMPORT_BACK_SELECTOR: &str = "library-import-back";
 
@@ -215,7 +215,7 @@ impl Library {
         let shown = self.file_drag.is_some()
             && self.accepts_drop(window, cx)
             && !self.has_unsaved_draft(cx);
-        shown.then(|| drop_overlay(cx))
+        shown.then(|| drop_overlay(DropAction::Import, cx))
     }
 
     /// The Import view with its header, which takes the whole of the modal.

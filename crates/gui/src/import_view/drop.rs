@@ -1,6 +1,9 @@
-//! Taking files dropped from the platform, and the "Drop to import" overlay shown while they are
-//! over a place that imports them.
+//! Taking files dropped from the platform, and the overlay shown while they are over a place that
+//! takes them, which says what dropping them does.
 
+use std::path::PathBuf;
+
+use adamantine_app::import::{ImportSurface, kinds_reading_file};
 use gpui::{
     App, Canvas, DispatchPhase, Div, Hitbox, HitboxBehavior, MouseUpEvent, Role, Stateful, Window,
     canvas, div, prelude::*,
@@ -10,6 +13,29 @@ use gpui_component::{ActiveTheme as _, StyledExt as _};
 use crate::theme::type_scale::HEADING_SIZE;
 
 pub const IMPORT_DROP_OVERLAY_SELECTOR: &str = "import-drop-overlay";
+pub const ATTACH_DROP_OVERLAY_SELECTOR: &str = "attach-drop-overlay";
+
+/// What dropping files does. All the files of one drop go the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DropAction {
+    Import,
+    Attach,
+}
+
+impl DropAction {
+    /// What dropping `paths` beside a chat does: they import when any of them has an extension an
+    /// import reads, and the Import view lists the others with the reason they cannot. Otherwise
+    /// they attach to the message.
+    pub(crate) fn beside_chat(paths: &[PathBuf]) -> Self {
+        let importable =
+            |path: &PathBuf| !kinds_reading_file(path, ImportSurface::DesktopApp).is_empty();
+        if paths.iter().any(importable) {
+            Self::Import
+        } else {
+            Self::Attach
+        }
+    }
+}
 
 /// A layer over its positioned parent, under the parent's other children, that calls `dropped`
 /// when a drag ends over it with nothing in front of it, within its own dialog, blocking the
@@ -40,13 +66,17 @@ pub(crate) fn file_drop_layer(dropped: impl Fn(&mut Window, &mut App) + 'static)
 }
 
 /// Covers its positioned parent. It has no hitbox, so the drop still reaches what lies under it.
-pub(crate) fn drop_overlay(cx: &App) -> Stateful<Div> {
+pub(crate) fn drop_overlay(action: DropAction, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
+    let (selector, label) = match action {
+        DropAction::Import => (IMPORT_DROP_OVERLAY_SELECTOR, "Drop to import"),
+        DropAction::Attach => (ATTACH_DROP_OVERLAY_SELECTOR, "Drop to attach"),
+    };
     div()
-        .id(IMPORT_DROP_OVERLAY_SELECTOR)
-        .debug_selector(|| IMPORT_DROP_OVERLAY_SELECTOR.to_owned())
+        .id(selector)
+        .debug_selector(|| selector.to_owned())
         .role(Role::Status)
-        .aria_label("Drop to import")
+        .aria_label(label)
         .absolute()
         .inset_0()
         .flex()
@@ -63,6 +93,6 @@ pub(crate) fn drop_overlay(cx: &App) -> Stateful<Div> {
                 .bg(theme.background)
                 .text_size(HEADING_SIZE)
                 .font_semibold()
-                .child("Drop to import"),
+                .child(label),
         )
 }

@@ -12,11 +12,14 @@ use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELE
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
-    COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
-    RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
-    thumbnail_selector,
+    COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR,
+    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector,
+    author_selector, body_selector, thumbnail_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::import_view::{
+    ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, RowState,
+};
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
@@ -1424,6 +1427,46 @@ async fn files_dragged_over_the_composer_tint_it_and_a_drop_attaches_them(cx: &m
     });
     assert_eq!(rendered(&mut visual, DROP_TO_ATTACH_SELECTOR), None);
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+}
+
+#[gpui::test]
+async fn files_no_importer_reads_attach_wherever_they_are_dropped_and_any_other_drop_imports(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[(Role::User, "Hello")]);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_on_disk(&[("ledger.csv", "zebra"), ("grace.json", DROPPED_CARD)]);
+    let messages = rendered(&mut visual, MESSAGE_LIST_SELECTOR)
+        .expect("the messages are shown")
+        .center();
+    let overlays = |visual: &mut VisualTestContext| {
+        [ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR]
+            .map(|selector| rendered(visual, selector).is_some())
+    };
+
+    drag_files_over(&mut visual, messages, &paths[..1]);
+    assert_eq!(overlays(&mut visual), [true, false], "a table alone");
+    drop_files(&mut visual, messages, &paths[..1]);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual) == ["ledger.csv \u{b7} 5 B \u{b7} 8 tokens"]
+    });
+    assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    assert_eq!(overlays(&mut visual), [false, false], "nothing is dragged");
+
+    drag_files_over(&mut visual, messages, &paths);
+    assert_eq!(overlays(&mut visual), [false, true], "a table and a card");
+    drop_files(&mut visual, messages, &paths);
+    let rows = import_rows(&view, &mut visual);
+    assert!(
+        matches!(&rows[0].state, RowState::Unreadable(reason)
+            if reason.starts_with("unsupported file extension")),
+        "the table is listed with the reason it cannot be stored: {:?}",
+        rows[0].state
+    );
+    assert_eq!(rows[1].name, "Grace Hopper");
+    assert_eq!(thumbnails(&view, &visual).len(), 1, "nothing more attaches");
 }
 
 #[gpui::test]

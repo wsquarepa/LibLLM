@@ -38,7 +38,7 @@ impl SettingsModal {
                 )
         });
         // What leads to the shown page is cut short before the page's own name.
-        let trail = self.breadcrumb();
+        let trail = self.breadcrumb(cx);
         let (leading, name) = trail
             .rsplit_once(" / ")
             .map_or((None, trail.as_str()), |(leading, name)| {

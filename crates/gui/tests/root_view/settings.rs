@@ -494,6 +494,7 @@ async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "no such setting");
     assert!(rendered(&mut visual, EMPTY_SEARCH_SELECTOR).is_some());
+    assert_eq!(breadcrumb(&view, &visual), "Settings");
 
     click(&mut visual, section_selector(Section::About));
     assert_eq!(

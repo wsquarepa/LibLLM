@@ -1351,7 +1351,7 @@ pub(crate) fn row_shown(visual: &mut VisualTestContext, row: Row) -> bool {
 }
 
 pub(crate) fn breadcrumb(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.breadcrumb())
+    settings_modal(view, visual).read_with(visual, |settings, cx| settings.breadcrumb(cx))
 }
 
 pub(crate) fn settings_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {

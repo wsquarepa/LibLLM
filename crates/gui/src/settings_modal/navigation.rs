@@ -36,6 +36,7 @@ impl SettingsModal {
     }
 
     fn rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        let shown = self.shown_section(cx);
         v_flex()
             .id("settings-rail")
             .key_context(SETTINGS_RAIL_CONTEXT)
@@ -60,7 +61,7 @@ impl SettingsModal {
                     .debug_selector(move || section_selector(section).to_owned())
                     .role(Role::ListBoxOption)
                     .aria_label(section.label())
-                    .aria_selected(section == self.section)
+                    .aria_selected(Some(section) == shown)
                     .px(NAV_ITEM_PADDING_X)
                     .py(NAV_ITEM_PADDING_Y)
                     .text_base()
@@ -69,7 +70,7 @@ impl SettingsModal {
                     .cursor_pointer()
                     .map(|entry| {
                         let fill = cx.theme().sidebar_accent;
-                        if section == self.section {
+                        if Some(section) == shown {
                             entry.font_medium().bg(fill)
                         } else {
                             entry.hover(move |entry| entry.bg(fill.opacity(0.5)))

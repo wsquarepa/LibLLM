@@ -710,14 +710,23 @@ impl SettingsModal {
     }
 
     /// The trail naming what is on screen: the selected section, or the passkey form.
-    pub fn breadcrumb(&self) -> String {
+    pub fn breadcrumb(&self, cx: &App) -> String {
         match self.passkey_form {
             Some(_) => format!(
                 "Settings / {} / Change passkey",
                 Section::DataSecurity.label()
             ),
-            None => format!("Settings / {}", self.section.label()),
+            None => self
+                .shown_section(cx)
+                .map_or("Settings".to_owned(), |section| {
+                    format!("Settings / {}", section.label())
+                }),
         }
+    }
+
+    /// The selected section, unless a search that matches nothing leaves no section on screen.
+    fn shown_section(&self, cx: &App) -> Option<Section> {
+        (!self.visible_rows(cx).is_empty()).then_some(self.section)
     }
 
     /// The passkey form, while it is shown in place of the sections.

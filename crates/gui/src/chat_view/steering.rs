@@ -162,8 +162,22 @@ impl ChatView {
                 .children(members)
                 .children(next),
         );
+        let (view, room) = (cx.entity(), self.open.who_speaks_room);
         Some(
             v_flex()
+                .on_children_prepainted(move |drawn, window, cx| {
+                    if let Some(height) = drawn.first().map(|banner| banner.size.height)
+                        && height != room
+                    {
+                        let view = view.clone();
+                        window.defer(cx, move |_, cx| {
+                            view.update(cx, |view, cx| {
+                                view.open.who_speaks_room = height;
+                                cx.notify();
+                            });
+                        });
+                    }
+                })
                 .id(WHO_SPEAKS_NEXT_STATUS_SELECTOR)
                 .debug_selector(|| WHO_SPEAKS_NEXT_STATUS_SELECTOR.to_owned())
                 .role(gpui::Role::Status)

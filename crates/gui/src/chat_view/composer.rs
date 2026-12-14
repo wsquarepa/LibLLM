@@ -209,8 +209,8 @@ impl ChatView {
     /// under it. The status line floats over the end of the message list, so that nothing moves
     /// when a reply starts, ends or fails. The failure line covers it, because an error can come
     /// while a reply runs. The open drawer floats on the card's top edge, over those lines and the
-    /// docked banner; otherwise the "Who speaks next?" banner floats over the messages above them.
-    /// The note floats on top of either.
+    /// docked banner; otherwise the "Who speaks next?" banner floats over them, where the list keeps
+    /// room for it under the last message. The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         unavailable: Option<Div>,

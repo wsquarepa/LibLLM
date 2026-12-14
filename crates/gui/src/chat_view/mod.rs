@@ -810,6 +810,9 @@ struct Open {
     note: Option<Note>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
+    /// The room the list keeps at its end for that banner, as high as it was last drawn. It
+    /// outlasts the banner until the next request, so that hiding the banner moves no message.
+    who_speaks_room: Pixels,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
     /// What closing the window was refused for, each once.
@@ -1661,6 +1664,7 @@ impl ChatView {
         self.open.failure = None;
         self.open.note = None;
         self.open.asking_who_speaks = false;
+        self.open.who_speaks_room = px(0.);
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
         self.open.scrolled_away = false;
@@ -2463,7 +2467,11 @@ impl Render for ChatView {
             }))
             .children(rows)
             // A child, because the list is never less high than its padding.
-            .child(div().flex_shrink_0().h(composer::STATUS_HEIGHT));
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h(composer::STATUS_HEIGHT + self.open.who_speaks_room),
+            );
 
         let (rail_watcher, rail) = self.prompt_rail(cx);
         // The rail lies over the list rather than in it, so that it neither shifts the rows'

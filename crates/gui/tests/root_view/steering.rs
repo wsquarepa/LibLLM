@@ -7,7 +7,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, DRAWER_SELECTOR,
     MESSAGE_LIST_SELECTOR, NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
-    drawer_row_selector, speaker_choice_selector,
+    drawer_row_selector, header_portrait_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -206,7 +206,9 @@ async fn with_everyone_muted_in_action_value_mode_the_banner_offers_no_next(
 }
 
 #[gpui::test]
-async fn the_banner_floats_over_the_messages_without_moving_them(cx: &mut TestAppContext) {
+async fn the_banner_stands_under_the_last_message_and_typing_moves_nothing(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &[]);
@@ -215,7 +217,7 @@ async fn the_banner_floats_over_the_messages_without_moving_them(cx: &mut TestAp
         Config::default(),
         &replies.api_url,
         directed(),
-        &[],
+        &[(Role::User, None, "Hi"); 20],
         None,
     );
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
@@ -225,13 +227,18 @@ async fn the_banner_floats_over_the_messages_without_moving_them(cx: &mut TestAp
 
     let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let sent = bounds_of(&mut visual, leak(header_portrait_selector(20)));
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
     assert_eq!(banner.bottom(), card.top(), "it stands on the composer");
-    assert!(banner.top() < list.bottom(), "it lies over the messages");
+    assert!(sent.bottom() <= banner.top(), "{sent:?} {banner:?}");
 
     type_into_focus(&mut visual, "Never mind");
     assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+    assert_eq!(
+        bounds_of(&mut visual, leak(header_portrait_selector(20))),
+        sent
+    );
 }
 
 #[gpui::test]

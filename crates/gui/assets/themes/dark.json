@@ -8,7 +8,11 @@
       "font.family": "Noto Sans",
       "font.size": 14,
       "radius": 6,
-      "radius.lg": 8
+      "radius.lg": 8,
+      "colors": {
+        "danger.foreground": "#6c1212",
+        "button.danger.foreground": "#fa9292"
+      }
     }
   ]
 }

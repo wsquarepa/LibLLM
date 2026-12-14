@@ -9,6 +9,12 @@
       "font.size": 14,
       "radius": 6,
       "radius.lg": 8,
+      "colors": {
+        "muted.foreground": "#666666",
+        "danger.background": "#e01313",
+        "button.danger.foreground": "#930d0d",
+        "warning.background": "#947105"
+      },
       "highlight": {
         "syntax": {
           "attribute": {

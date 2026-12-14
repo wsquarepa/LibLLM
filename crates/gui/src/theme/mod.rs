@@ -513,11 +513,86 @@ pub(crate) fn focus_ring<E: Styled>(element: E, focused: bool, cx: &App) -> E {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Rgba, TestAppContext};
+    use gpui::{Hsla, Rgba, TestAppContext};
     use gpui_component::Theme;
 
-    use super::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
+    use super::contrast::{WCAG_AA_TEXT_CONTRAST, WCAG_NON_TEXT_CONTRAST, contrast_ratio};
     use super::{BuiltInThemes, Mode, install, load_built_ins};
+
+    /// Each colour the app writes or draws in, with every fill it draws it on. The tint of a
+    /// docked banner is left out: it lies between the background and the sidebar's accent.
+    #[gpui::test]
+    fn every_colour_the_app_draws_reads_on_its_fills_in_the_built_in_themes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::theme::init(cx);
+            load_built_ins(cx).expect("the bundled themes build");
+
+            let mut failures = Vec::new();
+            for mode in [Mode::Light, Mode::Dark] {
+                let built = cx.global::<BuiltInThemes>().get(mode).built.clone();
+                install(&built, cx);
+                let colours = &Theme::global(cx).colors;
+                let (background, sidebar) = (colours.background, colours.sidebar);
+                let surfaces = [
+                    background,
+                    colours.popover,
+                    sidebar,
+                    colours.muted,
+                    colours.accent,
+                ];
+                let danger_button = [
+                    colours.button_danger,
+                    colours.button_danger_hover,
+                    colours.button_danger_active,
+                ];
+                let stop_button = [colours.danger, colours.danger_hover, colours.danger_active];
+                let texts: [(&str, Hsla, &[Hsla]); 6] = [
+                    ("muted text", colours.muted_foreground, &surfaces),
+                    (
+                        "muted text of a hovered session",
+                        colours.muted_foreground,
+                        &[colours.sidebar_accent],
+                    ),
+                    ("error text", colours.danger, &surfaces),
+                    (
+                        "warning text",
+                        colours.warning,
+                        &[background, colours.popover],
+                    ),
+                    ("link", colours.link, &[background]),
+                    (
+                        "danger button",
+                        colours.button_danger_foreground,
+                        &danger_button,
+                    ),
+                ];
+                let mut check = |name: &str, colour: Hsla, fills: &[Hsla], minimum: f64| {
+                    for fill in fills {
+                        let fill = background.blend(*fill);
+                        let ratio = contrast_ratio(colour.into(), fill.into());
+                        if ratio < minimum {
+                            failures.push(format!(
+                                "{mode:?}: {name} on {:?} is {ratio:.2}:1",
+                                Rgba::from(fill)
+                            ));
+                        }
+                    }
+                };
+                for (name, colour, fills) in texts {
+                    check(name, colour, fills, WCAG_AA_TEXT_CONTRAST);
+                }
+                check(
+                    "Stop's square",
+                    colours.danger_foreground,
+                    &stop_button,
+                    WCAG_NON_TEXT_CONTRAST,
+                );
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
 
     #[gpui::test]
     fn bundled_syntax_colours_meet_aa_contrast(cx: &mut TestAppContext) {

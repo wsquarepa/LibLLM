@@ -38,17 +38,6 @@ fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {
     type_into_focus(visual, text);
 }
 
-/// Opens the drawer on the empty composer, types `query` after its slash, and runs the highlighted
-/// command with one Enter.
-fn run_from_drawer(view: &Entity<AppView>, visual: &mut VisualTestContext, query: &str) {
-    open_drawer_with_keys(view, visual);
-    type_into_focus(visual, query);
-    press_enter(visual);
-    visual.run_until_parked();
-    assert!(!drawer_open(view, visual), "running closes the drawer");
-    assert_eq!(rendered(visual, DRAWER_SELECTOR), None);
-}
-
 const DRAFT: &str = "a half-written reply";
 
 #[gpui::test]
@@ -220,24 +209,6 @@ async fn the_shortcut_never_edits_a_message_being_written(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-
-    run_from_drawer(&view, &mut visual, "retry");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There is no reply to retry.")
-    );
-    assert_eq!(composer_text(&view, &visual), "");
-    assert!(completion_prompts(&runtime, &server).is_empty());
-}
-
-#[gpui::test]
 async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -258,8 +229,7 @@ async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppCon
         chat_note(&view, &visual).as_deref(),
         Some("There is no assistant reply to continue.")
     );
-    assert!(!drawer_open(&view, &visual));
-    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(composer_text(&view, &visual), "/re", "nothing was run");
 }
 
 #[gpui::test]
@@ -275,8 +245,7 @@ async fn clicking_a_drawer_row_runs_its_command(cx: &mut TestAppContext) {
         chat_note(&view, &visual).as_deref(),
         Some("There is no assistant reply to continue.")
     );
-    assert!(!drawer_open(&view, &visual));
-    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(composer_text(&view, &visual), "/re", "nothing was run");
 }
 
 #[gpui::test]

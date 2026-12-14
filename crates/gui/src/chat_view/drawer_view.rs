@@ -22,9 +22,9 @@ use gpui::{
 use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
+use super::ChatView;
 use super::dock::docked_surface;
 use super::drawer::{Accept, Drawer, Row, Unlisted, drawer_for};
-use super::{ChatView, ChatViewEvent};
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
 pub const DRAWER_SELECTOR: &str = "composer-drawer";
@@ -266,24 +266,20 @@ impl ChatView {
     /// Does what taking a row does, with the composer focused.
     pub(super) fn accept(&mut self, accept: Accept, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.composer_focus(cx), cx);
-        match accept {
-            Accept::Submit(text) => self.submit(text, window, cx),
-            Accept::Fill(text) => {
-                let typed = self
-                    .drawer
-                    .take()
-                    .and_then(|open| open.typed)
-                    .unwrap_or_else(|| self.composer.read(cx).value().to_string());
-                self.put_in_composer(text, window, cx);
-                self.open.note = None;
-                self.list_drawer(Some(typed), cx);
-            }
-            Accept::Mention { mention, typed } => self.insert_mention(&mention, typed, window, cx),
-            Accept::NewMacro => {
-                self.close_drawer(cx);
-                cx.emit(ChatViewEvent::NewMacro);
-            }
-        }
+        self.act(self.taking(accept, cx), window, cx);
+    }
+
+    /// Puts `text` in the composer, which may list what comes next. Escape puts back what was typed
+    /// before.
+    pub(super) fn fill_in(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self
+            .drawer
+            .take()
+            .and_then(|open| open.typed)
+            .unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        self.put_in_composer(text, window, cx);
+        self.open.note = None;
+        self.list_drawer(Some(typed), cx);
     }
 
     /// Replaces the composer's text with `text`, with the caret at its end. The draft reports no
@@ -311,7 +307,6 @@ impl ChatView {
                 .track_scroll(&self.drawer_scroll)
                 .children(rows.iter().enumerate().map(|(index, row)| {
                     let selected = index == drawer.selected;
-                    let accept = row.click.clone();
                     h_flex()
                         .id(("composer-drawer-row", index))
                         .role(gpui::Role::ListBoxOption)
@@ -323,7 +318,12 @@ impl ChatView {
                         .rounded(ROW_RADIUS)
                         .when(selected, |row| row.bg(cx.theme().accent))
                         .on_click(cx.listener(move |view, _, window, cx| {
-                            view.accept(accept.clone(), window, cx);
+                            if let Some(drawer) = view.drawer.as_mut() {
+                                drawer.selected = index;
+                            }
+                            if let Some(accept) = view.highlighted(|row| &row.click) {
+                                view.accept(accept, window, cx);
+                            }
                         }))
                         .child(row_content(row, cx))
                 }))

@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::{CHARACTER_DELETED, floating_layer, note_element};
+use super::dock::{floating_layer, note_element};
 use super::{
     Answerer, CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
     COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR,
@@ -60,6 +60,10 @@ const FAILURE_PADDING_BOTTOM: Pixels = px(5.);
 const STRIP_PADDING_X: Pixels = px(8.);
 const STRIP_GAP: Pixels = px(8.);
 const STRIP_LINE_HEIGHT: Pixels = px(15.);
+/// Holds a count of seven digits against a limit of seven.
+const COUNT_WIDTH: Pixels = px(170.);
+/// Holds the longest hint that no name is in.
+const HINT_WIDTH: Pixels = px(270.);
 /// The space between the card, the strip under it and the suggestions over it.
 const COMPOSER_GAP: Pixels = px(6.);
 
@@ -68,24 +72,8 @@ const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
-/// Why Send is disabled while the chat has no connection and nothing says why.
-const NOT_CONNECTED_REASON: &str = "The app is not connected to a server.";
-const EMPTY_DRAFT_REASON: &str = "Type a message to send it.";
-const READING_ATTACHMENTS_REASON: &str = "Wait for the attached files to be read.";
-pub(super) const SAVING_REPLY_REASON: &str = "Wait for the reply to be saved.";
-pub(super) const SAVING_EDIT_REASON: &str = "Wait for the edit to be saved.";
-const MOVING_BRANCH_REASON: &str = "Wait for the Branch to be stored.";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
-const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
-/// With "Send with Enter" off Shift+Enter sends too, but the platform's primary modifier with
-/// Enter sends whatever the setting, so it is the one named.
-const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
-    "Cmd+Enter to send \u{b7} Enter for a new line"
-} else {
-    "Ctrl+Enter to send \u{b7} Enter for a new line"
-};
-
 /// `number` with a comma before every group of three digits but the first.
 pub(super) fn thousands_separated(number: usize) -> String {
     let digits = number.to_string();
@@ -110,14 +98,6 @@ fn context_strip_label(tokens: Option<usize>, limit: Option<usize>) -> String {
     }
 }
 
-fn send_hint_for(send_with_enter: bool) -> &'static str {
-    if send_with_enter {
-        ENTER_SENDS_HINT
-    } else {
-        MODIFIER_ENTER_SENDS_HINT
-    }
-}
-
 /// What the empty composer says in a session with `character`, or in one without.
 pub(super) fn placeholder_for(character: Option<&str>) -> SharedString {
     character.map_or_else(
@@ -136,11 +116,6 @@ impl ChatView {
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> String {
         context_strip_label(self.open.prompt_tokens, self.open.context_limit)
-    }
-
-    /// The hint under the composer that says which keys send.
-    pub fn send_hint(&self) -> &'static str {
-        send_hint_for(self.send_with_enter)
     }
 
     /// The text of the line over the composer for as long as a request that asks for a reply
@@ -238,31 +213,12 @@ impl ChatView {
             return;
         }
         match expansion {
-            Ok(text) => self.send_message(text, None, window, cx),
+            // What the chat is at may have changed while the Macro was looked up.
+            Ok(text) => match self.submitting(invocation, cx) {
+                Ok(_) => self.send_message(text, None, window, cx),
+                Err(blocked) => self.refuse(blocked, cx),
+            },
             Err(error) => self.show_note(error_chain(error.as_ref()), cx),
-        }
-    }
-
-    /// Why Send is disabled, which is its accessible description, or `None` while it sends.
-    pub fn send_unavailable_reason(&self, cx: &App) -> Option<SharedString> {
-        if self.connection.is_none() {
-            Some(
-                self.unavailable
-                    .clone()
-                    .unwrap_or_else(|| NOT_CONNECTED_REASON.into()),
-            )
-        } else if self.character_deleted(cx) {
-            Some(CHARACTER_DELETED.into())
-        } else if self.path_writes > 0 {
-            Some(MOVING_BRANCH_REASON.into())
-        } else if let Some(reason) = self.saving_reason() {
-            Some(reason.into())
-        } else if self.attachments.is_reading() {
-            Some(READING_ATTACHMENTS_REASON.into())
-        } else if self.composer.read(cx).value().trim().is_empty() {
-            Some(EMPTY_DRAFT_REASON.into())
-        } else {
-            None
         }
     }
 
@@ -293,7 +249,11 @@ impl ChatView {
             .failure_line(cx)
             .map(|line| over_list(line, FAILURE_HEIGHT));
         let edit_line = self.composer_edit_line(cx);
-        let note = self.open.note.clone().map(|note| note_element(note, cx));
+        let note = self
+            .open
+            .note
+            .as_ref()
+            .map(|note| note_element(note.text.clone(), cx));
         let (over_messages, over_card) = if let Some(drawer) = self.drawer_element(cx) {
             // The drawer answers what the banner asks, so it takes the banner's place while open.
             // It reaches as far as the chat pane's top, as the card was last painted.
@@ -494,7 +454,9 @@ impl ChatView {
                     .with_size(ACTION_ICON_SIZE)
                     .text_color(arrow),
             )
-            .on_click(cx.listener(|view, _, window, cx| view.submit_composer(window, cx)));
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.act(view.enter_does(cx), window, cx);
+            }));
         div()
             .flex_shrink_0()
             .debug_selector(|| SEND_SELECTOR.to_owned())
@@ -637,17 +599,25 @@ impl ChatView {
             .text_size(CONTEXT_STRIP_SIZE)
             .line_height(STRIP_LINE_HEIGHT)
             .text_color(cx.theme().muted_foreground)
+            // Whether a narrow chat puts the hint under the count depends on these two widths alone,
+            // so that nothing over them moves when what they read changes.
             .child(
                 div()
                     .debug_selector(|| CONTEXT_STRIP_SELECTOR.to_owned())
+                    .flex_none()
+                    .w(COUNT_WIDTH)
+                    .whitespace_nowrap()
                     .child(self.context_strip()),
             )
-            // A narrow chat wraps the hint under the count, still against the right edge.
             .child(
                 div()
-                    .ml_auto()
+                    .flex_1()
+                    .flex_basis(HINT_WIDTH)
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
                     .debug_selector(|| SEND_HINT_SELECTOR.to_owned())
-                    .child(self.send_hint()),
+                    .child(self.send_hint(cx)),
             )
     }
 }

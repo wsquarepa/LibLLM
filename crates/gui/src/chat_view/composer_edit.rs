@@ -20,9 +20,6 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 
 const EDITING_LABEL: &str = "Editing message";
 const CANCEL_LABEL: &str = "Cancel";
-/// What the chat says when a command is submitted during an edit, which stores a message and runs
-/// nothing.
-pub(super) const COMMANDS_WHILE_EDITING: &str = "Commands are unavailable while editing a message.";
 const LINE_PADDING_X: Pixels = px(6.);
 const LINE_PADDING_BOTTOM: Pixels = px(8.);
 const LINE_GAP: Pixels = px(6.);

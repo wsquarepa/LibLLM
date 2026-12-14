@@ -375,14 +375,7 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
     assert_eq!(bounds_of(&mut visual, SAVE_UNSAVED_SELECTOR), save_button);
     for typed in ["And then", "/retry", "/continue"] {
         paste_into_composer(&mut visual, typed);
-        assert_eq!(note(&mut visual), None);
-        assert_eq!(
-            chat_value(&view, &visual, |chat, cx| chat.send_unavailable_reason(cx)).as_deref(),
-            Some(WAITS)
-        );
-        press_enter(&mut visual);
-        assert_eq!(note(&mut visual).as_deref(), Some(WAITS), "{typed}");
-        assert_eq!(composer_text(&view, &visual), typed);
+        assert_refused(&view, &mut visual, WAITS);
         press_unsettled(&mut visual, &["backspace"].repeat(typed.len()).join(" "));
     }
     assert_eq!(bounds_of(&mut visual, SEND_SELECTOR), send_button);

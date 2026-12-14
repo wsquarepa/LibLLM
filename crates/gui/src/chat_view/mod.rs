@@ -26,7 +26,7 @@ use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
-use adamantine_core::commands::{self, Action, Input};
+use adamantine_core::commands::{self, Input};
 use adamantine_core::config::{ChatWidth, FilesConfig};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -51,14 +51,15 @@ pub use self::attachment_viewer::{
 };
 pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
-use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
+use self::composer_edit::ComposerEdit;
 use self::condensing::ActiveCondensing;
-use self::drawer::{Accept, MacroList};
+use self::drawer::MacroList;
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
     DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
     drawer_name_selector, drawer_row_selector,
 };
+use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 pub(crate) use self::in_flight::InFlight;
@@ -99,6 +100,7 @@ mod condensing;
 mod dock;
 mod drawer;
 mod drawer_view;
+mod enter;
 mod external_files;
 mod file_rows;
 mod held_row;
@@ -288,7 +290,6 @@ const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
 const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
-const NOTHING_TO_RETRY: &str = "There is no reply to retry.";
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
@@ -800,7 +801,7 @@ struct Open {
     failure: Option<Failure>,
     /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
     /// floating over the composer until they type or send.
-    note: Option<SharedString>,
+    note: Option<Note>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
     /// The role problem whose banner the user closed.
@@ -944,24 +945,19 @@ impl ChatView {
             &composer,
             window,
             |view, _, event: &InputEvent, window, cx| match event {
-                // With "Send with Enter" off, the text area also reports the Enter that added
-                // a line.
-                InputEvent::PressEnter { secondary, shift }
-                    if *secondary || (view.send_with_enter && !shift) =>
-                {
-                    view.submit_composer(window, cx);
-                }
                 InputEvent::Change => view.draft_changed(cx),
                 InputEvent::Focus => view.relist_drawer(cx),
                 // Switching to another window reports a blur too, and the drawer is still wanted
                 // on the way back.
                 InputEvent::Blur if window.is_window_active() => view.close_drawer(cx),
+                // The key that sends never reaches the text area: `enter_in_composer` takes it.
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
         let changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
             view.keep_focus_on_drawn_rows(window, cx);
             view.show_chain_turn(cx);
+            view.drop_stale_note(cx);
         });
         Self {
             window: window.window_handle(),
@@ -1147,7 +1143,7 @@ impl ChatView {
 
     /// What the last slash command told the user, as shown floating over the composer.
     pub fn note(&self) -> Option<&str> {
-        self.open.note.as_deref()
+        self.open.note.as_ref().map(|note| note.text.as_ref())
     }
 
     /// Whether message row `index` itself has the keyboard focus.
@@ -1430,66 +1426,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Shows `message` floating over the composer as the answer to a slash command.
-    pub fn show_note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.open.note = Some(message.into());
-        cx.notify();
-    }
-
-    /// Acts on what is in the composer: a command runs, an unknown one, or `/next` given a name in
-    /// a group, is refused with its text kept for fixing, anything else is sent as a message. A
-    /// command the open chat cannot run, such as `/next` outside a group, is refused by its own
-    /// handler, with the composer cleared as every command run does. During a Save everything
-    /// stays as typed.
+    /// Does what submitting the composer does, for the draft that waited for a session.
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit(self.composer.read(cx).value().to_string(), window, cx);
-    }
-
-    /// [`Self::submit_composer`] as if the composer held `text`.
-    fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || self.waits_for_save(cx) {
-            return;
-        }
-        match commands::parse_input(&text) {
-            Input::Message(body) => {
-                let mention = self.draft_mention(&text, body, cx);
-                self.send_message(body.to_owned(), mention, window, cx);
-            }
-            Input::Command { .. } if self.composer_edit.is_some() => {
-                self.close_drawer(cx);
-                self.show_note(COMMANDS_WHILE_EDITING, cx);
-            }
-            Input::Command { command, args } => match command.action {
-                Action::Macro if args.is_empty() => {
-                    self.accept(Accept::Fill(format!("{} ", command.name)), window, cx);
-                }
-                Action::Macro => cx.emit(ChatViewEvent::RunMacro(text)),
-                Action::Next if !args.is_empty() && self.answerer() == Answerer::Cast => {
-                    self.close_drawer(cx);
-                    self.show_note(steering::NEXT_TAKES_NO_NAME, cx);
-                }
-                Action::Next => {
-                    self.clear_composer(window, cx);
-                    self.next_round(window, cx);
-                }
-                Action::NewChat => {
-                    self.clear_composer(window, cx);
-                    cx.emit(ChatViewEvent::NewSession);
-                }
-                Action::Retry => {
-                    self.clear_composer(window, cx);
-                    self.retry_last(window, cx);
-                }
-                Action::Continue => {
-                    self.clear_composer(window, cx);
-                    self.continue_last(window, cx);
-                }
-            },
-            Input::Unknown { name } => {
-                self.close_drawer(cx);
-                self.show_note(format!("Unknown command {name}"), cx);
-            }
-        }
+        let decided = self.submitting(&self.composer.read(cx).value(), cx);
+        self.act(decided, window, cx);
     }
 
     fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1503,8 +1443,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends `text`, which is stored as given, when a reply can be asked for and no attached
-    /// file is still being read. During an edit the text and files are the edited message's
+    /// Sends `text`, which is stored as given, once nothing holds it. During an edit the text and files are the edited message's
     /// new version, and the draft the edit set aside comes back. A `mention` chip in the draft
     /// makes the send a forced turn of its member, which posts nothing when the chip is all the
     /// text there is; the files attached then stay in the composer. With no session open the owner
@@ -1516,16 +1455,6 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.waits_for_save(cx)
-            || self.is_generating()
-            || matches!(self.open.turn, TurnState::Reloading { .. })
-            || self.attachments.is_reading()
-            || self.path_writes > 0
-            || self.connection.is_none()
-            || self.character_deleted(cx)
-        {
-            return;
-        }
         if self.open.session.is_none() {
             cx.emit(ChatViewEvent::StartSession);
             return;
@@ -1596,17 +1525,6 @@ impl ChatView {
         }
     }
 
-    /// Asks again for the reply under way, or for the last one (the /retry command).
-    fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_generating() && self.last_reply_again().is_none() {
-            self.show_note(NOTHING_TO_RETRY, cx);
-        } else if self.connection.is_none() {
-            self.show_note("The app is not connected, so nothing can be retried.", cx);
-        } else {
-            self.begin(Asked::LastReply, window, cx);
-        }
-    }
-
     /// Who answers in the open session: its group's cast, or one reply.
     fn answerer(&self) -> Answerer {
         match self.speaker_mode() {
@@ -1629,24 +1547,6 @@ impl ChatView {
             .is_some_and(|chosen| chosen.deleted)
     }
 
-    /// Extends the current reply as a new branch (the /continue command).
-    fn continue_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
-            .messages()
-            .last()
-            .is_some_and(|message| message.role == Role::Assistant)
-        {
-            self.show_note("There is no assistant reply to continue.", cx);
-        } else if self.connection.is_none() {
-            self.show_note(
-                "The app is not connected, so the reply cannot be continued.",
-                cx,
-            );
-        } else {
-            self.begin(Ask::Continue.into(), window, cx);
-        }
-    }
-
     /// Asks again for the reply that failed, without sending its message twice.
     pub fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ask) = self.open.failure.as_ref().and_then(|it| it.retry.clone()) {
@@ -1654,32 +1554,12 @@ impl ChatView {
         }
     }
 
-    /// Why nothing that stores messages starts now, while a Save the user pressed has not ended.
-    fn saving_reason(&self) -> Option<&'static str> {
-        let edit = self.open.editing.as_ref().is_some_and(Editing::is_saving);
-        self.open
-            .turn
-            .is_saving_reply()
-            .then_some(composer::SAVING_REPLY_REASON)
-            .or(edit.then_some(composer::SAVING_EDIT_REASON))
-    }
-
-    /// Whether what the user asks for has to wait for a Save to end, which a note then says. It is
-    /// not queued, so what they typed for it stays where they see it.
-    fn waits_for_save(&mut self, cx: &mut Context<Self>) -> bool {
-        let reason = self.saving_reason();
-        if let Some(reason) = reason {
-            self.show_note(reason, cx);
-        }
-        reason.is_some()
-    }
-
     /// Asks the model for what `asked` says, after ending the generation in progress. What that one
-    /// posted stays stored, and so does what it had received, as a branch. Nothing runs during a
-    /// Save, or takes the place of an open edit.
+    /// posted stays stored, and so does what it had received, as a branch. Says why not when
+    /// something holds it.
     fn begin(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
-        if self.waits_for_save(cx) || self.keeps_open_edit(cx) {
-            return;
+        if let Some(blocked) = self.holds_request(cx) {
+            return self.refuse(blocked, cx);
         }
         match &mut self.open.turn {
             TurnState::Running(running) => {
@@ -1696,7 +1576,7 @@ impl ChatView {
                 };
                 match request {
                     Some(request) => self.start(request, window, cx),
-                    None => self.show_note(NOTHING_TO_RETRY, cx),
+                    None => self.refuse(Blocked::NothingToRetry, cx),
                 }
             }
         }
@@ -1739,10 +1619,6 @@ impl ChatView {
     }
 
     fn start(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        if self.character_deleted(cx) {
-            self.show_note(dock::CHARACTER_DELETED, cx);
-            return;
-        }
         let (Some(shown), Some(connection)) = (&self.open.session, self.connection.clone()) else {
             return;
         };
@@ -2017,8 +1893,11 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_generating() || self.waits_for_save(cx) || self.keeps_open_edit(cx) {
+        if self.is_generating() {
             return;
+        }
+        if let Some(blocked) = self.holds_place(cx) {
+            return self.refuse(blocked, cx);
         }
         if let Some(node_id) = self.message_node(index) {
             self.leave_branch(window, cx);
@@ -2187,8 +2066,8 @@ impl ChatView {
         let Some(role) = self.messages().get(index).map(|message| message.role) else {
             return;
         };
-        if self.keeps_open_edit(cx) {
-            return;
+        if self.has_unsaved_edit(cx) {
+            return self.refuse(Blocked::EditOpen, cx);
         }
         if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
@@ -2327,18 +2206,11 @@ impl ChatView {
         });
     }
 
-    /// The key that sends takes the highlighted row of the drawer, or submits the composer.
+    /// Enter does what [`Self::enter_does`] says, unless it is the one that adds a line, which is
+    /// left to the text area.
     fn enter_in_composer(&mut self, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
-        let sends = !enter.secondary && enter.shift != self.send_with_enter;
-        if !sends {
-            return;
-        }
-        if let Some(accept) = self.highlighted(|row| &row.enter) {
-            self.accept(accept, window, cx);
-            cx.stop_propagation();
-        } else if !self.send_with_enter {
-            // Left to the text area, Shift+Enter would add a line before it was sent.
-            self.submit_composer(window, cx);
+        if enter.secondary || enter.shift != self.send_with_enter {
+            self.act(self.enter_does(cx), window, cx);
             cx.stop_propagation();
         }
     }

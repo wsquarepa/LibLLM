@@ -150,14 +150,4 @@ impl ChatView {
             .and_then(|editing| editing.unsaved_text(cx))
             .or_else(|| self.unsaved_composer_edit(cx))
     }
-
-    /// Whether the open edit has changed, and so nothing may take its place, which a note then
-    /// says.
-    pub(super) fn keeps_open_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        let kept = self.has_unsaved_edit(cx);
-        if kept {
-            self.show_note(EDIT_IS_OPEN, cx);
-        }
-        kept
-    }
 }

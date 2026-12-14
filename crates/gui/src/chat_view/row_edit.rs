@@ -6,7 +6,9 @@
 use adamantine_app::{branches, condensing};
 use adamantine_core::session::{NodeId, Role};
 use adamantine_storage::db::Database;
-use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
+};
 use gpui_component::input::{InputEvent, Position, TextareaState};
 
 use super::{ChatView, ChatViewEvent, Progress, Save};
@@ -124,9 +126,10 @@ impl ChatView {
     }
 
     /// Why an edit cannot be saved now, or `None` when it can.
-    pub(super) fn edit_waits(&self) -> Option<&'static str> {
-        self.saving_reason()
-            .or_else(|| (!self.can_condense()).then_some(EDIT_SAVE_WAITS))
+    pub(super) fn edit_waits(&self) -> Option<SharedString> {
+        self.saving()
+            .map(|blocked| blocked.reason())
+            .or_else(|| (!self.can_condense()).then_some(EDIT_SAVE_WAITS.into()))
     }
 
     /// Asks the owner to store the edited text. Text that is blank stays in the editor, and text

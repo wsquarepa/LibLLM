@@ -359,7 +359,7 @@ impl ChatView {
             .disabled(waits.is_some())
             .accessibility_label(label)
             .on_click(cx.listener(|view, _, window, cx| view.commit_edit(window, cx)));
-        let tooltip = SharedString::from(waits.unwrap_or(label));
+        let tooltip = waits.unwrap_or(label.into());
         tooltipped(EDIT_SAVE_SELECTOR, Some(tooltip), button).into_any_element()
     }
 

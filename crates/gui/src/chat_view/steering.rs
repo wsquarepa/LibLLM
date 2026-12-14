@@ -24,12 +24,6 @@ pub const NEXT_ROUND_SELECTOR: &str = "who-speaks-next-next";
 
 const TITLE: &str = "Who speaks next?";
 const NEXT_LABEL: &str = "Next";
-pub(super) const NEXT_TAKES_NO_NAME: &str =
-    "/next takes no name: type @ and a name to choose who speaks.";
-const NEXT_OUTSIDE_A_GROUP: &str = "/next works only in a group chat.";
-const DIRECTED_NEXT: &str = "In Directed mode nobody speaks until you choose: type @ and a name.";
-const NOT_CONNECTED: &str = "The app is not connected, so nobody can speak.";
-
 /// Names the banner's button of the cast member at `index` in the cast.
 pub fn speaker_choice_selector(index: usize) -> String {
     format!("who-speaks-next-{index}")
@@ -108,18 +102,9 @@ impl ChatView {
         }
     }
 
-    /// Starts a new round and runs the group's turn chain again from the head (the /next
-    /// command). Outside a group, in Directed mode, which never picks a speaker, and without a
-    /// connection, it is refused in a note.
+    /// Starts a new round and runs the group's turn chain again from the head.
     pub(super) fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.speaker_mode() {
-            None => self.show_note(NEXT_OUTSIDE_A_GROUP, cx),
-            Some(ChatMode::Directed) => self.show_note(DIRECTED_NEXT, cx),
-            Some(_) if self.connection.is_none() => self.show_note(NOT_CONNECTED, cx),
-            Some(_) => {
-                self.begin(Ask::Answer { speaker: None }.into(), window, cx);
-            }
-        }
+        self.begin(Ask::Answer { speaker: None }.into(), window, cx);
     }
 
     /// Has `speaker` reply once, posting nothing.
@@ -131,18 +116,18 @@ impl ChatView {
         self.begin(ask.into(), window, cx);
     }
 
-    /// The banner in a live region, so that its appearing is announced. Without a connection it
-    /// stays, so the choice is still seen to be pending, but its buttons are disabled and say
+    /// The banner in a live region, so that its appearing is announced. While no reply can be asked
+    /// for it stays, so the choice is still seen to be pending, but its buttons are disabled and say
     /// why.
     pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let announcement = self.who_speaks_next_announcement()?;
         let choices = self.who_speaks_next()?;
         let shown = self.open.session.as_ref()?;
-        let disconnected = self.connection.is_none();
+        let blocked = self.holds_request(cx).map(|blocked| blocked.reason());
         let available = |button: Button| {
             button
-                .disabled(disconnected)
-                .when(disconnected, |button| button.tooltip(NOT_CONNECTED))
+                .disabled(blocked.is_some())
+                .when_some(blocked.clone(), |button, reason| button.tooltip(reason))
         };
         let members = shown
             .authors

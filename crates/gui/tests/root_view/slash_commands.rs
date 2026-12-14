@@ -57,23 +57,6 @@ async fn slash_retry_adds_a_reply_branch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn slash_retry_without_a_reply_says_so(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-
-    submit(&mut visual, "/retry");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There is no reply to retry.")
-    );
-    assert!(completion_prompts(&runtime, &server).is_empty());
-}
-
-#[gpui::test]
 async fn macro_commands_send_and_store_the_expansion(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
@@ -259,59 +242,15 @@ async fn editing_a_user_message_does_not_run_a_macro(cx: &mut TestAppContext) {
     store_macro("greet", "Hello {{1}}!");
     click(&mut visual, leak(edit_selector(0)));
     select_all_and_clear(&mut visual);
-    submit(&mut visual, "/macro greet Ada");
-
-    assert_eq!(composer_text(&view, &visual), "/macro greet Ada");
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Commands are unavailable while editing a message.")
+    paste_into_composer(&mut visual, "/macro greet Ada");
+    assert_refused(
+        &view,
+        &mut visual,
+        "Commands are unavailable while editing a message.",
     );
+    settle_stored_work(&mut visual);
     assert_eq!(stored_messages(&id), [(Role::User, "Original".to_owned())]);
     assert!(completion_prompts(&runtime, &server).is_empty());
-}
-
-#[gpui::test]
-async fn continue_without_an_assistant_reply_explains_why(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat(
-        cx,
-        &format!("{}/v1", server.uri()),
-        &[(Role::User, "Hello")],
-    );
-
-    submit(&mut visual, "/continue");
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There is no assistant reply to continue.")
-    );
-    assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
-    assert!(completion_prompts(&runtime, &server).is_empty());
-}
-
-#[gpui::test]
-async fn an_unknown_command_is_refused_and_its_text_kept(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let server = chat_server(&runtime);
-    cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-
-    submit(&mut visual, "/frobnicate now");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /frobnicate")
-    );
-    assert_eq!(composer_text(&view, &visual), "/frobnicate now");
-    assert_eq!(stored_messages(&id), Vec::new());
-    assert!(completion_prompts(&runtime, &server).is_empty());
-
-    visual.simulate_input("!");
-    visual.run_until_parked();
-    assert_eq!(chat_note(&view, &visual), None, "typing dismisses the note");
 }
 
 #[gpui::test]

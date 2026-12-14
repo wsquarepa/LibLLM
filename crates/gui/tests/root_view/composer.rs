@@ -24,10 +24,6 @@ use tokio::runtime::Runtime;
 
 use crate::support::*;
 
-fn send_hint(view: &Entity<AppView>, visual: &VisualTestContext) -> &'static str {
-    chat_value(view, visual, |chat, _| chat.send_hint())
-}
-
 fn composer_placeholder(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
     chat_value(view, visual, |chat, cx| chat.composer_placeholder(cx))
 }

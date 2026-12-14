@@ -281,13 +281,6 @@ async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut
     );
 }
 
-fn send_unavailable(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    chat_value(view, visual, |chat, cx| {
-        chat.send_unavailable_reason(cx)
-            .map(|reason| reason.to_string())
-    })
-}
-
 #[gpui::test]
 async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -306,15 +299,10 @@ async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut Te
         thumbnails(&view, &visual),
         ["slow.md \u{b7} Reading\u{2026}"]
     );
-    assert_eq!(
-        send_unavailable(&view, &visual).as_deref(),
-        Some("Wait for the attached files to be read.")
-    );
-    press_enter(&mut visual);
-    assert_eq!(
-        composer_text(&view, &visual),
-        "Have a look",
-        "nothing is sent"
+    assert_refused(
+        &view,
+        &mut visual,
+        "Wait for the attached files to be read.",
     );
     drop(held_count);
     wait_until(&mut visual, |visual| {

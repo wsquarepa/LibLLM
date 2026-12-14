@@ -289,13 +289,6 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
     assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
 }
 
-fn send_unavailable_reason(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    chat_value(view, visual, |chat, cx| {
-        chat.send_unavailable_reason(cx)
-            .map(|reason| reason.to_string())
-    })
-}
-
 #[gpui::test]
 async fn the_first_message_of_an_empty_store_starts_a_session_and_is_sent_once(
     cx: &mut TestAppContext,
@@ -309,7 +302,7 @@ async fn the_first_message_of_an_empty_store_starts_a_session_and_is_sent_once(
     let (view, mut visual) = open_visual_app_with(cx, startup);
     type_message(&mut visual, "Anyone home?");
     assert_eq!(chat_shows(&view, &visual), None);
-    assert_eq!(send_unavailable_reason(&view, &visual), None);
+    assert_eq!(send_unavailable(&view, &visual), None);
 
     press_enter(&mut visual);
     press_enter(&mut visual);
@@ -360,7 +353,7 @@ async fn send_is_disabled_without_a_connection_and_gives_the_reason(cx: &mut Tes
 
     type_message(&mut visual, "Anyone home?");
 
-    let reason = send_unavailable_reason(&view, &visual).expect("Send is disabled");
+    let reason = send_unavailable(&view, &visual).expect("Send is disabled");
     assert_eq!(
         Some(reason.as_str()),
         chat_value(&view, &visual, |chat, _| chat
@@ -758,7 +751,7 @@ async fn opening_another_session_leaves_nothing_of_the_former_whatever_it_was_do
             assert!(!chat.is_draft_unsaved(), "{moment:?}");
         });
         assert_eq!(
-            send_unavailable_reason(&view, &visual).as_deref(),
+            send_unavailable(&view, &visual).as_deref(),
             Some("Type a message to send it."),
             "{moment:?}"
         );

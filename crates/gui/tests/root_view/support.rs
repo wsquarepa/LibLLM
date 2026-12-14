@@ -2797,6 +2797,49 @@ pub(crate) fn chat_note(view: &Entity<AppView>, visual: &VisualTestContext) -> O
     chat_value(view, visual, |chat, _| chat.note().map(str::to_owned))
 }
 
+pub(crate) fn send_hint(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+    chat_value(view, visual, |chat, cx| chat.send_hint(cx).to_string())
+}
+
+pub(crate) fn send_unavailable(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Option<String> {
+    chat_value(view, visual, |chat, cx| {
+        chat.send_unavailable_reason(cx)
+            .map(|reason| reason.to_string())
+    })
+}
+
+/// Types `text` into the focused composer after emptying it.
+pub(crate) fn type_anew(visual: &mut VisualTestContext, text: &str) {
+    press_unsettled(visual, SELECT_ALL_KEYS);
+    press_unsettled(visual, "backspace");
+    visual.simulate_input(text);
+    visual.run_until_parked();
+}
+
+/// Checks that with what the composer holds now Enter only says `reason`, and that Send and the
+/// hint say the same before the key is pressed.
+pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestContext, reason: &str) {
+    let typed = composer_text(view, visual);
+    assert_eq!(
+        send_unavailable(view, visual).as_deref(),
+        Some(reason),
+        "{typed:?}"
+    );
+    assert_eq!(send_hint(view, visual), reason, "{typed:?}");
+    assert_eq!(chat_note(view, visual), None, "{typed:?}");
+    press_enter(visual);
+    visual.run_until_parked();
+    assert_eq!(
+        chat_note(view, visual).as_deref(),
+        Some(reason),
+        "{typed:?}"
+    );
+    assert_eq!(composer_text(view, visual), typed);
+}
+
 pub(crate) fn highlighted_command(
     view: &Entity<AppView>,
     visual: &VisualTestContext,

@@ -17,9 +17,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const DIRECTED_NEXT: &str = "In Directed mode nobody speaks until you choose: type @ and a name.";
-const NEXT_OUTSIDE_A_GROUP: &str = "/next works only in a group chat.";
-
 fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
     drawer_rows(view, visual, "Characters")
         .into_iter()
@@ -436,38 +433,6 @@ async fn next_is_not_listed_in_the_command_drawer_of_a_one_character_chat(cx: &m
 }
 
 #[gpui::test]
-async fn next_is_refused_inline_in_a_one_character_chat(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
-
-    submit(&mut visual, "/next");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some(NEXT_OUTSIDE_A_GROUP)
-    );
-    assert_eq!(stored_messages(&id).len(), 1);
-    assert!(!is_generating(&view, &visual));
-}
-
-#[gpui::test]
-async fn next_with_a_name_is_refused_as_outside_a_group_in_a_one_character_chat(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
-
-    submit(&mut visual, "/next Bob");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some(NEXT_OUTSIDE_A_GROUP)
-    );
-    assert_eq!(composer_text(&view, &visual), "", "as a bare /next is");
-    assert_eq!(stored_messages(&id).len(), 1);
-}
-
-#[gpui::test]
 async fn a_note_floats_over_the_messages_without_moving_them(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
@@ -503,34 +468,13 @@ async fn a_note_stacks_over_the_banner_without_moving_the_messages(cx: &mut Test
     send(&mut visual, "Hello both");
     wait_for_idle_chat(&view, &mut visual);
 
-    submit(&mut visual, "/next");
+    press_enter(&mut visual);
 
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(DIRECTED_NEXT));
+    assert!(chat_note(&view, &visual).is_some(), "nothing is typed");
     let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
     let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
     assert!(note.bottom() <= banner.top(), "{note:?} {banner:?}");
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
-}
-
-#[gpui::test]
-async fn next_is_refused_in_directed_mode_with_a_hint_to_use_a_mention(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_group_with(
-        cx,
-        Config::default(),
-        &replies.api_url,
-        directed(),
-        &[(Role::User, None, "Hi")],
-        None,
-    );
-
-    submit(&mut visual, "/next");
-
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(DIRECTED_NEXT));
-    assert!(!is_generating(&view, &visual));
-    assert_eq!(replies.requests(), 0);
 }
 
 #[gpui::test]
@@ -555,34 +499,6 @@ async fn next_in_a_group_reruns_the_chain_from_the_head(cx: &mut TestAppContext)
         [Some(ADA.to_owned()), Some(BOB.to_owned())]
     );
     assert_eq!(stored_messages(&id).len(), 3, "nothing is posted");
-}
-
-#[gpui::test]
-async fn next_with_a_name_is_refused_with_a_hint_to_use_a_mention(cx: &mut TestAppContext) {
-    let runtime = Runtime::new().expect("test runtime starts");
-    let replies = ScriptedReplies::start(&runtime, &["Never asked"]);
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_group_with(
-        cx,
-        Config::default(),
-        &replies.api_url,
-        GroupSetup::default(),
-        &[(Role::User, None, "Hi")],
-        None,
-    );
-
-    submit(&mut visual, "/next Bob");
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("/next takes no name: type @ and a name to choose who speaks.")
-    );
-    assert_eq!(
-        composer_text(&view, &visual),
-        "/next Bob",
-        "the text is kept"
-    );
-    assert_eq!(replies.requests(), 0);
 }
 
 #[gpui::test]

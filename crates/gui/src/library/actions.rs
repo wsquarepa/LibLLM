@@ -74,7 +74,7 @@ impl Act {
             (Self::Duplicate, Kind::Character | Kind::Persona) => Look::IconAndText(IconName::Copy),
             (Self::Duplicate, _) => Look::Icon(IconName::Copy),
             (Self::Export, Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset) => {
-                Look::Icon(IconName::Download)
+                Look::Icon(IconName::Upload)
             }
             (Self::Export, _) => Look::IconAndText(IconName::Upload),
             (Self::Restore, _) => Look::IconAndText(IconName::RotateCcw),
@@ -250,5 +250,28 @@ impl Library {
             .children(others.into_iter().map(draw))
             .when(apart, |bar| bar.child(div().flex_1()))
             .children(delete.into_iter().map(draw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_draws_export_with_the_upload_icon() {
+        for kind in [
+            Kind::WorldBook,
+            Kind::InstructPreset,
+            Kind::ContextPreset,
+            Kind::ReasoningPreset,
+            Kind::Macro,
+            Kind::Theme,
+        ] {
+            let icon = match Act::Export.look(kind) {
+                Some(Look::IconAndText(icon) | Look::Icon(icon)) => Some(icon),
+                Some(Look::Text) | None => None,
+            };
+            assert_eq!(icon, Some(IconName::Upload), "{kind:?}");
+        }
     }
 }

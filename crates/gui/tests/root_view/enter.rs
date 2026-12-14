@@ -426,7 +426,9 @@ async fn no_hint_and_no_reason_moves_anything(cx: &mut TestAppContext) {
         assert_eq!(places(&mut visual), idle, "refused at {width}");
         stream.release();
         wait_for_idle_chat(&view, &mut visual);
-        wait_for_strip(&view, &mut visual, |counted| counted != strip);
+        wait_for_strip(&view, &mut visual, |counted| {
+            Some(counted) != strip.as_deref()
+        });
         assert_eq!(places(&mut visual), idle, "counted at {width}");
     }
 }

@@ -2230,7 +2230,7 @@ pub(crate) fn wait_for_strip(
     for _ in 0..STRIP_WAIT_STEPS {
         visual.executor().advance_clock(COUNT_PAUSE);
         visual.run_until_parked();
-        last = context_strip(view, visual);
+        last = context_strip(view, visual).unwrap_or_default();
         if expected(&last) {
             return;
         }
@@ -3538,7 +3538,7 @@ pub(crate) fn new_chat_with(view: &Entity<AppView>, visual: &mut VisualTestConte
     assert!(!wizard_is_open(view, visual), "the wizard finished");
 }
 
-pub(crate) fn context_strip(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+pub(crate) fn context_strip(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| chat.context_strip())
 }
 

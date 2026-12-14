@@ -9,12 +9,12 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    PLACEHOLDER_HINTS_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    NO_SESSION_SELECTOR, PLACEHOLDER_HINTS_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR,
+    SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
-    SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
+    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR,
+    PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
     WORLD_BOOKS_CHIP_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -186,6 +186,42 @@ async fn the_placeholder_ends_inside_the_field_and_hints_only_where_both_fit(
     focus_composer(&mut visual);
     visual.simulate_input("Hello");
     assert_eq!(rendered(&mut visual, PLACEHOLDER_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
+    cx: &mut TestAppContext,
+) {
+    for (width, height) in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        visual.simulate_resize(size(px(width), px(height)));
+        draw_again(&mut visual);
+        let menus = |visual: &mut VisualTestContext| {
+            ChipKind::ALL.map(|kind| chevron_rendered(visual, kind, false))
+        };
+        let around = |visual: &mut VisualTestContext| {
+            [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
+                .map(|selector| bounds_of(visual, selector))
+        };
+        let empty = around(&mut visual);
+
+        assert_eq!(menus(&mut visual), [false; 5]);
+        assert_eq!(context_strip(&view, &visual), None);
+        let line = bounds_of(&mut visual, NO_SESSION_SELECTOR);
+        assert!(line.size.height < px(30.), "one line: {line:?}");
+        for chip in [SAMPLING_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR] {
+            click(&mut visual, chip);
+            assert_eq!(open_menu(&view, &visual), None, "{chip}");
+        }
+
+        new_blank_chat(&mut visual);
+
+        assert_eq!(menus(&mut visual), [false, false, true, true, true]);
+        assert!(context_strip(&view, &visual).is_some());
+        assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
+        assert_eq!(around(&mut visual), empty);
+    }
 }
 
 /// Opens the chat of a session whose character is Ada, sends a message and leaves the reply

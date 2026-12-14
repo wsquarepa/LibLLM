@@ -105,11 +105,16 @@ impl ChatView {
     /// tokens, with the draft and its attached files in it, against
     /// [`NextPrompt::context_limit`], the limit that prompt is trimmed to, which a server's
     /// report can only lower from the configured size. A prompt not yet counted, as in a chat
-    /// with no session or no connection, shows an ellipsis for its count and no limit.
+    /// with no connection, shows an ellipsis for its count and no limit. `None` while no session is
+    /// open, which has no prompt to count.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
-    pub fn context_strip(&self) -> String {
-        context_strip_label(self.open.prompt_tokens, self.open.context_limit)
+    pub fn context_strip(&self) -> Option<String> {
+        self.open.session.as_ref()?;
+        Some(context_strip_label(
+            self.open.prompt_tokens,
+            self.open.context_limit,
+        ))
     }
 
     /// The text of the line over the composer for as long as a request that asks for a reply
@@ -621,14 +626,16 @@ impl ChatView {
             .line_height(STRIP_LINE_HEIGHT)
             .text_color(cx.theme().muted_foreground)
             // Whether a narrow chat puts the hint under the count depends on these two widths alone,
-            // so that nothing over them moves when what they read changes.
+            // and the count keeps its line while there is none, so that nothing over them moves when
+            // what they read changes.
             .child(
                 div()
                     .debug_selector(|| CONTEXT_STRIP_SELECTOR.to_owned())
                     .flex_none()
                     .w(COUNT_WIDTH)
+                    .h(STRIP_LINE_HEIGHT)
                     .whitespace_nowrap()
-                    .child(self.context_strip()),
+                    .children(self.context_strip()),
             )
             .child(
                 div()

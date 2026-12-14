@@ -396,7 +396,7 @@ pub struct ComposerChips {
     focus: [FocusHandle; ChipKind::ALL.len()],
     /// The characters and personas, or why they could not be listed, which disables their chips.
     roles: Result<Roles, SharedString>,
-    /// `None` while no session is open, which leaves the chips disabled.
+    /// `None` while no session is open, which leaves the chips as labels.
     chosen: Option<Chosen>,
     /// Where the open group's turn chain is, which the Cast menu marks.
     chain: ChainTurn,
@@ -785,7 +785,9 @@ impl ComposerChips {
     /// a deleted character is replaced. A group's Character chip is the Cast chip, whose menu shows
     /// and edits the cast rather than swapping the role.
     fn locked_reason(&self, kind: ChipKind) -> Option<&'static str> {
-        let chosen = self.chosen.as_ref()?;
+        let Some(chosen) = self.chosen.as_ref() else {
+            return Some(NO_OPEN_CHAT);
+        };
         match kind {
             ChipKind::Character => {
                 (!chosen.deleted && chosen.group.is_none()).then_some(CHARACTER_LOCKED)
@@ -814,9 +816,6 @@ impl ComposerChips {
     }
 
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
-        if self.chosen.is_none() {
-            return Some(NO_OPEN_CHAT);
-        }
         if let Some(locked) = self.locked_reason(kind) {
             return Some(locked);
         }

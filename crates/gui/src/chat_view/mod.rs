@@ -127,6 +127,8 @@ pub const MESSAGE_COLUMN_SELECTOR: &str = "chat-message-column";
 /// Names the dock under the messages, which has the message column's bounds.
 pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
+/// Names the line shown in place of the messages while no session is open.
+pub const NO_SESSION_SELECTOR: &str = "chat-no-session";
 /// Names the empty composer's text up to its hints, then the hints.
 pub const PLACEHOLDER_SELECTOR: &str = "composer-placeholder";
 pub const PLACEHOLDER_HINTS_SELECTOR: &str = "composer-placeholder-hints";
@@ -288,6 +290,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
+const NO_SESSION: &str = "Type a message to start a new session.";
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
 const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
@@ -2360,6 +2363,26 @@ impl ChatView {
             draft.shown = Some(shown);
         }
     }
+
+    /// What to do where no session is open, or about to be, in place of its messages.
+    fn no_session_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        (self.open.session.is_none() && !self.opening).then(|| {
+            v_flex()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id(NO_SESSION_SELECTOR)
+                        .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
+                        .role(gpui::Role::Label)
+                        .aria_label(NO_SESSION)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(NO_SESSION),
+                )
+        })
+    }
 }
 
 impl Render for ChatView {
@@ -2445,7 +2468,8 @@ impl Render for ChatView {
             )
             .child(list)
             .child(rail_watcher)
-            .children(rail);
+            .children(rail)
+            .children(self.no_session_line(cx));
 
         let unavailable = self.unavailable.clone().map(|reason| {
             div().pb_2().child(

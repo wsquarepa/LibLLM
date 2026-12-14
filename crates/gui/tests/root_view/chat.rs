@@ -985,16 +985,6 @@ fn requests_to(runtime: &Runtime, server: &MockServer, request_path: &str) -> us
 }
 
 #[gpui::test]
-async fn a_prompt_that_cannot_be_counted_shows_an_ellipsis_for_its_count(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-
-    type_message(&mut visual, "Anyone home?");
-
-    assert_eq!(context_strip(&view, &visual), "\u{2026} tokens");
-}
-
-#[gpui::test]
 async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokenizer(
     cx: &mut TestAppContext,
 ) {
@@ -1081,7 +1071,9 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
     wait_for_strip(&view, &mut visual, |strip| {
         strip_count(strip).is_some_and(|count| count > 0) && strip.ends_with(DEFAULT_LIMIT_SUFFIX)
     });
-    let with_history = strip_count(&context_strip(&view, &visual)).expect("the prompt is counted");
+    let with_history = context_strip(&view, &visual)
+        .and_then(|strip| strip_count(&strip))
+        .expect("the prompt is counted");
     assert!(with_history > 700, "{with_history}");
 
     submit(&mut visual, "/clear");
@@ -1147,7 +1139,10 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
         visual.run_until_parked();
         std::thread::sleep(WAIT_STEP);
     }
-    assert_eq!(context_strip(&view, &visual), "22 / 4,096 tokens");
+    assert_eq!(
+        context_strip(&view, &visual).as_deref(),
+        Some("22 / 4,096 tokens")
+    );
     assert_eq!(
         backend(&view, &visual).context_size,
         Some(MOCK_CONTEXT_SIZE)

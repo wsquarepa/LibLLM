@@ -6,13 +6,13 @@ use std::rc::Rc;
 use adamantine_app::session_prompt;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
-use gpui::{App, Context, Window};
+use gpui::{Context, Window};
 use uuid::Uuid;
 
+use super::AppView;
 use super::sessions::SessionWrite;
 use super::work::Read;
-use super::{AppView, feedback};
-use crate::library::{EditorRefused, SystemPromptEditorStart};
+use crate::library::SystemPromptEditorStart;
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
@@ -127,29 +127,5 @@ impl AppView {
             window,
             cx,
         );
-    }
-}
-
-/// Says why a system prompt editor asked for from outside the Library did not open.
-pub(super) fn prompt_editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut App) {
-    match refused {
-        EditorRefused::Busy => feedback::failure(
-            "Could not open the system prompt editor",
-            "The Library has an editor or an import open.",
-            window,
-            cx,
-        ),
-        EditorRefused::NotListed => feedback::failure(
-            "Could not open the system prompt editor",
-            "The system prompts could not be listed.",
-            window,
-            cx,
-        ),
-        EditorRefused::NotStored => feedback::failure(
-            "The system prompt no longer exists",
-            "It was deleted before its editor could open.",
-            window,
-            cx,
-        ),
     }
 }

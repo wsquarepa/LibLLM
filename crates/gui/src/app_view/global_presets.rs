@@ -3,14 +3,13 @@
 
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
-use gpui::{App, Context, Window};
+use gpui::{Context, Window};
 
-use super::library::LibraryStart;
+use super::library::{LibraryStart, PRESET_EDITOR};
 use super::{AppView, feedback};
-use crate::library::{Arrival, EditorRefused};
+use crate::library::Arrival;
 use crate::settings_modal::Section;
 
-const EDITOR_NOT_OPENED: &str = "Could not open the preset editor";
 const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";
 
 impl AppView {
@@ -25,11 +24,11 @@ impl AppView {
         let chat_library = match &self.session.library {
             Some(Ok(chat_library)) => chat_library,
             Some(Err(error)) => {
-                feedback::failure(EDITOR_NOT_OPENED, error_chain(&**error), window, cx);
+                feedback::failure(PRESET_EDITOR.not_opened, error_chain(&**error), window, cx);
                 return;
             }
             None => {
-                feedback::failure(EDITOR_NOT_OPENED, PRESETS_UNREAD, window, cx);
+                feedback::failure(PRESET_EDITOR.not_opened, PRESETS_UNREAD, window, cx);
                 return;
             }
         };
@@ -39,23 +38,5 @@ impl AppView {
             arrival: Arrival::Settings(Section::Generation),
         };
         self.open_library_editing(start, window, cx);
-    }
-}
-
-/// Says why an editor asked for from outside the Library did not open.
-pub(super) fn editor_refused(refused: EditorRefused, window: &mut Window, cx: &mut App) {
-    match refused {
-        EditorRefused::Busy => feedback::failure(
-            EDITOR_NOT_OPENED,
-            "The Library has an editor or an import open.",
-            window,
-            cx,
-        ),
-        EditorRefused::NotListed | EditorRefused::NotStored => feedback::failure(
-            "The preset cannot be edited",
-            "It is locked, or was deleted before its editor could open.",
-            window,
-            cx,
-        ),
     }
 }

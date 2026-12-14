@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::editor::{DraftHead, EditorEvent, EditorForm, EditorId, LibraryEditor, Refusal};
 use super::global_preset_list::{GlobalDraft, LibraryPreset};
 use super::regex_editor::{RegexDraft, RegexEditor};
+use super::row_list::{Row, RowList};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
@@ -88,6 +89,8 @@ pub(crate) enum EditorRefused {
     Busy,
     /// The list the object is in could not be read.
     NotListed,
+    /// The preset is one that cannot be changed.
+    Locked,
     /// The object the request names is no longer stored.
     NotStored,
 }
@@ -114,6 +117,14 @@ pub(super) struct OpenEditor {
     arrival: Arrival,
     progress: Progress,
     _subscription: Subscription,
+}
+
+/// The row of the stored object `id`, which an editor asked for from outside the Library opens on.
+fn stored_row<T: Row>(rows: &RowList<T>, id: Uuid) -> Result<&T, EditorRefused> {
+    if rows.count().is_none() {
+        return Err(EditorRefused::NotListed);
+    }
+    rows.get(id).ok_or(EditorRefused::NotStored)
 }
 
 impl OpenEditor {
@@ -217,11 +228,10 @@ impl Library {
             return Err(EditorRefused::Busy);
         }
         self.switch_kind(T::LIBRARY_KIND, window, cx);
-        let entry = T::shelf(self)
-            .rows
-            .get(id)
-            .filter(|entry| !entry.locked)
-            .ok_or(EditorRefused::NotStored)?;
+        let entry = stored_row(&T::shelf(self).rows, id)?;
+        if entry.locked {
+            return Err(EditorRefused::Locked);
+        }
         let draft = GlobalDraft {
             id: Some(id),
             preset: entry.preset.clone(),
@@ -263,22 +273,21 @@ impl Library {
         start: EditorStart,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), EditorRefused> {
         if self.holds_editor_or_import() {
-            return;
+            return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SamplingPreset, window, cx);
         let draft = match start {
             EditorStart::Stored(id) => {
-                let Some(preset) = self.presets.rows.get(id).cloned() else {
-                    return;
-                };
+                let preset = stored_row(&self.presets.rows, id)?.clone();
                 self.select_preset(id, cx);
                 preset.into()
             }
             EditorStart::Unsaved(draft) => draft,
         };
         self.open_preset_draft(draft, Arrival::Outside, window, cx);
+        Ok(())
     }
 
     fn open_preset_draft(

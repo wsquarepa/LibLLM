@@ -20,11 +20,11 @@ use uuid::Uuid;
 
 use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
-use super::{AppView, feedback, global_presets, system_prompts};
+use super::{AppView, feedback};
 use crate::library::{
-    Arrival, BadName, CardGridHost, CardSource, EditorStart, Kind, Library, LibraryEvent,
-    LibraryRequest, PictureRequest, PresetDraft, Refusal, StoredList, SystemPromptEditorStart,
-    SystemPromptSaved, ThemeEditorStart, WorldBookDraft, with_preset_kind,
+    Arrival, BadName, CardGridHost, CardSource, EditorRefused, EditorStart, Kind, Library,
+    LibraryEvent, LibraryRequest, PictureRequest, PresetDraft, Refusal, StoredList,
+    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
 use crate::settings_modal::Section;
@@ -92,6 +92,50 @@ pub(super) enum LibraryStart {
         id: Uuid,
         entry: Option<usize>,
     },
+}
+
+/// What is said of an editor asked for from outside the Library that did not open.
+pub(super) struct EditorWords {
+    pub(super) not_opened: &'static str,
+    not_listed: &'static str,
+    not_stored: &'static str,
+}
+
+pub(super) const PRESET_EDITOR: EditorWords = EditorWords {
+    not_opened: "Could not open the preset editor",
+    not_listed: "The presets could not be listed.",
+    not_stored: "The preset no longer exists",
+};
+
+const SYSTEM_PROMPT_EDITOR: EditorWords = EditorWords {
+    not_opened: "Could not open the system prompt editor",
+    not_listed: "The system prompts could not be listed.",
+    not_stored: "The system prompt no longer exists",
+};
+
+/// Says why the editor did not open, when it was refused.
+fn say_if_refused(
+    opened: Result<(), EditorRefused>,
+    words: &EditorWords,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Err(refused) = opened else {
+        return;
+    };
+    let (title, reason) = match refused {
+        EditorRefused::Busy => (
+            words.not_opened,
+            "The Library has an editor or an import open.",
+        ),
+        EditorRefused::NotListed => (words.not_opened, words.not_listed),
+        EditorRefused::Locked => (words.not_opened, "It is locked."),
+        EditorRefused::NotStored => (
+            words.not_stored,
+            "It was deleted before its editor could open.",
+        ),
+    };
+    feedback::failure(title, reason, window, cx);
 }
 
 fn show_loaded_picture<H: CardGridHost>(
@@ -231,7 +275,8 @@ impl AppView {
         let reads_first = match start {
             LibraryStart::Preset(start @ EditorStart::Unsaved(_)) => {
                 library.update(cx, |library, cx| {
-                    library.edit_preset_from_outside(start, window, cx);
+                    let opened = library.edit_preset_from_outside(start, window, cx);
+                    say_if_refused(opened, &PRESET_EDITOR, window, cx);
                 });
                 false
             }
@@ -239,7 +284,8 @@ impl AppView {
                 let list = StoredList::SamplingPresets;
                 let open =
                     move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        library.edit_preset_from_outside(stored, window, cx);
+                        let opened = library.edit_preset_from_outside(stored, window, cx);
+                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
                     };
                 self.open_from_list(&library, list, open, cx);
                 true
@@ -255,7 +301,9 @@ impl AppView {
                             name,
                             params,
                         };
-                        library.edit_preset_from_outside(EditorStart::Unsaved(copy), window, cx);
+                        let start = EditorStart::Unsaved(copy);
+                        let opened = library.edit_preset_from_outside(start, window, cx);
+                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
                     },
                     cx,
                 );
@@ -267,20 +315,17 @@ impl AppView {
                         let opened = with_preset_kind!(kind, T => {
                             library.edit_global_from_outside::<T>(id, arrival, window, cx)
                         });
-                        if let Err(refused) = opened {
-                            global_presets::editor_refused(refused, window, cx);
-                        }
+                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
                     };
                 self.open_from_list(&library, StoredList::GlobalPresets(kind), open, cx);
                 true
             }
             LibraryStart::Prompt(start @ SystemPromptEditorStart::New, on_saved) => {
-                let opened = library.update(cx, |library, cx| {
-                    library.edit_system_prompt_from_outside(start, on_saved, window, cx)
+                library.update(cx, |library, cx| {
+                    let opened =
+                        library.edit_system_prompt_from_outside(start, on_saved, window, cx);
+                    say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
                 });
-                if let Err(refused) = opened {
-                    system_prompts::prompt_editor_refused(refused, window, cx);
-                }
                 false
             }
             LibraryStart::Prompt(stored, on_saved) => {
@@ -288,9 +333,7 @@ impl AppView {
                     move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
                         let opened =
                             library.edit_system_prompt_from_outside(stored, on_saved, window, cx);
-                        if let Err(refused) = opened {
-                            system_prompts::prompt_editor_refused(refused, window, cx);
-                        }
+                        say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
                     };
                 self.open_from_list(&library, StoredList::SystemPrompts, open, cx);
                 true

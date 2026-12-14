@@ -16,8 +16,8 @@ use adamantine_core::worldinfo::WorldBook;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, sampling_duplicate_selector, world_book_edit_selector,
-    world_book_option_selector,
+    WORLD_BOOKS_CHIP_SELECTOR, sampling_duplicate_selector, sampling_edit_selector,
+    world_book_edit_selector, world_book_option_selector,
 };
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
@@ -470,6 +470,23 @@ async fn an_editor_that_cannot_open_leaves_no_hidden_library_behind(cx: &mut Tes
     assert_toast_text(&shown, "Could not duplicate the preset");
     press_library_button(&mut visual);
     assert!(view.read_with(&visual, |view, _| view.library_shown()));
+}
+
+#[gpui::test]
+async fn edit_in_the_sampling_menu_says_when_its_preset_was_deleted_since(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let shown = capture_feedback(cx);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
+    stored_database()
+        .delete_sampling_preset(creative)
+        .expect("the preset is deleted behind the app");
+
+    click(&mut visual, leak(sampling_edit_selector(creative)));
+
+    assert_toast_text(&shown, "The preset no longer exists");
 }
 
 #[gpui::test]

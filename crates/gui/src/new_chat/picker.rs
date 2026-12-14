@@ -65,7 +65,7 @@ pub(crate) enum PickerEvent {
     LoadPictures(Vec<PictureRequest>),
 }
 
-pub(crate) struct CardPicker {
+pub struct CardPicker {
     words: &'static PickerWords,
     cards: Vec<LibraryEntry<CardId>>,
     unreadable: UnreadableCards,
@@ -148,7 +148,8 @@ impl CardPicker {
         cx.notify();
     }
 
-    pub(super) fn note(&self) -> Option<&SharedString> {
+    /// Why the last attempt to pick a card did nothing.
+    pub fn note(&self) -> Option<&SharedString> {
         self.note.as_ref()
     }
 
@@ -170,18 +171,29 @@ impl CardPicker {
         self.filter.read(cx).focus_handle(cx)
     }
 
-    /// The stored text the detail panel shows.
-    pub(super) fn about(&self) -> Option<String> {
+    /// The stored text the detail panel shows for the card it describes.
+    pub fn about(&self) -> Option<String> {
         let described = self.described.as_ref().filter(|card| card.id.is_some())?;
         let about = written(described.about.as_deref()).unwrap_or(NO_DESCRIPTION);
         Some(about.to_owned())
     }
 
-    pub(super) fn detail_text(&self) -> &DetailText {
-        &self.detail_text
+    /// The detail panel's markdown as its views render it, top to bottom: the markup is gone,
+    /// and what it stands for is laid out as text.
+    pub fn detail_rendered_text(&self, cx: &App) -> Vec<String> {
+        let DetailText {
+            about,
+            first_message,
+        } = &self.detail_text;
+        [about, first_message]
+            .into_iter()
+            .flatten()
+            .map(|view| view.read(cx).rendered_text().as_str().trim_end().to_owned())
+            .collect()
     }
 
-    pub(super) fn picture(&self, id: &PortraitId) -> Option<&Arc<Image>> {
+    /// The picture the card of `id` shows, once it has arrived.
+    pub fn picture(&self, id: &PortraitId) -> Option<&Arc<Image>> {
         self.grid.picture(id)
     }
 

@@ -57,7 +57,7 @@ fn summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String>
 
 fn note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard, cx| {
-        wizard.note(cx).map(|note| note.to_string())
+        Some(wizard.picker()?.read(cx).note()?.to_string())
     })
 }
 

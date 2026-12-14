@@ -32,7 +32,8 @@ use self::finalize_step::{FinalizeStep, Subject};
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
-use self::picker::{CardPicker, PickerEvent};
+pub use self::picker::CardPicker;
+use self::picker::PickerEvent;
 use crate::dialog_controls::{CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
@@ -291,7 +292,7 @@ impl NewChatWizard {
     }
 
     /// The cards of the current step, unless it has none.
-    fn picker(&self) -> Option<&Entity<CardPicker>> {
+    pub fn picker(&self) -> Option<&Entity<CardPicker>> {
         match self.step {
             Step::Character => Some(&self.character.picker),
             Step::Persona => Some(&self.persona.picker),
@@ -304,35 +305,6 @@ impl NewChatWizard {
         self.picker()
             .map(|picker| picker.read(cx).listed_labels())
             .unwrap_or_default()
-    }
-
-    /// The picture the step's card of `id` shows, once it has arrived.
-    pub fn picture<'a>(&self, id: &PortraitId, cx: &'a App) -> Option<&'a Arc<Image>> {
-        self.picker()?.read(cx).picture(id)
-    }
-
-    /// Why the last attempt to pick a card did nothing.
-    pub fn note(&self, cx: &App) -> Option<SharedString> {
-        self.picker()?.read(cx).note().cloned()
-    }
-
-    /// The stored text the detail panel shows for the card it describes.
-    pub fn about(&self, cx: &App) -> Option<String> {
-        self.picker()?.read(cx).about()
-    }
-
-    /// The detail panel's markdown as its views render it, top to bottom: the markup is gone,
-    /// and what it stands for is laid out as text.
-    pub fn detail_rendered_text(&self, cx: &App) -> Vec<String> {
-        let Some(picker) = self.picker() else {
-            return Vec::new();
-        };
-        let text = picker.read(cx).detail_text();
-        [&text.about, &text.first_message]
-            .into_iter()
-            .flatten()
-            .map(|view| view.read(cx).rendered_text().as_str().trim_end().to_owned())
-            .collect()
     }
 
     /// The words that announce the current step.

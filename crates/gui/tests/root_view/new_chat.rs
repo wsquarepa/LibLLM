@@ -107,7 +107,24 @@ fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
 
 fn wizard_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard, cx| {
-        wizard.note(cx).map(|note| note.to_string())
+        Some(wizard.picker()?.read(cx).note()?.to_string())
+    })
+}
+
+/// The stored text the detail panel of the step shows.
+fn wizard_about(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    wizard_value(view, visual, |wizard, cx| wizard.picker()?.read(cx).about())
+}
+
+/// The bytes of the picture the step shows for `portrait`, once it has arrived.
+fn wizard_picture(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    portrait: &PortraitId,
+) -> Option<Vec<u8>> {
+    wizard_value(view, visual, |wizard, cx| {
+        let picture = wizard.picker()?.read(cx).picture(portrait)?;
+        Some(picture.bytes.clone())
     })
 }
 
@@ -464,7 +481,7 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
     open_wizard(&view, &mut visual);
 
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("A **pioneer** of computing.")
     );
     assert!(rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR).is_some());
@@ -474,14 +491,14 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
 
     assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("No description"),
         "the panel follows what the filter lists first"
     );
 
     type_text(&mut visual, "zz");
 
-    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+    assert_eq!(wizard_about(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -491,14 +508,11 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     open_wizard(&view, &mut visual);
-    let about = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        wizard_value(view, visual, NewChatWizard::about)
-    };
 
     keys(&mut visual, "tab");
 
     assert_eq!(
-        about(&view, &visual).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("A **pioneer** of computing.")
     );
     let panel = rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR).expect("the sample shows");
@@ -509,7 +523,10 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
 
     keys(&mut visual, "right");
 
-    assert_eq!(about(&view, &visual).as_deref(), Some("No description"));
+    assert_eq!(
+        wizard_about(&view, &visual).as_deref(),
+        Some("No description")
+    );
     assert_eq!(rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR), None);
 }
 
@@ -532,7 +549,10 @@ async fn the_wizard_details_show_unsupported_tags_literally(cx: &mut TestAppCont
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_wizard(&view, &mut visual);
     let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        wizard(view, visual).read_with(visual, |wizard, cx| wizard.detail_rendered_text(cx))
+        wizard_value(view, visual, |wizard, cx| {
+            let picker = wizard.picker().expect("the step has cards");
+            picker.read(cx).detail_rendered_text(cx)
+        })
     };
 
     keys(&mut visual, "tab");
@@ -565,7 +585,7 @@ async fn focusing_a_wizard_grid_with_the_mouse_leaves_its_cursor_alone(cx: &mut 
     keys(&mut visual, "right");
 
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("A **pioneer** of computing."),
         "the press focused the grid, whose first move starts on the first card"
     );
@@ -588,17 +608,16 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
 
     open_wizard(&view, &mut visual);
 
-    let wizard = wizard(&view, &visual);
     wait_until(&mut visual, |visual| {
-        wizard.read_with(visual, |wizard, cx| wizard.picture(&ada, cx).is_some())
+        wizard_picture(&view, visual, &ada).is_some()
     });
-    assert!(wizard.read_with(&visual, |wizard, cx| wizard.picture(&bob, cx).is_none()));
+    assert_eq!(wizard_picture(&view, &visual, &bob), None);
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     click(&mut visual, WIZARD_NEXT_SELECTOR);
     wait_until(&mut visual, |visual| {
-        wizard.read_with(visual, |wizard, cx| wizard.picture(&charles, cx).is_some())
+        wizard_picture(&view, visual, &charles).is_some()
     });
-    assert!(wizard.read_with(&visual, |wizard, cx| wizard.picture(&dana, cx).is_none()));
+    assert_eq!(wizard_picture(&view, &visual, &dana), None);
 }
 
 #[gpui::test]
@@ -630,9 +649,7 @@ async fn the_persona_step_shows_the_picture_of_a_default_persona_below_the_drawn
     );
     let zoe = PortraitId::Persona(persona_id("Zoe"));
     wait_until(&mut visual, |visual| {
-        wizard_value(&view, visual, |wizard, cx| {
-            wizard.picture(&zoe, cx).is_some()
-        })
+        wizard_picture(&view, visual, &zoe).is_some()
     });
 }
 
@@ -717,15 +734,12 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     open_wizard(&view, &mut visual);
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     keys(&mut visual, primary_enter());
-    let about = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        wizard_value(view, visual, NewChatWizard::about)
-    };
     let without = leak(new_chat_persona(None));
     let charles = leak(new_chat_persona(Some(CHARLES_NAME)));
 
     assert_eq!(wizard_summary(&view, &visual).as_deref(), Some("Charles"));
     assert_eq!(
-        about(&view, &visual).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("An inventor of engines."),
         "the picked persona is described before the cursor is anywhere"
     );
@@ -757,7 +771,7 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     );
 
     keys(&mut visual, "tab");
-    assert_eq!(about(&view, &visual).as_deref(), Some("A reader."));
+    assert_eq!(wizard_about(&view, &visual).as_deref(), Some("A reader."));
 
     keys(&mut visual, filter_shortcut());
     keys(&mut visual, "backspace backspace backspace");
@@ -786,13 +800,13 @@ async fn space_places_the_persona_cursor_before_picking_a_card(cx: &mut TestAppC
     visual.simulate_click(below_the_cards, Modifiers::none());
     visual.run_until_parked();
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("An inventor of engines.")
     );
 
     keys(&mut visual, "space");
 
-    assert_eq!(wizard_value(&view, &visual, NewChatWizard::about), None);
+    assert_eq!(wizard_about(&view, &visual), None);
     assert_eq!(
         chosen_persona(&view, &visual),
         PersonaPick::Persona(persona_id(CHARLES_NAME))
@@ -1082,7 +1096,7 @@ async fn a_default_persona_that_is_not_stored_is_named_and_a_persona_must_be_cho
     assert_eq!(announced(&view, &visual), "Step 2 of 3");
     type_text(&mut visual, "dan");
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        wizard_about(&view, &visual).as_deref(),
         Some("A reader."),
         "without a pick the panel describes the first listed persona"
     );
@@ -1530,10 +1544,7 @@ async fn personas_changed_over_a_later_step_are_the_ones_the_persona_step_shows(
     click(&mut visual, WIZARD_BACK_SELECTOR);
     assert_eq!(wizard_cards(&view, &visual), ["No persona", "Abe", "Dana"]);
     click(&mut visual, leak(new_chat_persona(Some(DANA_NAME))));
-    assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
-        Some("A writer.")
-    );
+    assert_eq!(wizard_about(&view, &visual).as_deref(), Some("A writer."));
     click(&mut visual, WIZARD_NEXT_SELECTOR);
     click(&mut visual, WIZARD_NEXT_SELECTOR);
     let created = open_id(&view, &visual).expect("the new session is open");
@@ -1573,11 +1584,7 @@ async fn a_persona_picture_changed_over_a_later_step_shows_on_the_persona_step(
         .expect("the picture is read");
     let portrait = PortraitId::Persona(charles);
     wait_until(&mut visual, |visual| {
-        wizard_value(&view, visual, |wizard, cx| {
-            wizard
-                .picture(&portrait, cx)
-                .map(|image| image.bytes.clone())
-        }) == stored
+        wizard_picture(&view, visual, &portrait) == stored
     });
 }
 
@@ -1656,12 +1663,6 @@ async fn a_character_replaced_by_an_import_shows_its_new_picture_in_the_library_
     db.set_character_picture(&ada, icon)
         .expect("the first picture is stored");
     let portrait = PortraitId::Character(ada.clone());
-    let in_wizard = |visual: &VisualTestContext| {
-        wizard_value(&view, visual, |wizard, cx| {
-            let picture = wizard.picture(&portrait, cx)?;
-            Some(picture.bytes.clone())
-        })
-    };
     let in_library = |visual: &VisualTestContext| {
         library(&view, visual).read_with(visual, |library, _| {
             let picture = library.picture(&portrait)?;
@@ -1669,7 +1670,9 @@ async fn a_character_replaced_by_an_import_shows_its_new_picture_in_the_library_
         })
     };
     open_wizard(&view, &mut visual);
-    wait_until(&mut visual, |visual| in_wizard(visual).is_some());
+    wait_until(&mut visual, |visual| {
+        wizard_picture(&view, visual, &portrait).is_some()
+    });
     finalize_with(&mut visual, &["Ada"], None);
     open_cards_over_the_last_step(&mut visual, Kind::Character);
     wait_until(&mut visual, |visual| in_library(visual).is_some());
@@ -1690,7 +1693,9 @@ async fn a_character_replaced_by_an_import_shows_its_new_picture_in_the_library_
     assert_ne!(stored.as_deref(), Some(icon.as_slice()));
     wait_until(&mut visual, |visual| in_library(visual) == stored);
     close_library_and_go_back(&view, &mut visual);
-    wait_until(&mut visual, |visual| in_wizard(visual) == stored);
+    wait_until(&mut visual, |visual| {
+        wizard_picture(&view, visual, &portrait) == stored
+    });
 }
 
 #[gpui::test]

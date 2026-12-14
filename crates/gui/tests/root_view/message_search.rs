@@ -1015,6 +1015,38 @@ async fn deleting_a_hits_session_removes_its_hits_without_retyping(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_refresh_of_the_hits_leaves_the_keyboard_on_the_hit_row_it_was_on(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded(&[
+        ("Harbour", &HARBOUR),
+        ("Coast", &[(Role::User, "A lighthouse on the coast")]),
+        ("Elsewhere", &[(Role::User, "Hello")]),
+    ]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down down");
+    let focused = hit_rows(&view, &visual)[1].clone();
+
+    ask_to_delete(&view, &mut visual, &ids[2]);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+    activate_focused(&mut visual);
+
+    let expected = match focused.session.as_str() {
+        "Harbour" => &ids[0],
+        "Coast" => &ids[1],
+        other => panic!("a hit of {other}"),
+    };
+    assert_eq!(
+        open_id(&view, &visual).as_deref(),
+        Some(expected.as_str()),
+        "Enter opened the hit the keyboard was on"
+    );
+}
+
+#[gpui::test]
 async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);

@@ -44,17 +44,29 @@ const NAME_AGE_GAP: Pixels = px(6.);
 /// How faint the hits of a query the field has left are drawn until the new answer.
 const STALE_OPACITY: f32 = 0.5;
 
-/// What the Messages group shows for the query.
+/// What a search for the trimmed query answered.
 pub(crate) enum MessageResults {
-    /// The trimmed query is shorter than [`MIN_QUERY_CHARS`], so only the hint shows. It stays
-    /// so until the first search past that length answers.
-    BelowMinimum,
     /// The search failed and a toast said why.
     NotShown,
-    /// The hits, best first, at most [`DEFAULT_MAX_HITS`], each with its author.
-    Hits(Vec<AuthoredHit>),
+    /// The hits, best first, at most [`DEFAULT_MAX_HITS`].
+    Hits(Vec<MessageHit>),
     /// The query cannot be searched, for the reason given, which shows in place of the group.
     Invalid(String),
+}
+
+/// A hit with its author, and the focus of its row.
+pub(crate) struct MessageHit {
+    authored: AuthoredHit,
+    focus: FocusHandle,
+}
+
+impl MessageHit {
+    pub(crate) fn new(authored: AuthoredHit, cx: &App) -> Self {
+        Self {
+            authored,
+            focus: cx.focus_handle(),
+        }
+    }
 }
 
 /// Why the hit chosen last did not open.
@@ -82,17 +94,14 @@ impl UnopenedHit {
 
 /// The Messages group's state within [`Sidebar`].
 pub(super) struct MessageSearch {
-    results: MessageResults,
+    /// The last answer with the trimmed query it was searched for, which differs from the
+    /// field's while a search for its new query has not answered. `None` while the trimmed query
+    /// is shorter than [`MIN_QUERY_CHARS`], so only the hint shows, and past that length until
+    /// the first search answers.
+    results: Option<(String, MessageResults)>,
     /// Why the hit chosen last did not open; said until the next results replace the group or a
     /// hit chosen since is revealed.
     unopened: Option<UnopenedHit>,
-    /// The trimmed query the results are for or are being searched for.
-    query: String,
-    /// The trimmed query the shown results were searched for, which differs from `query` while a
-    /// search for the field's new query has not answered.
-    results_query: String,
-    /// The focus of each hit row, by position.
-    hit_focus: Vec<FocusHandle>,
     /// Asks for the search once the query has rested; replacing it drops the request before it.
     _waiting: Option<Task<()>>,
 }
@@ -100,25 +109,17 @@ pub(super) struct MessageSearch {
 impl MessageSearch {
     pub(super) fn new() -> Self {
         Self {
-            results: MessageResults::BelowMinimum,
+            results: None,
             unopened: None,
-            query: String::new(),
-            results_query: String::new(),
-            hit_focus: Vec::new(),
             _waiting: None,
         }
     }
 
-    pub(super) fn hits(&self) -> &[AuthoredHit] {
+    fn hits(&self) -> &[MessageHit] {
         match &self.results {
-            MessageResults::Hits(hits) => hits,
+            Some((_, MessageResults::Hits(hits))) => hits,
             _ => &[],
         }
-    }
-
-    /// Each shown hit with the focus of its row.
-    fn shown_hits(&self) -> impl Iterator<Item = (&AuthoredHit, &FocusHandle)> {
-        self.hits().iter().zip(&self.hit_focus)
     }
 }
 
@@ -251,19 +252,14 @@ impl Sidebar {
     /// Starts over the Messages group for the query now in the field: the hint below
     /// [`MIN_QUERY_CHARS`], otherwise a search asked for once the query has rested.
     pub(super) fn messages_follow_query(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.trim().to_owned();
-        let search = &mut self.messages;
-        if query.chars().count() < MIN_QUERY_CHARS {
-            search.results = MessageResults::BelowMinimum;
+        let Some(query) = self.message_query().map(str::to_owned) else {
+            let search = &mut self.messages;
+            search.results = None;
             search.unopened = None;
-            search.hit_focus.clear();
-            search.query.clear();
-            search.results_query.clear();
             search._waiting = None;
             return;
-        }
-        search.query.clone_from(&query);
-        search._waiting = Some(cx.spawn(async move |sidebar, cx| {
+        };
+        self.messages._waiting = Some(cx.spawn(async move |sidebar, cx| {
             cx.background_executor().timer(SEARCH_DELAY).await;
             // A sidebar that is gone has no group left to fill.
             sidebar
@@ -275,7 +271,8 @@ impl Sidebar {
     /// The trimmed query the Messages group shows hits for or is being searched for, or `None`
     /// below [`MIN_QUERY_CHARS`].
     pub(crate) fn message_query(&self) -> Option<&str> {
-        Some(self.messages.query.as_str()).filter(|query| !query.is_empty())
+        let query = self.query.trim();
+        (query.chars().count() >= MIN_QUERY_CHARS).then_some(query)
     }
 
     /// Shows `results` of searching the messages for `query`, unless the field has moved on to
@@ -283,26 +280,32 @@ impl Sidebar {
     pub(crate) fn show_message_results(
         &mut self,
         query: &str,
-        results: MessageResults,
+        mut results: MessageResults,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.messages.query != query {
+        if self.message_query() != Some(query) {
             return;
         }
-        self.messages.results = results;
-        self.messages.results_query = query.to_owned();
-        self.messages.unopened = None;
-        let count = self.messages.hits().len();
-        let focused_row_goes = self
-            .messages
-            .hit_focus
+        // A row keeps the focus handle of the row at its position, so a refresh that leaves the
+        // focused row in place leaves the keyboard on it.
+        let shown = self.messages.hits();
+        if let MessageResults::Hits(hits) = &mut results {
+            for (hit, shown) in hits.iter_mut().zip(shown) {
+                hit.focus = shown.focus.clone();
+            }
+        }
+        let count = if let MessageResults::Hits(hits) = &results {
+            hits.len()
+        } else {
+            0
+        };
+        let focused_row_goes = shown
             .iter()
             .skip(count)
-            .any(|focus| focus.is_focused(window));
-        self.messages
-            .hit_focus
-            .resize_with(count, || cx.focus_handle());
+            .any(|hit| hit.focus.is_focused(window));
+        self.messages.results = Some((query.to_owned(), results));
+        self.messages.unopened = None;
         if focused_row_goes {
             self.focus_search(window, cx);
         }
@@ -320,7 +323,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.show_message_results(query, results, window, cx);
-        if self.messages.query == query {
+        if self.message_query() == Some(query) {
             self.messages.unopened = Some(gone);
         }
     }
@@ -361,27 +364,30 @@ impl Sidebar {
             return None;
         }
         match &self.messages.results {
-            MessageResults::BelowMinimum => Some(format!(
+            None => Some(format!(
                 "Messages search from {MIN_QUERY_CHARS} characters · {FILTER_KEYS_LABEL}"
             )),
-            MessageResults::Invalid(reason) => Some(reason.clone()),
-            MessageResults::NotShown | MessageResults::Hits(_) => None,
+            Some((_, MessageResults::Invalid(reason))) => Some(reason.clone()),
+            Some((_, MessageResults::NotShown | MessageResults::Hits(_))) => None,
         }
     }
 
     /// Whether the search found neither a session nor a message.
     pub fn shows_no_matches(&self) -> bool {
         let messages_found_nothing = match &self.messages.results {
-            MessageResults::BelowMinimum => true,
-            MessageResults::Hits(hits) => hits.is_empty(),
-            MessageResults::NotShown | MessageResults::Invalid(_) => false,
+            None => true,
+            Some((_, MessageResults::Hits(hits))) => hits.is_empty(),
+            Some((_, MessageResults::NotShown | MessageResults::Invalid(_))) => false,
         };
         !self.query.is_empty() && messages_found_nothing && self.shown_sessions().next().is_none()
     }
 
     /// What hit row `index` shows, if there is one.
     pub fn hit_row(&self, index: usize) -> Option<HitRow> {
-        self.messages.hits().get(index).map(hit_row)
+        self.messages
+            .hits()
+            .get(index)
+            .map(|hit| hit_row(&hit.authored))
     }
 
     /// The muted lines the Messages group's head shows above [`Self::unopened_slot`], in order.
@@ -428,7 +434,12 @@ impl Sidebar {
 
     /// Whether the results shown are of a query the field has left, its search not yet answered.
     fn results_are_stale(&self) -> bool {
-        self.messages.results_query != self.messages.query
+        let answered = self
+            .messages
+            .results
+            .as_ref()
+            .map(|(query, _)| query.as_str());
+        answered != self.message_query()
     }
 
     /// The focus of each drawn hit row with its position among the list's children, the
@@ -441,9 +452,10 @@ impl Sidebar {
         // Hits always have their heading above them, so the head is one list child.
         let first_hit = first_child + 1;
         self.messages
-            .shown_hits()
+            .hits()
+            .iter()
             .enumerate()
-            .map(|(index, (_, focus))| (focus.clone(), first_hit + index))
+            .map(|(index, hit)| (hit.focus.clone(), first_hit + index))
             .collect()
     }
 
@@ -479,20 +491,17 @@ impl Sidebar {
         });
         let rows: Vec<_> = self
             .messages
-            .shown_hits()
+            .hits()
+            .iter()
             .enumerate()
-            .map(|(index, (hit, focus))| self.render_hit(index, hit, focus, cx))
+            .map(|(index, hit)| self.render_hit(index, hit, cx))
             .collect();
         head.into_iter().chain(rows).collect()
     }
 
-    fn render_hit(
-        &self,
-        index: usize,
-        hit: &AuthoredHit,
-        focus: &FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_hit(&self, index: usize, hit: &MessageHit, cx: &mut Context<Self>) -> AnyElement {
+        let focus = &hit.focus;
+        let hit = &hit.authored;
         let row = hit_row(hit);
         let session_id = hit.hit.session_id.clone();
         let message_id = hit.hit.message_id;

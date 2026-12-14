@@ -5,7 +5,8 @@
 //! The composer keeps the keyboard focus. Up and Down move the highlighted row, Tab fills its text
 //! in, and the key that sends takes it: a command that needs nothing more runs, `/macro` lists the
 //! Macros, a Macro is filled in for its arguments, or runs when its name is typed in full, and a
-//! character is mentioned. Escape closes the drawer. A click runs a command, fills a Macro in and mentions a character.
+//! character is mentioned. Escape closes the drawer and puts back what was typed before a row
+//! filled anything in. A click runs a command, fills a Macro in and mentions a character.
 //!
 //! The owner gives the Macros ahead ([`ChatView::show_macros`]), so each key has a list to act on.
 //! Macros that could not be read say why in the drawer for as long as one's name is being typed.
@@ -161,7 +162,7 @@ impl ChatView {
             self.put_in_composer(DRAWER_TRIGGER.to_owned(), window, cx);
             self.draft_changed(cx);
         } else {
-            self.list_drawer(cx);
+            self.relist_drawer(cx);
         }
     }
 
@@ -191,12 +192,13 @@ impl ChatView {
         }
         self.macros = macros;
         if self.drawer.is_some() {
-            self.list_drawer(cx);
+            self.relist_drawer(cx);
         }
     }
 
     /// Opens the drawer on what matches the composer's text, or closes it when nothing does.
-    pub(super) fn list_drawer(&mut self, cx: &mut Context<Self>) {
+    /// `typed` is what the composer held before a row filled the text in, if one did.
+    pub(super) fn list_drawer(&mut self, typed: Option<String>, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
         self.drawer = drawer_for(
             &composer.value(),
@@ -204,9 +206,16 @@ impl ChatView {
             self.answerer(),
             &self.macros,
             &self.offered_mentions(cx),
-        );
+        )
+        .map(|drawer| Drawer { typed, ..drawer });
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
+    }
+
+    /// [`Self::list_drawer`] for a text that has not changed.
+    pub(super) fn relist_drawer(&mut self, cx: &mut Context<Self>) {
+        let typed = self.drawer.take().and_then(|open| open.typed);
+        self.list_drawer(typed, cx);
     }
 
     /// Closes the drawer and leaves the composer's text as it is.
@@ -216,12 +225,17 @@ impl ChatView {
         }
     }
 
-    /// Escape: closes the drawer. The key goes on to the composer when the drawer is closed.
-    pub(super) fn escape_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.drawer.take().is_some() {
-            cx.stop_propagation();
-            cx.notify();
+    /// Escape: closes the drawer and puts back what was typed before a row filled anything in. The
+    /// key goes on to the composer when the drawer is closed.
+    pub(super) fn escape_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drawer) = self.drawer.take() else {
+            return;
+        };
+        if let Some(typed) = drawer.typed {
+            self.put_in_composer(typed, window, cx);
         }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Moves the highlight by `delta` rows. The key goes on to the composer when there is none.
@@ -249,9 +263,14 @@ impl ChatView {
         match accept {
             Accept::Submit(text) => self.submit(text, window, cx),
             Accept::Fill(text) => {
+                let typed = self
+                    .drawer
+                    .take()
+                    .and_then(|open| open.typed)
+                    .unwrap_or_else(|| self.composer.read(cx).value().to_string());
                 self.put_in_composer(text, window, cx);
                 self.open.note = None;
-                self.list_drawer(cx);
+                self.list_drawer(Some(typed), cx);
             }
             Accept::Mention { mention, typed } => self.insert_mention(&mention, typed, window, cx),
             Accept::NewMacro => {

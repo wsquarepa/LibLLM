@@ -88,6 +88,8 @@ pub struct Drawer {
     pub listed: Result<Vec<Row>, SharedString>,
     /// The index of the highlighted row.
     pub selected: usize,
+    /// What the composer held before a row first filled it in, which Escape puts back.
+    pub(super) typed: Option<String>,
 }
 
 impl Drawer {
@@ -103,6 +105,7 @@ impl Drawer {
             heading,
             listed,
             selected: 0,
+            typed: None,
         })
     }
 

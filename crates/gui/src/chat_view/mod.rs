@@ -944,7 +944,7 @@ impl ChatView {
                     view.submit_composer(window, cx);
                 }
                 InputEvent::Change => view.draft_changed(cx),
-                InputEvent::Focus => view.list_drawer(cx),
+                InputEvent::Focus => view.relist_drawer(cx),
                 // Switching to another window reports a blur too, and the drawer is still wanted
                 // on the way back.
                 InputEvent::Blur if window.is_window_active() => view.close_drawer(cx),
@@ -2177,7 +2177,7 @@ impl ChatView {
         self.open.note = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
-        self.list_drawer(cx);
+        self.list_drawer(None, cx);
         self.hide_who_speaks_next_for_typing(cx);
         self.recount_prompt(cx);
     }

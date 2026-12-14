@@ -927,6 +927,40 @@ async fn enter_right_after_a_partial_macro_name_fills_it_at_once(cx: &mut TestAp
     assert!(stored_messages(&id).is_empty());
 }
 
+#[gpui::test]
+async fn escape_puts_back_what_was_typed_before_the_drawer_filled_anything(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) =
+        open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &[("greet", "Hello")]);
+
+    for (typed, keys, filled, left) in [
+        ("/re", "tab", "/retry", "/re"),
+        ("/c", "down tab tab", "/clear", "/c"),
+        ("/mac", "enter", "/macro ", "/mac"),
+        ("/mac", "tab enter", "/macro ", "/mac"),
+        ("/mac", "enter g", "/macro g", "/macro g"),
+        ("/macro", "escape enter", "/macro ", "/macro"),
+    ] {
+        replace_composer_text(&mut visual, typed);
+        for key in keys.split(' ') {
+            match key {
+                "enter" => press_enter(&mut visual),
+                key => press(&mut visual, key),
+            }
+        }
+        assert_eq!(composer_text(&view, &visual), filled, "{typed} {keys}");
+        assert!(drawer_open(&view, &visual), "{typed} {keys}");
+
+        press(&mut visual, "escape");
+
+        assert!(!drawer_open(&view, &visual), "{typed} {keys}");
+        assert_eq!(composer_text(&view, &visual), left, "{typed} {keys}");
+        assert!(composer_focused(&view, &mut visual));
+    }
+}
+
 /// The Macros the drawer lists once `/macro ` is typed into the emptied composer.
 fn next_drawer(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
     select_all_and_clear(visual);

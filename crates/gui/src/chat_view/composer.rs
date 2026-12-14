@@ -424,8 +424,8 @@ impl ChatView {
             .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
                 view.tab_in_composer(window, cx);
             }))
-            .capture_action(cx.listener(|view, _: &Escape, _, cx| {
-                view.escape_drawer(cx);
+            .capture_action(cx.listener(|view, _: &Escape, window, cx| {
+                view.escape_drawer(window, cx);
             }))
             .child(
                 Textarea::new(&self.composer)

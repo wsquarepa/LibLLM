@@ -412,7 +412,8 @@ pub struct Args {
     #[arg(long)]
     pub note: Option<String>,
 
-    /// Messages that follow the author's note, counted from the end (requires --note)
+    /// Messages that follow the author's note, counted from the end; 0 puts it at the top
+    /// (requires --note)
     #[arg(long, requires = "note")]
     pub note_depth: Option<u32>,
 

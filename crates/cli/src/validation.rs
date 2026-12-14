@@ -50,7 +50,7 @@ impl PasskeyKind {
     fn name(self) -> &'static str {
         match self {
             Self::Current => "passkey",
-            Self::Archived => "archived passkey",
+            Self::Archived => "earlier passkey",
         }
     }
 
@@ -61,7 +61,7 @@ impl PasskeyKind {
                  pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
             }
             Self::Archived => {
-                "no archived passkey was provided; pass --archived-passkey or set \
+                "no earlier passkey was provided; pass --archived-passkey or set \
                  ADAMANTINE_ARCHIVED_PASSKEY or ADAMANTINE_ASKPASS"
             }
         }
@@ -156,7 +156,7 @@ pub(crate) fn read_passkey(
     }
     let label = match kind {
         PasskeyKind::Current => "Passkey: ",
-        PasskeyKind::Archived => "Archived passkey: ",
+        PasskeyKind::Archived => "Earlier passkey: ",
     };
     eprint!("{label}");
     Ok(Zeroizing::new(rpassword::read_password().with_context(

@@ -69,7 +69,7 @@ async fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
     let json = serde_json::to_string_pretty(&book)?;
     edit_in_editor(&found.id.to_string(), &json, |edited| {
         let book: WorldBook = serde_json::from_str(edited)
-            .map_err(|e| anyhow::anyhow!("Invalid worldbook JSON: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Invalid World book JSON: {e}"))?;
         db.save_worldbook(found.id, &book)?;
         tracing::info!(
             kind = "worldbook",
@@ -78,7 +78,7 @@ async fn edit_worldbook(name: &str, db: &Database) -> Result<()> {
             result = "ok",
             "edit.save"
         );
-        eprintln!("Saved worldbook: {}", book.name.trim());
+        eprintln!("Saved World book: {}", book.name.trim());
         Ok(())
     })
     .await

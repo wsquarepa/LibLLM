@@ -244,8 +244,8 @@ impl AppView {
         );
     }
 
-    /// Offers the characters and personas, or the sampling presets, of `listing` in an open wizard, which the Library
-    /// covers while it changes them.
+    /// Offers the characters and personas, or the sampling presets, of `listing` in an open wizard,
+    /// which the Library covers while it changes them.
     pub(super) fn relist_new_chat(
         &self,
         listing: &Listing,

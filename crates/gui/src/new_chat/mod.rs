@@ -340,9 +340,9 @@ impl NewChatWizard {
         self.step.announcement()
     }
 
-    /// The error shown in the footer: why the chat could not be stored, or else on the character step,
-    /// why the characters cannot make a group, and on the persona step, why the default persona
-    /// is not preselected.
+    /// The error shown in the footer: why the chat could not be stored, or else on the character
+    /// step, why the characters cannot make a group, and on the persona step, why the default
+    /// persona is not preselected.
     pub fn error(&self) -> Option<SharedString> {
         self.failure.clone().or_else(|| match self.step {
             Step::Character => self.character.cast.problem(),

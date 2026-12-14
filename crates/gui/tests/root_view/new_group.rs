@@ -43,9 +43,7 @@ fn open_numbered_cast_app(
 }
 
 fn chosen_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    let chosen = wizard_value(view, visual, |wizard, _| {
-        wizard.chosen_characters().to_vec()
-    });
+    let chosen = wizard_value(view, visual, |wizard, _| wizard.chosen_characters());
     let db = stored_database();
     chosen
         .iter()

@@ -43,8 +43,8 @@ impl CastError {
     }
 }
 
-/// Errors with [`CastError::DuplicateName`], which gives the later name, when two of `names` are the
-/// same in any case.
+/// Errors with [`CastError::DuplicateName`], which gives the later name, when two of `names` are
+/// the same in any case.
 pub fn check_distinct_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), CastError> {
     let mut taken = HashSet::new();
     for name in names {

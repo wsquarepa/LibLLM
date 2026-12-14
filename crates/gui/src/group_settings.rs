@@ -7,7 +7,7 @@
 //! when it stores them. Nothing is stored from here.
 //!
 //! A member's talkativeness is kept as given until the user moves that member's slider: the
-//! slider shows it at its nearest notch and the share beside it is worked out from the value
+//! slider shows it at its nearest notch and the reading beside it is worked out from the value
 //! itself. So a value off the notches, as `admc` may store or as a change in the number of
 //! members leaves one, is never changed by being shown, which in Edit group… would also restart
 //! the member's turns.
@@ -55,7 +55,8 @@ const MODES: [ChatMode; 4] = [
 const SECTION_GAP: Pixels = px(8.);
 const ROW_GAP: Pixels = px(8.);
 const NAME_WIDTH: Pixels = px(120.);
-const SHARE_WIDTH: Pixels = px(40.);
+/// Fits "100% \u{b7} 100% share".
+const READING_WIDTH: Pixels = px(120.);
 const DISABLED_OPACITY: f32 = 0.5;
 
 /// Names the slider of the member at `position` in the cast so headless tests can click it.
@@ -82,6 +83,10 @@ pub(crate) fn mode_label(mode: ChatMode) -> &'static str {
     }
 }
 
+fn percent(part: f32) -> u32 {
+    (part * 100.).round() as u32
+}
+
 /// Each value's share of their total, in whole percent. All zeros when nothing is shared out.
 fn share_percentages(values: &[f32]) -> Vec<u32> {
     let total: f32 = values.iter().sum();
@@ -89,7 +94,7 @@ fn share_percentages(values: &[f32]) -> Vec<u32> {
         .iter()
         .map(|value| {
             if total > 0. {
-                (value / total * 100.).round() as u32
+                percent(value / total)
             } else {
                 0
             }
@@ -234,16 +239,18 @@ impl GroupSettings {
         self.mode
     }
 
-    /// The percentage share beside each member's slider, in cast order.
-    pub fn share_labels(&self) -> Vec<String> {
+    /// What is read beside each member's slider, in cast order: its talkativeness, and what share
+    /// that is of the group's.
+    pub fn readings(&self) -> Vec<String> {
         let values: Vec<f32> = self
             .members
             .iter()
             .map(|member| member.talkativeness)
             .collect();
-        share_percentages(&values)
-            .into_iter()
-            .map(|percent| format!("{percent}%"))
+        values
+            .iter()
+            .zip(share_percentages(&values))
+            .map(|(value, share)| format!("{}% \u{b7} {share}% share", percent(*value)))
             .collect()
     }
 
@@ -276,12 +283,8 @@ impl GroupSettings {
 
     fn sliders(&self) -> impl IntoElement + use<> {
         let disabled = !self.mode.uses_talkativeness();
-        let rows = self
-            .members
-            .iter()
-            .zip(self.share_labels())
-            .enumerate()
-            .map(|(position, (member, share))| {
+        let rows = self.members.iter().zip(self.readings()).enumerate().map(
+            |(position, (member, reading))| {
                 h_flex()
                     .gap(ROW_GAP)
                     .text_size(SUPPORTING_SIZE)
@@ -302,19 +305,20 @@ impl GroupSettings {
                                 Slider::new(&member.slider)
                                     .disabled(disabled)
                                     .accessibility_label(format!(
-                                        "Talkativeness of {}, {share} share",
+                                        "Talkativeness of {}, {reading}",
                                         member.name
                                     )),
                             )),
                     )
                     .child(
                         h_flex()
-                            .w(SHARE_WIDTH)
+                            .w(READING_WIDTH)
                             .flex_shrink_0()
                             .justify_end()
-                            .child(share),
+                            .child(reading),
                     )
-            });
+            },
+        );
         v_flex().gap(SECTION_GAP).children(rows)
     }
 

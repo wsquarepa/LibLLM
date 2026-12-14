@@ -195,8 +195,9 @@ fn group_settings(view: &Entity<AppView>, visual: &VisualTestContext) -> Entity<
     wizard(view, visual).read_with(visual, |wizard, _| wizard.group_settings().clone())
 }
 
-fn shares(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    group_settings(view, visual).read_with(visual, |settings, _| settings.share_labels())
+/// What is read beside each member's slider.
+fn readings(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    group_settings(view, visual).read_with(visual, |settings, _| settings.readings())
 }
 
 fn mode(view: &Entity<AppView>, visual: &VisualTestContext) -> ChatMode {
@@ -237,7 +238,7 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
         summary(&view, &visual).as_deref(),
         Some("Creating a group chat with 3 characters as Charles")
     );
-    assert_eq!(shares(&view, &visual), ["33%", "33%", "33%"]);
+    assert_eq!(readings(&view, &visual), ["50% · 33% share"; 3]);
     assert_eq!(mode(&view, &visual), ChatMode::ActionValue);
     keys(&mut visual, "enter down enter");
 
@@ -245,7 +246,10 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
     keys(&mut visual, "tab right right right");
     keys(&mut visual, "tab home");
     keys(&mut visual, "tab left");
-    assert_eq!(shares(&view, &visual), ["75%", "0%", "25%"]);
+    assert_eq!(
+        readings(&view, &visual),
+        ["100% · 75% share", "0% · 0% share", "33% · 25% share"]
+    );
 
     keys(&mut visual, "tab down");
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
@@ -316,7 +320,11 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
         click(&mut visual, speaker_mode_selector(ignoring));
         assert_eq!(mode(&view, &visual), ignoring);
         click_slider_end(&mut visual, 0);
-        assert_eq!(shares(&view, &visual), ["50%", "50%"], "{ignoring:?}");
+        assert_eq!(
+            readings(&view, &visual),
+            ["50% · 50% share"; 2],
+            "{ignoring:?}"
+        );
     }
     // Coming back to the step starts on the preset select, whose next stop is now the chosen
     // mode, Directed, rather than a slider.
@@ -326,7 +334,10 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
 
     click_slider_end(&mut visual, 0);
-    assert_eq!(shares(&view, &visual), ["67%", "33%"]);
+    assert_eq!(
+        readings(&view, &visual),
+        ["100% · 67% share", "50% · 33% share"]
+    );
 }
 
 #[gpui::test]
@@ -346,7 +357,10 @@ async fn going_back_to_change_the_cast_keeps_the_choices_made_for_the_rest(
     click(&mut visual, WIZARD_BACK_SELECTOR);
     finalize_with(&mut visual, &[CAROL_NAME]);
 
-    assert_eq!(shares(&view, &visual), ["50%", "25%", "25%"]);
+    assert_eq!(
+        readings(&view, &visual),
+        ["100% · 50% share", "50% · 25% share", "50% · 25% share"]
+    );
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
     keys(&mut visual, primary_enter());
     let created = open_id(&view, &visual).expect("the new group is open");

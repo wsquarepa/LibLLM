@@ -496,7 +496,6 @@ impl NewChatWizard {
             .on_click(cx.listener(move |wizard, _, window, cx| {
                 wizard.go_to(previous, window, cx);
             }))
-            .into_any_element()
         });
         let (leading, label, trailing) = match self.step {
             Step::Finalize => (Some(IconName::Check), "Create session", None),
@@ -505,8 +504,7 @@ impl NewChatWizard {
         let next = labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
             .primary()
             .disabled(!self.can_advance(cx))
-            .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)))
-            .into_any_element();
+            .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)));
         // An error takes the summary's place.
         let said = match self.error() {
             Some(reason) => Some(

@@ -18,7 +18,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use thiserror::Error;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::grid::Layout;
 use super::request::{Draft, LibraryRequest};
 use super::world_book_draft::{
@@ -635,11 +635,14 @@ impl Render for WorldBookEditor {
             }
         };
         let alone = to_list.is_some();
-        EditorPage {
-            leading: to_list,
-            ..EditorPage::of(WORLD_BOOK_EDITOR_SELECTOR, body)
-        }
-        .draw(&self.head, cx)
+        editor_page(
+            WORLD_BOOK_EDITOR_SELECTOR,
+            &self.head,
+            body,
+            None,
+            to_list,
+            cx,
+        )
         .when(alone, |page| {
             page.key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
                 .on_action(cx.listener(|editor, _: &CloseDetail, window, cx| {

@@ -16,7 +16,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::editor::{
-    BadName, DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal,
+    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page,
 };
 use super::theme_colours::{ColourChanged, ThemeColours};
 use super::{Kind, LibraryEvent, ThemeDraftRequest};
@@ -450,7 +450,7 @@ impl ThemeEditor {
         )
     }
 
-    fn reset_button(&self, cx: &Context<Self>) -> AnyElement {
+    fn reset_button(&self, cx: &Context<Self>) -> Button {
         labelled_button(
             THEME_EDITOR_RESET_COLOURS_SELECTOR,
             None,
@@ -458,7 +458,6 @@ impl ThemeEditor {
             None,
         )
         .on_click(cx.listener(|editor, _, window, cx| editor.confirm_reset_colours(window, cx)))
-        .into_any_element()
     }
 }
 
@@ -567,11 +566,13 @@ impl Render for ThemeEditor {
             .child(self.head.name_field(div().text_sm(), cx))
             .child(self.mode_field(cx))
             .child(self.colours.clone());
-        EditorPage {
-            notice: self.file_notice_view(cx),
-            leading: Some(self.reset_button(cx)),
-            ..EditorPage::of(THEME_EDITOR_SELECTOR, self.head.form(fields))
-        }
-        .draw(&self.head, cx)
+        editor_page(
+            THEME_EDITOR_SELECTOR,
+            &self.head,
+            self.head.form(fields),
+            self.file_notice_view(cx),
+            Some(self.reset_button(cx)),
+            cx,
+        )
     }
 }

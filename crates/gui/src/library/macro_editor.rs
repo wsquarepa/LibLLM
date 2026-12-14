@@ -10,7 +10,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::v_flex;
 
 use super::detail::marked;
-use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
 use crate::dialog_controls::room;
@@ -184,11 +184,9 @@ impl Render for MacroEditor {
             .clone()
             .map(|error| line(TEMPLATE_ERROR, "Template", error));
         if self.template.read(cx).is_expanded() {
-            return EditorPage {
-                notice: beside_arguments.map(IntoElement::into_any_element),
-                ..EditorPage::of(EDITOR, room().p(PADDING).child(self.template.clone()))
-            }
-            .draw(&self.head, cx);
+            let body = room().p(PADDING).child(self.template.clone());
+            let notice = beside_arguments.map(IntoElement::into_any_element);
+            return editor_page(EDITOR, &self.head, body, notice, None, cx);
         }
 
         // The field keeps its space under the error that stands for the expansion.
@@ -223,6 +221,6 @@ impl Render for MacroEditor {
                     ))
                     .child(preview),
             );
-        EditorPage::of(EDITOR, self.head.form(fields)).draw(&self.head, cx)
+        editor_page(EDITOR, &self.head, self.head.form(fields), None, None, cx)
     }
 }

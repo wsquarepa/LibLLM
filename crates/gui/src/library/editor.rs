@@ -8,7 +8,7 @@ use gpui::{
     FocusHandle, Focusable as _, FontWeight, Pixels, Point, Render, Role, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::button::ButtonVariants as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -227,71 +227,48 @@ impl DraftHead {
 /// buttons. A longer one scrolls.
 const NOTICE_MAX_HEIGHT: Pixels = px(120.);
 
-/// What an editor shows under the Library's header.
-pub(super) struct EditorPage {
-    pub(super) selector: &'static str,
-    /// What [`DraftHead::form`] returns, or a [`room`].
-    pub(super) body: Div,
-    /// What the editor says of the draft as it is edited. It takes its height from the end of the
-    /// body, so that nothing on show moves for it.
-    pub(super) notice: Option<AnyElement>,
-    /// A control of the form's own at the start of the footer.
-    pub(super) leading: Option<AnyElement>,
-}
-
-impl EditorPage {
-    /// Only a body, over the footer every editor has.
-    pub(super) fn of(selector: &'static str, body: Div) -> Self {
-        Self {
-            selector,
-            body,
-            notice: None,
-            leading: None,
-        }
-    }
-
-    /// Draws the page over its footer: why the last save of `head`'s draft was refused, unless it
-    /// was the name, then Cancel and Save, each asking the Library through [`EditorEvent`].
-    pub(super) fn draw<E: LibraryEditor>(self, head: &DraftHead, cx: &Context<E>) -> Div {
-        let Self {
-            selector,
-            body,
-            notice,
-            leading,
-        } = self;
-        let refused = head.error.clone().map(|reason| {
-            CutLine {
-                failed: true,
-                selector: EDITOR_ERROR_SELECTOR,
-                title: "Not saved",
-                reason,
-                report: None,
-            }
-            .into_any_element()
-        });
-        let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)))
-            .into_any_element();
-        let save = labelled_button(EDITOR_SAVE_SELECTOR, None, "Save", None)
-            .primary()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save)))
-            .into_any_element();
-        v_flex()
-            .debug_selector(move || selector.to_owned())
-            .size_full()
-            .child(body)
-            .children(notice.map(|notice| {
-                div()
-                    .flex_shrink_0()
-                    .h_auto()
-                    .max_h(NOTICE_MAX_HEIGHT)
-                    .px(PADDING)
-                    .pb(GAP)
-                    .child(notice)
-                    .overflow_y_scrollbar()
-            }))
-            .child(footer_bar(leading, refused, [cancel, save], cx))
-    }
+/// What an editor shows under the Library's header: its `body`, which is what [`DraftHead::form`]
+/// returns or a [`room`], over a footer that opens with `leading`, says why the last save of
+/// `head`'s draft was refused, unless it was the name, and ends with Cancel and Save, each asking
+/// the Library through [`EditorEvent`].
+///
+/// `notice` is what the editor says of the draft as it is edited. It takes its height from the end
+/// of the body, so that nothing on show moves for it.
+pub(super) fn editor_page<E: LibraryEditor>(
+    selector: &'static str,
+    head: &DraftHead,
+    body: Div,
+    notice: Option<AnyElement>,
+    leading: Option<Button>,
+    cx: &Context<E>,
+) -> Div {
+    let refused = head.error.clone().map(|reason| CutLine {
+        failed: true,
+        selector: EDITOR_ERROR_SELECTOR,
+        title: "Not saved",
+        reason,
+        report: None,
+    });
+    let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)));
+    let save = labelled_button(EDITOR_SAVE_SELECTOR, None, "Save", None)
+        .primary()
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save)));
+    v_flex()
+        .debug_selector(move || selector.to_owned())
+        .size_full()
+        .child(body)
+        .children(notice.map(|notice| {
+            div()
+                .flex_shrink_0()
+                .h_auto()
+                .max_h(NOTICE_MAX_HEIGHT)
+                .px(PADDING)
+                .pb(GAP)
+                .child(notice)
+                .overflow_y_scrollbar()
+        }))
+        .child(footer_bar(leading, refused, [cancel, save], cx))
 }
 
 /// The form of an editor the Library opens on a draft of one kind of object.

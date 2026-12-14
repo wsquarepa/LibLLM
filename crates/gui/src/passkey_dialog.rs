@@ -142,25 +142,22 @@ impl PasskeyDialog {
 impl Render for PasskeyDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let changing = self.busy.then(|| CHANGING.into());
-        let said = changing.or_else(|| self.error.clone()).map(|reason| {
-            CutLine {
+        let said = changing
+            .or_else(|| self.error.clone())
+            .map(|reason| CutLine {
                 failed: !self.busy,
                 selector: PASSKEY_DIALOG_ERROR_SELECTOR,
                 title: TITLE,
                 reason,
                 report: None,
-            }
-            .into_any_element()
-        });
+            });
         let cancel = labelled_button(CANCEL_PASSKEY_SELECTOR, None, "Cancel", None)
             .disabled(self.busy)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PasskeyDialogEvent::Cancel)))
-            .into_any_element();
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PasskeyDialogEvent::Cancel)));
         let change = labelled_button(CHANGE_PASSKEY_SELECTOR, None, TITLE, None)
             .primary()
             .disabled(self.busy)
-            .on_click(cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)))
-            .into_any_element();
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)));
         let fields = v_flex()
             .px(PADDING_X)
             .py(PADDING_Y)

@@ -9,7 +9,7 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
 use super::editor::{
-    DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal, long_text,
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page, long_text,
 };
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING, usage_label};
@@ -170,6 +170,6 @@ impl Render for SystemPromptEditor {
             self.head
                 .form(v_flex().child(name).child(self.body.clone()))
         };
-        EditorPage::of(EDITOR, body).draw(&self.head, cx)
+        editor_page(EDITOR, &self.head, body, None, None, cx)
     }
 }

@@ -495,22 +495,17 @@ impl EditGroupDialog {
         let cancel = labelled_button(EDIT_GROUP_CANCEL_SELECTOR, None, "Cancel", None)
             .ghost()
             .disabled(saving)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))))
-            .into_any_element();
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
             .disabled(saving || self.members.problem().is_some())
-            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)))
-            .into_any_element();
-        let failure = self.error().map(|reason| {
-            CutLine {
-                failed: true,
-                selector: EDIT_GROUP_ERROR_SELECTOR,
-                title: TITLE,
-                reason,
-                report: None,
-            }
-            .into_any_element()
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)));
+        let failure = self.error().map(|reason| CutLine {
+            failed: true,
+            selector: EDIT_GROUP_ERROR_SELECTOR,
+            title: TITLE,
+            reason,
+            report: None,
         });
         footer_bar(None, failure, [cancel, save], cx)
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())

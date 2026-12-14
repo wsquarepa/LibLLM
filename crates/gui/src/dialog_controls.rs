@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role,
-    ScrollHandle, SharedString, Size, Styled, StyledText, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
+    SharedString, Size, Styled, StyledText, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
@@ -151,9 +151,9 @@ pub(crate) fn header_bar(title: impl IntoElement, close: impl IntoElement, cx: &
 /// The bottom of a dialog: `said`, such as why the dialog's work failed, in the room that
 /// `buttons` leave it, so that it moves none of them.
 pub(crate) fn footer_bar(
-    leading: Option<AnyElement>,
-    said: Option<AnyElement>,
-    buttons: impl IntoIterator<Item = AnyElement>,
+    leading: Option<Button>,
+    said: Option<impl IntoElement>,
+    buttons: impl IntoIterator<Item = Button>,
     cx: &App,
 ) -> Div {
     bar(cx)

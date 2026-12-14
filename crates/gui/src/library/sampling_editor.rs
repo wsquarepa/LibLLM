@@ -7,16 +7,16 @@ use adamantine_app::sampling_parameters::{
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window,
-    div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window, div,
+    prelude::*, px,
 };
-use gpui_component::button::ButtonVariants as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent};
 use crate::dialog_controls::{labelled_button, pointer_slider};
@@ -221,11 +221,10 @@ impl SamplingEditor {
             )
     }
 
-    fn reset_button(&self, cx: &Context<Self>) -> AnyElement {
+    fn reset_button(&self, cx: &Context<Self>) -> Button {
         labelled_button(EDITOR_RESET_SELECTOR, None, "Reset to defaults", None)
             .danger()
             .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx)))
-            .into_any_element()
     }
 }
 
@@ -269,10 +268,13 @@ impl Render for SamplingEditor {
         let fields = v_flex()
             .child(self.head.name_field(div().text_sm(), cx))
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
-        EditorPage {
-            leading: Some(self.reset_button(cx)),
-            ..EditorPage::of(EDITOR_SELECTOR, self.head.form(fields))
-        }
-        .draw(&self.head, cx)
+        editor_page(
+            EDITOR_SELECTOR,
+            &self.head,
+            self.head.form(fields),
+            None,
+            Some(self.reset_button(cx)),
+            cx,
+        )
     }
 }

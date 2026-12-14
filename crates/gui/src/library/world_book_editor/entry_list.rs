@@ -1,6 +1,6 @@
 //! The entry column: the Name field, the filter, "+ New entry" and the ordered list of entries.
 
-use gpui::{AnyElement, Div, ElementId, SharedString, Window, div, prelude::*};
+use gpui::{Div, ElementId, SharedString, Window, div, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -199,7 +199,7 @@ impl WorldBookEditor {
     }
 
     /// The button that leaves the form for the list where only one of them is on show.
-    pub(super) fn to_list_button(&self, cx: &gpui::Context<Self>) -> AnyElement {
+    pub(super) fn to_list_button(&self, cx: &gpui::Context<Self>) -> Button {
         labelled_button(
             ENTRY_BACK_SELECTOR,
             Some(IconName::ArrowLeft),
@@ -208,7 +208,6 @@ impl WorldBookEditor {
         )
         .ghost()
         .on_click(cx.listener(|editor, _, window, cx| editor.show_list(window, cx)))
-        .into_any_element()
     }
 
     /// Puts the focus in the form of the selected entry.

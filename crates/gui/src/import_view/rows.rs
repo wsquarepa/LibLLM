@@ -177,15 +177,12 @@ impl ImportView {
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
-        let status = self.status().map(|status| {
-            CutLine {
-                failed: false,
-                selector: IMPORT_STATUS_SELECTOR,
-                title: "Import",
-                reason: status.into(),
-                report: None,
-            }
-            .into_any_element()
+        let status = self.status().map(|status| CutLine {
+            failed: false,
+            selector: IMPORT_STATUS_SELECTOR,
+            title: "Import",
+            reason: status.into(),
+            report: None,
         });
         let commit = Button::new(IMPORT_COMMIT_SELECTOR)
             .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
@@ -200,8 +197,7 @@ impl ImportView {
                 if click.click_count() <= 1 {
                     view.press_button(window, cx);
                 }
-            }))
-            .into_any_element();
+            }));
         footer_bar(None, status, [commit], cx)
     }
 }

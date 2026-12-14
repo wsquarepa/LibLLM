@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::editor::{
-    BadName, DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal,
+    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page,
 };
 use super::regex_list::{scope_label, target_label};
 use super::request::{Draft, LibraryRequest};
@@ -484,6 +484,13 @@ impl Render for RegexEditor {
                     ),
             )
             .child(self.preview_section(cx));
-        EditorPage::of(REGEX_EDITOR_SELECTOR, self.head.form(fields)).draw(&self.head, cx)
+        editor_page(
+            REGEX_EDITOR_SELECTOR,
+            &self.head,
+            self.head.form(fields),
+            None,
+            None,
+            cx,
+        )
     }
 }

@@ -13,7 +13,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use super::Kind;
-use super::editor::{EditorEvent, EditorPage, LibraryEditor as _};
+use super::editor::{EditorEvent, LibraryEditor as _, editor_page};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
 use super::request::Draft;
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -466,7 +466,14 @@ impl Render for InstructEditor {
             .child(self.stop_section(cx))
             .child(self.switches(cx));
         let body = self.form.page(fields, window, cx);
-        EditorPage::of(INSTRUCT_EDITOR_SELECTOR, body).draw(&self.form.head, cx)
+        editor_page(
+            INSTRUCT_EDITOR_SELECTOR,
+            &self.form.head,
+            body,
+            None,
+            None,
+            cx,
+        )
     }
 }
 

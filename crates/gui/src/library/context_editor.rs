@@ -7,7 +7,7 @@ use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div
 use gpui_component::v_flex;
 
 use super::Kind;
-use super::editor::{EditorEvent, EditorPage, editor_diagnostics, long_text};
+use super::editor::{EditorEvent, editor_diagnostics, editor_page, long_text};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm};
 use super::request::Draft;
 use crate::long_text::{LongTextField, LongTextSelectors};
@@ -96,10 +96,14 @@ impl Render for ContextEditor {
                 .child(self.story.clone());
             self.form.page(fields, window, cx)
         };
-        EditorPage {
-            notice: editor_diagnostics(&self.diagnostics(cx), cx),
-            ..EditorPage::of(CONTEXT_EDITOR_SELECTOR, body)
-        }
-        .draw(&self.form.head, cx)
+        let notice = editor_diagnostics(&self.diagnostics(cx), cx);
+        editor_page(
+            CONTEXT_EDITOR_SELECTOR,
+            &self.form.head,
+            body,
+            notice,
+            None,
+            cx,
+        )
     }
 }

@@ -7,7 +7,7 @@ use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::v_flex;
 
 use super::Kind;
-use super::editor::{EditorEvent, EditorPage, editor_diagnostics};
+use super::editor::{EditorEvent, editor_diagnostics, editor_page};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
 use super::request::Draft;
 
@@ -110,13 +110,15 @@ impl Render for ReasoningEditor {
                 REASONING_EDITOR_SUFFIX_SELECTOR,
                 &self.suffix,
             ));
-        EditorPage {
-            notice: editor_diagnostics(&self.diagnostics(cx), cx),
-            ..EditorPage::of(
-                REASONING_EDITOR_SELECTOR,
-                self.form.page(fields, window, cx),
-            )
-        }
-        .draw(&self.form.head, cx)
+        let body = self.form.page(fields, window, cx);
+        let notice = editor_diagnostics(&self.diagnostics(cx), cx);
+        editor_page(
+            REASONING_EDITOR_SELECTOR,
+            &self.form.head,
+            body,
+            notice,
+            None,
+            cx,
+        )
     }
 }

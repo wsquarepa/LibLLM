@@ -23,7 +23,7 @@ use super::draft_identity::{
     DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
 use super::editor::{
-    DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal, editor_error, long_text,
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_page, long_text,
 };
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
@@ -723,6 +723,6 @@ impl Render for CharacterEditor {
             Some(field) => room().p(PADDING).child(field),
             None => self.fields(cx),
         };
-        EditorPage::of(CHARACTER_EDITOR_SELECTOR, body).draw(&self.head, cx)
+        editor_page(CHARACTER_EDITOR_SELECTOR, &self.head, body, None, None, cx)
     }
 }

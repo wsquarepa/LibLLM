@@ -70,7 +70,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let left = self.open.session.as_ref().map(|shown| shown.id.clone());
+        let left = self.open_session_id();
         let waiting = self
             .unsent
             .remove(&entered)
@@ -125,7 +125,7 @@ impl ChatView {
                 && at_risk(None, &composer, &self.attachments).is_none();
             if room && left == Some(gone) {
                 self.compose(unsent.content, unsent.files, window, cx);
-            } else {
+            } else if at_risk(None, &unsent.content, &unsent.files).is_some() {
                 let files = unsent.files.entries().iter().map(PendingEntry::name);
                 let report = message_report(unsent.content.text(), files);
                 lost.push((gone.to_owned(), report));
@@ -148,6 +148,28 @@ impl ChatView {
             .iter()
             .filter_map(|(id, unsent)| at_risk(id.as_ref(), &unsent.content, &unsent.files));
         here.into_iter().chain(elsewhere).collect()
+    }
+
+    pub(super) fn open_session_id(&self) -> Option<String> {
+        self.open.session.as_ref().map(|shown| shown.id.clone())
+    }
+
+    /// The files of the message not sent in `session`, where `None` is the one typed with no
+    /// session open: in the composer while the session is shown, or the message went along into
+    /// the one shown, and set aside otherwise.
+    pub(super) fn files_of(&mut self, session: &Option<String>) -> &mut PendingAttachments {
+        let went_along = session.is_none() && !self.unsent.contains_key(session);
+        if went_along || *session == self.open_session_id() {
+            return &mut self.attachments;
+        }
+        &mut self
+            .unsent
+            .entry(session.clone())
+            .or_insert_with(|| Unsent {
+                content: "".into(),
+                files: PendingAttachments::default(),
+            })
+            .files
     }
 
     /// The files `thumbnail` is one of: those in the composer, or those of a message set aside.

@@ -141,8 +141,9 @@ impl ChatView {
             .collect()
     }
 
-    /// Opens the platform's multi-select dialog and attaches the files chosen in it, or says
-    /// that attachments are turned off.
+    /// Opens the platform's multi-select dialog and attaches the files chosen in it to the message
+    /// of the session open now, whichever is shown by then, or says that attachments are turned
+    /// off.
     pub fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.files.enabled {
             self.show_note(ATTACHMENTS_OFF, cx);
@@ -154,43 +155,56 @@ impl ChatView {
             multiple: true,
             prompt: Some(DIALOG_PROMPT.into()),
         });
+        let session = self.open_session_id();
+        let failed_in = session.clone();
         after_dialog(
             chosen,
             window,
             cx,
-            |view, error, _, cx| {
+            move |view, error, _, cx| {
                 tracing::error!(error = %error_chain(error.as_ref()), "chat_view.attach_dialog");
-                view.attachments.clear_refusals();
-                view.attachments
-                    .refuse(format!("Could not open the file dialog: {error:#}"));
+                let files = view.files_of(&failed_in);
+                files.clear_refusals();
+                files.refuse(format!("Could not open the file dialog: {error:#}"));
                 cx.notify();
             },
-            |view, paths, _, cx| view.attach_paths(paths, cx),
+            move |view, paths, _, cx| view.attach_in(&session, paths, cx),
         );
     }
 
-    /// Attaches the files at `paths` after those already attached, each read off the UI thread
-    /// into a thumbnail. The refusals of an earlier attach are cleared.
+    /// Attaches the files at `paths` to the message in the composer, as [`Self::attach_in`] does.
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.attach_in(&self.open_session_id(), paths, cx);
+    }
+
+    /// Attaches the files at `paths` to the message of `session`, after those already attached,
+    /// each read off the UI thread into a thumbnail. The refusals of an earlier attach are cleared.
+    fn attach_in(&mut self, session: &Option<String>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if !self.files.enabled {
             self.show_note(ATTACHMENTS_OFF, cx);
             return;
         }
-        self.attachments.clear_refusals();
+        self.files_of(session).clear_refusals();
         for path in paths {
-            self.read_into_thumbnail(path, cx);
+            self.read_into_thumbnail(session, path, cx);
         }
         cx.notify();
     }
 
-    fn read_into_thumbnail(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn read_into_thumbnail(
+        &mut self,
+        session: &Option<String>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let name = basename(&path);
         let Some(connection) = self.connection.clone() else {
-            self.attachments
+            self.files_of(session)
                 .refuse(format!("{name} was not attached: {NOT_CONNECTED}"));
             return;
         };
         self.start_read(
+            session,
             name,
             read_file(connection, path),
             Self::finish_attached_read,
@@ -207,9 +221,11 @@ impl ChatView {
         connection: &ChatConnection,
         cx: &mut Context<Self>,
     ) {
+        let session = self.open_session_id();
         for file in files {
             let name = file.name.clone();
             self.start_read(
+                &session,
                 name,
                 keep_stored(connection.clone(), file),
                 Self::finish_read,
@@ -218,10 +234,11 @@ impl ChatView {
         }
     }
 
-    /// Adds a thumbnail for the file `name` after the others, while `read` makes its attachment
-    /// inside the GUI's tokio runtime, and `finish` ends the read.
+    /// Adds a thumbnail for the file `name` to the message of `session`, after the others, while
+    /// `read` makes its attachment inside the GUI's tokio runtime, and `finish` ends the read.
     fn start_read(
         &mut self,
+        session: &Option<String>,
         name: String,
         read: impl Future<Output = ReadOutcome> + Send + 'static,
         finish: fn(&mut Self, &FocusHandle, ReadOutcome, &mut Context<Self>),
@@ -235,7 +252,7 @@ impl ChatView {
             this.update(cx, |view, cx| finish(view, &read_for, outcome, cx))
                 .ok();
         });
-        self.attachments.push_reading(name, thumbnail, task);
+        self.files_of(session).push_reading(name, thumbnail, task);
     }
 
     /// Ends the read of attached file `thumbnail` under the `[files]` settings as they are now, so a

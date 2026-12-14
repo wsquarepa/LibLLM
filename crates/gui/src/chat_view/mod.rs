@@ -2582,6 +2582,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_refused_file_alone_is_no_lost_message(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, window, cx| {
+            chat.files_of(&Some("gone".to_owned()))
+                .refuse("Could not open the file dialog".to_owned());
+
+            assert_eq!(chat.keep_only(&["session"], None, window, cx), []);
+        });
+    }
+
+    #[gpui::test]
     fn only_the_active_entries_of_sessions_still_listed_are_kept(cx: &mut TestAppContext) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
         chat.update_in(visual, |chat, window, cx| {

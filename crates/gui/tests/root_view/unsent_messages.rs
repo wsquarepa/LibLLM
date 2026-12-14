@@ -1,6 +1,7 @@
 //! A message typed and not sent: it waits in its own session, and closing the window asks first.
 
 use adamantine_gui::app_view::FEEDBACK_REPORT_SELECTOR;
+use adamantine_gui::chat_view::ATTACH_SELECTOR;
 use gpui::TestAppContext;
 use tokio::runtime::Runtime;
 
@@ -42,6 +43,30 @@ async fn an_unsent_message_and_its_files_wait_in_the_session_they_were_made_in(
 
     assert_eq!(composer_text(&view, &visual), "For the second");
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
+    click_row(&mut visual, &ids[0]);
+    click(&mut visual, ATTACH_SELECTOR);
+
+    click_row(&mut visual, &ids[1]);
+    visual.simulate_path_prompt_response(move |_| Some(paths));
+    settle_stored_work(&mut visual);
+
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+    click_row(&mut visual, &ids[0]);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(0))
+    });
+    assert!(thumbnails(&view, &visual)[0].starts_with("notes.md"));
 }
 
 #[gpui::test]

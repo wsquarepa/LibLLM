@@ -61,7 +61,8 @@ impl ChatView {
 
     /// Sets aside what the composer holds for the session being left, and brings back what it held
     /// in session `entered`. A message typed with no session open goes along into the session
-    /// shown next, such as the one created for it, unless one waits there.
+    /// shown next, such as the one created for it. One that waits there comes first, and it goes to
+    /// the next session without one.
     pub(super) fn change_unsent(
         &mut self,
         entered: Option<String>,
@@ -69,7 +70,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let left = self.open.session.as_ref().map(|shown| shown.id.clone());
-        let waiting = self.unsent.remove(&entered);
+        let waiting = self
+            .unsent
+            .remove(&entered)
+            .or_else(|| self.unsent.remove(&None));
         let held = match waiting {
             Some(waiting) => self.compose(waiting.content, waiting.files, window, cx),
             None if left.is_none() => return,

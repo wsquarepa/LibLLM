@@ -2553,22 +2553,40 @@ mod tests {
         let display = Arc::new(DisplaySettings::new(&[], None));
         let (chat, visual) = cx.add_window_view(|window, cx| ChatView::new(display, window, cx));
         chat.update_in(visual, |chat, window, cx| {
-            chat.show(
-                Some(ShownSession {
-                    id: "session".to_owned(),
-                    name: "Session".to_owned(),
-                    message_count: messages.len(),
-                    messages,
-                    authors: MessageAuthors::default(),
-                    speaker_mode: None,
-                    next_speaker: NextSpeaker::Nobody,
-                    role_problem: None,
-                }),
-                window,
-                cx,
-            );
+            chat.show(Some(session("session", messages)), window, cx);
         });
         (chat, visual)
+    }
+
+    fn session(id: &str, messages: Vec<ChatMessage>) -> ShownSession {
+        ShownSession {
+            id: id.to_owned(),
+            name: "Session".to_owned(),
+            message_count: messages.len(),
+            messages,
+            authors: MessageAuthors::default(),
+            speaker_mode: None,
+            next_speaker: NextSpeaker::Nobody,
+            role_problem: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_typed_with_no_session_open_goes_to_the_next_one_without_its_own(
+        cx: &mut TestAppContext,
+    ) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, window, cx| {
+            chat.compose("Its own", PendingAttachments::default(), window, cx);
+            chat.show(None, window, cx);
+            chat.compose("Typed in none", PendingAttachments::default(), window, cx);
+
+            chat.show(Some(session("session", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "Its own");
+
+            chat.show(Some(session("other", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "Typed in none");
+        });
     }
 
     #[gpui::test]

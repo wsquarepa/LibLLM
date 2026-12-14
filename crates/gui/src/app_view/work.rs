@@ -253,10 +253,7 @@ impl AppView {
         let (last_write, last_handed_over) = if key.overtakes_writes() {
             (None, None)
         } else {
-            (
-                self.work.last_write(),
-                self.work.last_handed_over.clone(),
-            )
+            (self.work.last_write(), self.work.last_handed_over.clone())
         };
         let reading = run_blocking(cx, move || {
             if let Some(last_write) = last_write {

@@ -122,7 +122,7 @@ pub enum DbSubcommand {
         /// Allow mutating statements within the session
         #[arg(long)]
         write: bool,
-        /// Disable on-disk history for this session
+        /// Keep no history on disk for this session. An encrypted data directory never has any
         #[arg(long)]
         private: bool,
     },

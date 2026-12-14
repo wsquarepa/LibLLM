@@ -7,9 +7,11 @@
 //! Bash's `HISTCONTROL=ignorespace` semantics: a statement whose first input
 //! line begins with whitespace is excluded from both on-disk and in-memory
 //! history.
+//!
+//! Only a plaintext directory keeps history on disk: the file is never encrypted, and statements
+//! quote what the database holds.
 
 use std::io::{self, Write};
-use std::path::PathBuf;
 
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::{Database, QueryRows};
@@ -21,6 +23,7 @@ use super::DbContext;
 use super::format::Format;
 use super::parser::{is_statement_complete, touches_query_only_pragma};
 
+const HISTORY_FILE: &str = ".db_shell_history";
 const PROMPT_PRIMARY: &str = "admc> ";
 const PROMPT_CONTINUE: &str = "   ...> ";
 
@@ -30,7 +33,6 @@ struct ShellState {
     format: Format,
     show_headers: bool,
     timer: bool,
-    history_path: Option<PathBuf>,
 }
 
 enum DotCommandOutcome {
@@ -49,15 +51,21 @@ pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
         format: Format::Table,
         show_headers: true,
         timer: false,
-        history_path: if private {
-            None
-        } else {
-            Some(ctx.data_dir.join(".db_shell_history"))
-        },
     };
 
+    let history_path = ctx.data_dir.join(HISTORY_FILE);
+    let encrypted = ctx.keys.is_some();
+    if encrypted && history_path.exists() {
+        eprintln!(
+            "Warning: {} holds SQL typed here before and is not encrypted. It is no longer used; \
+             you can delete it.",
+            history_path.display()
+        );
+    }
+    let kept_history = (!encrypted && !private).then_some(&history_path);
+
     let mut editor = DefaultEditor::new().context("failed to create line editor")?;
-    if let Some(path) = state.history_path.as_ref()
+    if let Some(path) = kept_history
         && path.exists()
         && let Err(err) = editor.load_history(path)
     {
@@ -117,7 +125,7 @@ pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
         }
     }
 
-    if let Some(path) = state.history_path.as_ref()
+    if let Some(path) = kept_history
         && let Err(err) = editor.save_history(path)
     {
         eprintln!("warning: failed to save shell history: {err}");

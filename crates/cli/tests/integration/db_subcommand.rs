@@ -856,85 +856,92 @@ fn shell_runs_scripted_select() {
     assert!(stdout.contains("alice"), "stdout: {stdout}");
 }
 
-#[test]
-fn shell_history_respects_ignorespace() {
-    let dir = common::temp_dir();
-    let data_dir = dir.path();
-    common::seed_persona_db(&data_dir.join("data.db"));
-
-    let mut child = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "shell",
-        ])
+/// Runs `SELECT 1;` and ` SELECT 2;` in `db shell` with `flags` on `data_dir`, which is plaintext
+/// without a `passkey`, and returns what it printed.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper fails the test when the shell does not run"
+)]
+fn run_shell(
+    data_dir: &std::path::Path,
+    passkey: Option<&str>,
+    flags: &[&str],
+) -> std::process::Output {
+    let mut command = Command::new(client_bin());
+    command.arg("-d").arg(data_dir);
+    match passkey {
+        Some(passkey) => command.env("ADAMANTINE_PASSKEY", passkey),
+        None => command.arg("--no-encrypt"),
+    };
+    let mut child = command
+        .args(["db", "shell"])
+        .args(flags)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn shell");
-    {
-        let stdin = child.stdin.as_mut().expect("stdin");
-        writeln!(stdin, "SELECT 1;").unwrap();
-        writeln!(stdin, " SELECT 2;").unwrap();
-        writeln!(stdin, ".quit").unwrap();
-    }
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"SELECT 1;\n SELECT 2;\n.quit\n")
+        .expect("the shell reads its input");
     let output = child.wait_with_output().expect("wait");
-    assert!(
-        output.status.success(),
-        "shell process failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    assert!(output.status.success(), "{output:?}");
+    output
+}
 
-    let history = std::fs::read_to_string(data_dir.join(".db_shell_history"))
-        .expect("history file should exist");
-    assert!(history.contains("SELECT 1;"));
-    assert!(
-        !history.contains("SELECT 2;"),
-        "leading-space line must be excluded"
-    );
+/// A statement that starts with a space is never kept.
+#[test]
+fn the_shell_keeps_its_history_only_in_a_plaintext_directory_and_not_when_private() {
+    for (passkey, flags, kept) in [
+        (None, &[][..], Some("SELECT 1;")),
+        (None, &["--private"], None),
+        (Some("test-passkey"), &[], None),
+    ] {
+        let dir = common::temp_dir();
+        let key = passkey.map(|_| common::test_key(dir.path()));
+        drop(Database::open(&dir.path().join("data.db"), key.as_ref()).expect("open db"));
+
+        run_shell(dir.path(), passkey, flags);
+
+        let history = std::fs::read_to_string(dir.path().join(".db_shell_history")).ok();
+        let statements = history.as_deref().map(|history| {
+            history
+                .lines()
+                .filter(|line| line.contains("SELECT"))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            statements,
+            kept.map(|kept| vec![kept]),
+            "{passkey:?}, {flags:?}"
+        );
+    }
 }
 
 #[test]
-fn shell_private_mode_writes_no_history() {
+fn the_shell_says_that_an_encrypted_directory_holds_an_unencrypted_history_and_leaves_it() {
     let dir = common::temp_dir();
-    let data_dir = dir.path();
-    common::seed_persona_db(&data_dir.join("data.db"));
+    let key = common::test_key(dir.path());
+    drop(Database::open(&dir.path().join("data.db"), Some(&key)).expect("open enc"));
+    let history = dir.path().join(".db_shell_history");
+    std::fs::write(&history, "#V2\nSELECT 'secret';\n").expect("the old history is written");
 
-    let mut child = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "shell",
-            "--private",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn shell");
-    {
-        let stdin = child.stdin.as_mut().expect("stdin");
-        writeln!(stdin, "SELECT 1;").unwrap();
-        writeln!(stdin, ".quit").unwrap();
-    }
-    let output = child.wait_with_output().expect("wait");
+    let output = run_shell(dir.path(), Some("test-passkey"), &[]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "shell process failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        stderr.starts_with("Warning:")
+            && stderr.contains(&*history.to_string_lossy())
+            && stderr.contains("not encrypted")
+            && stderr.contains("delete"),
+        "{stderr}"
     );
-
-    let history_path = data_dir.join(".db_shell_history");
-    assert!(
-        !history_path.exists(),
-        "private mode must not write a history file"
+    assert_eq!(
+        std::fs::read_to_string(&history).expect("the file stays"),
+        "#V2\nSELECT 'secret';\n"
     );
 }
 

@@ -21,7 +21,7 @@ Versions before 4.0 used a directory named `libllm` in the same place. The first
 | `backups/` | Backup points |
 | `pre_restore/` | The database the last restore replaced |
 | `themes/` | Custom themes |
-| `.db_shell_history` | The SQL you typed in [`admc db shell`](cli.md#db) |
+| `.db_shell_history` | The SQL you typed in [`admc db shell`](cli.md#db), in a plaintext directory |
 
 ## Encryption
 
@@ -30,7 +30,7 @@ A data directory is encrypted with a passkey, or is plaintext, for good: `--no-e
 - For an encrypted directory, `admc` takes the passkey from one of its [passkey sources](cli.md#passkey-sources).
 - For a plaintext directory, `admc` needs both `--data` and `--no-encrypt` on every command, also when it is the default directory.
 
-`config.toml`, including an API secret stored in `[auth]`, `themes/` and `.db_shell_history` are never encrypted.
+`config.toml`, including an API secret stored in `[auth]`, and `themes/` are never encrypted. Neither is a `.db_shell_history` that an earlier version left in an encrypted directory; you can delete it.
 
 ## Connection
 

@@ -752,6 +752,24 @@ async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
 }
 
 #[gpui::test]
+async fn a_change_that_fails_and_finds_no_rule_left_is_raised_as_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let [only, ..] = three_rules();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &[only]);
+    click(&mut visual, rule_row(ids[0]));
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
+
+    visual.simulate_keystrokes("space");
+    settle_stored_work(&mut visual);
+
+    assert!(rendered(&mut visual, EMPTY_SELECTOR).is_some());
+    assert_toast_text(&feedback, "Could not change the regex rules");
+}
+
+#[gpui::test]
 async fn a_change_that_fails_once_another_section_shows_is_raised_as_a_toast(
     cx: &mut TestAppContext,
 ) {

@@ -749,7 +749,7 @@ impl AppView {
     }
 
     /// Says `reason` at the list of `kind` in `library`, or in a toast titled `title` while that list
-    /// is not on show.
+    /// is not on show or is empty.
     fn say_at_list(
         &self,
         library: &Entity<Library>,

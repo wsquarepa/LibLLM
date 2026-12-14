@@ -84,14 +84,14 @@ impl Library {
 
     /// Says why the last change asked of the list of `kind`, or of its selected row, did nothing,
     /// or, with `None`, clears what was said. Returns `false`, and does nothing, while another list
-    /// is on show.
+    /// or an empty one is on show, which has no place to say it.
     pub(crate) fn show_note(
         &mut self,
         kind: Kind,
         note: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if kind != self.browser.kind {
+        if kind != self.browser.kind || self.stored_count(kind) == Some(0) {
             return false;
         }
         let note = note.map(Into::into);

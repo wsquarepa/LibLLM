@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use adamantine_app::chat::turn::Ask;
+use adamantine_app::sessions::NextSpeaker;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, Action, Input};
 use adamantine_core::group_chat::ChatMode;
@@ -403,10 +404,13 @@ impl ChatView {
             let member = cast.iter().find(|(id, _)| *id == speaker);
             member.map_or("", |(_, name)| *name)
         };
-        match (&mention, &group.next_likely) {
+        match (&mention, &group.next_speaker) {
             (Some(mention), _) => format!("to send \u{b7} next: {}", name(&mention.speaker)),
-            (None, Some(likely)) => format!("to send \u{b7} likely next: {}", name(likely)),
-            (None, None) => "to send, then choose who speaks".to_owned(),
+            (None, NextSpeaker::Likely(likely)) => {
+                format!("to send \u{b7} likely next: {}", name(likely))
+            }
+            (None, NextSpeaker::Drawn) => "to send \u{b7} next speaker picked at random".to_owned(),
+            (None, NextSpeaker::Nobody) => "to send, then choose who speaks".to_owned(),
         }
     }
 }

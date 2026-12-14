@@ -1,20 +1,43 @@
 //! Session metadata and group state.
 
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::{Round, speaker_candidates};
+use adamantine_core::group_chat::{Candidates, Round, speaker_candidates};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::session::Session;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::optional;
 
-/// The member of the group `session` its speaker mode would most likely choose to speak next
-/// when a turn chain starts, as [`Candidates::likely`] gives it: the member who will speak when
-/// the choice is not left to chance. `None` for a session that is not a group, in Directed mode,
-/// and when no member is eligible.
-///
-/// [`Candidates::likely`]: adamantine_core::group_chat::Candidates::likely
-pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
+/// What is known of who speaks next in a group, before the speaker mode chooses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum NextSpeaker {
+    /// The mode chooses nobody: it is Directed, no member is eligible, or the session is no group.
+    #[default]
+    Nobody,
+    /// It draws one of several members who are equally likely.
+    Drawn,
+    /// This member is more likely than every other, and certain when the mode draws nobody.
+    Likely(CharacterId),
+}
+
+/// Who speaks next in `session` when a turn chain starts, as far as that can be told.
+pub fn next_speaker(session: &Session) -> NextSpeaker {
+    match candidates(session) {
+        None => NextSpeaker::Nobody,
+        Some(candidates) => candidates.favourite().map_or(NextSpeaker::Drawn, |likely| {
+            NextSpeaker::Likely(likely.clone())
+        }),
+    }
+}
+
+/// The member whose prompt stands for the next turn of the group `session` before its speaker is
+/// chosen, as [`Candidates::likely`] gives it. `None` where [`next_speaker`] says nobody speaks.
+pub(crate) fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
+    candidates(session).map(|candidates| candidates.likely().clone())
+}
+
+/// The members of the group `session` its speaker mode may choose when a turn chain starts.
+fn candidates(session: &Session) -> Option<Candidates> {
     if !session.is_group() {
         return None;
     }
@@ -24,7 +47,6 @@ pub fn likely_next_speaker(session: &Session) -> Option<CharacterId> {
         &Round::new(),
         &session.tree.branch_path(),
     )
-    .map(|candidates| candidates.likely().clone())
 }
 
 /// The session's persona, or `None` when it has none or the persona no longer exists. A persona

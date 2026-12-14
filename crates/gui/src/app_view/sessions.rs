@@ -8,7 +8,7 @@ use std::sync::Arc;
 use adamantine_app::chat::Direction;
 use adamantine_app::display::{DisplaySettings, shown_branch};
 use adamantine_app::message_header::MessageAuthors;
-use adamantine_app::sessions::likely_next_speaker;
+use adamantine_app::sessions::{NextSpeaker, next_speaker};
 use adamantine_app::sessions_store::{self, SessionStoreError, SessionSummary};
 use adamantine_app::{branches, characters};
 use adamantine_config::ConfigError;
@@ -71,7 +71,7 @@ fn load_open_session(
     let group = session.is_group().then(|| ChosenGroup {
         cast: chosen_cast(&id, &session, &authors),
         chat_mode: session.chat_mode,
-        next_likely: likely_next_speaker(&session),
+        next_speaker: next_speaker(&session),
     });
     Ok(OpenSession {
         id,
@@ -725,11 +725,11 @@ impl AppView {
                     messages: open.messages.clone(),
                     authors: open.authors.clone(),
                     speaker_mode: open.speaker_mode,
-                    next_likely: open
+                    next_speaker: open
                         .chosen
                         .group
                         .as_ref()
-                        .and_then(|group| group.next_likely.clone()),
+                        .map_or(NextSpeaker::Nobody, |group| group.next_speaker.clone()),
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });

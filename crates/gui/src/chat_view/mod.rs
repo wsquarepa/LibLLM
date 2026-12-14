@@ -25,6 +25,7 @@ use adamantine_app::display::{DisplaySettings, ShownMessage};
 use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_app::server_template::TemplateSuggestion;
+use adamantine_app::sessions::NextSpeaker;
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, Input};
 use adamantine_core::config::{ChatWidth, FilesConfig};
@@ -418,11 +419,8 @@ pub struct ShownSession {
     pub authors: MessageAuthors,
     /// How a group picks its next speaker; `None` for a session that is not a group.
     pub(crate) speaker_mode: Option<ChatMode>,
-    /// Who most likely speaks first in a new round of the group's turn chain, as
-    /// [`likely_next_speaker`] gives it. `None` when the round would find nobody to speak.
-    ///
-    /// [`likely_next_speaker`]: adamantine_app::sessions::likely_next_speaker
-    pub(crate) next_likely: Option<CharacterId>,
+    /// Who speaks first in a new round of the group's turn chain.
+    pub(crate) next_speaker: NextSpeaker,
     pub(crate) role_problem: Option<SharedString>,
 }
 
@@ -2556,7 +2554,7 @@ mod tests {
                     messages,
                     authors: MessageAuthors::default(),
                     speaker_mode: None,
-                    next_likely: None,
+                    next_speaker: NextSpeaker::Nobody,
                     role_problem: None,
                 }),
                 window,

@@ -4,6 +4,7 @@
 //! editor; the menu changes nothing itself. The rows carry no Edit action, which would only repeat
 //! the pick.
 
+use adamantine_app::sessions::NextSpeaker;
 use adamantine_core::group_chat::ChatMode;
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
@@ -53,7 +54,7 @@ pub(super) fn menu(group: &ChosenGroup, roles: &Roles, chain: &ChainTurn) -> Men
     let row = |member: &CastMember| {
         let uuid = member.id.uuid();
         let (mark, said) = match chain {
-            ChainTurn::Idle if group.next_likely.as_ref() == Some(&member.id) => {
+            ChainTurn::Idle if group.next_speaker == NextSpeaker::Likely(member.id.clone()) => {
                 (Mark::NextLikely(uuid), ", next likely")
             }
             ChainTurn::Running {

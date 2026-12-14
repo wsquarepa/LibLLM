@@ -79,11 +79,11 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 - Type `@` and a name to have that member reply, with or without a message.
 - `/next` lets the members keep talking without writing anything.
 - When nobody can reply on their own, a **Who speaks next?** banner offers a button per member.
-- The **Cast (N)** chip's menu marks who is speaking and who is likely to speak next, and **Edit group…** changes the cast, the sliders, the mode and the scenario.
+- The **Cast (N)** chip's menu marks who is speaking and, when one member is more likely than the others, who speaks next, and **Edit group…** changes the cast, the sliders, the mode and the scenario.
 
 ## Writing Messages
 
-The line under the composer says what Enter does now, such as send, retry the reply or, in a group chat, who likely replies next. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
+The line under the composer says what Enter does now, such as send, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
 
 A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in.
 

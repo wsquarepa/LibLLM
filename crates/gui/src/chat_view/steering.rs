@@ -3,6 +3,7 @@
 //! the user.
 
 use adamantine_app::chat::turn::{Ask, TurnEnd};
+use adamantine_app::sessions::NextSpeaker;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use gpui::prelude::FluentBuilder as _;
@@ -69,7 +70,7 @@ impl ChatView {
                 .into_iter()
                 .map(|(_, name)| name.to_owned())
                 .collect(),
-            next: shown.next_likely.is_some(),
+            next: shown.next_speaker != NextSpeaker::Nobody,
         })
     }
 

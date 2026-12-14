@@ -21,6 +21,7 @@ use std::sync::Arc;
 use adamantine_app::characters::{CharacterEntry, PersonaEntry};
 use adamantine_app::prompt::Activation;
 use adamantine_app::session_prompt::PromptChoices;
+use adamantine_app::sessions::NextSpeaker;
 use adamantine_app::worldbooks::SessionBook;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
@@ -315,9 +316,8 @@ pub struct ChosenGroup {
     /// In cast order.
     pub cast: Vec<CastMember>,
     pub chat_mode: ChatMode,
-    /// The member the speaker mode would most likely choose next; `None` in Directed mode and
-    /// when no member is eligible.
-    pub next_likely: Option<CharacterId>,
+    /// Who the speaker mode would choose next.
+    pub next_speaker: NextSpeaker,
 }
 
 /// A member of a group's cast.
@@ -1301,7 +1301,7 @@ mod tests {
                 member(3, LONG_NAME, 0.),
             ],
             chat_mode: ChatMode::ActionValue,
-            next_likely: Some(character(1)),
+            next_speaker: NextSpeaker::Likely(character(1)),
         };
         let chosen = Chosen {
             group: Some(group),
@@ -1652,7 +1652,7 @@ mod tests {
             let group = ChosenGroup {
                 cast: (1..=12).map(member).collect(),
                 chat_mode: ChatMode::Directed,
-                next_likely: None,
+                next_speaker: NextSpeaker::Nobody,
             };
             let chosen = Chosen {
                 group: Some(group),

@@ -9,6 +9,7 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR, SEND_HINT_SELECTOR,
     SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
+use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, cast_next_likely_selector};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -355,25 +356,43 @@ async fn the_shortcut_lists_the_commands_over_a_message_and_keeps_it(cx: &mut Te
 }
 
 #[gpui::test]
-async fn a_new_group_names_who_likely_replies_next(cx: &mut TestAppContext) {
-    for (mode, typed, hint) in [
+async fn a_new_group_names_who_likely_replies_next_unless_it_is_a_draw(cx: &mut TestAppContext) {
+    let ada_first = GroupSetup::default().members;
+    let tied = [(0.5, 1.0), (0.5, 1.0)];
+    for (mode, members, typed, hint) in [
         (
             ChatMode::ActionValue,
+            ada_first,
             "Hello",
             "Enter to send \u{b7} likely next: Ada Lovelace",
         ),
         (
+            ChatMode::ActionValue,
+            tied,
+            "Hello",
+            "Enter to send \u{b7} next speaker picked at random",
+        ),
+        (
+            ChatMode::WeightedRandom,
+            tied,
+            "Hello",
+            "Enter to send \u{b7} next speaker picked at random",
+        ),
+        (
             ChatMode::Directed,
+            tied,
             "Hello",
             "Enter to send, then choose who speaks",
         ),
-        (ChatMode::Directed, "@bob", "Enter to insert Bob Builder"),
+        (
+            ChatMode::Directed,
+            tied,
+            "@bob",
+            "Enter to insert Bob Builder",
+        ),
     ] {
         let _data_dir = isolated_data_dir();
-        let setup = GroupSetup {
-            mode,
-            ..GroupSetup::default()
-        };
+        let setup = GroupSetup { mode, members };
         let (view, mut visual, _) =
             open_group_with(cx, Config::default(), NOWHERE, setup, &[], None);
         type_message(&mut visual, typed);
@@ -385,6 +404,12 @@ async fn a_new_group_names_who_likely_replies_next(cx: &mut TestAppContext) {
                 "Enter to send \u{b7} next: Bob Builder"
             );
         }
+        click(&mut visual, CHARACTER_CHIP_SELECTOR);
+        let marked = [ADA, BOB].map(|name| {
+            let mark = cast_next_likely_selector(character_id(name).uuid());
+            rendered(&mut visual, leak(mark)).is_some()
+        });
+        assert_eq!(marked, [hint.contains("likely"), false], "{hint}");
     }
 }
 

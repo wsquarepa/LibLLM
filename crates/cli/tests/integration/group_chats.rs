@@ -7,7 +7,7 @@ use crate::common;
 
 use std::process::{Command, Output};
 
-use adamantine_app::sessions;
+use adamantine_app::sessions::{self, NextSpeaker};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::session::{Message, Role, Session};
 use adamantine_storage::db::migrations::rewind::{OLDEST_REWINDABLE_VERSION, rewind_schema};
@@ -89,8 +89,8 @@ fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member(
         ],
         ..Session::default()
     };
-    let next = sessions::likely_next_speaker;
-    let carol = Some(ids[2].clone());
+    let next = sessions::next_speaker;
+    let carol = NextSpeaker::Likely(ids[2].clone());
 
     assert_eq!(next(&session), carol, "action value");
     session.chat_mode = ChatMode::WeightedRandom;
@@ -108,10 +108,12 @@ fn the_likely_next_speaker_follows_the_speaker_mode_and_is_never_a_muted_member(
     );
     assert_eq!(next(&session), carol, "round robin");
     session.chat_mode = ChatMode::Directed;
-    assert_eq!(next(&session), None, "directed");
+    assert_eq!(next(&session), NextSpeaker::Nobody, "directed");
     session.chat_mode = ChatMode::ActionValue;
+    session.characters[1].action_points = session.characters[2].action_points;
+    assert_eq!(next(&session), NextSpeaker::Drawn, "a tie");
     session.characters.truncate(1);
-    assert_eq!(next(&session), None, "one character");
+    assert_eq!(next(&session), NextSpeaker::Nobody, "one character");
 }
 
 /// A mock completions server whose every reply is `reply`.

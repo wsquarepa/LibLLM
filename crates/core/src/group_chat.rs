@@ -300,16 +300,26 @@ impl Candidates {
         std::iter::once(&self.first).chain(&self.rest)
     }
 
-    /// The candidate most likely to be drawn: the heaviest, and of equally heavy ones the first
-    /// in cast order. It is the one a draw always gives when there is a single candidate.
+    /// The candidates most likely to be drawn, which are equally heavy, in cast order.
+    fn heaviest(&self) -> impl Iterator<Item = &CharacterId> {
+        let heaviest = self.members().map(|(_, weight)| *weight);
+        let heaviest = heaviest.fold(self.first.1, f32::max);
+        self.members()
+            .filter(move |(_, weight)| *weight >= heaviest)
+            .map(|(id, _)| id)
+    }
+
+    /// One candidate no other is more likely to be drawn than, the first in cast order. It stands
+    /// for the draw where a single member is needed before it.
     pub fn likely(&self) -> &CharacterId {
-        let mut likely = &self.first;
-        for member in &self.rest {
-            if member.1 > likely.1 {
-                likely = member;
-            }
-        }
-        &likely.0
+        self.heaviest().next().unwrap_or(&self.first.0)
+    }
+
+    /// The candidate more likely to be drawn than every other one, which the only candidate is.
+    /// `None` when several are equally likely.
+    pub fn favourite(&self) -> Option<&CharacterId> {
+        let mut heaviest = self.heaviest();
+        heaviest.next().filter(|_| heaviest.next().is_none())
     }
 
     /// One candidate drawn at random in proportion to its weight.
@@ -532,6 +542,7 @@ mod tests {
         let counts = draws(&tied, &cast);
 
         assert_eq!(tied.likely(), &id("a"), "the first in cast order");
+        assert_eq!(tied.favourite(), None);
         assert!(counts[0] > 1200 && counts[1] > 1200, "{counts:?}");
         assert_eq!(counts[2], 0);
     }
@@ -558,6 +569,7 @@ mod tests {
         let counts = draws(&weighted, &cast);
 
         assert_eq!(weighted.likely(), &id("b"));
+        assert_eq!(weighted.favourite(), Some(&id("b")));
         assert!(counts[1] > counts[0] * 2, "{counts:?}");
         assert_eq!(counts[2], 0, "{counts:?}");
         assert_eq!(weighted.elapsed(), 0.0);

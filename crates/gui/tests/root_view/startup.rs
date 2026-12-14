@@ -22,13 +22,14 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
     MACROS_MIGRATED_SELECTOR, Screen, observe_path_reveals,
 };
-use adamantine_gui::launch::{self, Args, Startup, Target};
+use adamantine_gui::launch::{self, Args, Failure, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::screens::TYPE_PASSKEY_SELECTOR;
 use adamantine_gui::screens::{
-    ERROR_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR, FIRST_RUN_SELECTOR,
-    ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
+    ERROR_SELECTOR, ERROR_TITLE_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR,
+    FIRST_RUN_SELECTOR, QUIT_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR,
+    WRONG_PASSKEY_MESSAGE,
 };
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
@@ -937,6 +938,28 @@ async fn an_encrypted_directory_that_lost_its_salt_is_told_to_put_it_back_first(
     let salt = message.find("put the .salt file back first");
     let commands = message.find("recover restore <id>");
     assert!(salt.is_some() && salt < commands, "{message}");
+}
+
+#[gpui::test]
+async fn a_long_error_leaves_quit_in_the_smallest_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let message = format!(
+        "the database in /{} is damaged",
+        "a-long-folder/".repeat(100)
+    );
+    let (_view, mut visual) = open_visual_app_with(cx, Startup::Failed(Failure::fatal(message)));
+
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+
+    let screen = bounds_of(&mut visual, ERROR_SELECTOR);
+    for part in [ERROR_TITLE_SELECTOR, QUIT_SELECTOR] {
+        let shown = bounds_of(&mut visual, part);
+        assert!(
+            screen.contains(&shown.origin) && screen.contains(&shown.bottom_right()),
+            "{part} at {shown:?} is outside {screen:?}"
+        );
+    }
 }
 
 #[cfg(unix)]

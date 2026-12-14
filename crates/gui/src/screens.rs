@@ -23,6 +23,8 @@ pub const FIRST_RUN_SELECTOR: &str = "first-run-screen";
 pub const FIRST_RUN_FORM_SELECTOR: &str = "first-run-form";
 pub const FIRST_RUN_ERROR_SELECTOR: &str = "first-run-error";
 pub const ERROR_SELECTOR: &str = "error-screen";
+pub const ERROR_TITLE_SELECTOR: &str = "error-title";
+pub const QUIT_SELECTOR: &str = "error-quit";
 pub const REMEMBER_SELECTOR: &str = "remember-device";
 pub const REMEMBER_NOTE_SELECTOR: &str = "remember-device-note";
 pub const TYPE_PASSKEY_SELECTOR: &str = "type-passkey-instead";
@@ -562,21 +564,32 @@ impl Render for ErrorScreen {
         }
         buttons = buttons.child(
             Button::new("quit")
+                .debug_selector(|| QUIT_SELECTOR.to_owned())
                 .label("Quit")
                 .on_click(|_, _, cx| cx.quit()),
         );
         centred_form(ERROR_SELECTOR, cx).child(
             v_flex()
                 .w(FORM_WIDTH)
+                .max_h_full()
+                .py_3()
                 .gap_3()
                 .child(
                     div()
+                        .debug_selector(|| ERROR_TITLE_SELECTOR.to_owned())
                         .text_xl()
                         .font_semibold()
+                        .flex_shrink_0()
                         .child("Adamantine Chat cannot start"),
                 )
-                .child(self.message.clone())
-                .child(buttons),
+                .child(
+                    div()
+                        .id("error-message")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(self.message.clone()),
+                )
+                .child(buttons.flex_shrink_0()),
         )
     }
 }

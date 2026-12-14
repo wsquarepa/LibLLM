@@ -63,7 +63,9 @@ pub(crate) fn summed_up_line(
         } else {
             Role::Status
         })
-        .aria_label(report.clone())
+        // What the line shows and no more: it is read out as soon as it appears, and Details holds
+        // the rest.
+        .aria_label(summary.clone())
         .w_full()
         .min_w_0()
         .gap(DETAILS_GAP)

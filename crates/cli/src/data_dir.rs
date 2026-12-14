@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{Certainty, Damage, DatabaseLost, OpeningReport};
+use adamantine_app::data_dir::{DatabaseLost, OpeningReport, damage_advice};
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
@@ -52,24 +52,10 @@ pub(crate) fn require_database(data_dir: &Path) -> Result<()> {
 /// backups when the cause is a damaged database. Damage to the first page looks like a wrong
 /// passkey, so the line for either says to check that first.
 pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> anyhow::Error {
-    let Some(Damage {
-        certainty,
-        way_back,
-    }) = Damage::find(data_dir, error.as_ref())
-    else {
-        return error;
-    };
-    let problem = match certainty {
-        Certainty::Damaged => "the database is damaged",
-        Certainty::OrWrongPasskey => {
-            "this passkey does not open the database; check it first. If it is the right one, \
-             the database is damaged"
-        }
-        Certainty::OrEncrypted => {
-            "the database is damaged, or it is encrypted and the .salt file is missing"
-        }
-    };
-    error.context(format!("{problem}: {way_back}"))
+    match damage_advice(data_dir, error.as_ref(), "the desktop app") {
+        Some(advice) => error.context(advice),
+        None => error,
+    }
 }
 
 /// Names on stderr each preset file the import left on disk, each `[[regex]]` entry removed

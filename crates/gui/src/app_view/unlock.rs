@@ -2,8 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use adamantine_app::data_dir::{
-    self, Certainty, Damage, DataDirError, DataDirState, MainDatabase, OpenedDataDir,
-    OpeningReport, UnlockError,
+    self, DataDirError, DataDirState, MainDatabase, OpenedDataDir, OpeningReport, UnlockError,
 };
 use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::passkey_sources::{self, AutomaticUnlockError, KeySource};
@@ -160,41 +159,28 @@ impl Unlock {
 /// Why the passkey typed did not open the database of `path`. The unlock screen shows the first
 /// line and keeps the rest behind Details, so a user who mistyped is not sent to a restore.
 fn unlock_failure(path: &Path, error: &UnlockError) -> String {
-    let damage = Damage::find(path, error).map(|damage| (damage.certainty, way_back(&damage)));
-    match (error, damage) {
-        (UnlockError::WrongPasskey, None) => WRONG_PASSKEY_MESSAGE.to_owned(),
-        (UnlockError::WrongPasskey, Some((_, way_back))) => format!(
-            "{WRONG_PASSKEY_MESSAGE}. If it is right, see Details.\nIf the passkey is right, the \
-             database is damaged. {way_back}"
-        ),
-        (error, Some((Certainty::Damaged, way_back))) => {
-            format!(
-                "The database is damaged.\n{way_back}\n{}",
-                error_chain(error)
-            )
-        }
-        (error, _) => error_chain(error),
+    let said = match error {
+        UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
+        error => error_chain(error),
+    };
+    match (error, data_dir::damage_advice(path, error, THIS_APP)) {
+        (_, None) => said,
+        (UnlockError::WrongPasskey, Some(advice)) => format!("{said}\n{advice}"),
+        (_, Some(advice)) => format!("{advice}\n{said}"),
     }
 }
 
 /// Why the database of `path`, for which there is no passkey to type again, did not open.
 pub(super) fn fatal_failure(path: &Path, error: &DataDirError) -> String {
-    let message = error_chain(error);
-    match Damage::find(path, error) {
-        None => message,
-        Some(damage) => format!(
-            "{message}\nIf the database is damaged: {}",
-            way_back(&damage)
-        ),
+    let said = error_chain(error);
+    match data_dir::damage_advice(path, error, THIS_APP) {
+        None => said,
+        Some(advice) => format!("{said}\n{advice}"),
     }
 }
 
-fn way_back(damage: &Damage) -> String {
-    format!(
-        "Close this app, then go back to a backup: {}.",
-        damage.way_back
-    )
-}
+/// What the advice on a damaged database calls this app.
+const THIS_APP: &str = "this app";
 
 /// Why a remembered device was not used, to say in a sticky notice after unlocking.
 pub(super) enum RememberedProblem {

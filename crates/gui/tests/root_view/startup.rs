@@ -848,22 +848,57 @@ async fn a_damaged_database_names_the_way_back_where_there_are_backups(cx: &mut 
             .and_then(|file| file.set_len(2 * PAGE as u64))
             .expect("the database is cut short");
     };
-    for (error, first_line) in [
-        (unlock_error_of(&scramble, PASSKEY, true), "Wrong passkey. "),
-        (unlock_error_of(&|_| (), "a typo", true), "Wrong passkey. "),
+    for (error, expected) in [
+        (
+            unlock_error_of(&scramble, PASSKEY, true),
+            WRONG_PASSKEY_MESSAGE,
+        ),
+        (
+            unlock_error_of(&|_| (), "a typo", true),
+            WRONG_PASSKEY_MESSAGE,
+        ),
         (
             unlock_error_of(&cut, PASSKEY, true),
             "The database is damaged.",
         ),
     ] {
-        assert!(error.starts_with(first_line), "{error}");
-        let advice = error.lines().nth(1).expect("Details holds the way back");
-        assert!(advice.contains("recover restore <id>"), "{error}");
+        let (first_line, details) = error.split_once('\n').expect("Details says more");
+        assert_eq!(first_line, expected);
+        assert_eq!(
+            details.starts_with("Check Caps Lock and the keyboard layout"),
+            expected == WRONG_PASSKEY_MESSAGE,
+            "{error}"
+        );
+        assert!(
+            details.contains("A restore replaces your current chats"),
+            "{error}"
+        );
+        assert!(details.contains("recover restore <id>"), "{error}");
     }
     assert_eq!(
         unlock_error_of(&|_| (), "a typo", false),
         WRONG_PASSKEY_MESSAGE
     );
+}
+
+/// A screen reader reads the alert out as it appears, after every typo.
+#[gpui::test]
+async fn a_wrong_passkey_is_announced_without_the_advice_behind_details(cx: &mut TestAppContext) {
+    let dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    let keys = derived_keys(PASSKEY);
+    back_up_now(dir.path(), Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_accessibility_activation();
+
+    unlock_with_typed_passkey(&view, &mut visual, "a typo");
+    draw_again(&mut visual);
+
+    let spoken = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    assert!(spoken.contains(WRONG_PASSKEY_MESSAGE), "{spoken}");
+    assert!(!spoken.contains("Caps Lock"), "{spoken}");
 }
 
 #[gpui::test]
@@ -881,6 +916,27 @@ async fn a_damaged_plaintext_database_names_the_way_back(cx: &mut TestAppContext
         message.contains("--no-encrypt recover restore <id>"),
         "{message}"
     );
+}
+
+/// The commands for a plaintext directory cannot open encrypted backups.
+#[gpui::test]
+async fn an_encrypted_directory_that_lost_its_salt_is_told_to_put_it_back_first(
+    cx: &mut TestAppContext,
+) {
+    let dir = isolated_data_dir();
+    drop(encrypted_dir_startup());
+    let keys = derived_keys(PASSKEY);
+    back_up_now(dir.path(), Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    std::fs::remove_file(dir.path().join(".salt")).expect("the salt is lost");
+
+    let startup = launch::acquire(&Target::explicit(dir.path()));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    wait_until(&mut visual, |visual| is_idle(&view, visual));
+    let message = error_message(&view, &visual);
+    let salt = message.find("put the .salt file back first");
+    let commands = message.find("recover restore <id>");
+    assert!(salt.is_some() && salt < commands, "{message}");
 }
 
 #[cfg(unix)]

@@ -161,52 +161,43 @@ pub(crate) fn holds_database(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// What an error of opening a database says about the file, when there are backups to go back to.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Damage {
-    pub certainty: Certainty,
-    /// The `admc` commands that bring the chats back, or why the backups could not be listed.
-    pub way_back: String,
+/// What to do about `error`, of opening the database of `path`, when the file may be damaged and
+/// there are backups to go back to. Damage to the first page looks like a wrong key, so the advice
+/// then is to check the passkey first. `app` is what the reader knows the desktop app as, which
+/// has to close before a restore.
+pub fn damage_advice(
+    path: &Path,
+    error: &(dyn std::error::Error + 'static),
+    app: &str,
+) -> Option<String> {
+    let encrypted = path.join(SALT_FILE).exists();
+    let finding = error_causes(error).find_map(|cause| {
+        let code = cause
+            .downcast_ref()
+            .and_then(rusqlite::Error::sqlite_error_code);
+        match (cause.downcast_ref(), code) {
+            (_, Some(ErrorCode::DatabaseCorrupt)) => Some("The database is damaged.\n"),
+            (Some(UnlockError::WrongPasskey), _) => Some(CHECK_THE_PASSKEY),
+            (_, Some(ErrorCode::NotADatabase)) if encrypted => Some(CHECK_THE_PASSKEY),
+            (_, Some(ErrorCode::NotADatabase)) => Some(PUT_THE_SALT_BACK),
+            _ => None,
+        }
+    })?;
+    let way_back = match way_back(path) {
+        Ok(way_back) => way_back?,
+        Err(error) => format!("failed to look for backups: {error}"),
+    };
+    Some(format!(
+        "{finding}A restore replaces your current chats with those of the backup. To do that, \
+         close {app}, then: {way_back}."
+    ))
 }
 
-/// How sure it is that a database is damaged. Damage to its first page looks like a wrong key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Certainty {
-    Damaged,
-    /// The passkey may be wrong instead.
-    OrWrongPasskey,
-    /// The directory has no `.salt`, which it may have lost.
-    OrEncrypted,
-}
+const CHECK_THE_PASSKEY: &str = "Check Caps Lock and the keyboard layout, and whether the passkey \
+    was changed. If you are sure it is right, the database or its .salt file may be damaged. ";
 
-impl Damage {
-    /// What `error`, of opening the database of `path`, says about it. `None` for an error with
-    /// another cause, and when there are no backups.
-    pub fn find(path: &Path, error: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        let certainty = error_causes(error).find_map(|cause| {
-            let code = cause
-                .downcast_ref()
-                .and_then(rusqlite::Error::sqlite_error_code);
-            match (cause.downcast_ref(), code) {
-                (Some(UnlockError::WrongPasskey), _) => Some(Certainty::OrWrongPasskey),
-                (_, Some(ErrorCode::DatabaseCorrupt)) => Some(Certainty::Damaged),
-                (_, Some(ErrorCode::NotADatabase)) if path.join(SALT_FILE).exists() => {
-                    Some(Certainty::OrWrongPasskey)
-                }
-                (_, Some(ErrorCode::NotADatabase)) => Some(Certainty::OrEncrypted),
-                _ => None,
-            }
-        })?;
-        let way_back = match way_back(path) {
-            Ok(way_back) => way_back?,
-            Err(error) => format!("failed to look for backups: {error}"),
-        };
-        Some(Self {
-            certainty,
-            way_back,
-        })
-    }
-}
+const PUT_THE_SALT_BACK: &str = "If the chats were encrypted, put the .salt file back first: no \
+    backup opens without it. If they were not, the database is damaged. ";
 
 fn error_causes<'a>(
     error: &'a (dyn std::error::Error + 'static),

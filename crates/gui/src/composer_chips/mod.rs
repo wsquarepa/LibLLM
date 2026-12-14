@@ -763,10 +763,9 @@ impl ComposerChips {
                 editor.retry = pending.is_some_and(|pending| pending.failed);
                 editor
             });
-        let filter = self.contents(kind, cx).and_then(|menu| menu.filter);
         OpenMenu {
             kind,
-            state: MenuState::new(filter, window, cx),
+            state: MenuState::new(self.contents(kind, cx).as_ref(), window, cx),
             note,
         }
     }

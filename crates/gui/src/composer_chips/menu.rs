@@ -55,6 +55,8 @@ const ROW_HEIGHT: f32 = 48.;
 /// The most rows on show at once. A menu with less room above its chip shows fewer.
 const VISIBLE_ROWS: f32 = 6.;
 const LIST_MAX_HEIGHT: Pixels = px(VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1.) * MENU_ITEM_GAP);
+/// A menu with less room than this has too little for its rows beside what follows them.
+const ONE_SCROLL_BELOW: Pixels = px(480.);
 pub(super) const ROW_PADDING_X: Pixels = px(8.);
 pub(super) const ROW_CONTENT_GAP: Pixels = px(8.);
 const HEADING_PADDING_Y: Pixels = px(6.);
@@ -234,13 +236,22 @@ pub(super) struct MenuView {
 }
 
 impl MenuState {
-    /// A menu with a filter field when `filter_placeholder` is given.
+    /// The state `menu` opens in: with a filter field if it asks for one, and scrolled to the choice
+    /// it has made, if it is of one.
     pub(super) fn new(
-        filter_placeholder: Option<&'static str>,
+        menu: Option<&Menu>,
         window: &mut Window,
         cx: &mut Context<ComposerChips>,
     ) -> Self {
-        let filter = filter_placeholder
+        let scroll = ScrollHandle::new();
+        let chosen = menu
+            .filter(|menu| !menu.multi_select)
+            .and_then(|menu| menu.rows.iter().position(|row| row.check == Check::Checked));
+        if let Some(chosen) = chosen {
+            scroll.scroll_to_item(chosen);
+        }
+        let filter = menu
+            .and_then(|menu| menu.filter)
             .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
         let filtering = filter.as_ref().map(|filter| {
             cx.subscribe_in(filter, window, |chips, _, event, _, cx| {
@@ -254,7 +265,7 @@ impl MenuState {
                 focus: cx.focus_handle(),
                 filter,
                 highlighted: None,
-                scroll: ScrollHandle::new(),
+                scroll,
             },
             stepped: false,
             _filtering: filtering,
@@ -516,7 +527,7 @@ pub(super) fn render(
     let frame = shell(menu, view, chips, cx);
     let frame = match &expanded_note {
         Some(note) => frame.child(div().px(SECTION_PADDING).child(note.clone())),
-        None => with_rows(frame, menu, view, chips, cx),
+        None => with_rows(frame, menu, view, room, chips, cx),
     };
     let picking = chips.clone();
     let closing = chips.clone();
@@ -548,11 +559,13 @@ pub(super) fn render(
         .child(frame.when_some(room, |frame, room| frame.max_h(room)))
 }
 
-/// `frame` with the filter, the rows it shows, and what does not scroll with them.
+/// `frame` with the filter, the rows it shows, and what follows them. That scrolls with the rows
+/// where `room` is too low for both, except under a New row, which stays in reach.
 fn with_rows(
     frame: Div,
     menu: &Menu,
     view: &MenuView,
+    room: Option<Pixels>,
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
 ) -> Div {
@@ -567,6 +580,12 @@ fn with_rows(
             vec![prompt::footer(*linked, card, note.as_ref(), chips, cx)]
         }
     };
+    let one_scroll = menu.new.is_none() && room.is_some_and(|room| room < ONE_SCROLL_BELOW);
+    let (after_rows, below) = if one_scroll {
+        (footer, Vec::new())
+    } else {
+        (Vec::new(), footer)
+    };
     frame
         .children(view.filter.as_ref().map(|filter| {
             Input::new(filter).small().prefix(
@@ -579,7 +598,7 @@ fn with_rows(
             v_flex()
                 .id("chip-menu-rows")
                 .role(Role::ListBox)
-                .max_h(LIST_MAX_HEIGHT)
+                .when(!one_scroll, |list| list.max_h(LIST_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .track_scroll(&view.scroll)
                 .gap(px(MENU_ITEM_GAP))
@@ -587,6 +606,11 @@ fn with_rows(
                     shown
                         .into_iter()
                         .map(|index| render_row(index, menu, view.highlighted, chips, cx)),
+                )
+                .children(
+                    after_rows
+                        .into_iter()
+                        .map(|part| div().flex_shrink_0().child(part)),
                 ),
         )
         .when(nothing_matches, |frame| {
@@ -614,7 +638,7 @@ fn with_rows(
                 cx,
             ))
         })
-        .children(footer)
+        .children(below)
 }
 
 fn render_row(

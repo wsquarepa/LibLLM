@@ -35,7 +35,10 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
-use gpui::{Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+    px, size,
+};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -2040,18 +2043,46 @@ async fn a_prompt_menu_reopened_while_its_note_is_stored_starts_from_that_note(
 }
 
 #[gpui::test]
-async fn the_prompt_menu_stays_inside_a_short_window_and_scrolls(cx: &mut TestAppContext) {
+async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scrolls_to_its_end(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (startup, _, _) = startup_with_prompts();
+    let (startup, id, _) = startup_with_prompts();
+    let chosen = Uuid::new_v4();
+    let db = stored_database();
+    for number in 0..10 {
+        db.insert_system_prompt(Uuid::new_v4(), &format!("Prompt {number}"), MUSE_BODY)
+            .expect("the prompt is stored");
+    }
+    db.insert_system_prompt(chosen, "Zest", MUSE_BODY)
+        .expect("the prompt is stored");
+    db.set_session_system_prompt(&id, chosen)
+        .expect("the session links the prompt");
+    drop(db);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
 
-    let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
-    let chip = rendered(&mut visual, PROMPT_CHIP_SELECTOR).expect("the chip renders");
+    let menu = bounds_of(&mut visual, CHIP_MENU_SELECTOR);
+    let chip = bounds_of(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(menu.top() >= px(0.), "{menu:?}");
     assert!(menu.bottom() <= chip.top(), "{menu:?} over {chip:?}");
+    let row = bounds_of(&mut visual, leak(prompt_option(chosen)));
+    let edit = bounds_of(&mut visual, PROMPT_EDIT_SELECTOR);
+    assert!(
+        row.top() > menu.top() && row.bottom() <= menu.bottom().min(edit.top()),
+        "the chosen prompt at {row:?} is on show in {menu:?} above {edit:?}"
+    );
+
+    visual.simulate_event(ScrollEvent {
+        position: menu.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    let end = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
+    assert!(end.bottom() <= menu.bottom(), "{end:?} in {menu:?}");
 }
 
 #[gpui::test]

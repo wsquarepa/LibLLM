@@ -153,17 +153,17 @@ PROMPT | 868.5,179 310x27 | 189,13 310x27
 chip-menu-checked-choice | 876.5,275 14x14 | 197,109 14x14
 prompt-option-#1 | 868.5,208 310x48 | 189,42 310x48
 prompt-option-#2 | 868.5,258 310x48 | 189,92 310x48
-prompt-edit | 876.5,315 68x24 | 197,104 68x24
-prompt-duplicate | 948.5,315 110x24 | 269,104 110x24
-prompt-new | 1062.5,315 127x24 | 383,104 127x24
-prompt-card-line | 868.5,345 310x39 | 189,134 310x39
-prompt-edit-character | 1027.5,352.5 143x24 | 348,141.5 143x24
-prompt-note | 876.5,431 294x78 | 197,220 294x78
-prompt-note-depth | 992.5,555 72x24 | 313,344 72x24
-prompt-note-pin | 876.5,587 36x20 | 197,376 36x20
-prompt-card-note | 876.5,613 294x71 | 197,402 294x71
-prompt-card-note-edit-character | 876.5,660 294x24 | 197,449 294x24
-prompt-footer | 868.5,690 310x27.5 | 189,479 310x27.5
+prompt-edit | 876.5,315 68x24 | 197,149 68x24
+prompt-duplicate | 948.5,315 110x24 | 269,149 110x24
+prompt-new | 1062.5,315 127x24 | 383,149 127x24
+prompt-card-line | 868.5,345 310x39 | 189,179 310x39
+prompt-edit-character | 1027.5,352.5 143x24 | 348,186.5 143x24
+prompt-note | 876.5,431 294x78 | 197,265 294x78
+prompt-note-depth | 992.5,555 72x24 | 313,389 72x24
+prompt-note-pin | 876.5,587 36x20 | 197,421 36x20
+prompt-card-note | 876.5,613 294x71 | 197,447 294x71
+prompt-card-note-edit-character | 876.5,660 294x24 | 197,494 294x24
+prompt-footer | 868.5,690 310x27.5 | 189,524 310x27.5
 ListBoxOption "Assistant"
 ListBoxOption "Muse"
 Button "Edit"

@@ -307,8 +307,9 @@ mod tests {
         assert_eq!(exported.name, "A/B");
         assert_eq!(exported.file_name, "A_B.json");
         let json = String::from_utf8(exported.contents).expect("the export is text");
-        let parsed =
-            adamantine_core::worldinfo::parse_worldbook_json(&json, "x").expect("the JSON parses");
+        let parsed = adamantine_core::worldinfo::parse_worldbook_json(&json, "x")
+            .expect("the JSON parses")
+            .book;
         assert_eq!(parsed.entries.len(), 1);
         assert!(!json.contains(&id.to_string()));
         assert!(matches!(

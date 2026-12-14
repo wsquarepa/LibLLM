@@ -73,9 +73,14 @@ fn report_items(path: &Path, results: &[ItemResult]) -> usize {
     for result in results {
         match &result.outcome {
             Ok(id) => eprintln!(
-                "Imported {}: \"{}\" ({id})",
+                "Imported {}: \"{}\" ({id}){}",
                 success_label(id.kind()),
                 result.name,
+                result
+                    .left_out
+                    .as_ref()
+                    .map(|left_out| format!(", {left_out}"))
+                    .unwrap_or_default(),
             ),
             Err(error) => {
                 eprintln!("Error: {}: {}", path.display(), error_chain(error));

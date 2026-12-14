@@ -5,7 +5,7 @@ use std::io::Cursor;
 use adamantine_core::character::{CharacterCard, extract_png_card, parse_card};
 use image::{ImageFormat, ImageReader};
 
-use super::{FileContent, ImportError, ImportObject};
+use super::{FileContent, ImportError, ImportObject, counted};
 
 pub(super) const EXTENSIONS: &[&str] = &["json", "png"];
 
@@ -72,20 +72,12 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError>
     })
 }
 
-/// The card's greeting count, whether it has a picture and what it drops, as
-/// "3 greetings · picture" or "1 greeting · no picture · drops: tags, creator", counting the
-/// greetings a new chat with the card starts from.
-pub(super) fn preview(card: &CharacterCard, has_picture: bool, dropped: &[String]) -> String {
-    let greetings = card.greetings().count();
-    let mut parts = vec![
-        match greetings {
-            1 => "1 greeting".to_owned(),
-            count => format!("{count} greetings"),
-        },
-        if has_picture { "picture" } else { "no picture" }.to_owned(),
-    ];
-    if !dropped.is_empty() {
-        parts.push(format!("drops: {}", dropped.join(", ")));
-    }
-    parts.join(" · ")
+/// The card's greeting count and whether it has a picture, as "3 greetings · picture", counting
+/// the greetings a new chat with the card starts from.
+pub(super) fn preview(card: &CharacterCard, has_picture: bool) -> String {
+    let picture = if has_picture { "picture" } else { "no picture" };
+    format!(
+        "{} · {picture}",
+        counted(card.greetings().count(), "greeting")
+    )
 }

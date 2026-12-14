@@ -687,6 +687,41 @@ fn preset_names<T: adamantine_storage::db::PresetRow>(db: &Database) -> Vec<Stri
 }
 
 #[test]
+fn import_says_what_it_leaves_out_of_a_file() {
+    let dir = common::temp_dir();
+    let data_dir = dir.path().join("data");
+    let files = [
+        (
+            "lore.json",
+            r#"{"name": "Lore", "entries": {
+                "0": {"key": ["a"], "content": "kept"},
+                "1": {"key": ["b"], "content": "off", "disable": true},
+                "2": {"key": ["c"], "content": "off", "disable": true}}}"#,
+            ", 2 disabled entries left out",
+        ),
+        (
+            "card.json",
+            r#"{"spec": "chara_card_v2", "data": {"name": "Ada", "creator": "Me"}}"#,
+            ", drops: creator",
+        ),
+        (
+            "plain.json",
+            r#"{"spec": "chara_card_v2", "data": {"name": "Bob"}}"#,
+            ")",
+        ),
+    ];
+
+    for (name, contents, end) in files {
+        let file = dir.path().join(name);
+        std::fs::write(&file, contents).expect("write file");
+        let output = admc_import(&data_dir, &[], &file);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.trim_end().ends_with(end), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn import_detects_each_preset_kind_by_its_keys() {
     use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
     let dir = common::temp_dir();

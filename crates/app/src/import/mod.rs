@@ -33,7 +33,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::folded_name;
-use adamantine_core::worldinfo::{ParseWorldBookError, WorldBook};
+use adamantine_core::worldinfo::{LeftOutEntries, ParseWorldBookError, WorldBook};
 use adamantine_storage::db::Database;
 use adamantine_storage::{DbError, ObjectKind};
 use serde_json::{Map, Value};
@@ -297,10 +297,14 @@ pub enum ImportObject {
     CharacterCard {
         card: Box<CharacterCard>,
         picture: Option<Vec<u8>>,
-        /// The recognised card fields the file held that the card does not keep, for the preview.
+        /// The recognised card fields the file held that the card does not keep.
         dropped: Vec<String>,
     },
-    WorldBook(WorldBook),
+    WorldBook {
+        book: WorldBook,
+        /// The entries the file held that the book does not.
+        left_out: LeftOutEntries,
+    },
     Persona(PersonaFile),
     SystemPrompt(SystemPromptFile),
     Instruct(Box<InstructPreset>),
@@ -337,7 +341,8 @@ impl ImportItem {
         }
     }
 
-    /// One line describing the item's content, empty when there is nothing to show.
+    /// One line describing the item's content and what of it is left out, empty when there is
+    /// nothing to show.
     pub fn preview(&self) -> String {
         match self {
             Self::Object(object) => object.preview(),
@@ -350,7 +355,7 @@ impl ImportObject {
     fn kind(&self) -> ObjectKind {
         match self {
             Self::CharacterCard { .. } => ObjectKind::Character,
-            Self::WorldBook(_) => ObjectKind::Worldbook,
+            Self::WorldBook { .. } => ObjectKind::Worldbook,
             Self::Persona(_) => ObjectKind::Persona,
             Self::SystemPrompt(_) | Self::ExportedSystemPrompt(_) => ObjectKind::SystemPrompt,
             Self::Instruct(_) => ObjectKind::Preset(PresetKind::Instruct),
@@ -364,7 +369,7 @@ impl ImportObject {
     fn name(&self) -> &str {
         match self {
             Self::CharacterCard { card, .. } => &card.name,
-            Self::WorldBook(book) => &book.name,
+            Self::WorldBook { book, .. } => &book.name,
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &prompt.name,
             Self::Instruct(preset) => &preset.name,
@@ -378,7 +383,7 @@ impl ImportObject {
     fn set_name(&mut self, name: String) {
         *match self {
             Self::CharacterCard { card, .. } => &mut card.name,
-            Self::WorldBook(book) => &mut book.name,
+            Self::WorldBook { book, .. } => &mut book.name,
             Self::Persona(persona) => &mut persona.name,
             Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &mut prompt.name,
             Self::Instruct(preset) => &mut preset.name,
@@ -389,14 +394,30 @@ impl ImportObject {
         } = name;
     }
 
-    fn preview(&self) -> String {
+    /// What of the file's item is not stored, in plain words, or `None` when all of it is.
+    fn left_out(&self) -> Option<String> {
         match self {
-            Self::CharacterCard {
-                card,
-                picture,
-                dropped,
-            } => character_card::preview(card, picture.is_some(), dropped),
-            Self::WorldBook(book) => world_book::preview(book),
+            Self::CharacterCard { dropped, .. } => {
+                (!dropped.is_empty()).then(|| format!("drops: {}", dropped.join(", ")))
+            }
+            Self::WorldBook { left_out, .. } => world_book::left_out(*left_out),
+            Self::Persona(_)
+            | Self::SystemPrompt(_)
+            | Self::Instruct(_)
+            | Self::Context(_)
+            | Self::Reasoning(_)
+            | Self::Sampling(_)
+            | Self::ExportedSystemPrompt(_)
+            | Self::Macro(_) => None,
+        }
+    }
+
+    fn preview(&self) -> String {
+        let content = match self {
+            Self::CharacterCard { card, picture, .. } => {
+                character_card::preview(card, picture.is_some())
+            }
+            Self::WorldBook { book, .. } => world_book::preview(book),
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
             Self::Instruct(preset) => instruct::preview(preset),
@@ -408,6 +429,10 @@ impl ImportObject {
                 counted(prompt.content.chars().count(), "character")
             ),
             Self::Macro(stored) => first_line(&stored.template),
+        };
+        match self.left_out() {
+            Some(left_out) => format!("{content} \u{b7} {left_out}"),
+            None => content,
         }
     }
 }
@@ -966,7 +991,7 @@ pub fn insert(db: &Database, object: &ImportObject) -> Result<StoredId, ImportEr
         ImportObject::CharacterCard { card, picture, .. } => db
             .insert_character_with_picture(card, picture.as_deref())
             .map(StoredId::Character),
-        ImportObject::WorldBook(book) => db.insert_worldbook(book).map(StoredId::Worldbook),
+        ImportObject::WorldBook { book, .. } => db.insert_worldbook(book).map(StoredId::Worldbook),
         ImportObject::Persona(persona) => db.insert_persona(persona).map(StoredId::Persona),
         ImportObject::SystemPrompt(prompt) | ImportObject::ExportedSystemPrompt(prompt) => {
             system_prompts::create(db, &prompt.name, &prompt.content).map(StoredId::SystemPrompt)
@@ -1000,7 +1025,9 @@ pub fn replace(db: &mut Database, id: &StoredId, object: &ImportObject) -> Resul
         (StoredId::Character(id), ImportObject::CharacterCard { card, picture, .. }) => {
             db.replace_character(id, card, picture.as_deref())
         }
-        (StoredId::Worldbook(id), ImportObject::WorldBook(book)) => db.save_worldbook(*id, book),
+        (StoredId::Worldbook(id), ImportObject::WorldBook { book, .. }) => {
+            db.save_worldbook(*id, book)
+        }
         (StoredId::Persona(id), ImportObject::Persona(persona)) => db.replace_persona(id, persona),
         (
             StoredId::SystemPrompt(id),
@@ -1055,6 +1082,8 @@ fn storage_error(object: &ImportObject, source: DbError) -> ImportError {
 #[derive(Debug)]
 pub struct ItemResult {
     pub name: String,
+    /// What of the item the file held is not stored, in plain words.
+    pub left_out: Option<String>,
     pub outcome: Result<StoredId, ImportError>,
 }
 
@@ -1085,9 +1114,9 @@ pub fn import_without_overwrite(
         .into_items()
         .into_iter()
         .map(|item| {
-            let outcome = match &item {
-                ImportItem::Object(object) => insert_new(db, object),
-                ImportItem::Theme(_) => Err(ImportError::ThemeNotInDatabase),
+            let (left_out, outcome) = match &item {
+                ImportItem::Object(object) => (object.left_out(), insert_new(db, object)),
+                ImportItem::Theme(_) => (None, Err(ImportError::ThemeNotInDatabase)),
             };
             tracing::debug!(
                 kind = %item.kind(),
@@ -1096,6 +1125,7 @@ pub fn import_without_overwrite(
             );
             ItemResult {
                 name: item.name().to_owned(),
+                left_out,
                 outcome,
             }
         })

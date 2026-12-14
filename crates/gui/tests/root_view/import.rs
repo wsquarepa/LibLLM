@@ -416,6 +416,32 @@ async fn import_in_characters_reads_each_file_as_what_it_is_and_one_it_cannot_te
 }
 
 #[gpui::test]
+async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
+    cx: &mut TestAppContext,
+) {
+    const PARTIAL_BOOK: &str = r#"{"name": "Lore", "entries": {
+        "0": {"key": ["k"], "content": "c"},
+        "1": {"key": ["l"], "content": "d", "disable": true},
+        "2": {"key": ["m"], "content": ""}}}"#;
+    const LEFT_OUT: &str = "1 entry · 1 disabled entry left out · 1 empty entry left out";
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("lore.json", PARTIAL_BOOK)]);
+    click(&mut visual, leak(rail_selector(Kind::WorldBook)));
+
+    import_through_the_dialog(&mut visual, &paths);
+    assert_eq!(import_rows(&view, &mut visual)[0].preview, LEFT_OUT);
+    commit_import(&view, &mut visual);
+
+    let rows = import_rows(&view, &mut visual);
+    assert_eq!(
+        row_summaries(&rows),
+        [(Some(WORLD_BOOK), "Lore", LEFT_OUT, &RowState::Imported)]
+    );
+}
+
+#[gpui::test]
 async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
     cx: &mut TestAppContext,
 ) {

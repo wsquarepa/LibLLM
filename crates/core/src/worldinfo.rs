@@ -198,15 +198,30 @@ impl From<serde_json::Error> for ParseWorldBookError {
     }
 }
 
+/// A World book read from a file, and what of the file it leaves out.
+#[derive(Debug)]
+pub struct ParsedWorldBook {
+    pub book: WorldBook,
+    pub left_out: LeftOutEntries,
+}
+
+/// How many entries of a file its World book does not hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOutEntries {
+    pub disabled: usize,
+    /// Enabled entries without content.
+    pub empty: usize,
+}
+
 /// Parses a worldbook from JSON, accepting both the normalized format and the SillyTavern legacy format.
 ///
 /// Normalized books keep every entry, disabled ones included, so the editor can re-enable
-/// them. Legacy books drop disabled and empty-content entries, and title each entry with its
-/// `comment`. Uses `fallback_name` when the legacy JSON does not include a `name` field.
+/// them. Legacy books leave out disabled and empty-content entries, which are counted, and title
+/// each entry with its `comment`. Uses `fallback_name` when the legacy JSON does not include a `name` field.
 pub fn parse_worldbook_json(
     contents: &str,
     fallback_name: &str,
-) -> Result<WorldBook, ParseWorldBookError> {
+) -> Result<ParsedWorldBook, ParseWorldBookError> {
     crate::timed_result!(tracing::Level::INFO, "worldinfo.parse", bytes = contents.len() ; {
         if let Ok(normalized) = serde_json::from_str::<WorldBook>(contents) {
             tracing::info!(
@@ -215,7 +230,10 @@ pub fn parse_worldbook_json(
                 fallback_name_used = false,
                 "worldinfo.parse"
             );
-            return Ok(normalized);
+            return Ok(ParsedWorldBook {
+                book: normalized,
+                left_out: LeftOutEntries::default(),
+            });
         }
 
         let raw: RawWorldBook = serde_json::from_str(contents)?;
@@ -226,7 +244,7 @@ pub fn parse_worldbook_json(
             .unwrap_or_else(|| fallback_name.to_owned());
 
         let scan_depth = raw.scan_depth.unwrap_or(DEFAULT_SCAN_DEPTH);
-        let raw_entry_count = raw.entries.len();
+        let mut left_out = LeftOutEntries::default();
 
         let mut entries: Vec<Entry> = raw
             .entries
@@ -254,19 +272,30 @@ pub fn parse_worldbook_json(
                     case_sensitive: raw_entry.case_sensitive.unwrap_or(false),
                 }
             })
-            .filter(|e| e.enabled && !e.content.is_empty())
+            .filter(|entry| {
+                if !entry.enabled {
+                    left_out.disabled += 1;
+                } else if entry.content.is_empty() {
+                    left_out.empty += 1;
+                }
+                entry.enabled && !entry.content.is_empty()
+            })
             .collect();
 
         entries.sort_by_key(|e| e.order);
         tracing::info!(
             phase = "legacy",
             entry_count = entries.len(),
-            filtered_count = raw_entry_count - entries.len(),
+            disabled_count = left_out.disabled,
+            empty_count = left_out.empty,
             fallback_name_used = fallback_name_used,
             scan_depth = scan_depth,
             "worldinfo.parse"
         );
-        Ok(WorldBook { name, entries })
+        Ok(ParsedWorldBook {
+            book: WorldBook { name, entries },
+            left_out,
+        })
     })
 }
 
@@ -459,7 +488,7 @@ mod tests {
             entries.join(",")
         );
 
-        let book = parse_worldbook_json(&json, "fallback").unwrap();
+        let book = parse_worldbook_json(&json, "fallback").unwrap().book;
 
         let contents: Vec<&str> = book.entries.iter().map(|e| e.content.as_str()).collect();
         let expected: Vec<String> = (0..40).rev().map(|n| format!("c{n}")).collect();
@@ -488,7 +517,7 @@ mod tests {
         };
 
         let json = serialize_worldbook_json(&book).unwrap();
-        let parsed = parse_worldbook_json(&json, "fallback").unwrap();
+        let parsed = parse_worldbook_json(&json, "fallback").unwrap().book;
 
         assert_eq!(parsed.name, book.name);
         assert_eq!(parsed.entries, book.entries);
@@ -787,7 +816,9 @@ mod tests {
             }
         });
 
-        let wb = parse_worldbook_json(&legacy_json.to_string(), "test-wb").unwrap();
+        let wb = parse_worldbook_json(&legacy_json.to_string(), "test-wb")
+            .unwrap()
+            .book;
         assert_eq!(wb.name, "test-wb");
         assert_eq!(wb.entries.len(), 1);
         let entry = &wb.entries[0];
@@ -816,7 +847,9 @@ mod tests {
             ]
         });
 
-        let wb = parse_worldbook_json(&direct_json.to_string(), "fallback").unwrap();
+        let wb = parse_worldbook_json(&direct_json.to_string(), "fallback")
+            .unwrap()
+            .book;
         assert_eq!(wb.name, "Direct Format WB");
         assert_eq!(wb.entries.len(), 1);
         let entry = &wb.entries[0];

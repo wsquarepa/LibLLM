@@ -1586,6 +1586,7 @@ mod tests {
     }
 
     /// Sets every chip to what it tells of a session with these choices.
+    #[cfg(target_os = "linux")]
     fn show_session(
         chosen: Chosen,
         (applying, active): (u128, usize),

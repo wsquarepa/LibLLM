@@ -131,6 +131,26 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
 }
 
 #[gpui::test]
+async fn a_kind_that_cannot_be_read_hides_only_itself(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    stored_database()
+        .execute_batch("UPDATE system_prompts SET name = x'ff';")
+        .expect("the prompts are spoiled");
+
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    assert!(!card_labels(&view, &visual).is_empty());
+    show_presets(&mut visual);
+    assert!(!preset_names(&view, &visual).is_empty());
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    assert!(
+        rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some(),
+        "the prompts say why they are not listed"
+    );
+}
+
+#[gpui::test]
 async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);

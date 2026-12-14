@@ -13,10 +13,9 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use super::Kind;
-use super::editor::{EditorEvent, LibraryEditor as _, editor_footer};
+use super::editor::{EditorEvent, EditorPage, LibraryEditor as _};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
 use super::request::Draft;
-use super::turn_prompt_preview::beside_preview;
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -456,14 +455,8 @@ impl PresetEditor for InstructEditor {
 }
 
 impl Render for InstructEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .id("instruct-editor-fields")
-            .flex_1()
-            .min_h_0()
-            .track_scroll(self.form.head.page())
-            .overflow_y_scroll()
-            .gap_4()
             .child(self.form.head.name_field(div().text_sm(), cx))
             .children(
                 GROUPS
@@ -472,17 +465,8 @@ impl Render for InstructEditor {
             )
             .child(self.stop_section(cx))
             .child(self.switches(cx));
-        let form = v_flex()
-            .size_full()
-            .gap_3()
-            .child(fields)
-            .children(self.form.head.error_line(cx));
-        v_flex()
-            .debug_selector(|| INSTRUCT_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(None, cx))
+        let body = self.form.page(fields, window, cx);
+        EditorPage::of(INSTRUCT_EDITOR_SELECTOR, body).draw(&self.form.head, cx)
     }
 }
 

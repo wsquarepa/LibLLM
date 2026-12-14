@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use adamantine_app::import::ImportKind;
 use adamantine_storage::ObjectKind;
 use gpui::{
-    App, Context, Div, DragMoveEvent, Entity, ExternalPaths, Focusable as _, Role, SharedString,
-    Stateful, Window, div, prelude::*,
+    App, Context, Div, DragMoveEvent, Entity, ExternalPaths, Focusable as _, Stateful, Window,
+    prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::Disableable as _;
+use gpui_component::button::Button;
 
 use super::editing::{Arrival, Leave};
-use super::{GAP, Kind, Library, LibraryEvent};
+use super::{Kind, Library, LibraryEvent};
 use crate::import_view::{DropAction, ImportView, drop_overlay};
 
 pub const IMPORT_BACK_SELECTOR: &str = "library-import-back";
@@ -31,7 +31,7 @@ pub(super) enum HeldImport {
 
 /// The Import view while the Library shows it.
 pub(super) struct OpenImport {
-    view: Entity<ImportView>,
+    pub(super) view: Entity<ImportView>,
     arrival: Arrival,
 }
 
@@ -218,47 +218,15 @@ impl Library {
         shown.then(|| drop_overlay(DropAction::Import, cx))
     }
 
-    /// The Import view with its header, which takes the whole of the modal.
-    pub(super) fn import_page(
-        &self,
-        open: &OpenImport,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let breadcrumb: SharedString = "Library / Import".into();
-        let committing = open.view.read(cx).is_committing();
+    /// The header over the Import view, with the way back to the list.
+    pub(super) fn import_header(&self, open: &OpenImport, cx: &Context<Self>) -> Div {
         let finished = open.finished();
-        let header = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| IMPORT_BACK_SELECTOR.to_owned())
-                    .child(
-                        Button::new(IMPORT_BACK_SELECTOR)
-                            .small()
-                            .ghost()
-                            .icon(IconName::ArrowLeft)
-                            .label("Back")
-                            .disabled(committing)
-                            .on_click(cx.listener(move |library, _, window, cx| {
-                                library.leave_import(finished, window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("library-import-breadcrumb")
-                    .role(Role::Label)
-                    .aria_label(breadcrumb.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(breadcrumb),
-            )
-            .child(self.close_button(cx.theme().foreground, cx));
-        v_flex()
-            .size_full()
-            .gap(GAP)
-            .child(header)
-            .child(div().flex_1().min_h_0().child(open.view.clone()))
+        let back = Button::new(IMPORT_BACK_SELECTOR)
+            .debug_selector(|| IMPORT_BACK_SELECTOR.to_owned())
+            .disabled(open.view.read(cx).is_committing())
+            .on_click(cx.listener(move |library, _, window, cx| {
+                library.leave_import(finished, window, cx);
+            }));
+        self.header_back(back, "Library / Import".to_owned(), cx)
     }
 }

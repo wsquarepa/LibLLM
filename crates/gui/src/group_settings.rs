@@ -30,7 +30,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::cast::CastMember;
 use crate::detail_panel::section_label;
-use crate::dialog_controls::pointer_slider;
+use crate::dialog_controls::{columns, pointer_slider, room};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -52,7 +52,6 @@ const MODES: [ChatMode; 4] = [
     ChatMode::Directed,
 ];
 
-const COLUMN_GAP: Pixels = px(24.);
 const SECTION_GAP: Pixels = px(8.);
 const ROW_GAP: Pixels = px(8.);
 const NAME_WIDTH: Pixels = px(120.);
@@ -348,25 +347,18 @@ impl GroupSettings {
 impl Render for GroupSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.is_expanded(cx) {
-            return v_flex().flex_1().min_h_0().child(self.scenario.clone());
+            return room().child(self.scenario.clone());
         }
-        let column = || v_flex().flex_1().min_w_0().gap(SECTION_GAP);
-        v_flex().flex_shrink_0().child(
-            h_flex()
-                .items_start()
-                .gap(COLUMN_GAP)
-                .child(
-                    column()
-                        .child(section_label(TALKATIVENESS_HEADING, cx))
-                        .child(self.sliders()),
-                )
-                .child(
-                    column()
-                        .child(section_label(MODE_HEADING, cx))
-                        .child(self.modes(cx))
-                        .child(self.scenario.clone()),
-                ),
-        )
+        let talkativeness = v_flex()
+            .gap(SECTION_GAP)
+            .child(section_label(TALKATIVENESS_HEADING, cx))
+            .child(self.sliders());
+        let speaking = v_flex()
+            .gap(SECTION_GAP)
+            .child(section_label(MODE_HEADING, cx))
+            .child(self.modes(cx))
+            .child(self.scenario.clone());
+        columns([talkativeness, speaking])
     }
 }
 

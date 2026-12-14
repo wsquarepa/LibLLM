@@ -9,8 +9,8 @@ use adamantine_app::session_prompt::{InvalidNoteDepth, parse_note_depth};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    Image, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, Image,
+    Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -23,12 +23,11 @@ use super::draft_identity::{
     DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
 use super::editor::{
-    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
-    long_text,
+    DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal, editor_error, long_text,
 };
 use super::request::{Draft, LibraryRequest};
-use super::{Kind, LibraryEvent};
-use crate::dialog_controls::icon_button;
+use super::{Kind, LibraryEvent, PADDING};
+use crate::dialog_controls::{icon_button, room};
 use crate::long_text::{LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
@@ -647,16 +646,9 @@ impl CharacterEditor {
     }
 
     /// The four sections on one scrolling page.
-    fn page(&self, cx: &Context<Self>) -> AnyElement {
+    fn fields(&self, cx: &Context<Self>) -> Div {
         let field = |field: CharacterField| self.field(field).clone();
-        v_flex()
-            .id(CHARACTER_EDITOR_FIELDS_SELECTOR)
-            .debug_selector(|| CHARACTER_EDITOR_FIELDS_SELECTOR.to_owned())
-            .track_scroll(self.head.page())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_3()
+        let sections = v_flex()
             .child(Self::section("Identity", cx))
             .child(self.identity(cx))
             .child(Self::section("Definition", cx))
@@ -671,8 +663,10 @@ impl CharacterEditor {
             .child(field(CharacterField::SystemPrompt))
             .child(field(CharacterField::PostHistoryInstructions))
             .child(field(CharacterField::AuthorsNote))
-            .child(self.note_placement(cx))
-            .into_any_element()
+            .child(self.note_placement(cx));
+        self.head
+            .form(sections)
+            .debug_selector(|| CHARACTER_EDITOR_FIELDS_SELECTOR.to_owned())
     }
 }
 
@@ -726,15 +720,9 @@ impl LibraryEditor for CharacterEditor {
 impl Render for CharacterEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.expanded(cx) {
-            Some(field) => v_flex().flex_1().min_h_0().child(field).into_any_element(),
-            None => self.page(cx),
+            Some(field) => room().p(PADDING).child(field),
+            None => self.fields(cx),
         };
-        v_flex()
-            .debug_selector(|| CHARACTER_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(body)
-            .children(self.head.error_line(cx))
-            .child(editor_footer(None, cx))
+        EditorPage::of(CHARACTER_EDITOR_SELECTOR, body).draw(&self.head, cx)
     }
 }

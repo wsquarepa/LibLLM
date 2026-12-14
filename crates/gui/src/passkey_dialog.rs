@@ -6,13 +6,14 @@
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled, Window, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
-use gpui_component::{Disableable as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, v_flex};
 use zeroize::Zeroizing;
 
+use crate::dialog_controls::{footer_bar, labelled_button, page};
 use crate::feedback_line::Tone;
 use crate::screens::{check_new_passkey, said_line, submitting_passkey_input, take_text};
 
@@ -21,6 +22,11 @@ pub const PASSKEY_DIALOG_ERROR_SELECTOR: &str = "passkey-dialog-error";
 pub const CHANGE_PASSKEY_SELECTOR: &str = "passkey-dialog-change";
 pub const CANCEL_PASSKEY_SELECTOR: &str = "passkey-dialog-cancel";
 
+const TITLE: &str = "Change passkey";
+const WARNING: &str = "Changing the passkey re-encrypts your sessions and backups. It cannot be \
+    recovered if you forget it.";
+const PADDING_X: Pixels = px(20.);
+const PADDING_Y: Pixels = px(8.);
 const CURRENT_PROMPT: &str = "Enter your current passkey";
 const CHANGING: &str = "Changing the passkey…";
 
@@ -37,6 +43,7 @@ pub struct PasskeyDialog {
     confirmation: Entity<InputState>,
     error: Option<SharedString>,
     busy: bool,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<PasskeyDialogEvent> for PasskeyDialog {}
@@ -52,6 +59,7 @@ impl PasskeyDialog {
             confirmation,
             error: None,
             busy: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -139,37 +147,35 @@ impl Render for PasskeyDialog {
         } else {
             (self.error.clone(), Tone::Failed)
         };
-        v_flex()
-            .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
+        let said = said_line(said, tone, TITLE, PASSKEY_DIALOG_ERROR_SELECTOR, cx);
+        let cancel = labelled_button(CANCEL_PASSKEY_SELECTOR, None, "Cancel", None)
+            .debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned())
+            .disabled(self.busy)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PasskeyDialogEvent::Cancel)))
+            .into_any_element();
+        let change = labelled_button(CHANGE_PASSKEY_SELECTOR, None, TITLE, None)
+            .debug_selector(|| CHANGE_PASSKEY_SELECTOR.to_owned())
+            .primary()
+            .disabled(self.busy)
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)))
+            .into_any_element();
+        let fields = v_flex()
+            .px(PADDING_X)
+            .py(PADDING_Y)
             .gap_3()
-            .child("Changing the passkey re-encrypts your sessions and backups. It cannot be recovered if you forget it.")
+            .child(WARNING)
             .child(Input::new(&self.current).disabled(self.busy))
             .child(Input::new(&self.new).disabled(self.busy))
-            .child(Input::new(&self.confirmation).disabled(self.busy))
-            .child(said_line(said, tone, "Change passkey", PASSKEY_DIALOG_ERROR_SELECTOR, cx))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("passkey-dialog-cancel")
-                            .debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned())
-                            .label("Cancel")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(PasskeyDialogEvent::Cancel);
-                            })),
-                    )
-                    .child(
-                        Button::new("passkey-dialog-change")
-                            .debug_selector(|| CHANGE_PASSKEY_SELECTOR.to_owned())
-                            .primary()
-                            .label("Change passkey")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|dialog, _, window, cx| {
-                                dialog.submit(window, cx);
-                            })),
-                    ),
-            )
+            .child(Input::new(&self.confirmation).disabled(self.busy));
+        v_flex()
+            .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
+            .size_full()
+            .child(page("passkey-dialog-fields", &self.scroll, fields))
+            .child(footer_bar(
+                None,
+                Some(said.into_any_element()),
+                [cancel, change],
+                cx,
+            ))
     }
 }

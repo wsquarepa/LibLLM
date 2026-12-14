@@ -1,5 +1,5 @@
-//! What every editor of the Library has in common: the head of its form, the footer and error
-//! lines, what a form asks of the Library, and how the Library handles it whatever it edits.
+//! What every editor of the Library has in common: the head of its form, its page and footer, what a
+//! form asks of the Library, and how the Library handles it whatever it edits.
 
 use adamantine_core::macros::MacroNameError;
 use adamantine_core::preset::{Diagnostic, Severity};
@@ -8,13 +8,14 @@ use gpui::{
     FocusHandle, Focusable as _, FontWeight, Point, Render, Role, ScrollHandle, SharedString,
     Subscription, Window, div, prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
-use super::{Kind, LibraryEvent};
+use super::{GAP, Kind, LibraryEvent, PADDING};
+use crate::dialog_controls::{CutLine, footer_bar, labelled_button, page};
 use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -22,6 +23,7 @@ pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
 pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
 /// Why the last save was refused for another reason than the name.
 pub const EDITOR_ERROR_SELECTOR: &str = "library-editor-error";
+const EDITOR_ERROR_DETAILS_SELECTOR: &str = "library-editor-error-details";
 pub const EDITOR_CANCEL_SELECTOR: &str = "library-editor-cancel";
 pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
 
@@ -65,7 +67,7 @@ pub(crate) enum Refusal {
     /// Its name was refused, which the editor says at its Name field: what is wrong in short, and
     /// the whole reason in Details.
     Name(BadName, String),
-    /// Anything else, which the editor says above its footer.
+    /// Anything else, which the editor says in its footer.
     Form(String),
 }
 
@@ -169,10 +171,6 @@ impl DraftHead {
         &self.name
     }
 
-    pub(super) fn page(&self) -> &ScrollHandle {
-        &self.page
-    }
-
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.name.read(cx).focus_handle(cx)
     }
@@ -215,9 +213,72 @@ impl DraftHead {
             .child(marked(EDITOR_NAME_SELECTOR, input.aria_label("Name")))
     }
 
-    /// Why the last save was refused, unless it was the name.
-    pub(super) fn error_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        editor_error(EDITOR_ERROR_SELECTOR, self.error.clone(), cx)
+    /// The form's `fields` as one page.
+    pub(super) fn form(&self, fields: Div) -> Div {
+        page(
+            "library-editor-form",
+            &self.page,
+            fields.p(PADDING).gap(GAP),
+        )
+    }
+}
+
+/// What an editor shows under the Library's header.
+pub(super) struct EditorPage {
+    pub(super) selector: &'static str,
+    /// What [`DraftHead::form`] returns, or a [`room`].
+    pub(super) body: Div,
+    /// What the editor says of the draft as it is edited. It takes its height from the end of the
+    /// body, so that nothing on show moves for it.
+    pub(super) notice: Option<AnyElement>,
+    /// A control of the form's own at the start of the footer.
+    pub(super) leading: Option<AnyElement>,
+}
+
+impl EditorPage {
+    /// Only a body, over the footer every editor has.
+    pub(super) fn of(selector: &'static str, body: Div) -> Self {
+        Self {
+            selector,
+            body,
+            notice: None,
+            leading: None,
+        }
+    }
+
+    /// Draws the page over its footer: why the last save of `head`'s draft was refused, unless it
+    /// was the name, then Cancel and Save, each asking the Library through [`EditorEvent`].
+    pub(super) fn draw<E: LibraryEditor>(self, head: &DraftHead, cx: &Context<E>) -> Div {
+        let Self {
+            selector,
+            body,
+            notice,
+            leading,
+        } = self;
+        let refused = head.error.clone().map(|reason| {
+            CutLine::failure(
+                EDITOR_ERROR_SELECTOR,
+                EDITOR_ERROR_DETAILS_SELECTOR,
+                "Not saved",
+                reason,
+            )
+            .into_any_element()
+        });
+        let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)
+            .debug_selector(|| EDITOR_CANCEL_SELECTOR.to_owned())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)))
+            .into_any_element();
+        let save = labelled_button(EDITOR_SAVE_SELECTOR, None, "Save", None)
+            .debug_selector(|| EDITOR_SAVE_SELECTOR.to_owned())
+            .primary()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save)))
+            .into_any_element();
+        v_flex()
+            .debug_selector(move || selector.to_owned())
+            .size_full()
+            .child(body)
+            .children(notice.map(|notice| div().flex_shrink_0().px(PADDING).pb(GAP).child(notice)))
+            .child(footer_bar(leading, refused, [cancel, save], cx))
     }
 }
 
@@ -376,12 +437,9 @@ fn diagnostic_role(severity: Severity) -> Role {
     }
 }
 
-/// What is wrong with an editor's draft, one line each under the form: an error says the draft
+/// What is wrong with an editor's draft, one line each: an error says the draft
 /// cannot be saved, a warning that it can. `None` when nothing is wrong.
-pub(super) fn editor_diagnostics(
-    diagnostics: &[Diagnostic],
-    cx: &App,
-) -> Option<impl IntoElement + use<>> {
+pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option<AnyElement> {
     if diagnostics.is_empty() {
         return None;
     }
@@ -405,32 +463,7 @@ pub(super) fn editor_diagnostics(
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(diagnostic.message.clone())
         });
-    Some(v_flex().gap_1().children(lines))
-}
-
-/// An editor's footer: `leading`, when the form has a control of its own there, then Cancel and
-/// Save at the end, each asking the Library through [`EditorEvent`].
-pub(super) fn editor_footer<E: LibraryEditor>(
-    leading: Option<AnyElement>,
-    cx: &Context<E>,
-) -> impl IntoElement + use<E> {
-    h_flex()
-        .gap_2()
-        .justify_end()
-        .children(leading.map(|leading| div().mr_auto().min_w_0().child(leading)))
-        .child(marked(
-            EDITOR_CANCEL_SELECTOR,
-            Button::new(EDITOR_CANCEL_SELECTOR)
-                .label("Cancel")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel))),
-        ))
-        .child(marked(
-            EDITOR_SAVE_SELECTOR,
-            Button::new(EDITOR_SAVE_SELECTOR)
-                .primary()
-                .label("Save")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save))),
-        ))
+    Some(v_flex().gap_1().children(lines).into_any_element())
 }
 
 #[cfg(test)]

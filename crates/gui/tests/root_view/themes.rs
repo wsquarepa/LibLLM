@@ -23,7 +23,8 @@ use adamantine_gui::library::colour_field::{
 };
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{
-    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
 };
 use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
 use adamantine_gui::library::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
@@ -2517,6 +2518,10 @@ async fn a_hand_edit_to_the_edited_themes_file_offers_reload_which_loads_it_in_p
     edit_theme(&mut visual, "Paper");
     set_colour(&mut visual, "foreground", "#111111");
     assert_eq!(file_notice(&view, &visual), None);
+    let places = |visual: &mut VisualTestContext| {
+        [THEME_EDITOR_MODE_SELECTOR, EDITOR_SAVE_SELECTOR].map(|part| bounds_of(visual, part))
+    };
+    let before = places(&mut visual);
 
     save_theme_file("paper.json", paper("#abcdef"));
 
@@ -2527,6 +2532,7 @@ async fn a_hand_edit_to_the_edited_themes_file_offers_reload_which_loads_it_in_p
         file_notice(&view, &visual).as_deref(),
         Some("This theme's file changed on disk")
     );
+    assert_eq!(places(&mut visual), before, "the notice moves nothing");
     let draft = active_look(&mut visual);
     assert_eq!(
         (draft.colors.background, draft.colors.foreground),

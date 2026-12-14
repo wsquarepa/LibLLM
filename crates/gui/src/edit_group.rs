@@ -17,8 +17,9 @@ use adamantine_app::characters::CharacterEntry;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{ChatMode, MAX_GROUP_SIZE, MIN_GROUP_SIZE};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    Image, Pixels, Render, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Image,
+    Pixels, Point, Render, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -31,11 +32,11 @@ use crate::cast::{Cast, CastMember};
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
+    CutLine, close_button, columns, footer_bar, header_bar, labelled_button, page, room,
+    search_field,
 };
 use crate::group_settings::{GroupChoices, GroupSettings};
 use crate::keyboard::EDIT_GROUP_CONTEXT;
-use crate::new_chat::DIALOG_MINIMUM_SIZE;
 use crate::portrait::portrait;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
@@ -61,11 +62,8 @@ const AT_LEAST_TWO: &str = "A group keeps at least two members";
 const AT_MOST_EIGHT: &str = "A group takes at most eight members";
 const NOTHING_TO_ADD: &str = "No other character can join";
 
-const BAR_PADDING_X: Pixels = px(16.);
-const BAR_PADDING_Y: Pixels = px(12.);
-const BAR_GAP: Pixels = px(8.);
+const TABS_PADDING_X: Pixels = px(16.);
 const BODY_PADDING: Pixels = px(20.);
-const COLUMN_GAP: Pixels = px(24.);
 const LIST_GAP: Pixels = px(6.);
 const ROW_GAP: Pixels = px(10.);
 const PORTRAIT_WIDTH: Pixels = px(32.);
@@ -147,6 +145,7 @@ impl EditTab {
 
 pub struct EditGroupDialog {
     tab: EditTab,
+    scroll: ScrollHandle,
     members: Cast,
     /// Every character that can join: the readable stored cards, in the Library's order.
     joinable: Vec<CastMember>,
@@ -204,6 +203,7 @@ impl EditGroupDialog {
         let opening = settings.read(cx).choices(cx);
         Self {
             tab: EditTab::Cast,
+            scroll: ScrollHandle::new(),
             members,
             joinable,
             pictures: stored.pictures,
@@ -303,6 +303,10 @@ impl EditGroupDialog {
         true
     }
 
+    fn scenario_expanded(&self, cx: &App) -> bool {
+        self.tab == EditTab::Settings && self.settings.read(cx).is_expanded(cx)
+    }
+
     fn is_saving(&self) -> bool {
         matches!(self.progress, Progress::Saving(_))
     }
@@ -338,21 +342,8 @@ impl EditGroupDialog {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let close = close_button(EDIT_GROUP_CLOSE_SELECTOR, cx.theme().foreground).on_click(
-            |_, window, cx| {
-                window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
-            },
-        );
-        h_flex()
-            .flex_shrink_0()
-            .gap(BAR_GAP)
-            .px(BAR_PADDING_X)
-            .py(BAR_PADDING_Y)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().text_size(HEADING_SIZE).font_semibold().child(TITLE))
-            .child(div().flex_1())
-            .child(close.debug_selector(|| EDIT_GROUP_CLOSE_SELECTOR.to_owned()))
+        let title = div().text_size(HEADING_SIZE).font_semibold().child(TITLE);
+        header_bar(title, close_button(EDIT_GROUP_CLOSE_SELECTOR, cx), cx)
     }
 
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -360,13 +351,14 @@ impl EditGroupDialog {
             .iter()
             .position(|tab| *tab == self.tab)
             .unwrap_or_default();
-        div().px(BAR_PADDING_X).flex_shrink_0().child(
+        div().px(TABS_PADDING_X).flex_shrink_0().child(
             TabBar::new("edit-group-tabs")
                 .underline()
                 .selected_index(selected)
                 .on_click(cx.listener(|dialog, index: &usize, _, cx| {
                     if let Some(&tab) = EditTab::ALL.get(*index) {
                         dialog.tab = tab;
+                        dialog.scroll.set_offset(Point::default());
                         cx.notify();
                     }
                 }))
@@ -419,7 +411,7 @@ impl EditGroupDialog {
             )
     }
 
-    fn cast_tab(&self, cx: &Context<Self>) -> AnyElement {
+    fn cast_tab(&self, cx: &Context<Self>) -> Div {
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let joinable: Vec<Div> = self
             .joinable
@@ -435,8 +427,6 @@ impl EditGroupDialog {
                 .child(text)
         };
         let members = v_flex()
-            .flex_1()
-            .min_w_0()
             .gap(LIST_GAP)
             .child(section_label(MEMBERS_HEADING, cx))
             .child(
@@ -460,48 +450,33 @@ impl EditGroupDialog {
             });
         let nothing_to_add = joinable.is_empty();
         let adding = v_flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
             .gap(LIST_GAP)
             .child(section_label(ADD_HEADING, cx))
             .child(search_field(&self.filter, FILTER_LABEL, cx))
-            .child(
-                v_flex()
-                    .id("edit-group-joinable")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .gap(LIST_GAP)
-                    .children(joinable)
-                    .when(nothing_to_add, |list| list.child(note(NOTHING_TO_ADD))),
-            );
-        h_flex()
-            .size_full()
-            .items_start()
-            .gap(COLUMN_GAP)
-            .child(members)
-            .child(adding)
-            .into_any_element()
+            .children(joinable)
+            .when(nothing_to_add, |list| list.child(note(NOTHING_TO_ADD)));
+        columns([members, adding])
     }
 
-    fn body(&self, cx: &Context<Self>) -> AnyElement {
-        let panel = match self.tab {
-            EditTab::Cast => self.cast_tab(cx),
-            EditTab::Settings => self.settings.clone().into_any_element(),
+    fn body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // An expanded Scenario field fills the body alone.
+        let body = if self.scenario_expanded(cx) {
+            room().p(BODY_PADDING).child(self.settings.clone())
+        } else {
+            let tab = match self.tab {
+                EditTab::Cast => self.cast_tab(cx).into_any_element(),
+                EditTab::Settings => self.settings.clone().into_any_element(),
+            };
+            page(
+                "edit-group-page",
+                &self.scroll,
+                div().p(BODY_PADDING).child(tab),
+            )
         };
-        div()
-            .id(EDIT_GROUP_PANEL_SELECTOR)
+        body.id(EDIT_GROUP_PANEL_SELECTOR)
             .debug_selector(|| EDIT_GROUP_PANEL_SELECTOR.to_owned())
             .role(Role::TabPanel)
             .aria_label(self.tab.label())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .p(BODY_PADDING)
-            .child(panel)
-            .into_any_element()
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -509,39 +484,31 @@ impl EditGroupDialog {
         let cancel = labelled_button(EDIT_GROUP_CANCEL_SELECTOR, None, "Cancel", None)
             .ghost()
             .disabled(saving)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))))
+            .debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned())
+            .into_any_element();
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
             .disabled(saving || self.members.problem().is_some())
-            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)));
-        h_flex()
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)))
+            .debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned())
+            .into_any_element();
+        let failure = self.error().map(|reason| {
+            CutLine::failure(
+                EDIT_GROUP_ERROR_SELECTOR,
+                EDIT_GROUP_ERROR_DETAILS_SELECTOR,
+                TITLE,
+                reason,
+            )
+            .into_any_element()
+        });
+        footer_bar(None, failure, [cancel, save], cx)
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
-            .flex_shrink_0()
-            .gap(BAR_GAP)
-            .px(BAR_PADDING_X)
-            .py(BAR_PADDING_Y)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .map(|footer| match self.error() {
-                Some(reason) => footer.child(CutLine {
-                    failed: true,
-                    selector: EDIT_GROUP_ERROR_SELECTOR,
-                    details_selector: EDIT_GROUP_ERROR_DETAILS_SELECTOR,
-                    title: TITLE,
-                    report: reason.clone(),
-                    reason,
-                }),
-                None => footer.child(div().flex_1()),
-            })
-            .child(cancel.debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned()))
-            .child(save.debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned()))
     }
 }
 
 impl Render for EditGroupDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).height;
-        let expanded = self.tab == EditTab::Settings && self.settings.read(cx).is_expanded(cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id(EDIT_GROUP_SELECTOR)
             .debug_selector(|| EDIT_GROUP_SELECTOR.to_owned())
@@ -549,11 +516,11 @@ impl Render for EditGroupDialog {
             .aria_label(TITLE)
             .key_context(EDIT_GROUP_CONTEXT)
             .track_focus(&self.focus)
-            .w_full()
-            .h(height - DIALOG_BORDER * 2.)
+            .size_full()
             .child(self.header(cx))
-            // An expanded Scenario field fills the body alone.
-            .when(!expanded, |dialog| dialog.child(self.tabs(cx)))
+            .when(!self.scenario_expanded(cx), |dialog| {
+                dialog.child(self.tabs(cx))
+            })
             .child(self.body(cx))
             .child(self.footer(cx))
             .when(self.is_saving(), |dialog| {

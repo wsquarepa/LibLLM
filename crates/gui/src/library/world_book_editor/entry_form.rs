@@ -143,11 +143,6 @@ impl WorldBookEditor {
         )
     }
 
-    /// The content field alone, filling the editor.
-    pub(super) fn expanded_content(&self) -> impl IntoElement {
-        v_flex().flex_1().min_h_0().child(self.form.content.clone())
-    }
-
     /// The form of the selected entry, or what stands in its place without one.
     pub(super) fn form_column(&self, cx: &Context<Self>) -> impl IntoElement {
         let column = v_flex()

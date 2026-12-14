@@ -34,7 +34,7 @@ use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
 pub use self::picker::CardPicker;
 use self::picker::PickerEvent;
-use crate::dialog_controls::{CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button};
+use crate::dialog_controls::{CutLine, close_button, footer_bar, header_bar, labelled_button};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::grid::CardGridHost as _;
@@ -67,12 +67,8 @@ pub const WIZARD_NEW_PRESET_SELECTOR: &str = "new-chat-preset-option-new";
 const TITLE: &str = "New session";
 /// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
 pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(780.), px(540.));
-/// Inside the header and footer, left and right.
-const BAR_PADDING_X: Pixels = px(16.);
-/// Inside the header and footer, above and below.
-const BAR_PADDING_Y: Pixels = px(12.);
-/// Between the items of the header and the footer.
-const BAR_GAP: Pixels = px(8.);
+/// Between the header's title and the step's number.
+const TITLE_GAP: Pixels = px(8.);
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
 const NO_CHARACTERS: &str = "No characters yet";
 const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
@@ -447,18 +443,8 @@ impl NewChatWizard {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let close =
-            close_button(WIZARD_CLOSE_SELECTOR, cx.theme().foreground).on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
-            });
-        h_flex()
-            .debug_selector(|| WIZARD_HEADER_SELECTOR.to_owned())
-            .flex_shrink_0()
-            .gap(BAR_GAP)
-            .px(BAR_PADDING_X)
-            .py(BAR_PADDING_Y)
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let title = h_flex()
+            .gap(TITLE_GAP)
             .child(
                 div()
                     .text_size(HEADING_SIZE)
@@ -472,13 +458,9 @@ impl NewChatWizard {
                     .text_size(SUPPORTING_SIZE)
                     .text_color(cx.theme().muted_foreground)
                     .child(self.step.announcement()),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .debug_selector(|| WIZARD_CLOSE_SELECTOR.to_owned())
-                    .child(close),
-            )
+            );
+        header_bar(title, close_button(WIZARD_CLOSE_SELECTOR, cx), cx)
+            .debug_selector(|| WIZARD_HEADER_SELECTOR.to_owned())
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
@@ -504,74 +486,64 @@ impl NewChatWizard {
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let back = self.step.previous().map(|previous| {
-            div()
-                .debug_selector(|| WIZARD_BACK_SELECTOR.to_owned())
-                .child(
-                    labelled_button(
-                        WIZARD_BACK_SELECTOR,
-                        Some(IconName::ArrowLeft),
-                        "Back",
-                        None,
-                    )
-                    .ghost()
-                    .disabled(self.creating)
-                    .on_click(cx.listener(move |wizard, _, window, cx| {
-                        wizard.go_to(previous, window, cx);
-                    })),
-                )
+            labelled_button(
+                WIZARD_BACK_SELECTOR,
+                Some(IconName::ArrowLeft),
+                "Back",
+                None,
+            )
+            .ghost()
+            .disabled(self.creating)
+            .on_click(cx.listener(move |wizard, _, window, cx| {
+                wizard.go_to(previous, window, cx);
+            }))
+            .debug_selector(|| WIZARD_BACK_SELECTOR.to_owned())
+            .into_any_element()
         });
         let (leading, label, trailing) = match self.step {
             Step::Finalize => (Some(IconName::Check), "Create session", None),
             Step::Character | Step::Persona => (None, "Next", Some(IconName::ArrowRight)),
         };
-        let next = div()
+        let next = labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
+            .primary()
+            .disabled(!self.can_advance(cx))
+            .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)))
             .debug_selector(|| WIZARD_NEXT_SELECTOR.to_owned())
-            .child(
-                labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
-                    .primary()
-                    .disabled(!self.can_advance(cx))
-                    .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx))),
-            );
-        let summary = self.summary_element(cx).map(|summary| {
-            div()
-                .debug_selector(|| WIZARD_SUMMARY_SELECTOR.to_owned())
-                .min_w_0()
-                .truncate()
-                .text_size(SUPPORTING_SIZE)
-                .text_color(cx.theme().muted_foreground)
-                .child(summary)
-        });
-        let spacer = div().flex_1();
-        h_flex()
-            .debug_selector(|| WIZARD_FOOTER_SELECTOR.to_owned())
-            .flex_shrink_0()
-            .gap(BAR_GAP)
-            .px(BAR_PADDING_X)
-            .py(BAR_PADDING_Y)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .children(back)
-            // An error takes the summary's place.
-            .map(|footer| match (self.error(), self.step) {
-                (Some(reason), _) => footer.child(CutLine {
-                    failed: true,
-                    selector: WIZARD_ERROR_SELECTOR,
-                    details_selector: WIZARD_ERROR_DETAILS_SELECTOR,
-                    title: TITLE,
-                    report: reason.clone(),
+            .into_any_element();
+        // An error takes the summary's place.
+        let said = match self.error() {
+            Some(reason) => Some(
+                CutLine::failure(
+                    WIZARD_ERROR_SELECTOR,
+                    WIZARD_ERROR_DETAILS_SELECTOR,
+                    TITLE,
                     reason,
-                }),
-                // The persona's name sits beside the button that moves on with it.
-                (None, Step::Persona) => footer.child(spacer).children(summary),
-                (None, Step::Character | Step::Finalize) => footer.children(summary).child(spacer),
-            })
-            .child(next)
+                )
+                .into_any_element(),
+            ),
+            None => self.summary_element(cx).map(|summary| {
+                let summary = div()
+                    .debug_selector(|| WIZARD_SUMMARY_SELECTOR.to_owned())
+                    .min_w_0()
+                    .truncate()
+                    .text_size(SUPPORTING_SIZE)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary);
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    // The persona's name sits beside the button that moves on with it.
+                    .when(self.step == Step::Persona, |room| room.justify_end())
+                    .child(summary)
+                    .into_any_element()
+            }),
+        };
+        footer_bar(back, said, [next], cx).debug_selector(|| WIZARD_FOOTER_SELECTOR.to_owned())
     }
 }
 
 impl Render for NewChatWizard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).height;
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let step = self.step;
         v_flex()
             .id("new-chat-wizard")
@@ -594,14 +566,13 @@ impl Render for NewChatWizard {
                 // Tab would take the focus from the wizard itself into the step.
                 wizard.capture_key_down(|_, _, cx| cx.stop_propagation())
             })
-            .w_full()
-            .h(height - DIALOG_BORDER * 2.)
+            .size_full()
             .child(self.header(cx))
             .child(
                 // GPUI has no live region, so each step is a group of its own: moving the focus
                 // into it makes a screen reader read the group's name. Use a live region once
                 // GPUI offers one.
-                div()
+                v_flex()
                     .id(("new-chat-step", step.number()))
                     .role(Role::Group)
                     .aria_label(format!("{}: {}", step.announcement(), step.title()))

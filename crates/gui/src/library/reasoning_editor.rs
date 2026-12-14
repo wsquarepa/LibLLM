@@ -7,10 +7,9 @@ use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::v_flex;
 
 use super::Kind;
-use super::editor::{EditorEvent, editor_diagnostics, editor_footer};
+use super::editor::{EditorEvent, EditorPage, editor_diagnostics};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
 use super::request::Draft;
-use super::turn_prompt_preview::beside_preview;
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_PREFIX_SELECTOR: &str = "reasoning-editor-prefix";
@@ -98,38 +97,26 @@ impl PresetEditor for ReasoningEditor {
 }
 
 impl Render for ReasoningEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let diagnostics = self.diagnostics(cx);
-        let form = v_flex()
-            .size_full()
-            .gap_3()
-            .child(
-                v_flex()
-                    .id("reasoning-editor-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .track_scroll(self.form.head.page())
-                    .overflow_y_scroll()
-                    .gap_4()
-                    .child(self.form.head.name_field(div(), cx))
-                    .child(Self::field(
-                        "Prefix",
-                        REASONING_EDITOR_PREFIX_SELECTOR,
-                        &self.prefix,
-                    ))
-                    .child(Self::field(
-                        "Suffix",
-                        REASONING_EDITOR_SUFFIX_SELECTOR,
-                        &self.suffix,
-                    )),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fields = v_flex()
+            .child(self.form.head.name_field(div(), cx))
+            .child(Self::field(
+                "Prefix",
+                REASONING_EDITOR_PREFIX_SELECTOR,
+                &self.prefix,
+            ))
+            .child(Self::field(
+                "Suffix",
+                REASONING_EDITOR_SUFFIX_SELECTOR,
+                &self.suffix,
+            ));
+        EditorPage {
+            notice: editor_diagnostics(&self.diagnostics(cx), cx),
+            ..EditorPage::of(
+                REASONING_EDITOR_SELECTOR,
+                self.form.page(fields, window, cx),
             )
-            .children(editor_diagnostics(&diagnostics, cx))
-            .children(self.form.head.error_line(cx));
-        v_flex()
-            .debug_selector(|| REASONING_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(beside_preview(form, self.form.preview()))
-            .child(editor_footer(None, cx))
+        }
+        .draw(&self.form.head, cx)
     }
 }

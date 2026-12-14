@@ -10,10 +10,11 @@ use super::{
     Phase, ROW_DETAILS_SELECTOR, Row, RowState, State, collision_select_selector,
     kind_select_selector, row_selector,
 };
-use crate::dialog_controls::{CONTROL_SIZE, CutLine};
+use crate::dialog_controls::{CONTROL_SIZE, CutLine, footer_bar, page};
 use crate::settings_modal::choices::Choice;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
+const PADDING: Pixels = px(16.);
 const ROW_GAP: Pixels = px(12.);
 const ROW_PADDING: Pixels = px(8.);
 const CONTROLS_GAP: Pixels = px(4.);
@@ -164,12 +165,11 @@ impl ImportView {
             .iter()
             .map(|row| self.row(row, cx).into_any_element())
             .collect();
-        v_flex()
-            .id("import-rows")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(elements)
+        page(
+            "import-rows",
+            &self.scroll,
+            v_flex().px(PADDING).children(elements),
+        )
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -179,37 +179,30 @@ impl ImportView {
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
-        h_flex()
-            .flex_shrink_0()
-            .gap(ROW_GAP)
-            .child(
-                div()
-                    .debug_selector(|| IMPORT_STATUS_SELECTOR.to_owned())
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(self.status()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
-                    .child(
-                        Button::new(IMPORT_COMMIT_SELECTOR)
-                            .track_focus(&self.button_focus)
-                            .primary()
-                            .h(CONTROL_SIZE)
-                            .min_w(BUTTON_MIN_WIDTH)
-                            .label(label)
-                            .disabled(!pressable)
-                            // The second click of a double click on "Import N" can land on Done.
-                            .on_click(cx.listener(|view, click: &ClickEvent, window, cx| {
-                                if click.click_count() <= 1 {
-                                    view.press_button(window, cx);
-                                }
-                            })),
-                    ),
-            )
+        let status = div()
+            .debug_selector(|| IMPORT_STATUS_SELECTOR.to_owned())
+            .flex_1()
+            .min_w_0()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .children(self.status())
+            .into_any_element();
+        let commit = Button::new(IMPORT_COMMIT_SELECTOR)
+            .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
+            .track_focus(&self.button_focus)
+            .primary()
+            .h(CONTROL_SIZE)
+            .min_w(BUTTON_MIN_WIDTH)
+            .label(label)
+            .disabled(!pressable)
+            // The second click of a double click on "Import N" can land on Done.
+            .on_click(cx.listener(|view, click: &ClickEvent, window, cx| {
+                if click.click_count() <= 1 {
+                    view.press_button(window, cx);
+                }
+            }))
+            .into_any_element();
+        footer_bar(None, Some(status), [commit], cx)
     }
 }
 
@@ -222,7 +215,6 @@ impl Render for ImportView {
             .aria_label("Import")
             .track_focus(&self.focus)
             .size_full()
-            .gap(ROW_GAP)
             .child(self.rows_list(cx))
             .child(self.footer(cx))
     }

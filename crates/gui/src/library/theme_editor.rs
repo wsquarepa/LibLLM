@@ -8,19 +8,20 @@ use std::sync::Arc;
 
 use adamantine_app::theme_store::{Mode, ThemeBaseline, ThemeEdit, same_theme_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role, SharedString,
-    Subscription, Window, div, prelude::*,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Role,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::editor::{
-    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+    BadName, DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal,
 };
 use super::theme_colours::{ColourChanged, ThemeColours};
 use super::{Kind, LibraryEvent, ThemeDraftRequest};
 use crate::confirm;
+use crate::dialog_controls::labelled_button;
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -409,7 +410,7 @@ impl ThemeEditor {
 
     /// The notice that the file changed on disk, with Reload, which only a valid theme in the file
     /// enables, and Keep editing.
-    fn file_notice_view(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn file_notice_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let label = self.file_notice()?;
         let on_disk = self.on_disk.as_ref()?;
         let reloadable = matches!(on_disk, ThemeFile::Theme { .. });
@@ -444,19 +445,21 @@ impl ThemeEditor {
                                 .label("Keep editing")
                                 .on_click(cx.listener(|editor, _, _, cx| editor.keep_editing(cx))),
                         ),
-                ),
+                )
+                .into_any_element(),
         )
     }
 
-    fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let reset = Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
-            .debug_selector(|| THEME_EDITOR_RESET_COLOURS_SELECTOR.to_owned())
-            .label(RESET_COLOURS)
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.confirm_reset_colours(window, cx);
-            }))
-            .into_any_element();
-        editor_footer(Some(reset), cx)
+    fn reset_button(&self, cx: &Context<Self>) -> AnyElement {
+        labelled_button(
+            THEME_EDITOR_RESET_COLOURS_SELECTOR,
+            None,
+            RESET_COLOURS,
+            None,
+        )
+        .debug_selector(|| THEME_EDITOR_RESET_COLOURS_SELECTOR.to_owned())
+        .on_click(cx.listener(|editor, _, window, cx| editor.confirm_reset_colours(window, cx)))
+        .into_any_element()
     }
 }
 
@@ -562,22 +565,14 @@ impl LibraryEditor for ThemeEditor {
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .id("theme-editor-fields")
-            .flex_1()
-            .min_h_0()
-            .track_scroll(self.head.page())
-            .overflow_y_scroll()
-            .gap_3()
             .child(self.head.name_field(div().text_sm(), cx))
             .child(self.mode_field(cx))
             .child(self.colours.clone());
-        v_flex()
-            .debug_selector(|| THEME_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .children(self.file_notice_view(cx))
-            .child(fields)
-            .children(self.head.error_line(cx))
-            .child(self.footer(cx))
+        EditorPage {
+            notice: self.file_notice_view(cx),
+            leading: Some(self.reset_button(cx)),
+            ..EditorPage::of(THEME_EDITOR_SELECTOR, self.head.form(fields))
+        }
+        .draw(&self.head, cx)
     }
 }

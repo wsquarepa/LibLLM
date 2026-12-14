@@ -1467,8 +1467,9 @@ async fn a_name_refused_while_the_content_is_expanded_is_shown_at_the_name_field
     assert_eq!(stored_book(atlas).name, "Atlas");
 }
 
-/// The token count's line and the gaps around it, the most an expanded field leaves above Save.
-const BELOW_A_FILLING_FIELD: f32 = 48.;
+/// The token count's line, the gaps around it and the padding of the footer, the most an expanded
+/// field leaves above Save.
+const BELOW_A_FILLING_FIELD: f32 = 72.;
 
 /// Asserts that the focused row is the one announced as `label`: the element that carries the
 /// label wraps the entry's row, and the entry is the one selected.

@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use super::Layout;
 use super::editor::EditorEvent;
 use crate::chat_view::{thought_label, token_count};
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
@@ -28,8 +29,8 @@ pub const TURN_PROMPT_PREVIEW_TOKENS_SELECTOR: &str = "turn-prompt-preview-token
 const CURRENT_CHAT_LABEL: &str = "Current chat";
 const SAMPLE_LABEL: &str = "Sample conversation";
 const WAITING: &str = "Rendering\u{2026}";
-/// How tall a read-only preview grows inside a details panel, which scrolls on its own.
-const READ_ONLY_HEIGHT: Pixels = px(320.);
+/// How tall the prompt grows in a page that scrolls on its own.
+const STACKED_HEIGHT: Pixels = px(320.);
 
 const SPACE_GLYPH: char = '\u{b7}';
 const TAB_GLYPH: char = '\u{2192}';
@@ -301,21 +302,18 @@ impl TurnPromptPreviewPane {
 }
 
 impl Render for TurnPromptPreviewPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let read_only = self.select.is_none();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A details panel and the form of a narrow editor stack the pane in a page that scrolls.
+        let stacked = self.select.is_none() || Layout::of(window, cx) == Layout::Narrow;
         let prompt = self.prompt(cx);
         v_flex()
             .debug_selector(|| TURN_PROMPT_PREVIEW_SELECTOR.to_owned())
             .gap_2()
             .min_h_0()
-            .when(!read_only, |pane| pane.size_full())
+            .when(!stacked, |pane| pane.size_full())
             .child(self.header(cx))
-            .child(if read_only {
-                div()
-                    .max_h(READ_ONLY_HEIGHT)
-                    .flex()
-                    .flex_col()
-                    .child(prompt)
+            .child(if stacked {
+                div().max_h(STACKED_HEIGHT).flex().flex_col().child(prompt)
             } else {
                 div().flex_1().min_h_0().flex().flex_col().child(prompt)
             })
@@ -335,21 +333,6 @@ pub(super) fn editor_preview<E: EventEmitter<EditorEvent>>(
         cx.emit(EditorEvent::TurnPrompt(wanted.clone()));
     });
     (pane, relay)
-}
-
-/// An editor's body: its `form` on the left, and its preview `pane` on the right.
-pub(super) fn beside_preview(
-    form: impl IntoElement,
-    pane: &Entity<TurnPromptPreviewPane>,
-) -> impl IntoElement {
-    h_flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .gap_4()
-        .items_start()
-        .child(v_flex().flex_1().min_w_0().h_full().gap_3().child(form))
-        .child(div().flex_1().min_w_0().h_full().child(pane.clone()))
 }
 
 /// Names the option of the source select that chooses `kind`.

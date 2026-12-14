@@ -21,7 +21,8 @@ use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
+    App, Context, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription,
+    Task, Window,
 };
 
 pub use self::drop::{ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR};
@@ -336,6 +337,7 @@ pub struct ImportView {
     focus: FocusHandle,
     /// The button under the rows: "Import N", which becomes Done where it stands.
     button_focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ImportViewEvent> for ImportView {}
@@ -368,6 +370,7 @@ impl ImportView {
             data_operations,
             focus: cx.focus_handle(),
             button_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         };
         for path in paths {
             let kinds = import::kinds_reading_file(&path, ImportSurface::DesktopApp);

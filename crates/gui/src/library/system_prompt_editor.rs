@@ -9,12 +9,11 @@ use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
 use super::editor::{
-    DraftHead, EDITOR_ERROR_SELECTOR, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
-    long_text,
+    DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal, long_text,
 };
 use super::request::{Draft, LibraryRequest};
-use super::{Kind, LibraryEvent, usage_label};
-use crate::feedback_line::{Tone, feedback_line};
+use super::{Kind, LibraryEvent, PADDING, usage_label};
+use crate::dialog_controls::room;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
@@ -153,46 +152,24 @@ impl LibraryEditor for SystemPromptEditor {
 
 impl Render for SystemPromptEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.body.read(cx).is_expanded();
-        // Beside Cancel and Save, which would move down for a line of its own: no part of this
-        // form scrolls to make room for one.
-        let error = self.head.error().map(|error| {
-            let error = error.to_owned();
-            feedback_line(EDITOR_ERROR_SELECTOR, "Save", error, Tone::Failed, cx).into_any_element()
-        });
-        v_flex()
-            .debug_selector(|| EDITOR.to_owned())
-            .size_full()
-            .gap_3()
-            .when(!expanded, |form| {
-                form.child(
-                    self.head
-                        .name_field_as(
-                            div(),
-                            Input::new(self.head.input()).readonly(self.builtin),
-                            cx,
-                        )
-                        .when_some(self.usage, |field, usage| {
-                            field.child(
-                                div()
-                                    .debug_selector(|| USAGE.to_owned())
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} · changes apply from each one's next turn",
-                                        usage_label(usage)
-                                    )),
-                            )
-                        }),
-                )
-            })
-            .child(self.body.clone())
-            .map(|form| {
-                if expanded {
-                    form.children(error)
-                } else {
-                    form.child(editor_footer(error, cx))
-                }
-            })
+        let body = if self.body.read(cx).is_expanded() {
+            room().p(PADDING).child(self.body.clone())
+        } else {
+            let name = Input::new(self.head.input()).readonly(self.builtin);
+            let usage = self.usage.map(|usage| {
+                div()
+                    .debug_selector(|| USAGE.to_owned())
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} · changes apply from each one's next turn",
+                        usage_label(usage)
+                    ))
+            });
+            let name = self.head.name_field_as(div(), name, cx).children(usage);
+            self.head
+                .form(v_flex().child(name).child(self.body.clone()))
+        };
+        EditorPage::of(EDITOR, body).draw(&self.head, cx)
     }
 }

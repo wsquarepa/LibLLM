@@ -54,18 +54,19 @@ use adamantine_app::import::ImportKind;
 use adamantine_core::preset::PresetKind;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
+    FocusHandle, Focusable, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
     Subscription, Window, actions, div, prelude::*, px, size,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use self::actions::Act;
 use self::browser::Browser;
 use self::cards::CardSource;
 use self::detail::DetailText;
-use self::editing::{Arrival, Leave, OpenEditor};
+use self::editing::{Arrival, BREADCRUMB_SELECTOR, Leave, OpenEditor};
 use self::editor::EditorId;
 use self::grid::{
     CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, render_card_grid,
@@ -82,7 +83,7 @@ use self::world_book_editor::WorldBookEditor;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, inner_corner, tab_stop_focus,
+    DIALOG_BORDER, close_button, dialog_size, header_bar, inner_corner, room, tab_stop_focus,
 };
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
@@ -109,9 +110,20 @@ pub const FILTER_SELECTOR: &str = "library-filter";
 pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(1000.), px(640.));
 /// A modal narrower than this shows the detail panel as a view of its own.
 const NARROW_BELOW: Pixels = px(820.);
+
+impl Layout {
+    /// How the Library lays out what it shows in `window`.
+    fn of(window: &Window, cx: &App) -> Self {
+        if dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width < NARROW_BELOW {
+            Self::Narrow
+        } else {
+            Self::Wide
+        }
+    }
+}
+
 const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(12.);
-const HEADER_PADDING_Y: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
 const DETAIL_WIDTH: Pixels = px(300.);
 // The card's picture with its padding and border, so a card hugs the picture and widens by its
@@ -799,27 +811,9 @@ impl Library {
         }
     }
 
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .flex_shrink_0()
-            .gap(HEADER_GAP)
-            .px(PADDING)
-            .py(HEADER_PADDING_Y)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .text_size(HEADING_SIZE)
-                    .font_semibold()
-                    .child("Library"),
-            )
-            .child(div().flex_1())
-            .child(self.close_button(cx.theme().muted_foreground, cx))
-    }
-
-    fn close_button(&self, color: Hsla, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div().debug_selector(|| CLOSE_SELECTOR.to_owned()).child(
-            close_button("library-close", color).on_click(cx.listener(|library, _, window, cx| {
+    fn header(&self, title: impl IntoElement, cx: &Context<Self>) -> Div {
+        let close =
+            close_button(CLOSE_SELECTOR, cx).on_click(cx.listener(|library, _, window, cx| {
                 if library.editor.is_some() {
                     library.request_leave(Leave::CloseLibrary, window, cx);
                 } else if library.import.is_some() {
@@ -827,18 +821,39 @@ impl Library {
                 } else {
                     window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
                 }
-            })),
-        )
+            }));
+        header_bar(title, close, cx)
+    }
+
+    /// The header over what is open in place of the list, with `back`, the way back to that, and
+    /// the `trail` that leads to what is open.
+    fn header_back(&self, back: Button, trail: String, cx: &Context<Self>) -> Div {
+        let trail = SharedString::from(trail);
+        let title = h_flex()
+            .gap(HEADER_GAP)
+            .child(
+                back.small()
+                    .ghost()
+                    .flex_shrink_0()
+                    .icon(IconName::ArrowLeft)
+                    .label("Back"),
+            )
+            .child(
+                div()
+                    .id("library-breadcrumb")
+                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                    .role(Role::Label)
+                    .aria_label(trail.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(trail),
+            );
+        self.header(title, cx)
     }
 
     /// The rail, the filtered cards or rows, and the details of the one at the cursor.
-    fn browser(
-        &self,
-        width: Pixels,
-        layout: Layout,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn browser(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> AnyElement {
         let corner = inner_corner(cx);
         if layout == Layout::Narrow && self.detail_view {
             return div()
@@ -860,6 +875,7 @@ impl Library {
             Layout::Wide => DETAIL_WIDTH,
             Layout::Narrow => px(0.),
         };
+        let width = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width;
         let items_width =
             (width - DIALOG_BORDER * 2. - rail::WIDTH - PADDING * 2. - detail_width).max(px(0.));
         h_flex()
@@ -1030,36 +1046,26 @@ impl CardGridHost for Library {
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Size { width, height } = dialog_size(DIALOG_MINIMUM_SIZE, window, cx);
-        let layout = if width < NARROW_BELOW {
-            Layout::Narrow
-        } else {
-            Layout::Wide
-        };
+        let layout = Layout::of(window, cx);
         self.adapt_layout(layout, window, cx);
 
         let overlay = self.drop_overlay(window, cx);
-        let content = match (&self.editor, &self.import) {
-            (Some(editor), _) => div()
-                .size_full()
-                .p(PADDING)
-                .child(self.editor_view(editor, cx))
-                .into_any_element(),
-            (None, Some(import)) => div()
-                .size_full()
-                .p(PADDING)
-                .child(self.import_page(import, cx))
-                .into_any_element(),
-            (None, None) => v_flex()
-                .size_full()
-                .child(self.header(cx))
-                .child(
+        let (header, body) = match (&self.editor, &self.import) {
+            (Some(editor), _) => (self.editor_header(cx), self.editor_body(editor, cx)),
+            (None, Some(import)) => (
+                self.import_header(import, cx),
+                room().child(import.view.clone()),
+            ),
+            (None, None) => (
+                self.header(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.browser(width, layout, window, cx)),
-                )
-                .into_any_element(),
+                        .text_size(HEADING_SIZE)
+                        .font_semibold()
+                        .child("Library"),
+                    cx,
+                ),
+                room().child(self.browser(layout, window, cx)),
+            ),
         };
 
         v_flex()
@@ -1092,8 +1098,7 @@ impl Render for Library {
                 }),
             )
             .relative()
-            .w_full()
-            .h(height - DIALOG_BORDER * 2.)
+            .size_full()
             .child(file_drop_layer({
                 let library = cx.weak_entity();
                 move |window, cx| {
@@ -1103,7 +1108,8 @@ impl Render for Library {
                 }
             }))
             .child(self.browser.menu.clone())
-            .child(content)
+            .child(header)
+            .child(body)
             .children(overlay)
     }
 }

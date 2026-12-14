@@ -1,16 +1,21 @@
-//! The modal frame of the Library, Settings and the new-chat wizard, the 32 px controls in their
-//! bars and panels, and what those controls need to know about the dialog surface they sit on.
+//! The modal frame of the Library, Settings, the new-chat wizard and Edit group…, the parts each of
+//! them is built from, and the 32 px controls in those.
+//!
+//! What a modal shows is a column: a [`header_bar`] and a [`footer_bar`], which keep their height
+//! and their buttons in every window, and between them a [`page`], which takes the room they leave
+//! and scrolls.
 
 use gpui::{
-    AnyView, App, Div, ElementId, Entity, FocusHandle, Hsla, Pixels, Role, SharedString, Size,
-    Styled, StyledText, Window, div, prelude::*, px, size,
+    AnyElement, AnyView, App, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
+    SharedString, Size, Styled, StyledText, Window, div, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::{Dialog, DialogEntrance};
+use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, window_paddings,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
 
@@ -31,6 +36,12 @@ const ERROR_DESCENT: Pixels = px(1.);
 const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
+const BAR_PADDING_X: Pixels = px(16.);
+/// Centres the controls of a bar in its 56 px.
+const BAR_PADDING_Y: Pixels = px(12.);
+const BAR_GAP: Pixels = px(8.);
+const COLUMN_GAP: Pixels = px(24.);
+const COLUMN_MIN_WIDTH: Pixels = px(340.);
 
 /// The radius of a fill that meets a corner of the dialog surface. The dialog does not clip its
 /// children to its rounded corners, so such a fill rounds its own corner, inside the border.
@@ -77,10 +88,10 @@ pub(crate) fn dialog_size(minimum: Size<Pixels>, window: &Window, cx: &App) -> S
     )
 }
 
-/// Makes `dialog` the frame of a modal view of its own, `content`: as wide as [`dialog_size`]
-/// gives for `minimum`, unpadded and centred, shown at once, with no close button of its own,
-/// never closed by a click outside it, and leaving Enter to the focused control instead of
-/// closing.
+/// Makes `dialog` the frame of a modal view of its own, `content`, which fills it: the size that
+/// [`dialog_size`] gives for `minimum`, unpadded and centred, shown at once, with no close button
+/// of its own, never closed by a click outside it, and leaving Enter to the focused control instead
+/// of closing.
 pub(crate) fn modal_frame(
     dialog: Dialog,
     minimum: Size<Pixels>,
@@ -88,15 +99,87 @@ pub(crate) fn modal_frame(
     window: &Window,
     cx: &App,
 ) -> Dialog {
+    let Size { width, height } = dialog_size(minimum, window, cx);
     dialog
-        .w(dialog_size(minimum, window, cx).width)
+        .w(width)
+        .h(height)
         .p(px(0.))
         .centered()
         .entrance(DialogEntrance::None)
         .overlay_closable(false)
         .close_button(false)
         .on_ok(|_, _, _| false)
-        .content(move |body, _, _| body.child(content.clone()))
+        .content(move |body, _, _| body.min_h_0().child(content.clone()))
+}
+
+/// The room between a dialog's bars for one field or pane, which fills it and scrolls within
+/// itself.
+pub(crate) fn room() -> Div {
+    v_flex().flex_1().min_h_0()
+}
+
+/// Two columns of a [`page`], one under the other where it is too narrow for both.
+pub(crate) fn columns(pair: [Div; 2]) -> Div {
+    h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap(COLUMN_GAP)
+        .children(pair.map(|column| column.flex_1().min_w(COLUMN_MIN_WIDTH)))
+}
+
+fn bar(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap(BAR_GAP)
+        .px(BAR_PADDING_X)
+        .py(BAR_PADDING_Y)
+        .border_color(cx.theme().border)
+}
+
+/// The top of a dialog: `title` in the room that `close`, the button at the end, leaves it. A title
+/// too long for that is the one to be cut short.
+pub(crate) fn header_bar(title: impl IntoElement, close: impl IntoElement, cx: &App) -> Div {
+    bar(cx)
+        .border_b_1()
+        .child(div().flex_1().min_w_0().child(title))
+        .child(close)
+}
+
+/// The bottom of a dialog: `said`, such as why the dialog's work failed, in the room that
+/// `buttons` leave it, so that it moves none of them.
+pub(crate) fn footer_bar(
+    leading: Option<AnyElement>,
+    said: Option<AnyElement>,
+    buttons: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
+    bar(cx)
+        .border_t_1()
+        .children(leading)
+        .child(h_flex().flex_1().min_w_0().children(said))
+        .children(buttons)
+}
+
+/// What a dialog shows between its bars: `content`, which scrolls when the room is too low for it,
+/// with the position kept by `scroll`.
+pub(crate) fn page(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    content: impl IntoElement,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(content),
+        )
+        .vertical_scrollbar(scroll)
 }
 
 /// A square button that holds only `icon`, named `name` for assistive technology. The caller adds
@@ -138,9 +221,12 @@ pub(crate) fn labelled_button(
         )
 }
 
-/// The button that closes a dialog, with its icon in `color`.
-pub(crate) fn close_button(id: impl Into<ElementId>, color: Hsla) -> Button {
-    Button::new(id)
+/// The button that closes a dialog as Escape does, unless the caller gives it another click.
+pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
+    Button::new(selector)
+        .debug_selector(move || selector.to_owned())
+        .flex_shrink_0()
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx))
         .ghost()
         .size(CONTROL_SIZE)
         .p_0()
@@ -148,7 +234,7 @@ pub(crate) fn close_button(id: impl Into<ElementId>, color: Hsla) -> Button {
         .child(
             Icon::new(IconName::Close)
                 .with_size(CLOSE_ICON_SIZE)
-                .text_color(color),
+                .text_color(cx.theme().foreground),
         )
         .accessibility_label("Close")
 }
@@ -206,6 +292,25 @@ pub(crate) struct CutLine {
     pub(crate) title: &'static str,
     pub(crate) reason: SharedString,
     pub(crate) report: SharedString,
+}
+
+impl CutLine {
+    /// Why something failed, which `title` names in Details.
+    pub(crate) fn failure(
+        selector: &'static str,
+        details_selector: &'static str,
+        title: &'static str,
+        reason: SharedString,
+    ) -> Self {
+        Self {
+            failed: true,
+            selector,
+            details_selector,
+            title,
+            report: reason.clone(),
+            reason,
+        }
+    }
 }
 
 impl RenderOnce for CutLine {

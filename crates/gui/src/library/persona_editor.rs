@@ -14,10 +14,11 @@ use super::draft_identity::{
     DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
 use super::editor::{
-    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer, long_text,
+    DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal, long_text,
 };
 use super::request::{Draft, LibraryRequest};
-use super::{Kind, LibraryEvent};
+use super::{Kind, LibraryEvent, PADDING};
+use crate::dialog_controls::room;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
@@ -181,36 +182,20 @@ impl LibraryEditor for PersonaEditor {
 
 impl Render for PersonaEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.description_expanded(cx);
-        let body = if expanded {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .child(self.description.clone())
-                .into_any_element()
+        let body = if self.description_expanded(cx) {
+            room().p(PADDING).child(self.description.clone())
         } else {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_hidden()
-                .gap_3()
-                .child(identity_header(
-                    &self.original.name,
-                    &self.head,
-                    &self.picture,
-                    IDENTITY_SELECTORS,
-                    Self::choose_picture,
-                    cx,
-                ))
-                .child(self.description.clone())
-                .into_any_element()
+            let identity = identity_header(
+                &self.original.name,
+                &self.head,
+                &self.picture,
+                IDENTITY_SELECTORS,
+                Self::choose_picture,
+                cx,
+            );
+            let fields = v_flex().child(identity).child(self.description.clone());
+            self.head.form(fields)
         };
-        v_flex()
-            .debug_selector(|| PERSONA_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(body)
-            .children(self.head.error_line(cx))
-            .child(editor_footer(None, cx))
+        EditorPage::of(PERSONA_EDITOR_SELECTOR, body).draw(&self.head, cx)
     }
 }

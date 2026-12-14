@@ -7,19 +7,19 @@ use adamantine_app::sampling_parameters::{
 use adamantine_core::sampling::{SamplingParams, SamplingPreset};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window,
+    div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent};
-use crate::dialog_controls::pointer_slider;
+use crate::dialog_controls::{labelled_button, pointer_slider};
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_RESET_SELECTOR: &str = "sampling-editor-reset";
@@ -221,17 +221,12 @@ impl SamplingEditor {
             )
     }
 
-    fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let reset = div()
+    fn reset_button(&self, cx: &Context<Self>) -> AnyElement {
+        labelled_button(EDITOR_RESET_SELECTOR, None, "Reset to defaults", None)
             .debug_selector(|| EDITOR_RESET_SELECTOR.to_owned())
-            .child(
-                Button::new(EDITOR_RESET_SELECTOR)
-                    .danger()
-                    .label("Reset to defaults")
-                    .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx))),
-            )
-            .into_any_element();
-        editor_footer(Some(reset), cx)
+            .danger()
+            .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx)))
+            .into_any_element()
     }
 }
 
@@ -273,20 +268,12 @@ impl LibraryEditor for SamplingEditor {
 impl Render for SamplingEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .id("sampling-editor-fields")
-            .flex_1()
-            .min_h_0()
-            .track_scroll(self.head.page())
-            .overflow_y_scroll()
-            .gap_3()
             .child(self.head.name_field(div().text_sm(), cx))
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
-        v_flex()
-            .debug_selector(|| EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(fields)
-            .children(self.head.error_line(cx))
-            .child(self.footer(cx))
+        EditorPage {
+            leading: Some(self.reset_button(cx)),
+            ..EditorPage::of(EDITOR_SELECTOR, self.head.form(fields))
+        }
+        .draw(&self.head, cx)
     }
 }

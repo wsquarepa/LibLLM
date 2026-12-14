@@ -41,7 +41,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
-    SharedString, Size, Styled, Subscription, Window, actions, div, prelude::*, px, size,
+    SharedString, Size, Styled, Subscription, Window, actions, prelude::*, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -67,7 +67,7 @@ pub(crate) use self::rows::RowStatus;
 use self::text::{TextEntry, TextSetting};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
-use crate::dialog_controls::{DIALOG_BORDER, dialog_size, tab_stop_focus};
+use crate::dialog_controls::{room, tab_stop_focus};
 use crate::feedback_line::{self, Tone};
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -1343,8 +1343,6 @@ impl SettingsModal {
 
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).height;
-
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
         let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
         let page = v_flex()
@@ -1352,17 +1350,10 @@ impl Render for SettingsModal {
             .min_w_0()
             .h_full()
             .child(self.header(cx))
-            .child(
-                div().flex_1().min_h_0().child(match &shown_form {
-                    Some(form) => div()
-                        .size_full()
-                        .px(PAGE_PADDING_X)
-                        .py(BODY_PADDING_Y)
-                        .child(form.clone())
-                        .into_any_element(),
-                    None => self.content(cx).into_any_element(),
-                }),
-            );
+            .child(match &shown_form {
+                Some(form) => room().child(form.clone()),
+                None => self.content(cx),
+            });
         let key_context = match &shown_form {
             Some(_) => format!("{SETTINGS_CONTEXT} {SETTINGS_PASSKEY_CONTEXT}"),
             None => SETTINGS_CONTEXT.to_owned(),
@@ -1383,8 +1374,7 @@ impl Render for SettingsModal {
             .on_action(cx.listener(|view, _: &LeavePasskeyForm, _, cx| {
                 view.leave_passkey_form(cx);
             }))
-            .w_full()
-            .h(height - DIALOG_BORDER * 2.)
+            .size_full()
             .items_start()
             .children(navigation)
             .child(page)

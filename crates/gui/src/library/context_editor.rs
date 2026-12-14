@@ -7,10 +7,9 @@ use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div
 use gpui_component::v_flex;
 
 use super::Kind;
-use super::editor::{EditorEvent, editor_diagnostics, editor_footer, long_text};
+use super::editor::{EditorEvent, EditorPage, editor_diagnostics, long_text};
 use super::preset_form::{GlobalDraft, PresetEditor, PresetForm};
 use super::request::Draft;
-use super::turn_prompt_preview::beside_preview;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
@@ -88,23 +87,19 @@ impl PresetEditor for ContextEditor {
 }
 
 impl Render for ContextEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.story.read(cx).is_expanded();
-        let diagnostics = self.diagnostics(cx);
-        let form = v_flex()
-            .size_full()
-            .gap_3()
-            .when(!expanded, |form| {
-                form.child(self.form.head.name_field(div(), cx))
-            })
-            .child(self.story.clone())
-            .children(editor_diagnostics(&diagnostics, cx))
-            .children(self.form.head.error_line(cx));
-        v_flex()
-            .debug_selector(|| CONTEXT_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(beside_preview(form, self.form.preview()))
-            .when(!expanded, |editor| editor.child(editor_footer(None, cx)))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.story.read(cx).is_expanded() {
+            self.form.expanded(self.story.clone(), window, cx)
+        } else {
+            let fields = v_flex()
+                .child(self.form.head.name_field(div(), cx))
+                .child(self.story.clone());
+            self.form.page(fields, window, cx)
+        };
+        EditorPage {
+            notice: editor_diagnostics(&self.diagnostics(cx), cx),
+            ..EditorPage::of(CONTEXT_EDITOR_SELECTOR, body)
+        }
+        .draw(&self.form.head, cx)
     }
 }

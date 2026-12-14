@@ -3,14 +3,20 @@
 
 use adamantine_app::preset_store::GlobalPreset;
 use adamantine_core::preset::NamedPreset as _;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window};
+use gpui::{
+    App, AppContext as _, Context, Div, Entity, EventEmitter, Render, Subscription, Window,
+    prelude::*,
+};
 use gpui_component::input::{InputEvent, TextareaState};
+use gpui_component::v_flex;
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal};
+use super::grid::Layout;
 use super::request::{AnyPreset, Draft, ItemId, LibraryRequest, RowItem};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
-use super::{Kind, LibraryEvent};
+use super::{Kind, LibraryEvent, PADDING};
+use crate::dialog_controls::room;
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.
@@ -144,6 +150,33 @@ impl<E: PresetEditor> LibraryEditor for E {
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         PresetEditor::collapse(self, window, cx)
+    }
+}
+
+impl<T> PresetForm<T> {
+    /// The form's `fields` beside the preview, or over it in one page where the Library is narrow.
+    pub(super) fn page(&self, fields: Div, window: &Window, cx: &App) -> Div {
+        match Layout::of(window, cx) {
+            Layout::Wide => self.beside_preview(self.head.form(fields)),
+            Layout::Narrow => self.head.form(fields.child(self.preview.clone())),
+        }
+    }
+
+    /// The one `field` that fills the form, beside the preview where the Library is wide.
+    pub(super) fn expanded(&self, field: impl IntoElement, window: &Window, cx: &App) -> Div {
+        let field = room().p(PADDING).child(field);
+        match Layout::of(window, cx) {
+            Layout::Wide => self.beside_preview(field),
+            Layout::Narrow => field,
+        }
+    }
+
+    fn beside_preview(&self, form: Div) -> Div {
+        let column = || v_flex().flex_1().min_w_0().h_full();
+        room()
+            .flex_row()
+            .child(column().child(form))
+            .child(column().py(PADDING).pr(PADDING).child(self.preview.clone()))
     }
 }
 

@@ -16,19 +16,20 @@ use gpui::{
     Subscription, Window, prelude::*,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{h_flex, v_flex};
 use thiserror::Error;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
 use super::request::{Draft, LibraryRequest};
 use super::world_book_draft::{
     NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, never_activates_hint,
 };
-use super::{Kind, LibraryEvent, NewItem};
+use super::{Kind, LibraryEvent, NewItem, PADDING};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
+use crate::dialog_controls::room;
 use crate::long_text::{LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
 
+const WORLD_BOOK_EDITOR_SELECTOR: &str = "world-book-editor";
 pub const ENTRY_FILTER_SELECTOR: &str = "world-book-entry-filter";
 pub const NEW_ENTRY_SELECTOR: &str = "world-book-new-entry";
 pub const ENTRY_TITLE_SELECTOR: &str = "world-book-entry-title";
@@ -554,26 +555,21 @@ impl LibraryEditor for WorldBookEditor {
 impl Render for WorldBookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.expanded(cx) {
-            self.expanded_content().into_any_element()
+            room().p(PADDING).child(self.form.content.clone())
         } else {
-            h_flex()
-                .flex_1()
-                .min_h_0()
+            room()
+                .p(PADDING)
+                .flex_row()
                 .gap_4()
                 .items_start()
                 .child(self.entry_column(window, cx))
                 .child(self.form_column(cx))
-                .into_any_element()
         };
-        v_flex()
-            .size_full()
-            .gap_3()
+        EditorPage::of(WORLD_BOOK_EDITOR_SELECTOR, body)
+            .draw(&self.head, cx)
             .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
                 editor.new_entry(window, cx);
             }))
-            .child(body)
-            .children(self.head.error_line(cx))
-            .child(editor_footer(None, cx))
     }
 }
 

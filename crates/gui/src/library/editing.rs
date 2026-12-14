@@ -3,12 +3,8 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    App, AppContext as _, Context, Entity, Role, SharedString, Subscription, Window, div,
-    prelude::*,
-};
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui::{App, AppContext as _, Context, Div, Entity, Subscription, Window, prelude::*};
+use gpui_component::button::Button;
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorForm, EditorId, LibraryEditor, Refusal};
@@ -16,6 +12,7 @@ use super::sampling_editor::PresetDraft;
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
 use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
+use crate::dialog_controls::room;
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
 use crate::settings_modal::Section;
@@ -474,42 +471,18 @@ impl Library {
         cx.notify();
     }
 
-    /// The editor with its header, which takes the whole of the modal.
-    pub(super) fn editor_view(
-        &self,
-        editor: &OpenEditor,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let breadcrumb: SharedString = self.breadcrumb(cx).unwrap_or_default().into();
-        let header = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
-                    .child(
-                        Button::new(EDITOR_BACK_SELECTOR)
-                            .small()
-                            .ghost()
-                            .icon(IconName::ArrowLeft)
-                            .label("Back")
-                            .on_click(cx.listener(|library, _, window, cx| {
-                                library.request_leave(Leave::ToList, window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("library-breadcrumb")
-                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                    .role(Role::Label)
-                    .aria_label(breadcrumb.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(breadcrumb),
-            )
-            .child(self.close_button(cx.theme().foreground, cx));
-        gpui_component::v_flex()
+    /// The header over an editor, with the way back to the list.
+    pub(super) fn editor_header(&self, cx: &Context<Self>) -> Div {
+        let back = Button::new(EDITOR_BACK_SELECTOR)
+            .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
+            .on_click(cx.listener(|library, _, window, cx| {
+                library.request_leave(Leave::ToList, window, cx);
+            }));
+        self.header_back(back, self.breadcrumb(cx).unwrap_or_default(), cx)
+    }
+
+    pub(super) fn editor_body(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {
+        room()
             .key_context(LIBRARY_EDITOR_CONTEXT)
             .on_action(cx.listener(|library, _: &SaveDraft, window, cx| {
                 if let Some(finished) = library.editor.as_ref().map(OpenEditor::finished) {
@@ -527,9 +500,6 @@ impl Library {
                     cx.propagate();
                 }
             }))
-            .size_full()
-            .gap(super::GAP)
-            .child(header)
-            .child(div().flex_1().min_h_0().child(editor.form.view()))
+            .child(editor.form.view())
     }
 }

@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::editor::{
-    BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+    BadName, DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal,
 };
 use super::regex_list::{scope_label, target_label};
 use super::request::{Draft, LibraryRequest};
@@ -460,12 +460,6 @@ impl Render for RegexEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
         let fields = v_flex()
-            .id("regex-editor-fields")
-            .flex_1()
-            .min_h_0()
-            .track_scroll(self.head.page())
-            .overflow_y_scroll()
-            .gap_3()
             .child(self.head.name_field(div().text_sm(), cx))
             .child(self.pattern_field(cx))
             .child(Self::field(
@@ -490,12 +484,6 @@ impl Render for RegexEditor {
                     ),
             )
             .child(self.preview_section(cx));
-        v_flex()
-            .debug_selector(|| REGEX_EDITOR_SELECTOR.to_owned())
-            .size_full()
-            .gap_3()
-            .child(fields)
-            .children(self.head.error_line(cx))
-            .child(editor_footer(None, cx))
+        EditorPage::of(REGEX_EDITOR_SELECTOR, self.head.form(fields)).draw(&self.head, cx)
     }
 }

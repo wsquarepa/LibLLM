@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    Pixels, StyledText, Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
+    HighlightStyle, Pixels, ScrollHandle, StyledText, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
@@ -19,7 +19,7 @@ use super::{
     new_chat_preset_selector,
 };
 use crate::detail_panel::section_label;
-use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
+use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE, page, room};
 use crate::group_settings::GroupSettings;
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 
@@ -115,6 +115,7 @@ pub(super) struct FinalizeStep {
     select: ChoiceSelect<PresetOption>,
     chosen: Uuid,
     group: Entity<GroupSettings>,
+    scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -140,6 +141,7 @@ impl FinalizeStep {
             select,
             chosen: DEFAULT_SAMPLING_PRESET_ID,
             group,
+            scroll: ScrollHandle::new(),
             _subscriptions: [subscription, group_changed],
         }
     }
@@ -250,20 +252,21 @@ impl NewChatWizard {
             )
     }
 
-    pub(super) fn finalize_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let expanded = self.scenario_expanded(cx);
-        v_flex()
-            .id("new-chat-finalize")
-            .size_full()
+    pub(super) fn finalize_body(&self, cx: &Context<Self>) -> Div {
+        let group = self
+            .character
+            .cast
+            .is_group()
+            .then(|| self.finalize.group.clone());
+        if self.scenario_expanded(cx) {
+            return room().p(PADDING).children(group);
+        }
+        let content = v_flex()
             .p(PADDING)
             .gap(SECTION_GAP)
-            // An expanded field fills the step and scrolls within itself.
-            .when(!expanded, |step| {
-                step.overflow_y_scroll().child(self.preset_section(cx))
-            })
-            .when(self.character.cast.is_group(), |step| {
-                step.child(self.finalize.group.clone())
-            })
+            .child(self.preset_section(cx))
+            .children(group);
+        page("new-chat-finalize", &self.finalize.scroll, content)
     }
 }
 

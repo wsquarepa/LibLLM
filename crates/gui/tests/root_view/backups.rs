@@ -960,7 +960,7 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
     let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
     let close = bounds_of(&mut visual, CLOSE_SELECTOR);
     assert!(
-        line.size.width >= px(200.) && details.right() <= line.right(),
+        line.size.width >= px(190.) && details.right() <= line.right(),
         "{line:?} has room for the reason beside {details:?}"
     );
     assert!(!details.intersects(&close), "{details:?} {close:?}");

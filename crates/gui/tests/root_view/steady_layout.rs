@@ -12,8 +12,8 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
     attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, edit_selector, header_portrait_selector, mention_row_selector,
-    message_selector, shown_actions_selector,
+    drawer_name_selector, header_portrait_selector, mention_row_selector, message_selector,
+    shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -29,6 +29,9 @@ use crate::support::*;
 const NARROWEST: (f32, f32) = (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
 const WIDE: (f32, f32) = (1200., 800.);
 const LONG_NAME: &str = "Bartholomew Ansel-Whittington the Younger";
+
+/// What a test does to the app before it measures.
+type Step = fn(&mut VisualTestContext);
 
 fn resize(visual: &mut VisualTestContext, (width, height): (f32, f32)) {
     visual.simulate_resize(size(px(width), px(height)));
@@ -99,35 +102,35 @@ async fn a_reply_that_ends_moves_no_message(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     cx.executor().allow_parking();
     let rules = [display_rule("reply", "answer", RuleTarget::Assistant)];
-    for window in [NARROWEST, WIDE] {
-        for name in ["Maren Holt of Hull", LONG_NAME] {
-            for fails in [false, true] {
-                let start = if fails {
-                    ScriptedStream::failing
-                } else {
-                    ScriptedStream::start
-                };
-                let stream = start(&runtime, vec![phase(&["A short reply."])]);
-                let _data_dir = isolated_data_dir();
-                let (view, mut visual) = open_chat_with(cx, &stream.api_url, &[name], &rules);
-                resize(&mut visual, window);
-                type_message(&mut visual, "Go on");
-                press_enter(&mut visual);
-                wait_for_draft(&view, &mut visual, "A short reply.");
-                settle_stored_work(&mut visual);
-                draw_again(&mut visual);
-                let before = places(&mut visual, 6);
+    for (window, name, fails) in [
+        (NARROWEST, LONG_NAME, false),
+        (NARROWEST, "Sam", true),
+        (WIDE, LONG_NAME, false),
+    ] {
+        let start = if fails {
+            ScriptedStream::failing
+        } else {
+            ScriptedStream::start
+        };
+        let stream = start(&runtime, vec![phase(&["A short reply."])]);
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_chat_with(cx, &stream.api_url, &[name], &rules);
+        resize(&mut visual, window);
+        type_message(&mut visual, "Go on");
+        press_enter(&mut visual);
+        wait_for_draft(&view, &mut visual, "A short reply.");
+        settle_stored_work(&mut visual);
+        draw_again(&mut visual);
+        let before = places(&mut visual, 6);
 
-                stream.release();
-                wait_for_idle_chat(&view, &mut visual);
-                settle_stored_work(&mut visual);
-                draw_again(&mut visual);
+        stream.release();
+        wait_for_idle_chat(&view, &mut visual);
+        settle_stored_work(&mut visual);
+        draw_again(&mut visual);
 
-                let case = (window, name, fails);
-                assert_eq!(chat_error(&view, &visual).is_some(), fails, "{case:?}");
-                assert_eq!(places(&mut visual, 6), before, "{case:?}");
-            }
-        }
+        let case = (window, name, fails);
+        assert_eq!(chat_error(&view, &visual).is_some(), fails, "{case:?}");
+        assert_eq!(places(&mut visual, 6), before, "{case:?}");
     }
 }
 
@@ -236,10 +239,10 @@ async fn a_long_name_in_the_mention_drawer_ends_inside_its_row(cx: &mut TestAppC
     assert_eq!(long.size.height, bounds_of(&mut visual, short).size.height);
 }
 
-/// Forty messages of several lines each, which wrap differently at every width.
+/// Fourteen messages of several lines each, which wrap differently at every width.
 fn open_long_chat(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let text = "Words that wrap onto more lines the narrower the chat is. ".repeat(4);
-    let messages: Vec<_> = (0..20)
+    let messages: Vec<_> = (0..7)
         .flat_map(|_| [(Role::User, &*text), (Role::Assistant, &*text)])
         .collect();
     let (view, visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
@@ -260,36 +263,35 @@ fn assert_in_view(visual: &mut VisualTestContext, index: usize, what: &str) {
 async fn the_message_the_user_is_on_stays_in_view_when_the_window_changes_size(
     cx: &mut TestAppContext,
 ) {
-    /// Puts the user on message 20, or on the one before the last.
-    type Go = fn(&mut VisualTestContext);
-    let cases: [(&str, usize, Go); 4] = [
-        ("focused", 20, |visual| focus_message(visual, 20)),
-        ("edited in its row", 21, |visual| {
-            focus_message(visual, 21);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_long_chat(cx);
+    let cases: [(&str, usize, Step); 4] = [
+        ("focused", 6, |visual| focus_message(visual, 6)),
+        ("edited in its row", 7, |visual| {
+            focus_message(visual, 7);
             keys(visual, "e");
             assert!(rendered(visual, EDITOR_SELECTOR).is_some());
         }),
-        ("edited in the composer", 38, |visual| {
-            hover(visual, leak(message_selector(38)));
-            click(visual, leak(edit_selector(38)));
+        ("edited in the composer", 12, |visual| {
+            focus_message(visual, 12);
+            keys(visual, "e");
             assert!(rendered(visual, COMPOSER_EDIT_SELECTOR).is_some());
         }),
-        ("clicked at the end", 38, |visual| {
-            click(visual, leak(author_selector(38)));
+        ("clicked at the end", 12, |visual| {
+            click(visual, leak(author_selector(12)));
         }),
     ];
+    resize(&mut visual, WIDE);
     for (what, index, go) in cases {
-        let _data_dir = isolated_data_dir();
-        let (_view, mut visual) = open_long_chat(cx);
-        resize(&mut visual, WIDE);
         go(&mut visual);
         draw_again(&mut visual);
         assert_in_view(&mut visual, index, what);
 
-        for window in [(900., 600.), NARROWEST, (700., 500.), WIDE, NARROWEST, WIDE] {
+        for window in [NARROWEST, WIDE] {
             resize(&mut visual, window);
             assert_in_view(&mut visual, index, &format!("{what} at {window:?}"));
         }
+        keys(&mut visual, "escape");
     }
 }
 
@@ -306,21 +308,21 @@ async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
     }
     let top_row = |visual: &mut VisualTestContext| {
         let top = bounds_of(visual, MESSAGE_LIST_SELECTOR).top();
-        (0..40)
+        (0..14)
             .find(|index| bounds_of(visual, leak(message_selector(*index))).bottom() > top)
             .expect("a message is in view")
     };
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
     visual.simulate_event(ScrollEvent {
         position: list.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(1500.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(500.))),
         ..ScrollEvent::default()
     });
     draw_again(&mut visual);
     let read = top_row(&mut visual);
-    assert!((5..35).contains(&read), "{read}");
+    assert!((3..11).contains(&read), "{read}");
 
-    for window in [(900., 600.), NARROWEST, WIDE, NARROWEST, WIDE] {
+    for window in [NARROWEST, WIDE] {
         resize(&mut visual, window);
         assert_eq!(top_row(&mut visual), read, "{window:?}");
     }

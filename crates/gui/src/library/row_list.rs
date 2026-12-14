@@ -79,7 +79,7 @@ impl Library {
     }
 
     /// Opens the menu of the row `id`, at `at` in window coordinates, with the cursor moved onto
-    /// it.
+    /// it, unless it is no longer listed.
     pub(super) fn show_row_menu(
         &mut self,
         id: RowId,
@@ -87,8 +87,10 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.browser.select_clicked(&id, cx) {
+            return;
+        }
         self.browser.settle(cx);
-        self.browser.select_id(&id, cx);
         window.focus(self.browser.row_focus(), cx);
         let items = self.menu_items(cx);
         self.browser.open_menu(Some(id), at, items, window, cx);

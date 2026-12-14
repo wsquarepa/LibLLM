@@ -293,4 +293,19 @@ mod tests {
 
         assert_eq!(visual.debug_bounds(DETAIL_SELECTOR), None);
     }
+
+    #[gpui::test]
+    fn the_menu_of_a_rule_just_deleted_opens_for_no_other(cx: &mut TestAppContext) {
+        let [a, b, c] = &rules(["a", "b", "c"]);
+        let (library, visual) = library_of(cx, WIDE, Kind::RegexRule, listed(&[a, b, c]));
+        library.update_in(visual, |library, window, cx| {
+            library.select_item(&ItemId::RegexRule(c.id), window, cx);
+        });
+        let row = object_selector(Kind::RegexRule, b.id);
+
+        click_as_listed(&library, visual, listed(&[a, c]), MouseButton::Right, row);
+
+        let selected = library.read_with(visual, |library, _| library.selected_row());
+        assert_eq!(selected, Some(c.id));
+    }
 }

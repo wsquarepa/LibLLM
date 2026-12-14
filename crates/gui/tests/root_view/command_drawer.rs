@@ -5,7 +5,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_passkey;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS, Screen};
+use adamantine_gui::app_view::{AppView, Screen};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     DOCKED_BANNER_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR,
@@ -37,8 +37,6 @@ fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {
     visual.simulate_keystrokes("ctrl-a backspace");
     type_into_focus(visual, text);
 }
-
-const DRAFT: &str = "a half-written reply";
 
 #[gpui::test]
 async fn the_drawer_opens_on_top_of_the_composer_and_lists_every_command(cx: &mut TestAppContext) {
@@ -190,22 +188,6 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
         chat_note(&view, &visual).as_deref(),
         Some("Unknown command /zzz")
     );
-}
-
-#[gpui::test]
-async fn the_shortcut_never_edits_a_message_being_written(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    type_message(&mut visual, DRAFT);
-    visual.simulate_keystrokes(PANE_FOCUS_KEYS[0]);
-    visual.run_until_parked();
-
-    visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
-    visual.run_until_parked();
-
-    assert!(composer_focused(&view, &mut visual));
-    assert_eq!(composer_text(&view, &visual), DRAFT);
-    assert!(!drawer_open(&view, &visual));
 }
 
 #[gpui::test]

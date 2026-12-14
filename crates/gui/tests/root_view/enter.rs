@@ -4,11 +4,12 @@
 use adamantine_core::config::Config;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR, SEND_HINT_SELECTOR,
     SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
@@ -290,6 +291,55 @@ async fn the_modifier_and_send_take_the_highlighted_command_as_enter_does(cx: &m
             assert_eq!(composer_text(&view, &visual), "", "{case:?}");
         }
     }
+}
+
+#[gpui::test]
+async fn the_shortcut_lists_the_commands_over_a_message_and_keeps_it(cx: &mut TestAppContext) {
+    const DRAFT: &str = "a half-written reply";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["Hi again"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &messages);
+    type_message(&mut visual, DRAFT);
+    press(&mut visual, PANE_FOCUS_KEYS[0]);
+    press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
+    assert!(drawer_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+    press(&mut visual, "escape");
+    assert!(!drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), DRAFT);
+
+    press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
+    for _ in 0..solo_commands().len() {
+        if highlighted_command(&view, &visual) == Some("/macro") {
+            break;
+        }
+        press(&mut visual, "down");
+    }
+    for key in ["tab", "enter"] {
+        press(&mut visual, key);
+        assert_eq!(
+            chat_note(&view, &visual).as_deref(),
+            Some("Send or clear the text to run a macro."),
+            "{key}"
+        );
+        assert_eq!(composer_text(&view, &visual), DRAFT, "{key}");
+    }
+
+    press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
+    while highlighted_command(&view, &visual) != Some("/retry") {
+        press(&mut visual, "down");
+    }
+    assert_eq!(send_hint(&view, &visual), "Enter to retry the reply");
+    press(&mut visual, "enter");
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "Hi again"]);
+    assert_eq!(composer_text(&view, &visual), DRAFT);
+    assert!(!drawer_open(&view, &visual));
 }
 
 /// The hint and its reasons differ in length, and so does the count beside them, yet neither may

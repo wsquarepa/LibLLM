@@ -7,6 +7,7 @@
 //! is filled in for its arguments, or runs when its name is typed in full, and a character is
 //! mentioned. Escape closes the drawer and puts back what was typed before a row
 //! filled anything in. A click runs a command, fills a Macro in and mentions a character.
+//! Over a message, which Ctrl/Cmd+K leaves as it is, Tab runs a command too.
 //!
 //! The owner gives the Macros ahead ([`ChatView::show_macros`]), so each key has a list to act on.
 //! Macros that could not be read say why in the drawer for as long as one's name is being typed.
@@ -24,7 +25,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use super::ChatView;
 use super::dock::docked_surface;
-use super::drawer::{Accept, Drawer, Row, Unlisted, drawer_for};
+use super::drawer::{Accept, Beneath, Drawer, Row, Unlisted, commands_over_draft, drawer_for};
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
 pub const DRAWER_SELECTOR: &str = "composer-drawer";
@@ -159,18 +160,24 @@ impl ChatView {
         self.drawer.as_ref()
     }
 
-    /// Ctrl/Cmd+K: puts the keyboard focus in the composer and, when it is empty, types the slash
-    /// that opens the drawer. A draft is never edited: with a command name being typed the drawer
-    /// opens on it again, and with a message the shortcut only focuses the composer.
+    /// Ctrl/Cmd+K: puts the keyboard focus in the composer and lists the commands: those that match
+    /// the name being typed, or else all of them. The empty composer gets the slash that a name
+    /// starts with, and a message stays as it is.
     pub(crate) fn open_command_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The drawer takes the place of the other lists of choices.
         self.chips.update(cx, |chips, cx| chips.dismiss_menu(cx));
         window.focus(&self.composer_focus(cx), cx);
-        if self.composer.read(cx).value().is_empty() {
+        let text = self.composer.read(cx).value();
+        if text.is_empty() {
             self.put_in_composer(DRAWER_TRIGGER.to_owned(), window, cx);
             self.draft_changed(cx);
-        } else {
-            self.relist_drawer(cx);
+            return;
+        }
+        self.relist_drawer(cx);
+        if self.drawer.is_none() || !text.starts_with(DRAWER_TRIGGER) {
+            self.drawer = commands_over_draft(self.answerer());
+            self.drawer_scroll.scroll_to_item(0);
+            cx.notify();
         }
     }
 
@@ -197,8 +204,8 @@ impl ChatView {
     }
 
     /// Opens the drawer on what matches the composer's text, or closes it when nothing does.
-    /// `typed` is what the composer held before a row filled the text in, if one did.
-    pub(super) fn list_drawer(&mut self, typed: Option<String>, cx: &mut Context<Self>) {
+    /// `beneath` says how the text came to be there.
+    pub(super) fn list_drawer(&mut self, beneath: Beneath, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
         self.drawer = drawer_for(
             &composer.value(),
@@ -207,21 +214,31 @@ impl ChatView {
             &self.macros,
             &self.offered_mentions(cx),
         )
-        .map(|drawer| Drawer { typed, ..drawer });
+        .map(|drawer| Drawer { beneath, ..drawer });
         self.drawer_scroll.scroll_to_item(0);
         cx.notify();
     }
 
     /// [`Self::list_drawer`] for a text that has not changed, which leaves the highlight on its row.
+    /// The commands listed over a message do not follow from it and stay.
     pub(super) fn relist_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.is_over_draft() {
+            return;
+        }
         let before = self.drawer.take();
-        self.list_drawer(None, cx);
+        self.list_drawer(Beneath::Typed, cx);
         if let Some(before) = before {
             self.drawer = self.drawer.take().map(|open| open.in_place_of(before));
         }
         if let Some(drawer) = &self.drawer {
             self.drawer_scroll.scroll_to_item(drawer.selected);
         }
+    }
+
+    /// Whether the drawer lists the commands over a message that they leave alone.
+    pub(super) fn is_over_draft(&self) -> bool {
+        let drawer = self.drawer.as_ref();
+        drawer.is_some_and(|drawer| drawer.beneath == Beneath::Draft)
     }
 
     /// Closes the drawer and leaves the composer's text as it is.
@@ -237,7 +254,7 @@ impl ChatView {
         let Some(drawer) = self.drawer.take() else {
             return;
         };
-        if let Some(typed) = drawer.typed {
+        if let Beneath::FilledIn { typed } = drawer.beneath {
             self.put_in_composer(typed, window, cx);
         }
         cx.stop_propagation();
@@ -272,14 +289,15 @@ impl ChatView {
     /// Puts `text` in the composer, which may list what comes next. Escape puts back what was typed
     /// before.
     pub(super) fn fill_in(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self
-            .drawer
-            .take()
-            .and_then(|open| open.typed)
-            .unwrap_or_else(|| self.composer.read(cx).value().to_string());
+        let typed = match self.drawer.take().map(|open| open.beneath) {
+            Some(Beneath::FilledIn { typed }) => typed,
+            Some(Beneath::Typed | Beneath::Draft) | None => {
+                self.composer.read(cx).value().to_string()
+            }
+        };
         self.put_in_composer(text, window, cx);
         self.open.note = None;
-        self.list_drawer(Some(typed), cx);
+        self.list_drawer(Beneath::FilledIn { typed }, cx);
     }
 
     /// Replaces the composer's text with `text`, with the caret at its end. The draft reports no

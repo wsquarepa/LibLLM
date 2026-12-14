@@ -67,6 +67,8 @@ pub(super) enum Blocked {
     /// Directed mode never chooses a speaker.
     NextInDirected,
     CommandWhileEditing,
+    /// A Macro is filled in and run in the composer, where a message is being written.
+    MacroOverDraft,
     UnknownCommand(String),
 }
 
@@ -100,6 +102,7 @@ impl Blocked {
             Self::NextTakesNoName => "/next takes no name. Type @ and a name instead.",
             Self::NextInDirected => "Type @ and a name to choose who speaks.",
             Self::CommandWhileEditing => "Commands are unavailable while editing a message.",
+            Self::MacroOverDraft => "Send or clear the text to run a macro.",
             Self::UnknownCommand(_) => return self.reason(),
         }
         .into()
@@ -149,7 +152,10 @@ impl ChatView {
             Input::Command { command, args } => (command, args),
         };
         let (does, blocked) = match command.action {
-            Action::Macro if args.is_empty() => (Does::Fill(format!("{} ", command.name)), None),
+            Action::Macro if args.is_empty() => (
+                Does::Fill(format!("{} ", command.name)),
+                self.is_over_draft().then_some(Blocked::MacroOverDraft),
+            ),
             Action::Macro => (
                 Does::RunMacro(text.to_owned()),
                 self.holds_message(text, cx),
@@ -280,19 +286,19 @@ impl ChatView {
             }
             Does::RunMacro(invocation) => cx.emit(ChatViewEvent::RunMacro(invocation)),
             Does::NewChat => {
-                self.clear_composer(window, cx);
+                self.take_command(window, cx);
                 cx.emit(ChatViewEvent::NewSession);
             }
             Does::Retry => {
-                self.clear_composer(window, cx);
+                self.take_command(window, cx);
                 self.begin(Asked::LastReply, window, cx);
             }
             Does::Continue => {
-                self.clear_composer(window, cx);
+                self.take_command(window, cx);
                 self.begin(Ask::Continue.into(), window, cx);
             }
             Does::NextRound => {
-                self.clear_composer(window, cx);
+                self.take_command(window, cx);
                 self.next_round(window, cx);
             }
             Does::Fill(text) => self.fill_in(text, window, cx),
@@ -301,6 +307,16 @@ impl ChatView {
                 self.close_drawer(cx);
                 cx.emit(ChatViewEvent::NewMacro);
             }
+        }
+    }
+
+    /// Takes the command that is about to run out of the composer. One taken from the drawer over a
+    /// message was never in it.
+    fn take_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_over_draft() {
+            self.close_drawer(cx);
+        } else {
+            self.clear_composer(window, cx);
         }
     }
 

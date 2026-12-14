@@ -5,6 +5,8 @@
 //! - the Macros, while the name of one is being typed after `/macro ` or `/m `;
 //! - the characters, while a mention is being typed: an `@` at the start of a line or after
 //!   whitespace, then the start of a name, up to the caret.
+//!
+//! Ctrl/Cmd+K lists the commands over a message too ([`commands_over_draft`]), which stays as it is.
 
 use std::ops::Range;
 
@@ -88,6 +90,17 @@ impl Row {
     }
 }
 
+/// What the composer holds under the open drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Beneath {
+    /// What the drawer lists the matches of.
+    Typed,
+    /// What a row filled in. Escape puts back `typed`, which was there before.
+    FilledIn { typed: String },
+    /// A message, which no row touches.
+    Draft,
+}
+
 /// The open drawer.
 pub struct Drawer {
     /// What assistive technology calls the drawer.
@@ -97,8 +110,7 @@ pub struct Drawer {
     pub listed: Result<Vec<Row>, Unlisted>,
     /// The index of the highlighted row.
     pub selected: usize,
-    /// What the composer held before a row first filled it in, which Escape puts back.
-    pub(super) typed: Option<String>,
+    pub(super) beneath: Beneath,
 }
 
 impl Drawer {
@@ -114,7 +126,7 @@ impl Drawer {
             heading,
             listed,
             selected: 0,
-            typed: None,
+            beneath: Beneath::Typed,
         })
     }
 
@@ -129,7 +141,7 @@ impl Drawer {
     }
 
     /// This drawer in place of `before`, which was open on the same text: the highlight stays on the
-    /// row that fills the same in, while it is still listed, and Escape puts the same text back.
+    /// row that fills the same in, while it is still listed, and Escape does the same.
     pub(super) fn in_place_of(self, before: Self) -> Self {
         let selected = before
             .highlighted()
@@ -137,7 +149,7 @@ impl Drawer {
             .unwrap_or(0);
         Self {
             selected,
-            typed: before.typed,
+            beneath: before.beneath,
             ..self
         }
     }
@@ -163,6 +175,19 @@ pub(super) fn drawer_for(
     commands_for(text, answerer)
         .or_else(|| macros_for(text, macros))
         .or_else(|| mentions_for(text, cursor, mentions))
+}
+
+/// Every command, listed over a message in the composer. Tab takes a row as the key that sends does,
+/// as filling a command in would replace the message.
+pub(super) fn commands_over_draft(answerer: Answerer) -> Option<Drawer> {
+    let mut drawer = commands_for("/", answerer)?;
+    for row in drawer.listed.iter_mut().flatten() {
+        row.tab = row.enter.clone();
+    }
+    Some(Drawer {
+        beneath: Beneath::Draft,
+        ..drawer
+    })
 }
 
 /// The commands that match the name in `text`: those with a name or alias that starts with it,

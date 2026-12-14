@@ -53,7 +53,7 @@ pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::ComposerEdit;
 use self::condensing::ActiveCondensing;
-use self::drawer::MacroList;
+use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
     DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
@@ -2113,7 +2113,7 @@ impl ChatView {
         self.open.note = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
-        self.list_drawer(None, cx);
+        self.list_drawer(Beneath::Typed, cx);
         self.hide_who_speaks_next_for_typing(cx);
         self.recount_prompt(cx);
     }

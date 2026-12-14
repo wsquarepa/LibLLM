@@ -32,10 +32,10 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputContent, InputEvent, TextareaState};
 use gpui_component::text::TextViewState;
@@ -127,6 +127,9 @@ pub const MESSAGE_COLUMN_SELECTOR: &str = "chat-message-column";
 /// Names the dock under the messages, which has the message column's bounds.
 pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
+/// Names the empty composer's text up to its hints, then the hints.
+pub const PLACEHOLDER_SELECTOR: &str = "composer-placeholder";
+pub const PLACEHOLDER_HINTS_SELECTOR: &str = "composer-placeholder-hints";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
 /// Names the close button of the docked banner.
@@ -849,8 +852,6 @@ struct MessageLook {
 }
 
 pub struct ChatView {
-    /// The window the chat is in, through which the composer's placeholder is set.
-    window: AnyWindowHandle,
     display: Arc<DisplaySettings>,
     /// The open session.
     open: Open,
@@ -940,11 +941,7 @@ impl ChatView {
     /// A chat showing messages the way `display` says. The reply streaming in is shown through
     /// the same display rules as the stored messages.
     pub fn new(display: Arc<DisplaySettings>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, COMPOSER_MAX_ROWS)
-                .placeholder(composer::placeholder_for(None))
-        });
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, COMPOSER_MAX_ROWS));
         let subscription = cx.subscribe_in(
             &composer,
             window,
@@ -964,7 +961,6 @@ impl ChatView {
             view.drop_stale_note(cx);
         });
         Self {
-            window: window.window_handle(),
             display,
             open: Open::default(),
             drawn_status: None,
@@ -1368,7 +1364,6 @@ impl ChatView {
             };
             self.show_active_entries(cx);
         }
-        self.sync_placeholder(cx);
         let edited = self.open.editing.as_ref().map(|editing| editing.node_id);
         let edited = edited.or_else(|| self.composer_edit_node());
         if edited.is_some_and(|node_id| self.row_of(node_id).is_none()) {

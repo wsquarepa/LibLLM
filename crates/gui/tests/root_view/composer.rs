@@ -9,7 +9,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    PLACEHOLDER_HINTS_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, PERSONA_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR,
@@ -25,7 +26,7 @@ use tokio::runtime::Runtime;
 use crate::support::*;
 
 fn composer_placeholder(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
-    chat_value(view, visual, |chat, cx| chat.composer_placeholder(cx))
+    chat_value(view, visual, |chat, _| chat.composer_placeholder())
 }
 
 fn writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -122,7 +123,7 @@ async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext
     assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
 }
 
-const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+const COMPOSER_HINTS: &str = " / commands  \u{b7}  @ mention";
 
 #[gpui::test]
 async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppContext) {
@@ -158,6 +159,33 @@ async fn the_composer_placeholder_names_no_one_in_a_group_chat(cx: &mut TestAppC
     let (view, visual) = open_visual_app_with(cx, startup);
 
     assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+}
+
+#[gpui::test]
+async fn the_placeholder_ends_inside_the_field_and_hints_only_where_both_fit(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    for (width, hints) in [(MIN_WINDOW_WIDTH, false), (1200., true)] {
+        visual.simulate_resize(size(px(width), px(800.)));
+        draw_again(&mut visual);
+
+        let field = bounds_of(&mut visual, COMPOSER_SELECTOR);
+        let name = bounds_of(&mut visual, PLACEHOLDER_SELECTOR);
+        let shown = bounds_of(&mut visual, PLACEHOLDER_HINTS_SELECTOR);
+        assert!(
+            name.left() > field.left() && name.right() < field.right(),
+            "{name:?} {field:?}"
+        );
+        assert_eq!(shown.top() < name.bottom(), hints, "{shown:?} {name:?}");
+        assert!(shown.right() < field.right() || !hints, "{shown:?}");
+    }
+
+    focus_composer(&mut visual);
+    visual.simulate_input("Hello");
+    assert_eq!(rendered(&mut visual, PLACEHOLDER_SELECTOR), None);
 }
 
 /// Opens the chat of a session whose character is Ada, sends a message and leaves the reply

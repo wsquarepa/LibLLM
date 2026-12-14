@@ -35,11 +35,11 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Send a message or save an inline message edit | Enter or Ctrl+Enter | Enter or Cmd+Enter |
 | Insert a newline in the composer or message editor | Shift+Enter | Shift+Enter |
 | Submit the passkey or save a settings field | Enter | Enter |
-| Move through command drawer, picker or slash-command choices | Up / Down | Up / Down |
+| Move through drawer or picker choices | Up / Down | Up / Down |
 | Run a drawer command or choose a picker entry | Enter | Enter |
-| Complete a slash-command suggestion | Tab / Enter | Tab / Enter |
+| Complete a command name | Tab | Tab |
 | Stop a streaming reply | Escape | Escape |
-| Close the command drawer or suggestions, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
+| Close the drawer, cancel an inline edit or rename, or close settings / a dialog / a menu | Escape | Escape |
 | Open the selected sampling preset in its editor (in a narrow window, show its details) | Enter | Enter |
 | New sampling preset, with the Library on Sampling presets | Ctrl+N | Cmd+N |
 | Duplicate the selected sampling preset | Ctrl+D | Cmd+D |
@@ -49,7 +49,7 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Edit, duplicate or create a preset from the Sampling preset chip's menu | F2 / Ctrl+D / Ctrl+N | F2 / Cmd+D / Cmd+N |
 
 With "Send with Enter" switched off in Settings, Shift+Enter sends from the composer and Enter
-inserts a newline there, and Shift+Enter takes Enter's part in slash-command suggestions. The
+inserts a newline there, and Shift+Enter takes Enter's part in the drawer. The
 inline message editor keeps the keys above.
 
 In messages, use Up/Down to focus a message, then Tab to reach its thought toggle,
@@ -73,17 +73,14 @@ shortcuts apply to session rows, so typing in the rename field keeps its normal 
 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
 or by typing `/` into an empty composer. Type to filter by name, alias or description, then
-press Enter or click a command; the draft is left as it is. For example, type `clear` and press
-Enter to start an empty session. Escape closes the drawer and returns to the composer, and so
-does choosing a command. The commands are `/clear`, `/retry`, `/continue` (alias `/cont`) and
+press Enter or click a command to run it. For example, type `/clear` and press Enter to start an
+empty session. `/macro` needs a name, so Enter fills it in and lists your macros. Tab fills the
+highlighted name in without running it. Escape closes the drawer and puts back what you typed
+before it filled anything in. The commands are `/clear`, `/retry`, `/continue` (alias `/cont`) and
 `/macro` (alias `/m`).
 
-A command name that is pasted into the composer, or typed in front of other text, gets
-suggestions there: they fill a partial name first, and Enter on a complete command runs it.
-To send a message that starts with a slash, begin it with two (`//`). In an empty composer the
-first opens the drawer, and the second, typed while the query is empty, closes it and puts both
-into the composer.
-Escape closes the command drawer, a suggestion list or an inline editor before stopping a reply.
+To send a message that starts with a slash, begin it with two (`//`).
+Escape closes the drawer or an inline editor before stopping a reply.
 Text fields also support the platform's usual selection, clipboard and undo shortcuts.
 
 When a reply breaks off, because the server reports an error or the connection is lost, what

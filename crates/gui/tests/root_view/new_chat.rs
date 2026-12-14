@@ -217,7 +217,7 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
     open_wizard(&view, &mut visual);
 
     type_text(&mut visual, "ada");
-    keys(&mut visual, "tab right space");
+    keys(&mut visual, "down enter");
     assert_eq!(chosen_character(&view, &visual).as_deref(), Some(ADA_NAME));
     keys(&mut visual, primary_enter());
 

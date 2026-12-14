@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     Image, Pixels, Render, Role, SharedString, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::persona_step::WITHOUT_DESCRIPTION;
@@ -233,6 +233,15 @@ impl CardPicker {
         self.set_card_cursor(Some(start.unwrap_or(0)), cx);
     }
 
+    /// Moves the keyboard from the filter to the cards, if any is listed. Taking the focus places
+    /// the cursor, as it does on Tab.
+    fn leave_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.grid.is_empty() {
+            window.focus(self.grid.focus(), cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn card_to_describe(&self) -> Option<&LibraryEntry<CardId>> {
         self.cursor_card()
             .or_else(|| self.card(self.starts_on()?))
@@ -450,6 +459,9 @@ impl Render for CardPicker {
                         div()
                             .debug_selector(|| WIZARD_FILTER_SELECTOR.to_owned())
                             .flex_shrink_0()
+                            .capture_action(cx.listener(|picker, _: &MoveDown, window, cx| {
+                                picker.leave_filter(window, cx);
+                            }))
                             .child(search_field(&self.filter, self.words.search, cx)),
                     )
                     .child(

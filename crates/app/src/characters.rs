@@ -360,6 +360,7 @@ pub fn duplicate<Id: RoleId>(
 }
 
 /// The authored objects the Library can browse.
+#[derive(Clone)]
 pub struct LibraryEntries {
     pub characters: Vec<LibraryEntry<CharacterId>>,
     pub personas: Vec<LibraryEntry<PersonaId>>,

@@ -120,12 +120,17 @@ impl PersonaStep {
         cx.notify();
     }
 
-    /// Lists "No persona" and then `personas`.
+    /// Lists "No persona" and then `personas`, which the store holds by now. A picked persona that
+    /// is gone leaves the choice open.
     pub(super) fn list(
         &mut self,
         personas: Vec<LibraryEntry<PersonaId>>,
         cx: &mut Context<NewChatWizard>,
     ) {
+        let picked_is_gone = match &self.pick {
+            PersonaPick::Persona(id) => !personas.iter().any(|persona| persona.id == *id),
+            PersonaPick::Undecided | PersonaPick::Without => false,
+        };
         let without = LibraryEntry {
             id: None,
             name: WITHOUT_LABEL.to_owned(),
@@ -138,6 +143,9 @@ impl PersonaStep {
             .chain(portrait_entries(personas))
             .collect();
         self.picker.update(cx, |picker, cx| picker.list(cards, cx));
+        if picked_is_gone {
+            self.show_pick(PersonaPick::Undecided, cx);
+        }
     }
 
     /// The name of the chosen persona, or `None` without one.

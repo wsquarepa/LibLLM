@@ -1446,6 +1446,89 @@ async fn a_member_renamed_over_the_last_step_joins_the_group_under_the_new_name(
 }
 
 #[gpui::test]
+async fn personas_changed_over_a_later_step_are_the_ones_the_persona_step_shows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME], Some(CHARLES_NAME));
+    open_cards_over_the_last_step(&mut visual, Kind::Persona);
+
+    click(&mut visual, NEW_SELECTOR);
+    type_into_focus(&mut visual, "Abe");
+    save(&mut visual);
+    click(&mut visual, leak(library_card(Kind::Persona, DANA_NAME)));
+    press(&mut visual, "f2");
+    press(&mut visual, "tab");
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "A writer.");
+    save(&mut visual);
+    delete_card(&mut visual, Kind::Persona, CHARLES_NAME);
+    press(&mut visual, "escape");
+
+    assert_eq!(chosen_persona(&view, &visual), PersonaPick::Undecided);
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Choose a persona to continue")
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert_eq!(open_id(&view, &visual), Some(first), "nothing is created");
+    click(&mut visual, WIZARD_BACK_SELECTOR);
+    assert_eq!(wizard_cards(&view, &visual), ["No persona", "Abe", "Dana"]);
+    click(&mut visual, leak(new_chat_persona(Some(DANA_NAME))));
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::about).as_deref(),
+        Some("A writer.")
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    let created = open_id(&view, &visual).expect("the new session is open");
+    assert_eq!(
+        stored_roles(&created),
+        (Some(ADA_NAME.to_owned()), Some(DANA_NAME.to_owned()))
+    );
+}
+
+#[gpui::test]
+async fn a_persona_picture_changed_over_a_later_step_shows_on_the_persona_step(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    let charles = persona_id(CHARLES_NAME);
+    let db = stored_database();
+    db.set_persona_picture(
+        &charles,
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+    )
+    .expect("the first picture is stored");
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME], Some(CHARLES_NAME));
+    open_cards_over_the_last_step(&mut visual, Kind::Persona);
+    click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
+
+    let path = data_dir.path().join("picture.png");
+    let icon = include_bytes!("../../../../packaging/icons/dev.wsquarepa.Adamantine-256.png");
+    std::fs::write(&path, icon).expect("the picture file is written");
+    choose_picture(&mut visual, Some(&path));
+    press(&mut visual, "escape");
+    click(&mut visual, WIZARD_BACK_SELECTOR);
+
+    let stored = db
+        .load_persona_picture(&charles)
+        .expect("the picture is read");
+    let portrait = PortraitId::Persona(charles);
+    wait_until(&mut visual, |visual| {
+        wizard_value(&view, visual, |wizard, cx| {
+            wizard
+                .picture(&portrait, cx)
+                .map(|image| image.bytes.clone())
+        }) == stored
+    });
+}
+
+#[gpui::test]
 async fn a_preset_deleted_over_the_wizard_gives_way_to_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, warm) = open_wizard_app(cx, None);

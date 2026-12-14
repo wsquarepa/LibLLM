@@ -244,7 +244,7 @@ impl AppView {
         );
     }
 
-    /// Offers the characters or sampling presets of `listing` in an open wizard, which the Library
+    /// Offers the characters and personas, or the sampling presets, of `listing` in an open wizard, which the Library
     /// covers while it changes them.
     pub(super) fn relist_new_chat(
         &self,
@@ -257,7 +257,7 @@ impl AppView {
         };
         match listing {
             Listing::Cards(Ok(entries)) => wizard.update(cx, |wizard, cx| {
-                wizard.list_characters(entries.characters.clone(), window, cx);
+                wizard.list_cards(entries.clone(), window, cx);
             }),
             Listing::SamplingPresets(Ok(presets)) => wizard.update(cx, |wizard, cx| {
                 wizard.list_presets(presets, window, cx);

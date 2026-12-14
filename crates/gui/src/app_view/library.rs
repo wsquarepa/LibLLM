@@ -479,7 +479,7 @@ impl AppView {
         }
     }
 
-    /// Shows `picture` as the one of `card` now in the open Library.
+    /// Shows `picture` as the one of `card` now in the open Library and new-chat wizard.
     pub(super) fn show_stored_picture(
         &mut self,
         card: PortraitId,
@@ -488,6 +488,11 @@ impl AppView {
     ) {
         let StoredPicture { key, png } = picture;
         let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
+        if let Some(wizard) = self.new_chat_wizard() {
+            wizard.update(cx, |wizard, cx| {
+                wizard.show_changed_picture(card.clone(), picture.clone(), cx);
+            });
+        }
         if let Some(library) = self.library() {
             library.update(cx, |library, cx| {
                 library.show_changed_picture(card, picture, cx);

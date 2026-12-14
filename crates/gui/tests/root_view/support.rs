@@ -69,8 +69,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    Act, DraftHead, Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, action_selector,
-    object_selector, parameter_selector, rail_selector,
+    Act, CHANGE_PICTURE_SELECTOR, DraftHead, Kind, Library, PreviewSourceKind,
+    TurnPromptPreviewPane, action_selector, object_selector, parameter_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -2684,6 +2684,18 @@ pub(crate) fn corrupt_stored_card(name: &str) {
             [id.to_string()],
         )
         .expect("the card is corrupted");
+}
+
+/// Clicks Change picture and answers the native file dialog with `choice`.
+pub(crate) fn choose_picture(visual: &mut VisualTestContext, choice: Option<&std::path::Path>) {
+    click(visual, CHANGE_PICTURE_SELECTOR);
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let choice = choice.map(|path| vec![path.to_path_buf()]);
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        choice
+    });
+    settle_stored_work(visual);
 }
 
 /// Gives the card `name` the name `other` behind the app's back, as only a damaged database

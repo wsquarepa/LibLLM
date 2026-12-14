@@ -194,6 +194,17 @@ impl CardPicker {
         self.grid.picture(id)
     }
 
+    /// Shows `picture` as the one of `portrait` now.
+    pub(super) fn show_changed_picture(
+        &mut self,
+        portrait: PortraitId,
+        picture: Option<Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.replace_picture(portrait, picture);
+        cx.notify();
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.grid.place_cursor(None);
         let kept = matching_positions(&self.cards, &self.filter.read(cx).value());

@@ -1,6 +1,6 @@
 //! Step 1: the characters to choose from, and without any, the ways on.
 
-use adamantine_app::characters::LibraryEntry;
+use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::MAX_GROUP_SIZE;
 use gpui::{
@@ -70,12 +70,15 @@ impl NewChatWizard {
         self.character.cast.ids()
     }
 
-    /// Lists `characters`, which the store holds by now, and drops the chosen ones that are gone.
-    /// On the first step the focus stays in it when its ways on give way to the grid or the other
-    /// way round.
-    pub(crate) fn list_characters(
+    /// Lists the characters and personas that the store holds by now, and drops the chosen ones
+    /// that are gone. On the first step the focus stays in it when its ways on give way to the grid
+    /// or the other way round.
+    pub(crate) fn list_cards(
         &mut self,
-        characters: Vec<LibraryEntry<CharacterId>>,
+        LibraryEntries {
+            characters,
+            personas,
+        }: LibraryEntries,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -86,6 +89,7 @@ impl NewChatWizard {
         self.character
             .picker
             .update(cx, |picker, cx| picker.list(cards, cx));
+        self.persona.list(personas, cx);
         match self.step {
             Step::Character => {
                 if was_empty != self.has_no_characters(cx)

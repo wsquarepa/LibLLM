@@ -123,7 +123,7 @@ pub(crate) enum ChosenCast {
 pub(crate) enum WizardEvent {
     /// Answered by closing the wizard and opening a session without a character.
     StartWithoutCharacter,
-    /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_characters`].
+    /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_cards`].
     ImportCharacter,
     CreateCharacter,
     /// Answered to the picker that asks.
@@ -223,8 +223,7 @@ impl NewChatWizard {
             focus: cx.focus_handle(),
         };
         wizard.refuse_cards(unreadable, cx);
-        wizard.list_characters(cards.characters, window, cx);
-        wizard.persona.list(cards.personas, cx);
+        wizard.list_cards(cards, window, cx);
         wizard.persona.preselect(cx);
         wizard
     }
@@ -273,6 +272,22 @@ impl NewChatWizard {
         for picker in [&self.character.picker, &self.persona.picker] {
             picker.update(cx, |picker, cx| picker.refuse_cards(unreadable.clone(), cx));
         }
+    }
+
+    /// Shows `picture` as the one of `portrait`, which the Library changed.
+    pub(crate) fn show_changed_picture(
+        &mut self,
+        portrait: PortraitId,
+        picture: Option<Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = match portrait {
+            PortraitId::Character(_) => &self.character.picker,
+            PortraitId::Persona(_) => &self.persona.picker,
+        };
+        picker.update(cx, |picker, cx| {
+            picker.show_changed_picture(portrait, picture, cx);
+        });
     }
 
     /// The cards of the current step, unless it has none.
@@ -352,11 +367,11 @@ impl NewChatWizard {
                 PersonaPick::Persona(_) => self.persona.chosen_name(cx)?.to_owned(),
             }),
             Step::Finalize => {
-                let Some(subject) = self.subject() else {
-                    return Some(CHOOSE_A_CHARACTER.to_owned());
-                };
+                if let Some(missing) = self.missing_choice() {
+                    return Some(missing.to_owned());
+                }
                 let persona = self.persona.chosen_name(cx);
-                Some(finalize_step::summary(subject, persona))
+                Some(finalize_step::summary(self.subject()?, persona))
             }
         }
     }
@@ -369,6 +384,18 @@ impl NewChatWizard {
             members => Some(Subject::Group {
                 members: members.len(),
             }),
+        }
+    }
+
+    /// What to choose again before a session can be created, since the Library can delete what was
+    /// chosen on an earlier step.
+    fn missing_choice(&self) -> Option<&'static str> {
+        if self.character.cast.members().is_empty() {
+            Some(CHOOSE_A_CHARACTER)
+        } else if *self.persona() == PersonaPick::Undecided {
+            Some(CHOOSE_A_PERSONA)
+        } else {
+            None
         }
     }
 
@@ -422,7 +449,7 @@ impl NewChatWizard {
                 !cast.members().is_empty() && cast.problem().is_none()
             }
             Step::Persona => *self.persona() != PersonaPick::Undecided,
-            Step::Finalize => !self.creating && self.subject().is_some(),
+            Step::Finalize => !self.creating && self.missing_choice().is_none(),
         }
     }
 
@@ -506,6 +533,7 @@ impl NewChatWizard {
     /// [`Self::summary`] as the footer draws it.
     fn summary_element(&self, cx: &App) -> Option<AnyElement> {
         if self.step == Step::Finalize
+            && self.missing_choice().is_none()
             && let Some(subject) = self.subject()
         {
             let persona = self.persona.chosen_name(cx);

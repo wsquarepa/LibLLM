@@ -836,18 +836,6 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
     assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
 }
 
-/// Clicks Change picture and answers the native file dialog with `choice`.
-fn choose_picture(visual: &mut VisualTestContext, choice: Option<&std::path::Path>) {
-    click(visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
-    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
-    let choice = choice.map(|path| vec![path.to_path_buf()]);
-    visual.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && !options.multiple);
-        choice
-    });
-    settle_stored_work(visual);
-}
-
 #[gpui::test]
 async fn a_picture_dialog_that_fails_says_so_in_the_library(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

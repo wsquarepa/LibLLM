@@ -20,6 +20,7 @@ mod composer_chips;
 mod condensing;
 mod conversation_export;
 mod database_export;
+mod dialog_layout;
 mod edit_group;
 mod enter;
 mod group_branches;

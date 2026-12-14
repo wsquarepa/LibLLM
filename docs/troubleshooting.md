@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The `admc` commands below work on the default data directory. Add `-d <dir>` for another one, and `--no-encrypt` when it is plaintext.
+The `admc` commands below work on the default data directory. For another one, put `-d <dir>` before the subcommand, and `--no-encrypt` with it when the directory is plaintext.
 
 ## Cannot Connect To The API
 

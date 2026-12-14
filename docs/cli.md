@@ -4,7 +4,7 @@ This page covers `admc`, the headless CLI. The desktop app (`adamantine`) shares
 
 ## Top-Level Options
 
-CLI flags override the matching `config.toml` values for that run.
+These go before a subcommand, as in `admc -d ./data recover list`, and override the matching `config.toml` values for that run.
 
 | Option | Description |
 |---|---|
@@ -63,7 +63,7 @@ ADAMANTINE_AUTH_HEADER_VALUE=secret admc --auth-type header --auth-header-name X
 3. The [askpass program](#passkey-from-a-program).
 4. A prompt on the terminal, when stdin and stderr are both terminals and no askpass program is set. Otherwise the command fails and names the missing passkey.
 
-A `-m` run without `--continue` never prompts. When the first three give no passkey for an encrypted directory, it answers without saving the session and says so on stderr.
+A `-m` run never prompts. When the first three give no passkey for an encrypted directory, it answers without saving the session and says so on stderr, or fails with `--continue`.
 
 ### Passkey From A Program
 

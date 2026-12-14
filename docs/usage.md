@@ -83,7 +83,7 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 
 ## Writing Messages
 
-The line under the composer says what Enter does now, such as send, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
+The line under the composer says what Enter does now, such as send, save an open edit, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
 
 A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in.
 
@@ -116,7 +116,7 @@ Each file is counted with the server's tokenizer, so a server with no tokenize e
 The controls under a message are visible while the pointer is over it or the keyboard focus is in it: the previous and next branch, **Retry**, **Copy**, **Edit**, **Fork** and **Raw**. Its menu holds the same actions, **Copy code** for its code blocks and **Export as**. A reply that is still streaming offers Copy, which takes what has arrived.
 
 - **Retry** asks for another version of a reply, as a new branch.
-- **Edit** stores the changed message as a new branch. Your own message opens in the composer, where you can also add and remove its files; what you were writing is set aside until you send or cancel the edit. A reply is edited in its row.
+- **Edit** stores the changed message as a new branch. Your own message opens in the composer, where you can also add and remove its files; what you were writing is set aside until you send or cancel the edit. A reply is edited in its row. The message being edited is marked.
 - **Fork** creates a new session from the conversation up to and including that message, with the same character, persona, presets and other settings, and opens it. The original stays as it is, except that forking while a reply streams stops that reply.
 - **Export as** writes the conversation as HTML or Markdown to read, or as JSONL in SillyTavern's chat-log shape. From a message it ends at that message.
 

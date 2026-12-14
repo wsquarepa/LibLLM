@@ -7,7 +7,7 @@ use adamantine_core::session::{Message, Role, Session};
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, edit_selector, previous_selector, retry_row_selector,
+    MESSAGE_LIST_SELECTOR, edit_selector, message_selector, previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::launch::Startup;
@@ -367,6 +367,50 @@ async fn an_open_session_that_cannot_be_loaded_says_so_and_its_edit_is_in_a_repo
         advance_feedback_clock(&visual, Duration::from_secs(1));
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, "An edit is not saved", &[text]);
+    }
+}
+
+#[gpui::test]
+async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_enter_does(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    for (place, edited, other, hint) in [
+        (
+            Place::Row,
+            3,
+            2,
+            "Enter to save the edit \u{b7} Esc to cancel",
+        ),
+        (
+            Place::Composer,
+            2,
+            3,
+            "Enter to send the edit \u{b7} Esc to cancel",
+        ),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        place.edit(&mut visual);
+        draw_again(&mut visual);
+
+        let chat = view.read_with(&visual, |view, _| view.chat().clone());
+        let shown = visual.update(|window, cx| chat.read(cx).enter_hint(window, cx));
+        assert_eq!(shown, hint);
+        for (index, marked) in [(edited, true), (other, false)] {
+            let row = bounds_of(&mut visual, leak(message_selector(index)));
+            assert_eq!(
+                fill_of(&mut visual, row).is_some(),
+                marked,
+                "{place:?} {index}"
+            );
+        }
+
+        keys(&mut visual, "escape");
+        draw_again(&mut visual);
+        let row = bounds_of(&mut visual, leak(message_selector(edited)));
+        assert_eq!(fill_of(&mut visual, row), None, "{place:?}");
     }
 }
 

@@ -76,10 +76,7 @@ impl ChatView {
         let focused = rows
             .iter()
             .position(|row| row.focus.contains_focused(window, cx));
-        let edited = self.open.editing.as_ref().map(|editing| editing.node_id);
-        let edited = edited
-            .or_else(|| self.composer_edit_node())
-            .and_then(|node_id| self.row_of(node_id));
+        let edited = self.edited_node().and_then(|node_id| self.row_of(node_id));
         let on = [focused, edited].into_iter().flatten().find(in_view);
         let child = match on {
             // The end of the last message is the end of the list.

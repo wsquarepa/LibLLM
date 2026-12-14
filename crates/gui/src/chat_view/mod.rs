@@ -1377,8 +1377,7 @@ impl ChatView {
             };
             self.show_active_entries(cx);
         }
-        let edited = self.open.editing.as_ref().map(|editing| editing.node_id);
-        let edited = edited.or_else(|| self.composer_edit_node());
+        let edited = self.edited_node();
         if edited.is_some_and(|node_id| self.row_of(node_id).is_none()) {
             self.drop_edit(window, cx);
         }
@@ -2506,7 +2505,7 @@ impl Render for ChatView {
             .debug_selector(|| DOCK_SELECTOR.to_owned())
             .px(DOCK_PADDING_X)
             .pb(DOCK_PADDING_BOTTOM)
-            .child(self.composer_area(unavailable, docked, cx));
+            .child(self.composer_area(unavailable, docked, window, cx));
         // As wide as the list's content, so that the dock and the rows share one column.
         let dock = v_flex()
             .px(theme::FOCUS_RING_WIDTH)

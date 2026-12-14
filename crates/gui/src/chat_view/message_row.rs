@@ -392,6 +392,8 @@ impl ChatView {
             None => heading,
         };
         let mirrored = role == Role::User;
+        let node = message.and_then(|message| message.node_id);
+        let edited = node.is_some() && node == self.edited_node();
         let pill = pill.map(|pill| {
             let pill = pill.absolute().top_0();
             if mirrored {
@@ -412,6 +414,7 @@ impl ChatView {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
+            .when(edited, |row| row.bg(cx.theme().accent))
             .px(ROW_PADDING_X)
             .pt(row_padding_top())
             .pb(ROW_PADDING_BOTTOM)

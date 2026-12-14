@@ -14,7 +14,7 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, Action, Input};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
-use gpui::{App, Context, SharedString, Window};
+use gpui::{App, Context, Focusable as _, SharedString, Window};
 
 use super::drawer::{Accept, Mention};
 use super::row_edit::Editing;
@@ -356,7 +356,19 @@ impl ChatView {
         self.enter_does(cx).err().map(|blocked| blocked.reason())
     }
 
-    /// The hint under the composer: what the key that sends does now, or why it does nothing.
+    /// The line under the composer: what Enter does where the keyboard is, which is in the editor of
+    /// a row or in the composer.
+    pub fn enter_hint(&self, window: &Window, cx: &App) -> SharedString {
+        let editing = self.open.editing.as_ref();
+        if editing.is_some_and(|it| it.state.focus_handle(cx).is_focused(window)) {
+            return self
+                .edit_waits()
+                .unwrap_or_else(|| "Enter to save the edit \u{b7} Esc to cancel".into());
+        }
+        self.send_hint(cx)
+    }
+
+    /// What the key that sends does in the composer now, or why it does nothing.
     pub fn send_hint(&self, cx: &App) -> SharedString {
         let key = if self.send_with_enter {
             "Enter"

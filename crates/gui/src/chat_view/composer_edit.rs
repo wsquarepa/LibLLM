@@ -52,6 +52,12 @@ impl ChatView {
         self.composer_edit.as_ref().map(|edit| edit.node_id)
     }
 
+    /// The message being edited, in its row or in the composer.
+    pub(super) fn edited_node(&self) -> Option<NodeId> {
+        let in_row = self.open.editing.as_ref().map(|editing| editing.node_id);
+        in_row.or_else(|| self.composer_edit_node())
+    }
+
     /// Opens user message row `index` in the composer with its stored text and its files, whose
     /// stored text is counted again with `connection`'s tokenizer but no file read.
     pub(super) fn open_composer_edit(

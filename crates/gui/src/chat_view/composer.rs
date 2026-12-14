@@ -215,6 +215,7 @@ impl ChatView {
         &mut self,
         unavailable: Option<Div>,
         docked: Option<AnyElement>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let status = self.writer_and_activity(cx);
@@ -279,7 +280,7 @@ impl ChatView {
                             .children(over_card),
                     ),
             )
-            .child(self.context_strip_row(cx))
+            .child(self.context_strip_row(window, cx))
     }
 
     /// The height of the line over the composer, which the banner and the note stand clear of.
@@ -598,7 +599,7 @@ impl ChatView {
             )
     }
 
-    fn context_strip_row(&self, cx: &App) -> Div {
+    fn context_strip_row(&self, window: &Window, cx: &App) -> Div {
         h_flex()
             .flex_wrap()
             .items_start()
@@ -627,7 +628,7 @@ impl ChatView {
                     .truncate()
                     .text_right()
                     .debug_selector(|| SEND_HINT_SELECTOR.to_owned())
-                    .child(self.send_hint(cx)),
+                    .child(self.enter_hint(window, cx)),
             )
     }
 }

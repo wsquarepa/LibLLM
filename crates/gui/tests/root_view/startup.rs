@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
@@ -598,29 +600,46 @@ async fn an_abandoned_first_run_leaves_only_housekeeping_files_and_can_be_relaun
     assert_eq!(opened.directory.state(), DataDirState::FirstRun);
 }
 
-/// Quitting part-way would leave a directory that is neither set up nor a first run.
+/// Quitting part-way would leave a directory that is neither set up nor a first run. One that
+/// another program filled meanwhile cannot be set up, and the window still closes.
 #[gpui::test]
 async fn closing_waits_for_the_first_set_up_to_end(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
-    let screen = first_run_screen(&view, &visual);
-    visual.simulate_input(PASSKEY);
-    let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
-    visual.update(|window, cx| window.focus(&confirmation, cx));
-    visual.simulate_input(PASSKEY);
-    screen.update(&mut visual, |_, cx| cx.emit(ScreenEvent::SetPasskey));
+    for (choice, filled_meanwhile, left) in [
+        (ScreenEvent::SetPasskey, false, DataDirState::Encrypted),
+        (ScreenEvent::SetPasskey, true, DataDirState::Plaintext),
+        (ScreenEvent::UsePlaintext, false, DataDirState::Plaintext),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let dir = adamantine_config::data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, first_run_startup());
+        let screen = first_run_screen(&view, &visual);
+        visual.simulate_input(PASSKEY);
+        let confirmation = screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx));
+        visual.update(|window, cx| window.focus(&confirmation, cx));
+        visual.simulate_input(PASSKEY);
+        if filled_meanwhile {
+            std::fs::write(dir.join("data.db"), "another program's").expect("the file is written");
+        }
+        screen.update(&mut visual, |_, cx| cx.emit(choice));
 
-    assert!(!visual.simulate_close(), "the window waits for the set-up");
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+        assert!(!visual.simulate_close(), "the window waits for {choice:?}");
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
-    assert_eq!(
-        classify(&adamantine_config::data_dir()).expect("the directory is classified"),
-        DataDirState::Encrypted
-    );
+        assert_eq!(
+            classify(&dir).expect("the directory is classified"),
+            left,
+            "{choice:?}"
+        );
+    }
 }
 
-/// Long enough for an unlock that was given up on to have shown what it does.
-const LATE_FOR: Duration = Duration::from_millis(1500);
+/// What [`AppView::opening_turns`] counts besides the attempts: the view and the test.
+#[cfg(unix)]
+const VIEW_AND_TEST: usize = 2;
+/// An attempt counts once from its start to its end, and once more while it waits for its turn to
+/// open the database or has it.
+#[cfg(unix)]
+const OPENING: usize = 2;
 
 /// An askpass program that waits for [`HungAskpass::answer`], then runs a shell command.
 #[cfg(unix)]
@@ -637,27 +656,31 @@ impl HungAskpass {
         let program = askpass_script(
             tools.path(),
             &format!(
-                "while [ ! -e '{}' ]; do sleep 0.02; done\n{command}",
+                // It ends with its folder too, so a failing test does not leave the app waiting.
+                "while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.02; done\n{command}",
+                tools.path().display(),
                 release.display()
             ),
         );
         Self { program, tools }
     }
 
-    /// Lets the program go on, and the app run for as long as an unlock with its answer takes.
-    fn answer(&self, visual: &mut VisualTestContext) {
+    fn answer(&self) {
         std::fs::write(self.tools.path().join("release"), "").expect("the program is released");
-        run_for(visual, LATE_FOR);
     }
 }
 
-fn run_for(visual: &mut VisualTestContext, duration: Duration) {
-    visual.executor().allow_parking();
-    let started = std::time::Instant::now();
-    while started.elapsed() < duration {
-        visual.run_until_parked();
+/// [`wait_until`] once the window, and its context, are gone.
+#[cfg(unix)]
+fn wait_without_window(cx: &mut TestAppContext, done: impl Fn() -> bool) {
+    for _ in 0..WAIT_STEPS {
+        cx.run_until_parked();
+        if done() {
+            return;
+        }
         std::thread::sleep(WAIT_STEP);
     }
+    panic!("the app did not settle within {WAIT_STEPS} polls");
 }
 
 /// The length of the database file, which [`leave_unimportable_presets_for_the_next_open`] leaves
@@ -698,7 +721,10 @@ async fn an_askpass_that_answers_after_the_user_typed_instead_changes_nothing(
         let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
         assert!(visual.update(|window, _| focus.is_focused(window)));
 
-        askpass.answer(&mut visual);
+        let turns = view.read_with(&visual, |view, _| view.opening_turns());
+        askpass.answer();
+        wait_until(&mut visual, |_| Arc::strong_count(&turns) == VIEW_AND_TEST);
+        visual.run_until_parked();
 
         assert!(is_idle(&view, &mut visual));
         assert_eq!(unlock_error(&view, &visual), None, "{late_answer}");
@@ -730,11 +756,12 @@ async fn an_askpass_that_answers_after_the_window_closed_leaves_the_directory_to
     );
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+    let turns = view.read_with(&visual, |view, _| view.opening_turns());
     close_app(window, view, visual, cx);
 
     let _other = WriterLock::acquire(data_dir.path()).expect("the lock is free again");
-    std::fs::write(askpass.tools.path().join("release"), "").expect("the program is released");
-    std::thread::sleep(LATE_FOR);
+    askpass.answer();
+    wait_without_window(cx, || Arc::strong_count(&turns) == 1);
 
     assert_eq!(
         database_length(),
@@ -763,15 +790,22 @@ async fn an_unlock_given_up_on_as_it_opens_the_database_reports_once_and_frees_t
         wait_until(&mut visual, |_| held.has_reader());
         click(&mut visual, TYPE_PASSKEY_SELECTOR);
         visual.simulate_input(PASSKEY);
+        let turns = view.read_with(&visual, |view, _| view.opening_turns());
+        let settled_at = |visual: &mut VisualTestContext, attempts: usize| {
+            wait_until(visual, |_| {
+                Arc::strong_count(&turns) == VIEW_AND_TEST + attempts
+            });
+        };
         if typed_meanwhile {
             visual.simulate_keystrokes("enter");
+            settled_at(&mut visual, 2 * OPENING);
         }
-        run_for(&mut visual, LATE_FOR);
 
         held.release();
-        run_for(&mut visual, LATE_FOR);
 
         if !typed_meanwhile {
+            settled_at(&mut visual, 0);
+            visual.run_until_parked();
             assert!(!showing_layout(&view, &visual));
             assert_eq!(*feedback.borrow(), []);
             visual.simulate_keystrokes("enter");
@@ -783,36 +817,29 @@ async fn an_unlock_given_up_on_as_it_opens_the_database_reports_once_and_frees_t
     }
 }
 
+#[cfg(unix)]
 #[gpui::test]
 async fn an_unlock_that_outlives_the_window_keeps_the_lock_until_it_ends(cx: &mut TestAppContext) {
     let data_dir = isolated_data_dir();
-    let (window, view) = open_app_with(cx, Config::default(), encrypted_dir_startup());
+    let startup = encrypted_dir_startup();
+    leave_unimportable_presets_for_the_next_open();
+    let mut held = HeldFile::new(data_dir.path().join(UNIMPORTABLE_PRESETS[0].0));
+    let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    let (release, holder) =
-        hold_write_lock_of(Some(derived_keys(PASSKEY).db_key().clone()), String::new());
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    run_for(&mut visual, LATE_FOR);
+    wait_until(&mut visual, |_| held.has_reader());
     close_app(window, view, visual, cx);
 
     let while_opening = WriterLock::acquire(data_dir.path());
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
+    held.release();
 
     assert!(
         matches!(while_opening, Err(WriterLockError::Held { .. })),
         "the database was being opened without the lock"
     );
-    let started = std::time::Instant::now();
-    while WriterLock::acquire(data_dir.path()).is_err() {
-        assert!(
-            started.elapsed() < LATE_FOR * 10,
-            "the lock is never released"
-        );
-        cx.run_until_parked();
-        std::thread::sleep(WAIT_STEP);
-    }
+    wait_without_window(cx, || WriterLock::acquire(data_dir.path()).is_ok());
 }
 
 /// The size of a page of the database.

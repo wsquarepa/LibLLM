@@ -483,6 +483,12 @@ impl AppView {
         &self.screen
     }
 
+    /// What the attempts to open the directory take turns by, which each holds until it ends.
+    #[doc(hidden)]
+    pub fn opening_turns(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.opening_turns.clone()
+    }
+
     /// The open database, once the directory is unlocked or was plaintext.
     #[doc(hidden)]
     pub fn database(&self) -> Option<&Database> {

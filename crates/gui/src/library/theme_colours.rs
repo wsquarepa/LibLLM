@@ -68,38 +68,39 @@ impl EventEmitter<ColourChanged> for ThemeColours {}
 impl ThemeColours {
     pub(super) fn new(
         theme: &Map<String, Value>,
-        base: &[ColourKey],
+        base: &[(&'static str, &'static str)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut field = |colour: &ColourKey| {
-            let value = stored_colour(theme, colour.key)
+        let mut field = |key: &'static str, label: &'static str, resolved: DefaultColour| {
+            let value = stored_colour(theme, key)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            cx.new(|cx| ColourField::new(colour, value, window, cx))
+            let colour = ColourKey {
+                key,
+                label,
+                resolved,
+            };
+            cx.new(|cx| ColourField::new(&colour, value, window, cx))
         };
-        let base_fields = base.iter().map(&mut field).collect();
+        let base_fields = base
+            .iter()
+            .map(|&(key, label)| field(key, label, resolved_colour(key)))
+            .collect();
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (key, label) in TOOLKIT_LABELS.iter() {
-            if base.iter().any(|colour| colour.key == key) {
+            if base.iter().any(|(base, _)| base == key) {
                 continue;
             }
             let group = key.split_once('.').map_or(GENERAL, |(prefix, _)| prefix);
-            groups.entry(group).or_default().push(field(&ColourKey {
-                key,
-                label,
-                resolved: resolved_colour(key),
-            }));
+            groups
+                .entry(group)
+                .or_default()
+                .push(field(key, label, resolved_colour(key)));
         }
         let app = APP_LABELS
             .iter()
-            .map(|(key, label, resolved)| {
-                field(&ColourKey {
-                    key,
-                    label,
-                    resolved: *resolved,
-                })
-            })
+            .map(|(key, label, resolved)| field(key, label, *resolved))
             .collect();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(FILTER));
         let filter_changed = cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify());

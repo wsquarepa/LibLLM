@@ -15,7 +15,6 @@ use gpui_component::button::Button;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
-use super::colour_field::ColourKey;
 use super::editor::{
     BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
 };
@@ -50,138 +49,34 @@ const SAVE_AGAIN: &str = "Save again to write the draft over it.";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 const MODE_LABEL: &str = "Mode";
 
-/// The colours that drive the rest, at the top of the editor.
-const BASE_COLOURS: [ColourKey; 26] = [
-    ColourKey {
-        key: "background",
-        label: "Background",
-        resolved: |colors| colors.background,
-    },
-    ColourKey {
-        key: "foreground",
-        label: "Foreground",
-        resolved: |colors| colors.foreground,
-    },
-    ColourKey {
-        key: "border",
-        label: "Border",
-        resolved: |colors| colors.border,
-    },
-    ColourKey {
-        key: "input.border",
-        label: "Input border",
-        resolved: |colors| colors.input,
-    },
-    ColourKey {
-        key: "ring",
-        label: "Focus ring",
-        resolved: |colors| colors.ring,
-    },
-    ColourKey {
-        key: "selection.background",
-        label: "Selection",
-        resolved: |colors| colors.selection,
-    },
-    ColourKey {
-        key: "muted.background",
-        label: "Muted",
-        resolved: |colors| colors.muted,
-    },
-    ColourKey {
-        key: "muted.foreground",
-        label: "Muted foreground",
-        resolved: |colors| colors.muted_foreground,
-    },
-    ColourKey {
-        key: "primary.background",
-        label: "Primary",
-        resolved: |colors| colors.primary,
-    },
-    ColourKey {
-        key: "primary.foreground",
-        label: "Primary foreground",
-        resolved: |colors| colors.primary_foreground,
-    },
-    ColourKey {
-        key: "secondary.background",
-        label: "Secondary",
-        resolved: |colors| colors.secondary,
-    },
-    ColourKey {
-        key: "secondary.foreground",
-        label: "Secondary foreground",
-        resolved: |colors| colors.secondary_foreground,
-    },
-    ColourKey {
-        key: "accent.background",
-        label: "Accent",
-        resolved: |colors| colors.accent,
-    },
-    ColourKey {
-        key: "accent.foreground",
-        label: "Accent foreground",
-        resolved: |colors| colors.accent_foreground,
-    },
-    ColourKey {
-        key: "danger.background",
-        label: "Danger",
-        resolved: |colors| colors.danger,
-    },
-    ColourKey {
-        key: "danger.foreground",
-        label: "Danger foreground",
-        resolved: |colors| colors.danger_foreground,
-    },
-    ColourKey {
-        key: "success.background",
-        label: "Success",
-        resolved: |colors| colors.success,
-    },
-    ColourKey {
-        key: "warning.background",
-        label: "Warning",
-        resolved: |colors| colors.warning,
-    },
-    ColourKey {
-        key: "info.background",
-        label: "Info",
-        resolved: |colors| colors.info,
-    },
-    ColourKey {
-        key: "sidebar.background",
-        label: "Sidebar",
-        resolved: |colors| colors.sidebar,
-    },
-    ColourKey {
-        key: "sidebar.foreground",
-        label: "Sidebar foreground",
-        resolved: |colors| colors.sidebar_foreground,
-    },
-    ColourKey {
-        key: "sidebar.border",
-        label: "Sidebar border",
-        resolved: |colors| colors.sidebar_border,
-    },
-    ColourKey {
-        key: "sidebar.accent.background",
-        label: "Sidebar accent",
-        resolved: |colors| colors.sidebar_accent,
-    },
-    ColourKey {
-        key: "sidebar.accent.foreground",
-        label: "Sidebar accent foreground",
-        resolved: |colors| colors.sidebar_accent_foreground,
-    },
-    ColourKey {
-        key: "sidebar.primary.background",
-        label: "Sidebar primary",
-        resolved: |colors| colors.sidebar_primary,
-    },
-    ColourKey {
-        key: "sidebar.primary.foreground",
-        label: "Sidebar primary foreground",
-        resolved: |colors| colors.sidebar_primary_foreground,
-    },
+/// The key and label of each colour that drives the rest, at the top of the editor.
+const BASE_COLOURS: [(&str, &str); 26] = [
+    ("background", "Background"),
+    ("foreground", "Foreground"),
+    ("border", "Border"),
+    ("input.border", "Input border"),
+    ("ring", "Focus ring"),
+    ("selection.background", "Selection"),
+    ("muted.background", "Muted"),
+    ("muted.foreground", "Muted foreground"),
+    ("primary.background", "Primary"),
+    ("primary.foreground", "Primary foreground"),
+    ("secondary.background", "Secondary"),
+    ("secondary.foreground", "Secondary foreground"),
+    ("accent.background", "Accent"),
+    ("accent.foreground", "Accent foreground"),
+    ("danger.background", "Danger"),
+    ("danger.foreground", "Danger foreground"),
+    ("success.background", "Success"),
+    ("warning.background", "Warning"),
+    ("info.background", "Info"),
+    ("sidebar.background", "Sidebar"),
+    ("sidebar.foreground", "Sidebar foreground"),
+    ("sidebar.border", "Sidebar border"),
+    ("sidebar.accent.background", "Sidebar accent"),
+    ("sidebar.accent.foreground", "Sidebar accent foreground"),
+    ("sidebar.primary.background", "Sidebar primary"),
+    ("sidebar.primary.foreground", "Sidebar primary foreground"),
 ];
 
 /// A stored theme an editor edits.

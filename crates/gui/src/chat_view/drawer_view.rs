@@ -3,9 +3,9 @@
 //! composer's text is its query (see [`drawer_for`]).
 //!
 //! The composer keeps the keyboard focus. Up and Down move the highlighted row, Tab fills its text
-//! in, and the key that sends takes it: a command that needs nothing more runs, `/macro` lists the
-//! Macros, a Macro is filled in for its arguments, or runs when its name is typed in full, and a
-//! character is mentioned. Escape closes the drawer and puts back what was typed before a row
+//! in, and the key that sends takes it: a command runs, which for `/macro` lists the Macros, a Macro
+//! is filled in for its arguments, or runs when its name is typed in full, and a character is
+//! mentioned. Escape closes the drawer and puts back what was typed before a row
 //! filled anything in. A click runs a command, fills a Macro in and mentions a character.
 //!
 //! The owner gives the Macros ahead ([`ChatView::show_macros`]), so each key has a list to act on.
@@ -23,14 +23,14 @@ use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use super::dock::docked_surface;
-use super::drawer::{Accept, Drawer, Row, drawer_for, macro_invocation};
+use super::drawer::{Accept, Drawer, Row, Unlisted, drawer_for, macro_invocation};
 use super::{ChatView, ChatViewEvent};
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
 pub const DRAWER_SELECTOR: &str = "composer-drawer";
 pub const DRAWER_HEADING_SELECTOR: &str = "composer-drawer-heading";
-/// Names the line that says why the Macros could not be listed.
-pub const DRAWER_FAILURE_SELECTOR: &str = "composer-drawer-failure";
+/// Names the line that says why there are no Macros to list.
+pub const DRAWER_UNLISTED_SELECTOR: &str = "composer-drawer-unlisted";
 
 /// What Ctrl/Cmd+K types into the empty composer to open the drawer.
 const DRAWER_TRIGGER: &str = "/";
@@ -133,16 +133,24 @@ fn heading_element(heading: &'static str, cx: &App) -> Div {
         .child(heading)
 }
 
-fn failure_element(reason: SharedString, cx: &App) -> Stateful<Div> {
+fn unlisted_element(unlisted: &Unlisted, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (line, color) = match unlisted {
+        Unlisted::Reading => (
+            SharedString::from("The macros are still being read."),
+            theme.muted_foreground,
+        ),
+        Unlisted::Failed(reason) => (reason.clone(), theme.danger),
+    };
     div()
-        .id(DRAWER_FAILURE_SELECTOR)
-        .debug_selector(|| DRAWER_FAILURE_SELECTOR.to_owned())
+        .id(DRAWER_UNLISTED_SELECTOR)
+        .debug_selector(|| DRAWER_UNLISTED_SELECTOR.to_owned())
         .role(gpui::Role::Status)
         .px(ROW_PADDING_X)
         .text_size(SECONDARY_SIZE)
         .line_height(ROW_LINE_HEIGHT)
-        .text_color(cx.theme().danger)
-        .child(reason)
+        .text_color(color)
+        .child(line)
 }
 
 impl ChatView {
@@ -183,7 +191,9 @@ impl ChatView {
             Ok(stored) => Ok(stored.clone()),
             Err(error) => {
                 let reason = error_chain(error.as_ref());
-                Err(format!("Couldn't list the macros: {reason}").into())
+                Err(Unlisted::Failed(
+                    format!("Couldn't list the macros: {reason}").into(),
+                ))
             }
         };
         if self.drawer.is_some() {
@@ -295,7 +305,7 @@ impl ChatView {
     pub(super) fn drawer_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let drawer = self.drawer.as_ref()?;
         let body: AnyElement = match &drawer.listed {
-            Err(reason) => failure_element(reason.clone(), cx).into_any_element(),
+            Err(unlisted) => unlisted_element(unlisted, cx).into_any_element(),
             Ok(rows) => v_flex()
                 .id("composer-drawer-rows")
                 .role(gpui::Role::ListBox)

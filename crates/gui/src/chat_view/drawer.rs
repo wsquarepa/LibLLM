@@ -29,8 +29,17 @@ const CHIP_DETAIL: &str = "Replies next";
 /// What the one character's row of a one-character chat says choosing it does.
 const NAME_DETAIL: &str = "Inserts the name";
 
-/// The stored Macros, sorted by name, or the line that says why there are none to list.
-pub(super) type MacroList = Result<Vec<Macro>, SharedString>;
+/// Why there are no Macros to list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unlisted {
+    /// The first read after the database opened has not ended.
+    Reading,
+    /// The last read failed, for the reason that this line says.
+    Failed(SharedString),
+}
+
+/// The stored Macros, sorted by name.
+pub(super) type MacroList = Result<Vec<Macro>, Unlisted>;
 
 /// A character the drawer offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,8 +93,8 @@ pub struct Drawer {
     /// What assistive technology calls the drawer.
     pub(super) title: &'static str,
     pub heading: &'static str,
-    /// The rows, of which there is at least one, or the line that says why there is none to list.
-    pub listed: Result<Vec<Row>, SharedString>,
+    /// The rows, of which there is at least one, or why there is none to list.
+    pub listed: Result<Vec<Row>, Unlisted>,
     /// The index of the highlighted row.
     pub selected: usize,
     /// What the composer held before a row first filled it in, which Escape puts back.
@@ -97,7 +106,7 @@ impl Drawer {
     fn open(
         title: &'static str,
         heading: &'static str,
-        listed: Result<Vec<Row>, SharedString>,
+        listed: Result<Vec<Row>, Unlisted>,
     ) -> Option<Self> {
         let empty = listed.as_ref().is_ok_and(Vec::is_empty);
         (!empty).then_some(Self {
@@ -214,7 +223,7 @@ fn macro_name_prefix(text: &str) -> Option<&str> {
 /// all, the row that makes one.
 fn macros_for(text: &str, macros: &MacroList) -> Option<Drawer> {
     let prefix = folded_name(macro_name_prefix(text)?);
-    let rows = macros.as_ref().map_err(SharedString::clone).map(|stored| {
+    let rows = macros.as_ref().map_err(Unlisted::clone).map(|stored| {
         if stored.is_empty() {
             return vec![new_macro_row()];
         }
@@ -458,9 +467,10 @@ mod tests {
 
     #[test]
     fn macros_that_could_not_be_read_leave_the_reason_and_no_row_to_take() {
-        let unread = Err("The disk is gone".into());
+        let failed = Unlisted::Failed("The disk is gone".into());
+        let unread = Err(failed.clone());
         let drawer = drawer_for("/macro gr", 9, Answerer::Solo, &unread, &[]).expect("it says why");
-        assert!(matches!(&drawer.listed, Err(reason) if reason == "The disk is gone"));
+        assert!(matches!(&drawer.listed, Err(unlisted) if *unlisted == failed));
         assert!(drawer.highlighted().is_none());
     }
 

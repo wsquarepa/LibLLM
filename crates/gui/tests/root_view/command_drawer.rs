@@ -8,8 +8,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS, Screen};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    DOCKED_BANNER_SELECTOR, DRAWER_FAILURE_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR,
-    MESSAGE_LIST_SELECTOR, NEW_MACRO_LABEL, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
+    DOCKED_BANNER_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR,
+    MESSAGE_LIST_SELECTOR, NEW_MACRO_LABEL, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, Unlisted,
     WRITING_STATUS_SELECTOR, drawer_category_selector, drawer_row_selector,
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
@@ -894,11 +894,11 @@ async fn the_short_command_name_lists_the_macros_too(cx: &mut TestAppContext) {
     assert_eq!(macro_list(&view, &visual), ["greet"]);
 }
 
-/// Why the drawer says the Macros could not be listed, while it does.
-fn drawer_macro_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+/// Why the drawer says there are no Macros to list, while it does.
+fn unlisted_macros(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Unlisted> {
     chat_value(view, visual, |chat, _| {
         let listed = chat.drawer()?.listed.as_ref();
-        listed.err().map(ToString::to_string)
+        listed.err().cloned()
     })
 }
 
@@ -931,10 +931,7 @@ async fn before_the_macros_are_read_the_drawer_says_so_and_then_lists_them(
     visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
     press_before_any_read_answers(&mut visual, PASTE_KEYS);
 
-    assert_eq!(
-        drawer_macro_failure(&view, &visual).as_deref(),
-        Some("The macros are still being read.")
-    );
+    assert_eq!(unlisted_macros(&view, &visual), Some(Unlisted::Reading));
     settle_stored_work(&mut visual);
     assert_eq!(macro_list(&view, &visual), ["greet"]);
 }
@@ -952,17 +949,18 @@ async fn a_failed_macro_list_stays_in_the_drawer_while_the_name_is_typed(cx: &mu
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
 
     type_into_focus(&mut visual, "/macro ");
-    let failure = drawer_macro_failure(&view, &visual).expect("the drawer says why");
+    let failure = unlisted_macros(&view, &visual).expect("the drawer says why");
+    assert!(matches!(failure, Unlisted::Failed(_)));
     type_into_focus(&mut visual, "gr");
 
-    assert_eq!(drawer_macro_failure(&view, &visual), Some(failure));
-    assert!(rendered(&mut visual, DRAWER_FAILURE_SELECTOR).is_some());
+    assert_eq!(unlisted_macros(&view, &visual), Some(failure));
+    assert!(rendered(&mut visual, DRAWER_UNLISTED_SELECTOR).is_some());
     assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
     assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card);
     assert_eq!(chat_note(&view, &visual), None);
     replace_composer_text(&mut visual, "hello");
-    assert_eq!(drawer_macro_failure(&view, &visual), None);
-    assert!(rendered(&mut visual, DRAWER_FAILURE_SELECTOR).is_none());
+    assert_eq!(unlisted_macros(&view, &visual), None);
+    assert!(rendered(&mut visual, DRAWER_UNLISTED_SELECTOR).is_none());
 }
 
 #[gpui::test]

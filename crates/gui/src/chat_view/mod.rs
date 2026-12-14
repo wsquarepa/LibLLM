@@ -54,9 +54,9 @@ use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
 use self::condensing::ActiveCondensing;
 use self::drawer::MacroList;
-pub use self::drawer::{Drawer, NEW_MACRO_LABEL};
+pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
-    DRAWER_FAILURE_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, drawer_category_selector,
+    DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
     drawer_name_selector, drawer_row_selector,
 };
 pub(crate) use self::file_rows::token_count;
@@ -966,7 +966,7 @@ impl ChatView {
             unavailable: None,
             template_suggestion: None,
             drawer: None,
-            macros: Err("The macros are still being read.".into()),
+            macros: Err(Unlisted::Reading),
             drawer_scroll: ScrollHandle::new(),
             list_bounds: None,
             card_top: Rc::default(),

@@ -59,7 +59,7 @@ impl CharacterStep {
         let ids = self.cast.ids().into_iter();
         let chosen = ids.map(|id| Some(PortraitId::Character(id))).collect();
         self.picker
-            .update(cx, |picker, cx| picker.show_chosen(chosen, None, cx));
+            .update(cx, |picker, cx| picker.show_chosen(chosen, cx));
         cx.notify();
     }
 }

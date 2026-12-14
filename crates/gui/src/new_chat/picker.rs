@@ -72,9 +72,6 @@ pub(crate) struct CardPicker {
     /// The card marked as the default one.
     default: CardId,
     chosen: Vec<CardId>,
-    /// Described and entered by the keyboard while the cursor is nowhere, in place of the first
-    /// listed card.
-    starts_on: Option<CardId>,
     grid: CardGrid,
     filter: Entity<InputState>,
     /// The card the detail panel shows, whose texts `detail_text` holds.
@@ -116,7 +113,6 @@ impl CardPicker {
             unreadable: UnreadableCards::new(),
             default,
             chosen: Vec::new(),
-            starts_on: None,
             grid,
             filter,
             described: None,
@@ -140,16 +136,9 @@ impl CardPicker {
         cx.notify();
     }
 
-    /// Marks the cards `chosen`. `starts_on` is described and entered by the keyboard while the
-    /// cursor is nowhere; without it the first listed card is.
-    pub(super) fn show_chosen(
-        &mut self,
-        chosen: Vec<CardId>,
-        starts_on: Option<CardId>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Marks the cards `chosen`.
+    pub(super) fn show_chosen(&mut self, chosen: Vec<CardId>, cx: &mut Context<Self>) {
         self.chosen = chosen;
-        self.starts_on = starts_on;
         self.describe(cx);
     }
 
@@ -214,21 +203,29 @@ impl CardPicker {
         self.describe(cx);
     }
 
+    /// The card described and entered by the keyboard while the cursor is nowhere, in place of the
+    /// first listed one: the chosen persona.
+    fn starts_on(&self) -> Option<&CardId> {
+        match self.words.kind {
+            CardKind::Character => None,
+            CardKind::Persona => self.chosen.first(),
+        }
+    }
+
     /// Puts the cursor where the keyboard enters the grid, unless it has been there before.
     fn enter_grid(&mut self, cx: &mut Context<Self>) {
         if self.grid.cursor().is_some() || self.grid.is_empty() {
             return;
         }
         let start = self
-            .starts_on
-            .as_ref()
+            .starts_on()
             .and_then(|card| self.grid.position_of(&self.cards, card));
         self.set_card_cursor(Some(start.unwrap_or(0)), cx);
     }
 
     fn card_to_describe(&self) -> Option<&LibraryEntry<CardId>> {
         self.cursor_card()
-            .or_else(|| self.card(self.starts_on.as_ref()?))
+            .or_else(|| self.card(self.starts_on()?))
             .or_else(|| self.grid.entry(&self.cards, 0))
     }
 

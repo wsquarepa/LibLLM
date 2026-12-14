@@ -112,11 +112,10 @@ impl PersonaStep {
     }
 
     fn show_pick(&mut self, pick: PersonaPick, cx: &mut Context<NewChatWizard>) {
-        let card = pick.card();
+        let chosen = pick.card().into_iter().collect();
         self.pick = pick;
-        self.picker.update(cx, |picker, cx| {
-            picker.show_chosen(card.clone().into_iter().collect(), card, cx);
-        });
+        self.picker
+            .update(cx, |picker, cx| picker.show_chosen(chosen, cx));
         cx.notify();
     }
 

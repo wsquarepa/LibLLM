@@ -1807,7 +1807,6 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     click(&mut visual, "macro-editor-template");
     type_text(&mut visual, "Translate {{0}}.");
     assert!(rendered(&mut visual, "macro-editor-template-error").is_some());
-    assert!(rendered(&mut visual, "macro-editor-preview-error").is_some());
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, "macro-editor").is_some());
     assert!(stored_database().find_macro("new-macro").unwrap().is_none());
@@ -2035,17 +2034,26 @@ async fn macro_export_in_the_row_menu_saves_the_macro_and_a_cancelled_dialog_wri
 }
 
 #[gpui::test]
-async fn a_template_that_cannot_be_expanded_moves_nothing_below_it(cx: &mut TestAppContext) {
+async fn why_a_template_cannot_be_expanded_takes_the_place_of_its_help(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, "library-rail-macro");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
-    let arguments = bounds_of(&mut visual, "macro-editor-arguments");
+    let below = ["macro-editor-arguments", "macro-editor-preview"];
+    let places = below.map(|field| bounds_of(&mut visual, field));
+    let help = bounds_of(&mut visual, "macro-editor-template-help");
 
     click(&mut visual, "macro-editor-template");
     type_text(&mut visual, "Hi {{0}}.");
 
-    assert!(rendered(&mut visual, "macro-editor-template-error").is_some());
-    assert_eq!(bounds_of(&mut visual, "macro-editor-arguments"), arguments);
+    let error = bounds_of(&mut visual, "macro-editor-template-error");
+    assert_eq!(error.origin, help.origin);
+    assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
+    assert!(
+        error.bottom() < places[0].top() - px(16.),
+        "above the next field's label"
+    );
+    assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
+    assert_eq!(below.map(|field| bounds_of(&mut visual, field)), places);
 }

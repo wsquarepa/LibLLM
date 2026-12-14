@@ -3,8 +3,8 @@
 use adamantine_core::macros::{self, MacroError};
 use adamantine_core::macros::{Macro, check_macro_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Render, SharedString, Subscription,
-    Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, div,
+    prelude::*,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::v_flex;
@@ -14,12 +14,12 @@ use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, ed
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
 use crate::dialog_controls::room;
-use crate::feedback_line::{Tone, beside, feedback_line};
+use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
-const TEMPLATE_ERROR: &str = "macro-editor-template-error";
+const TEMPLATE_HELP: &str = "{{1}} is the first word after the macro's name, {{2..}} the second and \
+     every one after it, {{}} all of them.";
 const EDITOR: &str = "macro-editor";
-const PREVIEW: &str = "macro-editor-preview";
 const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors =
     LongTextSelectors::new("macro-editor-template", "macro-editor-expand");
@@ -35,8 +35,8 @@ pub struct MacroEditor {
     head: DraftHead,
     template: Entity<LongTextField>,
     arguments: Entity<InputState>,
-    /// Why the template cannot expand, or `None` when `preview_text` holds its expansion.
-    preview_error: Option<MacroError>,
+    /// Why the template cannot expand, which leaves `preview_text` empty.
+    template_error: Option<MacroError>,
     /// The expansion as plain text, whitespace kept, in a read-only field so it can be selected.
     preview_text: Entity<TextareaState>,
     _subscriptions: [Subscription; 2],
@@ -79,17 +79,14 @@ impl MacroEditor {
                 }
             },
         );
-        let (preview_error, expansion) = match macros::expand(&original.stored.template, "") {
-            Ok(text) => (None, text),
-            Err(error) => (Some(error), String::new()),
-        };
+        let (expansion, template_error) = expand(&original.stored.template, "");
         let preview_text = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx).auto_grow(1, PREVIEW_MAX_ROWS);
             state.set_value(expansion, window, cx);
             state
         });
         Self {
-            preview_error,
+            template_error,
             preview_text,
             original,
             head,
@@ -99,29 +96,32 @@ impl MacroEditor {
         }
     }
 
-    /// The text the preview field shows, or `None` while it shows the template's error instead.
+    /// The text the preview field shows, or `None` while the template cannot expand.
     pub fn preview(&self, cx: &App) -> Option<String> {
-        self.preview_error
+        self.template_error
             .is_none()
             .then(|| self.preview_text.read(cx).value().to_string())
     }
 
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let expanded = macros::expand(
+        let (text, error) = expand(
             &self.template.read(cx).value(cx),
             &self.arguments.read(cx).value(),
         );
-        match expanded {
-            Ok(text) => {
-                self.preview_error = None;
-                if self.preview_text.read(cx).value().as_str() != text {
-                    self.preview_text
-                        .update(cx, |state, cx| state.set_value(text, window, cx));
-                }
-            }
-            Err(error) => self.preview_error = Some(error),
+        self.template_error = error;
+        if self.preview_text.read(cx).value().as_str() != text {
+            self.preview_text
+                .update(cx, |state, cx| state.set_value(text, window, cx));
         }
         cx.notify();
+    }
+}
+
+/// What `template` expands to with `arguments`, or nothing and why it cannot.
+fn expand(template: &str, arguments: &str) -> (String, Option<MacroError>) {
+    match macros::expand(template, arguments) {
+        Ok(text) => (text, None),
+        Err(error) => (String::new(), Some(error)),
     }
 }
 
@@ -173,53 +173,40 @@ impl LibraryEditor for MacroEditor {
 
 impl Render for MacroEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let template_error = self
-            .preview_error
-            .as_ref()
-            .map(|error| error.to_string().into());
-        let line = |selector: &'static str, title, error: SharedString| {
-            feedback_line(selector, title, error, Tone::Failed)
-        };
-        let beside_arguments = template_error
-            .clone()
-            .map(|error| line(TEMPLATE_ERROR, "Template", error));
+        let error = self.template_error.as_ref().map(|error| {
+            let selector = "macro-editor-template-error";
+            feedback_line(selector, "Template", error.to_string(), Tone::Failed)
+        });
         if self.template.read(cx).is_expanded() {
             let body = room().p(PADDING).child(self.template.clone());
-            let notice = beside_arguments.map(IntoElement::into_any_element);
+            let notice = error.map(IntoElement::into_any_element);
             return editor_page(EDITOR, &self.head, body, notice, None, cx);
         }
 
-        // The field keeps its space under the error that stands for the expansion.
-        let preview = div()
-            .relative()
-            .child(
-                marked(
-                    PREVIEW,
-                    Textarea::new(&self.preview_text)
-                        .aria_label("Preview")
-                        .readonly(true),
-                )
-                .when(template_error.is_some(), |preview| preview.invisible()),
-            )
-            .children(template_error.map(|error| {
-                div().absolute().inset_0().child(line(
-                    "macro-editor-preview-error",
-                    "Preview",
-                    error,
-                ))
-            }));
+        let about_template = error.unwrap_or_else(|| {
+            let selector = "macro-editor-template-help";
+            feedback_line(selector, "Template", TEMPLATE_HELP, Tone::Quiet)
+        });
+        let preview = Textarea::new(&self.preview_text)
+            .aria_label("Preview")
+            .readonly(true);
         let fields = v_flex()
             .child(self.head.name_field(div()))
-            .child(self.template.clone())
             .child(
                 v_flex()
                     .gap_1()
-                    .child(beside(div().child("Try with arguments"), beside_arguments))
+                    .child(self.template.clone())
+                    .child(kept_line(Some(about_template))),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().child("Try with arguments"))
                     .child(marked(
                         "macro-editor-arguments",
                         Input::new(&self.arguments).aria_label("Try with arguments"),
                     ))
-                    .child(preview),
+                    .child(marked("macro-editor-preview", preview)),
             );
         editor_page(EDITOR, &self.head, self.head.form(fields), None, None, cx)
     }

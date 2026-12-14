@@ -1,5 +1,5 @@
-//! What the Library does with the answer to a [`LibraryRequest`](super::request::LibraryRequest): the lists
-//! it shows again, and the editor, row or cursor the answer is for.
+//! What the Library does with the answer to a [`LibraryRequest`](super::request::LibraryRequest):
+//! the lists it shows again, and the editor, row or cursor the answer is for.
 
 use gpui::{Context, Window};
 

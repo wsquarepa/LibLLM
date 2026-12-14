@@ -338,36 +338,26 @@ impl NewChatWizard {
                 PersonaPick::Without => persona_step::WITHOUT_LABEL.to_owned(),
                 PersonaPick::Persona(_) => self.persona.chosen_name(cx)?.to_owned(),
             }),
-            Step::Finalize => {
-                if let Some(missing) = self.missing_choice() {
-                    return Some(missing.to_owned());
-                }
-                let persona = self.persona.chosen_name(cx);
-                Some(finalize_step::summary(self.subject()?, persona))
-            }
-        }
-    }
-
-    /// Who the last step says the chat is with.
-    fn subject(&self) -> Option<Subject<'_>> {
-        match self.character.cast.members() {
-            [] => None,
-            [character] => Some(Subject::Character(&character.name)),
-            members => Some(Subject::Group {
-                members: members.len(),
+            Step::Finalize => Some(match self.parties(cx) {
+                Ok((subject, persona)) => finalize_step::summary(subject, persona),
+                Err(missing) => missing.to_owned(),
             }),
         }
     }
 
-    /// What to choose again before a session can be created, since the Library can delete what was
-    /// chosen on an earlier step.
-    fn missing_choice(&self) -> Option<&'static str> {
-        if self.character.cast.members().is_empty() {
-            Some(CHOOSE_A_CHARACTER)
-        } else if *self.persona() == PersonaPick::Undecided {
-            Some(CHOOSE_A_PERSONA)
-        } else {
-            None
+    /// Who the last step says the chat is with, and the persona's name if it has one. Errors with
+    /// what to choose again first, since the Library can delete what was chosen on an earlier step.
+    fn parties<'a>(&'a self, cx: &'a App) -> Result<(Subject<'a>, Option<&'a str>), &'static str> {
+        let subject = match self.character.cast.members() {
+            [] => return Err(CHOOSE_A_CHARACTER),
+            [character] => Subject::Character(&character.name),
+            members => Subject::Group {
+                members: members.len(),
+            },
+        };
+        match self.persona() {
+            PersonaPick::Undecided => Err(CHOOSE_A_PERSONA),
+            _ => Ok((subject, self.persona.chosen_name(cx))),
         }
     }
 
@@ -414,20 +404,20 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    fn can_advance(&self) -> bool {
+    fn can_advance(&self, cx: &App) -> bool {
         match self.step {
             Step::Character => {
                 let cast = &self.character.cast;
                 !cast.members().is_empty() && cast.problem().is_none()
             }
             Step::Persona => *self.persona() != PersonaPick::Undecided,
-            Step::Finalize => !self.creating && self.missing_choice().is_none(),
+            Step::Finalize => !self.creating && self.parties(cx).is_ok(),
         }
     }
 
     /// Goes to the next step, or on the last one asks for the chat.
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_advance() {
+        if !self.can_advance(cx) {
             return;
         }
         match self.step {
@@ -503,14 +493,12 @@ impl NewChatWizard {
 
     /// [`Self::summary`] as the footer draws it.
     fn summary_element(&self, cx: &App) -> Option<AnyElement> {
-        if self.step == Step::Finalize
-            && self.missing_choice().is_none()
-            && let Some(subject) = self.subject()
-        {
-            let persona = self.persona.chosen_name(cx);
-            return Some(finalize_step::styled_summary(subject, persona, cx).into_any_element());
-        }
-        Some(SharedString::from(self.summary(cx)?).into_any_element())
+        Some(match (self.step, self.parties(cx)) {
+            (Step::Finalize, Ok((subject, persona))) => {
+                finalize_step::styled_summary(subject, persona, cx).into_any_element()
+            }
+            _ => SharedString::from(self.summary(cx)?).into_any_element(),
+        })
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -540,7 +528,7 @@ impl NewChatWizard {
             .child(
                 labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
                     .primary()
-                    .disabled(!self.can_advance())
+                    .disabled(!self.can_advance(cx))
                     .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx))),
             );
         let summary = self.summary_element(cx).map(|summary| {

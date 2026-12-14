@@ -13,9 +13,8 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Disableable as _, v_flex};
 use zeroize::Zeroizing;
 
-use crate::dialog_controls::{footer_bar, labelled_button, page};
-use crate::feedback_line::Tone;
-use crate::screens::{check_new_passkey, said_line, submitting_passkey_input, take_text};
+use crate::dialog_controls::{CutLine, footer_bar, labelled_button, page};
+use crate::screens::{check_new_passkey, submitting_passkey_input, take_text};
 
 pub const PASSKEY_DIALOG_SELECTOR: &str = "passkey-dialog";
 pub const PASSKEY_DIALOG_ERROR_SELECTOR: &str = "passkey-dialog-error";
@@ -142,12 +141,17 @@ impl PasskeyDialog {
 
 impl Render for PasskeyDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (said, tone) = if self.busy {
-            (Some(CHANGING.into()), Tone::Quiet)
-        } else {
-            (self.error.clone(), Tone::Failed)
-        };
-        let said = said_line(said, tone, TITLE, PASSKEY_DIALOG_ERROR_SELECTOR, cx);
+        let changing = self.busy.then(|| CHANGING.into());
+        let said = changing.or_else(|| self.error.clone()).map(|reason| {
+            CutLine {
+                failed: !self.busy,
+                selector: PASSKEY_DIALOG_ERROR_SELECTOR,
+                title: TITLE,
+                reason,
+                report: None,
+            }
+            .into_any_element()
+        });
         let cancel = labelled_button(CANCEL_PASSKEY_SELECTOR, None, "Cancel", None)
             .debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned())
             .disabled(self.busy)
@@ -171,11 +175,6 @@ impl Render for PasskeyDialog {
             .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
             .size_full()
             .child(page("passkey-dialog-fields", &self.scroll, fields))
-            .child(footer_bar(
-                None,
-                Some(said.into_any_element()),
-                [cancel, change],
-                cx,
-            ))
+            .child(footer_bar(None, said, [cancel, change], cx))
     }
 }

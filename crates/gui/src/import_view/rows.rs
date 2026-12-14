@@ -177,14 +177,16 @@ impl ImportView {
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
-        let status = div()
-            .debug_selector(|| IMPORT_STATUS_SELECTOR.to_owned())
-            .flex_1()
-            .min_w_0()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .children(self.status())
-            .into_any_element();
+        let status = self.status().map(|status| {
+            CutLine {
+                failed: false,
+                selector: IMPORT_STATUS_SELECTOR,
+                title: "Import",
+                reason: status.into(),
+                report: None,
+            }
+            .into_any_element()
+        });
         let commit = Button::new(IMPORT_COMMIT_SELECTOR)
             .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
             .track_focus(&self.button_focus)
@@ -200,7 +202,7 @@ impl ImportView {
                 }
             }))
             .into_any_element();
-        footer_bar(None, Some(status), [commit], cx)
+        footer_bar(None, status, [commit], cx)
     }
 }
 

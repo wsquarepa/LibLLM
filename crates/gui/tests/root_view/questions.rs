@@ -23,7 +23,7 @@ use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::theme_editor::THEME_EDITOR_RESET_COLOURS_SELECTOR;
 use adamantine_gui::library::{Kind, object_selector, rail_selector};
-use adamantine_gui::passkey_dialog::PASSKEY_DIALOG_ERROR_SELECTOR;
+use adamantine_gui::passkey_dialog::{CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR};
 use adamantine_gui::screens::{FIRST_RUN_ERROR_SELECTOR, UNLOCK_ERROR_SELECTOR};
 use adamantine_gui::settings_modal::{
     EXPORT_DATABASE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, REBUILD_INDEX_SELECTOR, Section,
@@ -612,13 +612,17 @@ async fn a_passkey_leaves_its_field_for_the_work_alone(cx: &mut TestAppContext) 
     assert_eq!(started.borrow().len(), 1, "undo brings nothing back");
 }
 
-/// Checks a form that opens on its first passkey field, where Tab visits `stops` places and the
-/// line for what is wrong is `line`.
-fn assert_form_keys(visual: &mut VisualTestContext, stops: usize, line: &'static str) {
+/// Checks a form that opens on its first passkey field, where Tab visits `stops` places and
+/// `line` stays as it is when `reason`, the line for what is wrong, shows.
+fn assert_form_keys(
+    visual: &mut VisualTestContext,
+    stops: usize,
+    line: &'static str,
+    reason: &'static str,
+) {
     let opened_on = focused(visual);
     assert_tab_order(visual, stops, line);
     let kept = bounds_of(visual, line);
-    let reason = leak(format!("{line}-line"));
     assert_eq!(rendered(visual, reason), None);
 
     activate_focused(visual);
@@ -634,21 +638,31 @@ async fn the_passkey_forms_submit_on_enter_and_refuse_an_empty_field_in_place(
 ) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_visual_app_with(cx, first_run_startup());
-    assert_form_keys(&mut visual, 4, FIRST_RUN_ERROR_SELECTOR);
+    assert_form_keys(
+        &mut visual,
+        4,
+        FIRST_RUN_ERROR_SELECTOR,
+        "first-run-error-line",
+    );
     keys(&mut visual, "escape");
     assert!(rendered(&mut visual, FIRST_RUN_ERROR_SELECTOR).is_some());
 
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
     wait_until(&mut visual, |visual| is_idle(&view, visual));
-    assert_form_keys(&mut visual, 2, UNLOCK_ERROR_SELECTOR);
+    assert_form_keys(&mut visual, 2, UNLOCK_ERROR_SELECTOR, "unlock-error-line");
     keys(&mut visual, "escape");
     assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
 
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert_form_keys(&mut visual, 7, PASSKEY_DIALOG_ERROR_SELECTOR);
+    assert_form_keys(
+        &mut visual,
+        7,
+        CHANGE_PASSKEY_SELECTOR,
+        PASSKEY_DIALOG_ERROR_SELECTOR,
+    );
     keys(&mut visual, "escape");
     assert_eq!(rendered(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR), None);
 }

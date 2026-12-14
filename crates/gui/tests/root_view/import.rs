@@ -1293,8 +1293,12 @@ async fn a_replace_aborted_after_the_library_closed_is_a_toast_whose_details_try
     // Another import in the meantime takes nothing from the aborted one.
     drop_files(&mut visual, position, &paths);
     import_rows(&view, &mut visual);
+    visual.simulate_resize(gpui::size(px(480.), px(360.)));
+    visual.run_until_parked();
+    let commit = bounds_of(&mut visual, IMPORT_COMMIT_SELECTOR);
     click(&mut visual, LIBRARY_CLOSE_SELECTOR);
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, IMPORT_COMMIT_SELECTOR), commit);
     let status = import_status(&view, &visual).expect("the abort is reported");
     assert!(
         status.starts_with("The backup taken before replacing failed, so nothing was imported: "),

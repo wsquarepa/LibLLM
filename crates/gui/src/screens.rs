@@ -169,15 +169,16 @@ fn remember_option(
 }
 
 /// The line of a passkey form named `selector`, kept for what it `said` last.
-pub(crate) fn said_line(
+fn said_line(
     said: Option<SharedString>,
-    tone: Tone,
     title: &'static str,
     selector: &'static str,
     cx: &gpui::App,
 ) -> gpui::Div {
-    kept_line(said.map(|said| feedback_line(format!("{selector}-line"), title, said, tone, cx)))
-        .debug_selector(|| selector.to_owned())
+    kept_line(
+        said.map(|said| feedback_line(format!("{selector}-line"), title, said, Tone::Failed, cx)),
+    )
+    .debug_selector(|| selector.to_owned())
 }
 
 fn centred_form(selector: &'static str, cx: &gpui::App) -> gpui::Div {
@@ -336,7 +337,6 @@ impl Render for UnlockScreen {
             }))
             .child(said_line(
                 self.error.clone(),
-                Tone::Failed,
                 "Unlock",
                 UNLOCK_ERROR_SELECTOR,
                 cx,
@@ -511,7 +511,6 @@ impl Render for FirstRunScreen {
                     }))
                     .child(said_line(
                         self.error.clone(),
-                        Tone::Failed,
                         "Set a passkey",
                         FIRST_RUN_ERROR_SELECTOR,
                         cx,

@@ -158,16 +158,21 @@ impl ListedTheme {
                 let mode = mode_label(preview.mode);
                 let in_use = in_use.then(|| format!("library-theme-in-use-{name}"));
                 let selector = theme_selector(name);
-                let swatches = h_flex().flex_wrap().gap_2().children(
+                let swatches = h_flex().gap_2().children(
                     COLOUR_LABELS
                         .into_iter()
                         .zip(preview.swatches())
                         .map(|(label, colour)| {
                             let selector = format!("{selector}-{}", label.to_lowercase());
                             h_flex()
+                                .min_w_0()
                                 .gap_1()
-                                .child(swatch(selector, label, colour, cx).size(px(12.)))
-                                .child(div().text_xs().child(label))
+                                .child(
+                                    swatch(selector, label, colour, cx)
+                                        .size(px(12.))
+                                        .flex_shrink_0(),
+                                )
+                                .child(div().min_w_0().truncate().text_xs().child(label))
                         }),
                 );
                 frame

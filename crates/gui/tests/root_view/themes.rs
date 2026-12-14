@@ -1122,6 +1122,17 @@ async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppCo
     assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_none());
     assert!(rendered(&mut visual, "library-theme-in-use-Light").is_none());
     assert!(rendered(&mut visual, "library-theme-row-Paper-background").is_some());
+
+    visual.simulate_resize(size(px(480.), px(360.)));
+    visual.run_until_parked();
+    let tops = ["background", "foreground", "primary", "accent"].map(|colour| {
+        bounds_of(
+            &mut visual,
+            leak(format!("library-theme-row-Light-{colour}")),
+        )
+        .top()
+    });
+    assert_eq!(tops, [tops[0]; 4], "the swatches stay on one line");
 }
 
 #[gpui::test]

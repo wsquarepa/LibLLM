@@ -270,9 +270,6 @@ impl<Id: RoleId> RoleSaveError<Id> {
 /// Why a character card was not stored.
 pub type CharacterSaveError = RoleSaveError<CharacterId>;
 
-/// Why a persona was not stored.
-pub type PersonaSaveError = RoleSaveError<PersonaId>;
-
 /// A character or persona and its picture as the editor opens on them: a stored one, or an
 /// unsaved copy of one that a save stores.
 #[derive(Debug, Clone)]

@@ -911,11 +911,6 @@ impl SettingsModal {
         self.entry(TextSetting::Prompt(kind)).text(cx)
     }
 
-    /// Whether the text area of the `kind` prompt is expanded.
-    pub fn prompt_expanded(&self, kind: PromptKind) -> bool {
-        self.entry(TextSetting::Prompt(kind)).expanded
-    }
-
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row, cx: &App) -> Option<String> {
         match row {
@@ -1093,11 +1088,6 @@ impl SettingsModal {
                 show_choice(self.presets.get(kind), &id, window, cx);
             }
         }
-    }
-
-    /// The width the chat width select shows as chosen.
-    pub fn chosen_chat_width(&self, cx: &App) -> Option<ChatWidth> {
-        self.chat_width_select.read(cx).selected_value().copied()
     }
 
     /// Offers Default, Light, Dark and the custom themes called `names`, showing the chosen one.

@@ -417,6 +417,7 @@ struct OpenMenu {
 }
 
 pub struct ComposerChips {
+    composer_focus: FocusHandle,
     /// In the order of [`ChipKind::ALL`].
     focus: [FocusHandle; ChipKind::ALL.len()],
     /// The characters and personas, or why they could not be listed, which disables their chips.
@@ -446,8 +447,9 @@ pub struct ComposerChips {
 impl EventEmitter<ChipEvent> for ComposerChips {}
 
 impl ComposerChips {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(composer_focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         Self {
+            composer_focus,
             focus: std::array::from_fn(|_| cx.focus_handle()),
             roles: Ok(Roles::default()),
             chosen: None,
@@ -842,9 +844,9 @@ impl ComposerChips {
         }
     }
 
-    /// Moves the keyboard focus on to the next chip that is a stop when it rests on a chip that
-    /// has just become locked, as the character chip does once a deleted character is replaced,
-    /// because a locked chip is no longer in the tab order.
+    /// Moves the keyboard focus on to the next chip that is a stop, or to the composer when there
+    /// is none, when it rests on a chip that has just become locked, as the character chip does
+    /// once a deleted character is replaced, because a locked chip is no longer in the tab order.
     fn leave_locked_chips(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(locked) = ChipKind::ALL.into_iter().find(|&kind| {
             self.locked_reason(kind).is_some() && self.focus(kind).is_focused(window)
@@ -855,9 +857,8 @@ impl ComposerChips {
             .into_iter()
             .skip_while(|&kind| kind != locked)
             .find(|&kind| self.locked_reason(kind).is_none());
-        if let Some(next) = next {
-            window.focus(self.focus(next), cx);
-        }
+        let next = next.map_or(&self.composer_focus, |next| self.focus(next));
+        window.focus(next, cx);
     }
 
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
@@ -1426,7 +1427,7 @@ mod tests {
         (width, height): (f32, f32),
         cx: &mut TestAppContext,
     ) -> (Entity<ComposerChips>, VisualTestContext) {
-        let chips = cx.new(ComposerChips::new);
+        let chips = cx.new(|cx| ComposerChips::new(cx.focus_handle(), cx));
         let window = cx.open_window(size(px(width), px(height)), |window, cx| {
             let host = cx.new(|_| Host(chips.clone()));
             Root::new(host, window, cx)
@@ -1917,7 +1918,7 @@ mod tests {
         fn unreadable<T>(message: &'static str) -> anyhow::Result<T> {
             Err(anyhow::Error::msg(message))
         }
-        let chips = cx.new(ComposerChips::new);
+        let chips = cx.new(|cx| ComposerChips::new(cx.focus_handle(), cx));
         let steps: [(&str, Show, Option<&str>); 9] = [
             (
                 "the World books fail",

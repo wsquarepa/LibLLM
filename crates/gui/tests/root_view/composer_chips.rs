@@ -26,8 +26,9 @@ use adamantine_gui::composer_chips::{
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
     PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
-    PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector, sampling_option_selector,
+    PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR, RolePictures,
+    SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector,
+    sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -312,6 +313,28 @@ async fn the_character_and_persona_chips_show_the_chats_choice_and_open_no_menu(
         stored_roles(&id),
         (Some("Ada Lovelace".to_owned()), Some("Charles".to_owned()))
     );
+}
+
+#[gpui::test]
+async fn the_focus_goes_to_the_composer_when_no_chip_can_have_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_chosen_roles(&[], None, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let chips = composer_chips(&view, &visual);
+    chips
+        .update_in(&mut visual, |chips, window, cx| {
+            chips.open_menu(ChipKind::Sampling, window, cx)
+        })
+        .expect("the menu opens");
+    press(&mut visual, "escape");
+    assert!(chip_focused(&view, &mut visual, ChipKind::Sampling));
+
+    chips.update(&mut visual, |chips, cx| {
+        chips.show(Vec::new(), Vec::new(), RolePictures::default(), None, cx);
+    });
+    visual.run_until_parked();
+
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]

@@ -963,6 +963,7 @@ impl ChatView {
             view.show_chain_turn(cx);
             view.drop_stale_note(cx);
         });
+        let composer_focus = composer.focus_handle(cx);
         Self {
             display,
             open: Open::default(),
@@ -982,7 +983,7 @@ impl ChatView {
             send_with_enter: true,
             chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
-            chips: cx.new(ComposerChips::new),
+            chips: cx.new(|cx| ComposerChips::new(composer_focus, cx)),
             active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
             viewer: None,

@@ -5,8 +5,10 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use adamantine_app::backup_rebuild::{Rebuild, rebuild_backup_index};
 use adamantine_app::characters::deleted_cast;
 use adamantine_app::data_dir::cli_command;
+use adamantine_app::operation_progress::OperationProgress;
 use adamantine_app::writer_lock::WriterLock;
 use adamantine_backup::index::{BackupEntry, load_index, save_index};
 use adamantine_backup::rekey::{journal_path, prepare_rekey, sidecar_path};
@@ -442,6 +444,48 @@ fn a_rebuild_that_can_use_no_file_names_the_way_on_when_nobody_can_be_asked() {
         assert_eq!(copies, [before[index.file_name().unwrap()].clone()]);
         assert!(after == before, "{old_index:?}");
     }
+}
+
+/// Saving the rebuilt index is what confirming it in a terminal does. A file that comes later can
+/// still be one the index should list.
+#[test]
+fn an_empty_index_that_was_confirmed_is_not_to_be_rebuilt_again_until_another_file_comes() {
+    let dir = common::temp_dir();
+    common::seed_persona_db(&dir.path().join("data.db"));
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    let backups_dir = dir.path().join("backups");
+    let index = load_index(&backups_dir.join("index.json")).unwrap();
+    let file = backups_dir.join(&index.entries[0].filename);
+    let usable = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "damaged").unwrap();
+    let Rebuild::Ready(rebuilt) =
+        rebuild_backup_index(dir.path(), None, &OperationProgress::default()).unwrap()
+    else {
+        panic!("the rebuild was cancelled");
+    };
+    assert!(rebuilt.needs_confirming());
+    rebuilt.save().unwrap();
+
+    let listed = recover(dir.path(), &["--no-encrypt"], &["list"]);
+
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&listed.stdout),
+        "No backup points found.\n"
+    );
+    assert!(
+        stderr.contains("1 backup file") && !stderr.contains("rebuild-index"),
+        "{stderr}"
+    );
+
+    std::fs::write(backups_dir.join("20260414T153000.123Z-base.bak"), usable).unwrap();
+    let listed = recover(dir.path(), &["--no-encrypt"], &["list"]);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(
+        !listed.status.success() && stderr.contains("rebuild-index"),
+        "{stderr}"
+    );
 }
 
 #[test]

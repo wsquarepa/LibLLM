@@ -422,6 +422,7 @@ mod tests {
         };
         let index = BackupIndex {
             version: SCHEMA_VERSION,
+            unusable: Vec::new(),
             entries: vec![base_entry, diff_entry],
         };
         save_index(&backups_dir.join("index.json"), &index).unwrap();

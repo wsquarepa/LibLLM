@@ -446,21 +446,21 @@ fn restore_failure(error: RestoreError, data_dir: &Path, id: &str) -> anyhow::Er
 }
 
 /// `opened`, the index of `data_dir`, or a refusal that names `rebuild-index` when the index is
-/// missing, unreadable or empty while there are backup files it should list.
+/// missing, unreadable or empty while there are backup files it should list. When the index is empty
+/// because a rebuild could use none of the files, that is said on stderr instead.
 fn require_listed_backups(
     data_dir: &Path,
     opened: Result<BackupIndex, BackupError>,
 ) -> Result<BackupIndex> {
-    let lists_nothing = match &opened {
-        Ok(index) => index.entries.is_empty(),
-        Err(error) => error.is_unreadable_index(),
+    let unusable = match &opened {
+        Ok(index) if index.entries.is_empty() => index.unusable.as_slice(),
+        Err(error) if error.is_unreadable_index() => &[],
+        _ => return Ok(opened?),
     };
     let backups_dir = data_dir.join("backups");
-    if lists_nothing
-        && !backup_file_ids(&backups_dir)
-            .with_context(|| format!("failed to look for backups in {}", backups_dir.display()))?
-            .is_empty()
-    {
+    let files = backup_file_ids(&backups_dir)
+        .with_context(|| format!("failed to look for backups in {}", backups_dir.display()))?;
+    if files.iter().any(|id| !unusable.contains(id)) {
         let refusal = format!(
             "there are backups in {}, but the backup index does not list them; run `{} recover \
              rebuild-index`, then run this again",
@@ -471,6 +471,14 @@ fn require_listed_backups(
             Ok(_) => anyhow::anyhow!(refusal),
             Err(error) => anyhow::Error::new(error).context(refusal),
         });
+    }
+    if !files.is_empty() {
+        eprintln!(
+            "Warning: the backup index was rebuilt without {} backup file(s) in {} that could not \
+             be used.",
+            files.len(),
+            backups_dir.display()
+        );
     }
     Ok(opened?)
 }

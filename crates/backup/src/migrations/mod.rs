@@ -143,7 +143,11 @@ mod tests {
                     .then(|| FingerprintField::Known(compute_kek_fingerprint(&kek))),
             });
         }
-        let index = BackupIndex { version, entries };
+        let index = BackupIndex {
+            version,
+            unusable: Vec::new(),
+            entries,
+        };
         save_index(&backups_dir.join("index.json"), &index).unwrap();
         (dir, keys)
     }

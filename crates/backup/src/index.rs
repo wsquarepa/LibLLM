@@ -148,6 +148,10 @@ pub fn known_plaintext_size(root: &BackupEntry, entry: &BackupEntry) -> Option<u
 pub struct BackupIndex {
     pub version: u32,
     pub entries: Vec<BackupEntry>,
+    /// The ids of the backup files the rebuild that made this index could not use, which tells
+    /// them from files the index lost. Empty in an index that no rebuild made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unusable: Vec<String>,
 }
 
 /// On-disk schema version for the backup index. Version 2 introduces per-chain DEK wrapping.
@@ -165,6 +169,7 @@ impl BackupIndex {
         Self {
             version: SCHEMA_VERSION,
             entries: Vec::new(),
+            unusable: Vec::new(),
         }
     }
 
@@ -841,6 +846,7 @@ mod tests {
 
         let legacy = BackupIndex {
             version: 1,
+            unusable: Vec::new(),
             entries: vec![BackupEntry {
                 id,
                 entry_type: BackupType::Base,

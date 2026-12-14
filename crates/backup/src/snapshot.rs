@@ -321,7 +321,7 @@ pub fn rebuild_index_stepwise<B>(
     let mut salt_missing = false;
     let files = backup_files(backups_dir, &mut warnings)?;
 
-    for (done, BackupFile { name, .. }) in files.iter().enumerate() {
+    for (done, BackupFile { id, name, .. }) in files.iter().enumerate() {
         if let ControlFlow::Break(stopped) = step(done, files.len()) {
             return Ok(ControlFlow::Break(stopped));
         }
@@ -329,6 +329,7 @@ pub fn rebuild_index_stepwise<B>(
             Ok(entry) => rebuild.index.entries.push(entry),
             Err(skipped) => {
                 salt_missing |= matches!(skipped, Skipped::SaltMissing(_));
+                rebuild.index.unusable.push(id.clone());
                 warnings.push(skipped.warning(name));
             }
         }

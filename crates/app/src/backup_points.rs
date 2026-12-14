@@ -346,6 +346,7 @@ mod tests {
         let earlier = "99887766554433221100ffeeddccbbaa";
         let index = BackupIndex {
             version: 3,
+            unusable: Vec::new(),
             entries: vec![
                 entry(
                     "old",
@@ -422,6 +423,7 @@ mod tests {
         );
         let index = BackupIndex {
             version: 3,
+            unusable: Vec::new(),
             entries: vec![plain, encrypted],
         };
 
@@ -446,6 +448,7 @@ mod tests {
     fn a_point_shows_its_local_time_age_and_stored_size() {
         let index = BackupIndex {
             version: 3,
+            unusable: Vec::new(),
             entries: vec![entry(
                 "p",
                 BackupType::Base,

@@ -1113,6 +1113,7 @@ mod tests {
 
         let index = crate::index::BackupIndex {
             version: crate::index::SCHEMA_VERSION,
+            unusable: Vec::new(),
             entries: vec![crate::index::BackupEntry {
                 id: id.clone(),
                 entry_type: crate::index::BackupType::Base,
@@ -1230,6 +1231,7 @@ mod archived_tests {
             std::fs::write(&path, file).unwrap();
             let index = BackupIndex {
                 version: SCHEMA_VERSION,
+                unusable: Vec::new(),
                 entries: vec![BackupEntry {
                     id: ID.to_owned(),
                     entry_type: BackupType::Base,

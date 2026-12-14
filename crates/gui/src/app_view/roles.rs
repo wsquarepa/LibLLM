@@ -128,7 +128,9 @@ impl AppView {
                 let stored = EditorStart::Stored(preset);
                 self.open_library_editing(LibraryStart::Preset(stored), window, cx);
             }
-            ChipEvent::DuplicateSamplingPreset(preset) => self.edit_preset_copy(preset, cx),
+            ChipEvent::DuplicateSamplingPreset(preset) => {
+                self.open_library_editing(LibraryStart::PresetCopy(preset), window, cx);
+            }
             ChipEvent::NewSamplingPreset => {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
                 self.open_library_editing(LibraryStart::Preset(blank), window, cx);

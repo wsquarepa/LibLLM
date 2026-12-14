@@ -12,8 +12,13 @@ use adamantine_core::macros::Macro;
 use adamantine_core::preset::DEFAULT_INSTRUCT_PRESET_ID;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
+use adamantine_core::worldinfo::WorldBook;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
+use adamantine_gui::composer_chips::{
+    CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR,
+    WORLD_BOOKS_CHIP_SELECTOR, sampling_duplicate_selector, world_book_edit_selector,
+    world_book_option_selector,
+};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
@@ -412,6 +417,36 @@ async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut Test
         });
         assert_eq!(shown, (Kind::Macro, None), "from {kind:?}");
     }
+}
+
+#[gpui::test]
+async fn an_editor_that_cannot_open_leaves_no_hidden_library_behind(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let book = stored_database()
+        .insert_worldbook(&WorldBook {
+            name: "Lore".to_owned(),
+            entries: Vec::new(),
+        })
+        .expect("the World book is stored");
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    click(&mut visual, WORLD_BOOKS_CHIP_SELECTOR);
+    let held = hold_write_lock_then(format!(
+        "DELETE FROM sampling_presets WHERE id = '{creative}'"
+    ));
+    click_unsettled(&mut visual, leak(world_book_option_selector(book)));
+
+    click_unsettled(&mut visual, leak(world_book_edit_selector(book)));
+    assert!(!view.read_with(&visual, |view, _| view.library_shown()));
+    click_unsettled(&mut visual, SAMPLING_CHIP_SELECTOR);
+    click_unsettled(&mut visual, leak(sampling_duplicate_selector(creative)));
+    store_what_waits(held, &mut visual);
+
+    assert_toast_text(&shown, "Could not duplicate the preset");
+    press_library_button(&mut visual);
+    assert!(view.read_with(&visual, |view, _| view.library_shown()));
 }
 
 #[gpui::test]

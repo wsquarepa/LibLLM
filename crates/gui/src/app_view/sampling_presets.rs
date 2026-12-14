@@ -1,6 +1,5 @@
 //! The work behind the Sampling preset chip, and the preset the new-chat wizard chooses.
 
-use adamantine_app::sampling_presets;
 use adamantine_core::sampling::SamplingPreset;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -8,12 +7,11 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
 use uuid::Uuid;
 
-use super::library::LibraryStart;
+use super::AppView;
 use super::sessions::SessionWrite;
 use super::work::Read;
-use super::{AppView, feedback};
 use crate::composer_chips::SamplingChoices;
-use crate::library::{EditorId, EditorStart, PresetDraft};
+use crate::library::EditorId;
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {
@@ -95,34 +93,5 @@ impl AppView {
                 })
                 .ok();
         }
-    }
-
-    /// Opens an editor on a copy of the preset, which only a save stores.
-    pub(super) fn edit_preset_copy(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.read(
-            Read::OpensNext,
-            move |db| sampling_presets::copy_of(db, id),
-            |view, copied, window, cx| match copied {
-                Ok((name, params)) => {
-                    let draft = PresetDraft {
-                        id: None,
-                        name,
-                        params,
-                    };
-                    let copy = LibraryStart::Preset(EditorStart::Unsaved(draft));
-                    view.open_library_editing(copy, window, cx);
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.sampling_preset_duplicate");
-                    feedback::failure(
-                        "Could not duplicate the preset",
-                        format!("{error:#}"),
-                        window,
-                        cx,
-                    );
-                }
-            },
-            cx,
-        );
     }
 }

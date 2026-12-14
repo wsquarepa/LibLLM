@@ -7,8 +7,8 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, EntityId};
 
+use super::AppView;
 use super::work::Read;
-use super::{AppView, feedback};
 use crate::library::{Arrival, CardSource, CardStart, Library, RoleStart};
 use crate::portrait::PortraitId;
 
@@ -41,29 +41,17 @@ impl AppView {
         arrival: Arrival,
         cx: &mut Context<Self>,
     ) {
-        let library = library.clone();
         let failed = match &source {
             CardSource::Stored(PortraitId::Character(_)) => "Could not open the character",
             CardSource::Stored(PortraitId::Persona(_)) => "Could not open the persona",
             CardSource::CopyOf(PortraitId::Character(_)) => "Could not duplicate the character",
             CardSource::CopyOf(PortraitId::Persona(_)) => "Could not duplicate the persona",
         };
-        self.read(
-            Read::OpensNext,
+        self.read_then_open(
+            library,
+            failed,
             move |db| read_card(db, &source),
-            move |view, start, window, cx| match start {
-                Ok(start) => {
-                    library.update(cx, |library, cx| {
-                        library.open_card(start, arrival, window, cx);
-                    });
-                    view.reveal_library(&library, window, cx);
-                }
-                Err(error) => {
-                    tracing::warn!(failed, error = %error_chain(error.as_ref()), "app_view.open_card");
-                    feedback::failure(failed, format!("{error:#}"), window, cx);
-                    view.abandon_hidden_library(&library, window, cx);
-                }
-            },
+            move |library, start, window, cx| library.open_card(start, arrival, window, cx),
             cx,
         );
     }

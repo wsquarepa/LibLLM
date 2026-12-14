@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError, RoleId, RoleSaveError};
 use adamantine_app::preset_store::PresetSaveError;
+use adamantine_app::sampling_presets;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
@@ -22,7 +23,7 @@ use super::work::{Read, in_window};
 use super::{AppView, feedback, global_presets, system_prompts};
 use crate::library::{
     Arrival, BadName, CardGridHost, CardSource, EditorStart, Kind, Library, LibraryEvent,
-    LibraryRequest, PictureRequest, Refusal, StoredList, SystemPromptEditorStart,
+    LibraryRequest, PictureRequest, PresetDraft, Refusal, StoredList, SystemPromptEditorStart,
     SystemPromptSaved, ThemeEditorStart, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
@@ -71,6 +72,8 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
 /// leads out of the Library, or back to Settings for what only Settings asks for.
 pub(super) enum LibraryStart {
     Preset(EditorStart),
+    /// The editor of a copy of a sampling preset, which only a save stores.
+    PresetCopy(Uuid),
     /// The editor of an instruct, context or reasoning preset.
     GlobalPreset {
         kind: PresetKind,
@@ -239,6 +242,23 @@ impl AppView {
                         library.edit_preset_from_outside(stored, window, cx);
                     };
                 self.open_from_list(&library, list, open, cx);
+                true
+            }
+            LibraryStart::PresetCopy(id) => {
+                self.read_then_open(
+                    &library,
+                    "Could not duplicate the preset",
+                    move |db| sampling_presets::copy_of(db, id),
+                    |library, (name, params), window, cx| {
+                        let copy = PresetDraft {
+                            id: None,
+                            name,
+                            params,
+                        };
+                        library.edit_preset_from_outside(EditorStart::Unsaved(copy), window, cx);
+                    },
+                    cx,
+                );
                 true
             }
             LibraryStart::GlobalPreset { kind, id, arrival } => {
@@ -421,16 +441,39 @@ impl AppView {
         }
     }
 
-    /// Drops a Library that was never shown, because the read its editor waited for failed.
-    pub(super) fn abandon_hidden_library(
+    /// Reads what an editor starts on, opens it in `library` with `open` and shows that Library.
+    /// When it cannot be read, a toast titled `failed` says why, and a Library that was only held
+    /// for the editor is dropped: [`Self::open_library`] would give it to every later start.
+    pub(super) fn read_then_open<T, E>(
         &mut self,
         library: &Entity<Library>,
-        window: &mut Window,
+        failed: &'static str,
+        read: impl FnOnce(&Database) -> Result<T, E> + Send + 'static,
+        open: impl FnOnce(&mut Library, T, &mut Window, &mut Context<Library>) + 'static,
         cx: &mut Context<Self>,
-    ) {
-        if !self.library_shown() {
-            self.close_modal(library.entity_id(), window, cx);
-        }
+    ) where
+        T: Send + 'static,
+        E: From<DbError> + Into<anyhow::Error> + 'static,
+    {
+        let library = library.clone();
+        self.read(
+            Read::OpensNext,
+            read,
+            move |view, start, window, cx| match start {
+                Ok(start) => {
+                    library.update(cx, |library, cx| open(library, start, window, cx));
+                    view.reveal_library(&library, window, cx);
+                }
+                Err(error) => {
+                    tracing::warn!(failed, error = %error_chain(error.as_ref()), "app_view.open_library_editor");
+                    feedback::failure(failed, format!("{error:#}"), window, cx);
+                    if !view.library_shown() {
+                        view.close_modal(library.entity_id(), window, cx);
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     /// Shows the requested pictures that another view already holds, and reads the others off
@@ -588,7 +631,7 @@ impl AppView {
 
     /// Reads the book and opens the editor on it at the entry in position `entry` of its list
     /// (its first when that is past its end, or not given), leaving for where `arrival` says.
-    pub(super) fn edit_world_book(
+    fn edit_world_book(
         &mut self,
         library: &Entity<Library>,
         id: Uuid,
@@ -596,28 +639,13 @@ impl AppView {
         arrival: Arrival,
         cx: &mut Context<Self>,
     ) {
-        let library = library.clone();
-        self.read(
-            Read::OpensNext,
+        self.read_then_open(
+            library,
+            "Could not open the World book",
             move |db| db.get_worldbook(id),
-            move |view, loaded, window, cx| match loaded {
-                Ok(book) => {
-                    library.update(cx, |library, cx| {
-                        let draft = WorldBookDraft::stored(id, book);
-                        library.open_world_book_editor(draft, arrival, entry, window, cx);
-                    });
-                    view.reveal_library(&library, window, cx);
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.world_book_edit");
-                    feedback::failure(
-                        "Could not open the World book",
-                        format!("{error:#}"),
-                        window,
-                        cx,
-                    );
-                    view.abandon_hidden_library(&library, window, cx);
-                }
+            move |library, book, window, cx| {
+                let draft = WorldBookDraft::stored(id, book);
+                library.open_world_book_editor(draft, arrival, entry, window, cx);
             },
             cx,
         );

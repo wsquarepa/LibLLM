@@ -6,8 +6,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     COMPOSER_EDIT_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    branch_indicator_selector, copy_selector, edit_selector, next_selector, previous_selector,
-    retry_row_selector,
+    branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector, next_selector,
+    previous_selector, retry_row_selector,
 };
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
@@ -628,15 +628,25 @@ async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
         &[(Role::User, "Question"), (Role::Assistant, "Answer")],
     );
     click(&mut visual, leak(edit_selector(0)));
+
+    for typed in ["/retry", "/macro", "/mac"] {
+        select_all_and_clear(&mut visual);
+        submit(&mut visual, typed);
+        assert_eq!(
+            chat_note(&view, &visual).as_deref(),
+            Some("Commands are unavailable while editing a message."),
+            "{typed}"
+        );
+        assert_eq!(composer_text(&view, &visual), typed, "the text is kept");
+    }
     select_all_and_clear(&mut visual);
-
-    submit(&mut visual, "/retry");
-
+    paste_into_composer(&mut visual, "/mac");
+    click(&mut visual, leak(drawer_row_selector("/macro")));
     assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Commands are unavailable while editing a message.")
+        composer_text(&view, &visual),
+        "/mac",
+        "a click is refused too"
     );
-    assert_eq!(composer_text(&view, &visual), "/retry", "the text is kept");
     assert!(editing_in_composer(&view, &visual));
     assert_eq!(stored_messages(&id).len(), 2);
 }

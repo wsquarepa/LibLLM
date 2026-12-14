@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use adamantine_core::character::CharacterId;
-use adamantine_core::commands::{self, Action, CommandInfo, MACRO};
+use adamantine_core::commands::{self, CommandInfo, MACRO};
 use adamantine_core::macros::Macro;
 use adamantine_core::text::folded_name;
 use gpui::SharedString;
@@ -182,11 +182,7 @@ fn commands_for(text: &str, answerer: Answerer) -> Option<Drawer> {
 
 fn command_row(command: &CommandInfo) -> Row {
     let listing = slash_commands::listing_of(command.action);
-    let run = if command.action == Action::Macro {
-        Accept::Fill(macro_invocation(""))
-    } else {
-        Accept::Submit(command.name.to_owned())
-    };
+    let run = Accept::Submit(command.name.to_owned());
     Row {
         icon: listing.icon,
         name: command.name.to_owned(),
@@ -380,17 +376,11 @@ mod tests {
     }
 
     #[test]
-    fn the_key_that_sends_runs_a_command_that_needs_nothing_more_and_tab_fills_it() {
+    fn the_key_that_sends_and_a_click_run_a_command_and_tab_fills_it() {
         let retry = first_row("/re", &NONE_STORED);
         assert_eq!(retry.enter, Accept::Submit("/retry".to_owned()));
         assert_eq!(retry.click, Accept::Submit("/retry".to_owned()));
         assert_eq!(retry.tab, Accept::Fill("/retry".to_owned()));
-
-        for text in ["/mac", "/m", "/macro"] {
-            let entry = first_row(text, &NONE_STORED);
-            assert_eq!(entry.enter, Accept::Fill("/macro ".to_owned()), "{text}");
-            assert_eq!(entry.click, Accept::Fill("/macro ".to_owned()), "{text}");
-        }
     }
 
     #[test]

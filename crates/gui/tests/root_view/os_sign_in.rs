@@ -794,10 +794,16 @@ async fn installing_the_polkit_action_shows_progress_then_unlocks_the_row(cx: &m
     let mut setup = install_setup(cx, unregistered, true);
 
     let height = row_height(&mut setup.visual);
+    let button = bounds_of(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
 
     start_install(&mut setup);
 
     assert!(row(&setup.view, &setup.visual).busy());
+    assert_eq!(
+        bounds_of(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR).size,
+        button.size,
+        "the button keeps its size, and so its neighbour its place"
+    );
     assert_eq!(row_height(&mut setup.visual), height);
     assert!(says_something(&mut setup.visual));
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);

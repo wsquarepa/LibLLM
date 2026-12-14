@@ -47,7 +47,6 @@ impl SettingsModal {
                 OS_SIGN_IN_INSTALL_SELECTOR,
                 Button::new(OS_SIGN_IN_INSTALL_SELECTOR)
                     .label("Install polkit action…")
-                    .loading(self.os_sign_in.activity == OsSignInActivity::Installing)
                     .disabled(!self.os_sign_in.can_install())
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(SettingsEvent::InstallPolkitAction);

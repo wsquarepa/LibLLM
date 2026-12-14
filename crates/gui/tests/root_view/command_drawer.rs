@@ -190,11 +190,16 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     );
 }
 
-#[gpui::test]
-async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppContext) {
+/// Lists the commands that match "re", `/retry` and then `/continue`, has `take` take `/continue`,
+/// and expects it to have run.
+fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestContext)) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &[" there"]);
+    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
+    let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
+    let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &messages);
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "re");
     assert_eq!(
@@ -202,32 +207,26 @@ async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppCon
         ["/retry", "/continue"]
     );
 
-    visual.simulate_keystrokes("down");
-    visual.run_until_parked();
-    press_enter(&mut visual);
-    settle_stored_work(&mut visual);
+    take(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
 
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There is no assistant reply to continue.")
-    );
-    assert_eq!(composer_text(&view, &visual), "/re", "nothing was run");
+    assert_eq!(shown_texts(&view, &visual), ["Hello", "Hi there"]);
+    assert_eq!(composer_text(&view, &visual), "");
+}
+
+#[gpui::test]
+async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppContext) {
+    assert_continues(cx, |visual| {
+        press(visual, "down");
+        press_enter(visual);
+    });
 }
 
 #[gpui::test]
 async fn clicking_a_drawer_row_runs_its_command(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "re");
-
-    click(&mut visual, leak(drawer_row_selector("/continue")));
-
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("There is no assistant reply to continue.")
-    );
-    assert_eq!(composer_text(&view, &visual), "/re", "nothing was run");
+    assert_continues(cx, |visual| {
+        click(visual, leak(drawer_row_selector("/continue")));
+    });
 }
 
 #[gpui::test]

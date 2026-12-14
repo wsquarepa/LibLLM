@@ -10,6 +10,7 @@ use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
+use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
 use super::closing::CloseProgress;
@@ -171,11 +172,17 @@ impl AppView {
             Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
         let report = match outcome {
-            Ok(report) if !report.errors.is_empty() => RowReport::FailedReport {
+            Ok(report) if !report.errors.is_empty() => RowReport::Reported {
+                level: Level::Error,
                 title: "The backup check found errors",
                 report: report.details(),
             },
             Ok(report) => RowReport::Reported {
+                level: if report.not_replayed.is_empty() {
+                    Level::Success
+                } else {
+                    Level::Warning
+                },
                 title: if report.cancelled {
                     "The backup check was cancelled"
                 } else {

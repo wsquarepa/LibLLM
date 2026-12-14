@@ -15,7 +15,7 @@ use super::work::run_blocking;
 use super::{AppView, feedback};
 use crate::feedback_line::Tone;
 use crate::settings_modal::{Row, RowOperation, RowResult, RowStatus};
-use gpui_component::notification::NotificationType;
+use gpui_component::notification::NotificationType as Level;
 
 /// Where Settings says how an operation ended.
 #[derive(Clone, Copy)]
@@ -32,11 +32,13 @@ pub(super) enum RowReport {
     /// One line that says it all.
     Said(String),
     /// A report whose first line sums it up. The toast says `title` and offers the report under
-    /// Details.
-    Reported { title: &'static str, report: String },
-    /// A report of what went wrong, whose first line sums it up. The toast says `title` and
-    /// offers the report under Details.
-    FailedReport { title: &'static str, report: String },
+    /// Details. `level` is [`Level::Warning`] when only part of the work could be done, and
+    /// [`Level::Error`] when the report is of what went wrong.
+    Reported {
+        level: Level,
+        title: &'static str,
+        report: String,
+    },
     /// A file was written at `path`, which Show in folder reveals.
     Written { message: String, path: PathBuf },
     /// Nothing was done, or it went wrong: `title: reason` on one line, cut off at its end, with
@@ -48,10 +50,14 @@ impl RowReport {
     /// What the place says.
     fn result(&self) -> RowResult {
         let (text, tone, file) = match self {
-            Self::Said(text) | Self::Reported { report: text, .. } => {
-                (text.clone(), Tone::Quiet, None)
+            Self::Said(text) => (text.clone(), Tone::Quiet, None),
+            Self::Reported { level, report, .. } => {
+                let tone = match level {
+                    Level::Error => Tone::Failed,
+                    Level::Info | Level::Success | Level::Warning => Tone::Quiet,
+                };
+                (report.clone(), tone, None)
             }
-            Self::FailedReport { report, .. } => (report.clone(), Tone::Failed, None),
             Self::Written { message, path } => (message.clone(), Tone::Quiet, Some(path.clone())),
             Self::Failed { title, reason } => (format!("{title}: {reason}"), Tone::Failed, None),
         };
@@ -64,14 +70,13 @@ impl RowReport {
     fn toast(self, window: &mut Window, cx: &mut Context<AppView>) {
         match self {
             Self::Said(text) => feedback::success(text, window, cx),
-            Self::Reported { title, report } => {
-                feedback::Toast::reported(NotificationType::Success, title, report)
-                    .show(window, cx);
-            }
-            Self::FailedReport { title, report } => feedback::failure(title, report, window, cx),
+            Self::Reported {
+                level,
+                title,
+                report,
+            } => feedback::Toast::reported(level, title, report).show(window, cx),
             Self::Written { message, path } => {
-                feedback::Toast::file_written(NotificationType::Success, message, path)
-                    .show(window, cx);
+                feedback::Toast::file_written(Level::Success, message, path).show(window, cx);
             }
             Self::Failed { title, reason } => feedback::failure(title, reason, window, cx),
         }

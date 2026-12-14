@@ -60,13 +60,6 @@ fn export_to_toast(visual: &mut VisualTestContext, out: &TempDir) {
     advance_feedback_clock(visual, Duration::from_secs(1));
 }
 
-/// Lets `seconds` go by one at a time, as a timer that starts the next one needs.
-fn wait_seconds(visual: &VisualTestContext, seconds: u32) {
-    for _ in 0..seconds {
-        advance_feedback_clock(visual, Duration::from_secs(1));
-    }
-}
-
 fn written(path: &Path) -> String {
     std::fs::read_to_string(path).expect("the export is written")
 }

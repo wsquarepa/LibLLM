@@ -19,6 +19,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
+use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
 use super::closing::CloseProgress;
@@ -196,6 +197,11 @@ impl AppView {
                     RowReport::Said(details)
                 } else {
                     RowReport::Reported {
+                        level: if report.warnings.is_empty() {
+                            Level::Success
+                        } else {
+                            Level::Warning
+                        },
                         title: toast_title(&report.end),
                         report: details,
                     }

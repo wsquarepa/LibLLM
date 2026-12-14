@@ -1,8 +1,6 @@
 //! Rebuilding the backup index from Settings.
 
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::time::Duration;
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_gui::app_view::{AppView, FeedbackText};
@@ -97,17 +95,25 @@ async fn rebuild_index_reconstructs_a_lost_index_copies_the_old_one_aside_and_li
     assert_eq!(rendered(&mut visual, SETTINGS_SPINNER_SELECTOR), None);
 }
 
+const STRAY_BACKUP: &str = "20200101T000000.000Z-base.bak";
+
+/// Puts a file that is no backup among the backup files.
+fn write_stray_backup() {
+    std::fs::write(
+        adamantine_config::data_dir()
+            .join("backups")
+            .join(STRAY_BACKUP),
+        b"not a backup",
+    )
+    .expect("a stray file is written");
+}
+
 #[gpui::test]
 async fn rebuild_index_lists_a_file_it_cannot_use_as_a_warning(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     take_points(2);
-    let stray = "20200101T000000.000Z-base.bak";
-    std::fs::write(
-        adamantine_config::data_dir().join("backups").join(stray),
-        b"not a backup",
-    )
-    .expect("a stray file is written");
+    write_stray_backup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
 
@@ -121,7 +127,7 @@ async fn rebuild_index_lists_a_file_it_cannot_use_as_a_warning(cx: &mut TestAppC
         "Rebuilt the index with 2 backup points. 1 file could not be used."
     );
     assert_eq!(lines[1], copied_aside_line());
-    assert!(lines[2].contains(stray), "{result}");
+    assert!(lines[2].contains(STRAY_BACKUP), "{result}");
     assert_eq!(indexed_points_newest_first().len(), 2);
 }
 
@@ -275,6 +281,7 @@ async fn closing_settings_leaves_a_rebuild_running_behind_a_gear_spinner_and_end
     let shown = capture_feedback(cx);
     let startup = plaintext_startup();
     take_points(2);
+    write_stray_backup();
     let mut held = HeldFile::new(point_file(1));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
@@ -287,14 +294,14 @@ async fn closing_settings_leaves_a_rebuild_running_behind_a_gear_spinner_and_end
     held.release();
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
     assert_toast_text(&shown, "The backup index was rebuilt");
-    // Settings leaves over its exit transition, which runs on the test clock.
-    advance_feedback_clock(&visual, Duration::from_secs(1));
+    wait_seconds(&visual, 20);
+    assert_eq!(toast_count(&mut visual), 1, "a skipped file is a warning");
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(
         &shown,
         "The backup index was rebuilt",
         &[
-            "Rebuilt the index with 2 backup points.",
+            "Rebuilt the index with 2 backup points. 1 file could not be used.",
             &copied_aside_line(),
         ],
     );

@@ -439,6 +439,13 @@ pub(crate) fn advance_feedback_clock(visual: &VisualTestContext, duration: Durat
     visual.run_until_parked();
 }
 
+/// Lets `seconds` go by one at a time, as a timer that starts the next one needs.
+pub(crate) fn wait_seconds(visual: &VisualTestContext, seconds: u32) {
+    for _ in 0..seconds {
+        advance_feedback_clock(visual, Duration::from_secs(1));
+    }
+}
+
 pub(crate) fn change_setting(
     cx: &mut TestAppContext,
     window: gpui::AnyWindowHandle,

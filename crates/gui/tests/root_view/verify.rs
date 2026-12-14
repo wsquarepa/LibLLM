@@ -457,7 +457,8 @@ async fn a_full_check_that_ends_after_settings_closed_tells_what_it_did_not_repl
             .borrow()
             .contains(&FeedbackText::Toast("The backup check finished".into()))
     });
-    advance_feedback_clock(&visual, Duration::from_secs(1));
+    wait_seconds(&visual, 20);
+    assert_eq!(toast_count(&mut visual), 1, "a partial check is a warning");
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(
         &shown,

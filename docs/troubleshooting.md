@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The `admc` commands below work on the default data directory. For another one, put `-d <dir>` before the subcommand, and `--no-encrypt` with it when the directory is plaintext.
+The `admc` commands below work on the default data directory. For another one, put `-d <dir>` before the subcommand. A plaintext directory, also the default one, needs `-d <dir> --no-encrypt`.
 
 ## Cannot Connect To The API
 
@@ -15,21 +15,21 @@ Check:
 
 ## Forgot Passkey
 
-There is no passkey recovery. Without the passkey, encrypted data cannot be opened. You can start over with a new data directory (`--data ./new-data`). For a fresh default directory, move the old one out of the way first, so you still have a copy.
+Nothing opens encrypted data [without its passkey](usage.md#passkey). You can start over with a new data directory (`--data ./new-data`). For a fresh default directory, move the old one out of the way first, so you still have a copy.
 
 ## Sessions Appear Missing
 
-Make sure you use the same data directory as before. `admc -m` without `--data` saves nothing, and a directory that does not exist yet is created empty.
+Make sure you use the same data directory as before. `admc -m` saves nothing without `--data`, or when an encrypted directory gets no passkey. A directory that does not exist yet is created empty.
 
 ## Plaintext And Encrypted Modes Are Mixed
 
-A data directory is encrypted or plaintext for good, so `--no-encrypt` is refused on an encrypted one and `--passkey` on a plaintext one. A plaintext directory opened by `admc` without `--no-encrypt` fails with:
+A data directory [stays encrypted or plaintext](configuration.md#encryption). A plaintext directory opened by `admc` without `--no-encrypt` fails with:
 
 ```text
 --data directory has data.db but no .salt
 ```
 
-Pass `--no-encrypt` if the directory is plaintext. If it is encrypted, its `.salt` file is lost: put it back from a copy of the directory, because nothing encrypted opens without it.
+Pass `-d <dir> --no-encrypt` if the directory is plaintext. If it is encrypted, its `.salt` file is lost: put it back from a copy of the directory, because nothing encrypted opens without it.
 
 ## A Character, Persona, World Book, Or Session Is Stuck
 
@@ -40,6 +40,8 @@ admc db dump backup.db
 admc db sql "SELECT id, name FROM characters WHERE deleted_at IS NULL;"
 admc db shell --write
 ```
+
+The shell starts read-only: type `.write on` before the statement that repairs the row.
 
 ## Another Process Is Writing
 
@@ -92,7 +94,7 @@ ADAMANTINE_LOG=debug adamantine
 
 ## Dev Build Requires `--data`
 
-A build you made yourself refuses to use the default data directory, so that testing leaves your sessions alone:
+A program from a local `cargo build` refuses to use the default data directory, so that testing leaves your sessions alone:
 
 ```text
 You are running a dev build. Use --data/-d to specify a data directory.

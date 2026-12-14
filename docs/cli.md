@@ -47,9 +47,9 @@ ADAMANTINE_AUTH_HEADER_VALUE=secret admc --auth-type header --auth-header-name X
 
 | Code | Meaning |
 |---|---|
-| `0` | Success |
+| `0` | Success, also when you decline a restore or an update |
 | `1` | Any other failure, such as a missing database or one written by a newer version |
-| `2` | The request is not valid, or you declined it |
+| `2` | The request is not valid, or you declined `db dump` or `db import` |
 | `3` | `db import` was given a file whose schema does not match |
 | `4` | [Another process is writing](#writer-lock) to the data directory |
 | `5` | A read-only command found a database an older version wrote; run a writing command or open the desktop app once to upgrade it |
@@ -84,7 +84,7 @@ The desktop app reads the same variable and runs the program before it shows the
 
 ### Remembered Device
 
-The desktop app can store the derived key set (never the passkey) in the system credential store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) when "Remember on this device" is checked on the unlock screen. `admc` reads that entry only when `[unlock] remember_device` is `true` in the directory's `config.toml`, which the app sets; it never writes or removes the entry. On Linux any program you run can read the entry from the keyring.
+The desktop app can store the derived key set (never the passkey) in the system credential store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) when "Remember on this device" is checked on the unlock screen. `admc` reads that entry only when `[unlock] remember_device` is `true` in the directory's `config.toml`, which the app sets; it never writes or removes the entry.
 
 When the entry is missing, no longer matches the directory or its salt, or the credential store cannot be reached, `admc` prints `Warning: Remembered device not used: ...` on stderr and tries the next source. A remembered device that requires [OS sign-in](configuration.md#os-re-authentication) runs that check first, and is not used when stdin is not a terminal.
 
@@ -112,7 +112,7 @@ admc update preview
 admc update -y feature/branch
 ```
 
-Without a channel, `admc update` opens a picker on a terminal and updates to stable elsewhere. `-y` skips the confirmation of a downgrade. Another channel may behave differently or expect a different database, and a database one version has upgraded does not open in an older one.
+Without a channel, `admc update` opens a picker on a terminal and updates to stable elsewhere. `-y` skips the question asked before a downgrade or a change of channel; without a terminal, either is refused unless you pass it. Another channel may behave differently or expect a different database, and a database one version has upgraded does not open in an older one.
 
 ### `recover`
 
@@ -129,11 +129,18 @@ admc recover rebuild-index
 
 Without a subcommand, `recover` opens an interactive menu on a terminal.
 
-`recover` also works in a directory whose `data.db` is missing, empty or damaged. In an encrypted one, every other command that needs the database then names the `recover` commands to run, except that `db import` writes its copy to a directory whose `data.db` is missing or empty.
+`recover` also works when `data.db` is missing, empty or damaged. In an encrypted directory, the other commands that need the database then name the `recover` commands to run. The exception is `db import`, which writes its copy where `data.db` is missing or empty.
 
 No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one, and `rebuild-index` does not offer to replace the index: put the file back from a copy of the data directory.
 
-`list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index format is older than this build, they say that the backup index needs maintenance and exit non-zero. A passkey change left unfinished, or one the app is making, is maintenance too for `verify`; `list` shows the points all the same, because `restore` needs an id from it, and warns on stderr that the change is pending. The desktop app does that maintenance when it unlocks the directory, and so do `restore`, `rebuild-index` and the interactive menu. When the index is missing, unreadable or empty while there are backup files, they and `restore` name `rebuild-index` and exit non-zero.
+`list` and `verify` do not take the writer lock, so they run while the desktop app is open. They never write the backup index, so they cannot do the maintenance it sometimes needs:
+
+- When the index format is older than this build, both say that the backup index needs maintenance and exit non-zero.
+- When a passkey change is unfinished or still running, `verify` does the same. `list` shows the points and warns on stderr, because `restore` needs an id from it.
+
+The desktop app does the maintenance when it unlocks the directory. So do `restore`, `rebuild-index` and the interactive menu.
+
+When there are backup files but the index is missing, unreadable or empty, `list`, `verify` and `restore` name `rebuild-index` and exit non-zero.
 
 #### Backups Under An Earlier Passkey
 
@@ -141,7 +148,7 @@ No encrypted backup opens without the directory's `.salt` file, whatever the pas
 
 #### What `restore` Refuses And Keeps
 
-A backup made before a table of your content (sampling, instruct, context or reasoning presets) was added to the database holds none of its rows. `restore` refuses such a backup when the live table holds presets you made or built-ins you changed, and names each table with how many of its rows would be lost. It also refuses an old backup when the live database cannot be read to tell. `--discard-newer-data` restores it anyway. The interactive menu cannot discard data, so it prints the command to run.
+A backup made before a table of your content (presets, regex rules or macros) was added to the database holds none of its rows. `restore` refuses such a backup when the live table holds items you made or built-ins you changed, and names each table with how many of its rows would be lost. It also refuses an old backup when the live database cannot be read to tell. `--discard-newer-data` restores it anyway. The interactive menu cannot discard data, so it prints the command to run.
 
 A backup made by a newer version of the app is refused before anything is replaced, with or without `--discard-newer-data`, because this version could not open the result. Update first.
 
@@ -184,6 +191,8 @@ Without `--type`, a `.png` is a character card and a `.json` file is recognised 
 
 A `chara_card` `spec` makes the file a card whatever else it holds, and a file that names another `spec`, such as `lorebook_v3`, is never read as a card: unless it matches another kind, it fails and the message names that `spec`. A JSON file that matches nothing fails with `could not detect the content type` and the `--type` values to choose from.
 
+Themes are imported only in the [desktop app](usage.md#importing-files).
+
 A `.txt` file always needs `--type`, and names the persona or system prompt by its file name without the extension. Each item of a file is reported on its own line, and what of it was left out, such as `2 disabled entries left out`, on a line of its own. An item whose name is already stored is reported as an error and never overwritten.
 
 ### `search`
@@ -200,9 +209,6 @@ Prints at most `--limit` results (default `200`), as a JSON array with `--json`,
 ### `preset`
 
 ```sh
-admc preset list --kind instruct
-admc preset export --kind instruct ChatML chatml.json
-admc preset import --kind instruct chatml.json
 admc preset forget-dismissals
 ```
 
@@ -223,9 +229,9 @@ admc db dump backup.db
 admc db import edited.db
 ```
 
-`sql` runs one statement, which must end with `;`. `--format` prints its rows as `table` (the default), `pipe`, `csv` or `json`. `sql` and `shell` are read-only unless you pass `--write`.
+`sql` runs one statement, which must end with `;`. `--format` prints its rows as `table` (the default), `pipe`, `csv` or `json`. Without `--write`, `sql` and `shell` are read-only. With it, `shell` still starts read-only until you type `.write on`.
 
-`shell` has dot-commands; `.help` lists them. It keeps what you type in `<data_dir>/.db_shell_history`, which is **not encrypted**, so SQL that quotes your messages stays readable there. `--private` keeps no history.
+`shell` has dot-commands; `.help` lists them. It keeps your SQL statements in `<data_dir>/.db_shell_history`, which is **not encrypted**, so SQL that quotes your messages stays readable there. A statement that starts with a space is not kept, and `--private` keeps none.
 
 Characters and personas are keyed by UUID (`id`); their `name_key` is the trimmed, lowercased `name` that keeps names unique regardless of case, so a manual rename sets both. A deleted character keeps its row with `deleted_at` set.
 

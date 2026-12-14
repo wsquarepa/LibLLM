@@ -142,21 +142,12 @@ impl Drawer {
         }
     }
 
-    /// Moves the highlight by `delta` rows, wrapping around the ends.
+    /// Moves the highlight by `delta` rows, -1 or 1, wrapping around the ends. The drawer must
+    /// list rows.
     pub(super) fn move_selection(&mut self, delta: isize) {
-        self.selected = wrapped_index(self.selected, delta, self.rows().len());
+        let count = self.rows().len();
+        self.selected = (self.selected + count).saturating_add_signed(delta) % count;
     }
-}
-
-/// The index `delta` rows from `selected` in a list of `len` rows, wrapping around the ends. 0 in
-/// an empty list.
-fn wrapped_index(selected: usize, delta: isize, len: usize) -> usize {
-    let count = isize::try_from(len).unwrap_or(isize::MAX);
-    if count == 0 {
-        return 0;
-    }
-    let moved = (isize::try_from(selected).unwrap_or(0) + delta).rem_euclid(count);
-    usize::try_from(moved).unwrap_or(0)
 }
 
 /// What the drawer lists while the composer holds `text` with the caret at the byte `cursor`, in
@@ -341,11 +332,14 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_selection_wraps_around_both_ends_and_an_empty_list_stays_at_zero() {
-        assert_eq!(wrapped_index(0, -1, 3), 2);
-        assert_eq!(wrapped_index(2, 1, 3), 0);
-        assert_eq!(wrapped_index(1, 1, 3), 2);
-        assert_eq!(wrapped_index(0, 1, 0), 0);
+    fn a_moved_selection_wraps_around_both_ends() {
+        let stored = library(&[("a", ""), ("b", ""), ("c", "")]);
+        let mut drawer =
+            drawer_for("/macro ", 7, Answerer::Solo, &stored, &[]).expect("the drawer opens");
+        for (delta, selected) in [(-1, 2), (1, 0), (1, 1), (-1, 0)] {
+            drawer.move_selection(delta);
+            assert_eq!(drawer.selected, selected);
+        }
     }
 
     #[test]

@@ -474,10 +474,12 @@ fn require_listed_backups(
     }
     if !files.is_empty() {
         eprintln!(
-            "Warning: the backup index was rebuilt without {} backup file(s) in {} that could not \
-             be used.",
+            "Warning: the last rebuild of the backup index could use none of the {} backup file(s) \
+             in {}. If they need another passkey or you have put good copies back, run `{} recover \
+             rebuild-index` again.",
             files.len(),
-            backups_dir.display()
+            backups_dir.display(),
+            cli_command(data_dir)
         );
     }
     Ok(opened?)

@@ -450,7 +450,7 @@ fn a_rebuild_that_can_use_no_file_names_the_way_on_when_nobody_can_be_asked() {
 /// Saving the rebuilt index is what confirming it in a terminal does. A file that comes later can
 /// still be one the index should list.
 #[test]
-fn an_empty_index_that_was_confirmed_is_not_to_be_rebuilt_again_until_another_file_comes() {
+fn an_empty_index_that_was_confirmed_is_a_warning_until_another_file_comes() {
     let dir = common::temp_dir();
     common::seed_persona_db(&dir.path().join("data.db"));
     create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
@@ -476,7 +476,7 @@ fn an_empty_index_that_was_confirmed_is_not_to_be_rebuilt_again_until_another_fi
         "No backup points found.\n"
     );
     assert!(
-        stderr.contains("1 backup file") && !stderr.contains("rebuild-index"),
+        stderr.contains("1 backup file") && stderr.contains("another passkey"),
         "{stderr}"
     );
 

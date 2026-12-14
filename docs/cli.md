@@ -140,7 +140,7 @@ No encrypted backup opens without the directory's `.salt` file, whatever the pas
 
 The desktop app does the maintenance when it unlocks the directory. So do `restore`, `rebuild-index` and the interactive menu.
 
-When there are backup files but the index is missing, unreadable or empty, `list`, `verify` and `restore` name `rebuild-index` and exit non-zero. After a rebuild that could use none of the files and that you let replace the index, they say so on stderr instead and treat the directory as one without backups.
+When there are backup files but the index is missing, unreadable or empty, `list`, `verify` and `restore` name `rebuild-index` and exit non-zero. After a rebuild that could use none of the files and that you let replace the index, they treat the directory as one without backups. A warning on stderr then says when another rebuild can help: with another passkey, or after you put a good copy of a file back.
 
 #### Backups Under An Earlier Passkey
 

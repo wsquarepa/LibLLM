@@ -17,6 +17,7 @@ use adamantine_backup::verify::verify_chain_with_index;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::{error_chain, format_size};
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use clap::CommandFactory;
 use zeroize::Zeroizing;
 
@@ -161,21 +162,10 @@ impl Recovery<'_> {
             println!("No backup points found.");
             return Ok(());
         }
-        let now = chrono::Utc::now();
+        let now = Utc::now();
         let rows: Vec<String> = points
             .iter()
-            .map(|point| {
-                let row = format!(
-                    "{}  {:<7}  {:>8}",
-                    format_relative(now, point.created_at),
-                    point.kind_label(),
-                    plain_size(point)
-                );
-                match self.keys {
-                    Some(_) => format!("{row}  {}", point.key_status_label()),
-                    None => row,
-                }
-            })
+            .map(|point| menu_row(point, now, self.keys.is_some()))
             .collect();
         let chosen = crate::interactive::arrow_select("Select a backup to restore", &rows, 0)?;
         let Some(chosen) = chosen else {
@@ -560,6 +550,22 @@ fn print_restore_target(point: &BackupPoint) {
     println!("  Status:      {}", status(&point.key_status));
 }
 
+/// The line of `point` in the menu's list of backups, with what opens it in an `encrypted`
+/// directory.
+fn menu_row(point: &BackupPoint, now: DateTime<Utc>, encrypted: bool) -> String {
+    let row = format!(
+        "{}  {:<7}  {:>8}",
+        format_relative(now, point.created_at),
+        point.kind_label(),
+        plain_size(point)
+    );
+    if encrypted {
+        format!("{row}  {}", point.key_status_label())
+    } else {
+        row
+    }
+}
+
 fn print_menu_choice(point: &BackupPoint) {
     println!();
     println!("Backup ID:        {}", point.id);
@@ -605,6 +611,31 @@ mod tests {
 
     fn unreadable() -> DbError {
         DbError::SystemTimeBeforeEpoch
+    }
+
+    #[test]
+    fn a_menu_row_names_the_passkey_of_a_point_only_in_an_encrypted_directory() {
+        let now = Utc::now();
+        let point = BackupPoint {
+            id: "the-id".to_owned(),
+            created_at: now - chrono::TimeDelta::hours(3),
+            is_base: false,
+            chain_root: "the-base".to_owned(),
+            plaintext_size: Some(2048),
+            stored_size: 100,
+            encrypted: true,
+            key_status: KeyStatus::Archived("1a2b3c4d5e6f".to_owned()),
+        };
+        let words = |encrypted| {
+            let row = menu_row(&point, now, encrypted);
+            row.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+
+        assert_eq!(words(false), "3h ago Changes 2.0 KB");
+        assert_eq!(
+            words(true),
+            "3h ago Changes 2.0 KB Earlier passkey (1a2b3c4d)"
+        );
     }
 
     #[test]

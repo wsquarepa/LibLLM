@@ -114,11 +114,6 @@ impl Browser {
 }
 
 impl Library {
-    /// Why the last change to the rules was not stored.
-    pub(super) fn regex_rule_error(&self) -> Option<&str> {
-        self.regex.error.as_deref()
-    }
-
     /// `stored` as a row, with the focus of the row it already has.
     pub(super) fn listed_rule(&self, stored: StoredRegexRule, cx: &Context<Self>) -> ListedRule {
         let rules = self.browser.stored(Kind::RegexRule).unwrap_or_default();

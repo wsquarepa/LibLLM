@@ -354,10 +354,10 @@ impl Library {
 
     /// Why the last change asked of the list, or of its selected row, did nothing.
     pub fn note(&self) -> Option<&str> {
-        self.browser
-            .note
-            .as_deref()
-            .or_else(|| self.regex_rule_error())
+        match self.browser.kind {
+            Kind::RegexRule => self.regex.error.as_deref(),
+            _ => self.browser.note.as_deref(),
+        }
     }
 
     /// Why the name typed into the row being renamed was refused.

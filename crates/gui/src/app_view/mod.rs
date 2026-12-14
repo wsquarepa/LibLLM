@@ -77,10 +77,10 @@ pub use self::backend::{BackendState, ModelStatus};
 use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
-    BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_COPY_SELECTOR,
-    FEEDBACK_REPORT_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText, MACROS_MIGRATED_SELECTOR,
-    REGEX_RULES_SKIPPED_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text,
-    observe_path_reveals,
+    BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_DETAILS_SELECTOR,
+    FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR, FEEDBACK_REVEAL_SELECTOR,
+    FeedbackText, MACROS_MIGRATED_SELECTOR, REGEX_RULES_SKIPPED_SELECTOR,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, observe_feedback_text, observe_path_reveals,
 };
 use self::hourly_backup::HourlyBackupTimer;
 use self::message_search::MessageToReveal;

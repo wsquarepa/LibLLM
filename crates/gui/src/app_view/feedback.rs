@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
@@ -7,18 +9,23 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Anchor, AnyWindowHandle, App, ClipboardItem, Context, Global, InteractiveElement as _,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div, px,
+    Anchor, AnyWindowHandle, App, ClipboardItem, Context, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::{Notification, NotificationType as Level};
-use gpui_component::{Theme, WindowExt as _, h_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex,
+    v_flex,
+};
 
 use super::AppView;
 use crate::edit_group::Next;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 
+pub const FEEDBACK_CLOSE_SELECTOR: &str = "feedback-close";
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
 pub const FEEDBACK_REPORT_SELECTOR: &str = "feedback-report";
@@ -184,15 +191,71 @@ impl ToastAction {
 
 /// A toast as plain data, which [`Toast::show`] raises. Its `level` picks the icon, `heading`
 /// goes above `message`, and a toast with an `id` replaces the one of that name already shown.
-/// A toast with an action stays until dismissed, as does a sticky one; any other disappears by
-/// itself.
+///
+/// An error or a warning stays until it is closed. Any other toast hides by itself: after the
+/// toolkit's few seconds when it only says something, after [`ACTION_STAYS`] when it has an
+/// action.
 pub(crate) struct Toast {
     level: Level,
     heading: Option<&'static str>,
     message: SharedString,
-    sticky: bool,
     id: Option<&'static str>,
     action: Option<ToastAction>,
+}
+
+/// How long a toast with an action stays while neither the pointer nor the focus is on it: three
+/// times the toolkit's time for a plain toast, enough to read it and reach the button.
+const ACTION_STAYS: Duration = Duration::from_secs(15);
+
+/// How often a toast with an action looks whether it is attended to.
+const ATTENTION_CHECK: Duration = Duration::from_secs(1);
+
+/// The line height of a toast's text, as the toolkit's own.
+const LINE_HEIGHT: Rems = rems(1.25);
+
+/// Whether the user is at a toast, with the pointer or the focus.
+#[derive(Clone)]
+struct Attention {
+    hovered: Rc<Cell<bool>>,
+    focus: FocusHandle,
+}
+
+impl Attention {
+    fn new(cx: &App) -> Self {
+        Self {
+            hovered: Rc::default(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// The focus may also be on the stack of toasts as a whole, which Tab reaches first.
+    fn is_given(&self, window: &Window, cx: &mut App) -> bool {
+        self.hovered.get()
+            || self.focus.contains_focused(window, cx)
+            || self.focus.within_focused(window, cx)
+    }
+}
+
+/// Hides `toast` after [`ACTION_STAYS`] without `attention`, which the toolkit cannot do: it has
+/// one fixed time for every toast.
+fn hide_unattended(
+    toast: WeakEntity<Notification>,
+    attention: Attention,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            let mut left = ACTION_STAYS;
+            while !left.is_zero() {
+                cx.background_executor().timer(ATTENTION_CHECK).await;
+                if !cx.update(|window, cx| attention.is_given(window, cx))? {
+                    left = left.saturating_sub(ATTENTION_CHECK);
+                }
+            }
+            toast.update_in(cx, |toast, window, cx| toast.dismiss(window, cx))
+        })
+        .detach();
 }
 
 impl Toast {
@@ -201,7 +264,6 @@ impl Toast {
             level,
             heading: None,
             message: message.into(),
-            sticky: false,
             id: None,
             action: None,
         }
@@ -210,13 +272,6 @@ impl Toast {
     fn heading(self, heading: &'static str) -> Self {
         Self {
             heading: Some(heading),
-            ..self
-        }
-    }
-
-    fn sticky(self) -> Self {
-        Self {
-            sticky: true,
             ..self
         }
     }
@@ -238,20 +293,64 @@ impl Toast {
     /// Raises the toast in `window`, top right, above the ones shown before it.
     pub(crate) fn show(self, window: &mut Window, cx: &mut App) {
         observe(cx, || FeedbackText::Toast(self.message.clone()));
-        let mut notification = Notification::new()
-            .message(self.message)
-            .with_type(self.level)
-            .autohide(!self.sticky);
-        if let Some(heading) = self.heading {
-            notification = notification.title(heading);
-        }
+        let stays = matches!(self.level, Level::Error | Level::Warning);
+        let counts_down = !stays && self.action.is_some();
+        let attention = Attention::new(cx);
+        let mut notification = Notification::new().p_0().autohide(!stays && !counts_down);
         if let Some(id) = self.id {
             notification = notification.id1::<Self>(id);
         }
-        if let Some(action) = self.action {
-            notification = notification.action(move |_, _, _| action.button());
+        let on_card = attention.clone();
+        window.push_notification(
+            notification.content(move |_, _, cx| self.card(&on_card, cx).into_any_element()),
+            cx,
+        );
+        if counts_down && let Some(raised) = window.notifications(cx).last() {
+            hide_unattended(raised.downgrade(), attention, window, cx);
         }
-        window.push_notification(notification, cx);
+    }
+
+    /// What the toast shows, over the whole of the toolkit's card: the toolkit shows its own close
+    /// button only under the pointer, at the place where this one always is.
+    fn card(&self, attention: &Attention, cx: &Context<Notification>) -> impl IntoElement + use<> {
+        let icon = match self.level {
+            Level::Info => Icon::new(IconName::Info).text_color(cx.theme().info),
+            Level::Success => Icon::new(IconName::CircleCheck).text_color(cx.theme().success),
+            Level::Warning => Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning),
+            Level::Error => Icon::new(IconName::CircleX).text_color(cx.theme().danger),
+        };
+        let close = Button::new(FEEDBACK_CLOSE_SELECTOR)
+            .debug_selector(|| FEEDBACK_CLOSE_SELECTOR.to_owned())
+            .icon(IconName::Close)
+            .accessibility_label("Close")
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx)));
+        let hovered = attention.hovered.clone();
+        h_flex()
+            .id("toast")
+            .track_focus(&attention.focus)
+            .on_hover(move |inside, _, _| hovered.set(*inside))
+            .w_full()
+            .py_3p5()
+            .pl_4()
+            .pr_8()
+            .gap_3()
+            .text_sm()
+            .line_height(LINE_HEIGHT)
+            .child(h_flex().flex_none().self_start().h(LINE_HEIGHT).child(icon))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(
+                        self.heading
+                            .map(|heading| div().font_semibold().child(heading)),
+                    )
+                    .child(self.message.clone()),
+            )
+            .children(self.action.as_ref().map(|action| action.button().small()))
+            .child(div().absolute().top_1().right_1().child(close))
     }
 
     /// Withdraws the toast of the name `id` from `window`, if it is shown.
@@ -308,7 +407,6 @@ pub(super) fn theme_file_left_over(path: PathBuf) -> Toast {
             path.display()
         ),
     )
-    .sticky()
     .action(ToastAction::show_in_folder(path))
 }
 
@@ -369,7 +467,6 @@ pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
             ),
         )
         .heading("Regex rules were removed from config.toml")
-        .sticky()
         .action(ToastAction::show_in_folder(file.clone())),
         UnimportedRegexRules::Kept { rules, error } => Toast::new(
             Level::Error,
@@ -381,8 +478,7 @@ pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
                 listing(rules)
             ),
         )
-        .heading("Regex rules could not be saved")
-        .sticky(),
+        .heading("Regex rules could not be saved"),
     }
 }
 
@@ -391,7 +487,6 @@ pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
 pub(super) fn macros_migrated(report: &MacroMigrationReport, view: WeakEntity<AppView>) -> Toast {
     Toast::new(Level::Warning, report.lines().join("\n"))
         .heading("Macros were renamed or not imported")
-        .sticky()
         .action(ToastAction::opens(
             view,
             MACROS_MIGRATED_SELECTOR,
@@ -422,7 +517,6 @@ pub(super) fn themes_not_loaded(invalid: &[Rc<InvalidTheme>], view: WeakEntity<A
         Level::Warning,
         format!("{count} {noun} could not be loaded"),
     )
-    .sticky()
     .id(THEMES_NOT_LOADED)
     .action(ToastAction::opens_themes(
         view,
@@ -446,7 +540,6 @@ pub(super) fn theme_fallback(fallback: &Fallback, view: WeakEntity<AppView>) -> 
         Level::Warning,
         format!("The theme \"{configured}\" {reason}, so {built_in} is shown"),
     )
-    .sticky()
     .id(THEME_FALLBACK)
     .action(ToastAction::opens_themes(
         view,

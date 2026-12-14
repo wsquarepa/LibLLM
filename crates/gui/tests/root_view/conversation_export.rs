@@ -7,7 +7,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{FEEDBACK_DETAILS_SELECTOR, FeedbackText, ModelStatus};
+use adamantine_gui::app_view::{
+    FEEDBACK_CLOSE_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
+    ModelStatus,
+};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
@@ -200,6 +203,46 @@ async fn an_empty_sessions_export_entry_opens_no_submenu_under_the_pointer(
     assert!(!visual.did_prompt_for_new_path());
     assert_eq!(toast_count(&mut visual), 0);
     assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
+}
+
+#[gpui::test]
+async fn the_toast_of_an_export_can_be_closed_at_sight_and_hides_once_it_is_left_alone(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let out = tempfile::tempdir().expect("a directory to save in");
+    let export = |visual: &mut VisualTestContext| {
+        open_menu_by_key(visual, 1);
+        keys(visual, INTO_EXPORT_AS);
+        keys(visual, "enter");
+        answer_export_dialog(visual, Some(out.path().join("alpha.html")));
+        wait_until(visual, |visual| toast_count(visual) == 1);
+        // A toast takes its clicks once it has finished appearing.
+        advance_feedback_clock(visual, Duration::from_secs(1));
+    };
+    let wait = |visual: &VisualTestContext, seconds| {
+        for _ in 0..seconds {
+            advance_feedback_clock(visual, Duration::from_secs(1));
+        }
+    };
+
+    export(&mut visual);
+    click(&mut visual, FEEDBACK_CLOSE_SELECTOR);
+    wait(&visual, 1);
+    assert_eq!(toast_count(&mut visual), 0, "it was closed");
+
+    visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+    export(&mut visual);
+    wait(&visual, 6);
+    assert_eq!(toast_count(&mut visual), 1, "it outlasts a plain toast");
+    hover(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    wait(&visual, 60);
+    assert_eq!(toast_count(&mut visual), 1, "the pointer holds it");
+    visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+    wait(&visual, 20);
+    assert_eq!(toast_count(&mut visual), 0, "it hides once left alone");
 }
 
 #[gpui::test]

@@ -1406,9 +1406,11 @@ async fn files_dragged_over_the_composer_tint_it_and_a_drop_attaches_them(cx: &m
     assert_eq!(rendered(&mut visual, DROP_TO_ATTACH_SELECTOR), None);
 
     drag_files_over(&mut visual, composer, &paths);
+    let words = rendered(&mut visual, DROP_TO_ATTACH_SELECTOR)
+        .expect("the composer reads Drop files to attach");
     assert!(
-        rendered(&mut visual, DROP_TO_ATTACH_SELECTOR).is_some(),
-        "the composer reads Drop files to attach"
+        fill_of(&mut visual, words).is_some_and(|fill| !fill.is_transparent()),
+        "the words cover what is attached already"
     );
     drag_files_over(&mut visual, gpui::point(gpui::px(2.), gpui::px(2.)), &paths);
     assert_eq!(rendered(&mut visual, DROP_TO_ATTACH_SELECTOR), None);

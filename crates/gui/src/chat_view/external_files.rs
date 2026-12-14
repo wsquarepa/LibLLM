@@ -42,6 +42,8 @@ const MAX_RUNNING_LOOKUPS: usize = 4;
 const LOOKUP_THREAD_NAME: &str = "adamantine-paste-lookup";
 /// The share of the theme's primary colour that tints the composer card during a drag.
 const DROP_TINT_ALPHA: f32 = 0.1;
+const PROMPT_PADDING_X: Pixels = px(12.);
+const PROMPT_PADDING_Y: Pixels = px(6.);
 const ROW_PADDING_X: Pixels = px(12.);
 const ROW_PADDING_BOTTOM: Pixels = px(6.);
 const ROW_GAP: Pixels = px(8.);
@@ -447,19 +449,21 @@ impl ChatView {
             .border_color(theme.ring)
             .relative()
             .child(
-                div()
-                    .id(DROP_TO_ATTACH_SELECTOR)
-                    .debug_selector(|| DROP_TO_ATTACH_SELECTOR.to_owned())
-                    .role(Role::Status)
-                    .aria_label(DROP_PROMPT)
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(HEADING_SIZE)
-                    .text_color(theme.primary)
-                    .child(DROP_PROMPT),
+                h_flex().absolute().inset_0().justify_center().child(
+                    div()
+                        .id(DROP_TO_ATTACH_SELECTOR)
+                        .debug_selector(|| DROP_TO_ATTACH_SELECTOR.to_owned())
+                        .role(Role::Status)
+                        .aria_label(DROP_PROMPT)
+                        .px(PROMPT_PADDING_X)
+                        .py(PROMPT_PADDING_Y)
+                        .rounded(theme.radius)
+                        // Solid, because files attached already are under the words.
+                        .bg(theme.primary)
+                        .text_size(HEADING_SIZE)
+                        .text_color(theme.primary_foreground)
+                        .child(DROP_PROMPT),
+                ),
             )
     }
 }

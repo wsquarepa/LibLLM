@@ -164,7 +164,8 @@ The character and persona picked here are the session's for good: the prompt is 
 current card at every turn and the messages do not record who spoke, so changing either later
 would rewrite the conversation. The Character and Persona chips under the composer show them
 without a menu. The one exception is a deleted character, which the chip's menu or the banner's
-**Choose a character** button replaces. A session started without a character stays without
+**Choose a character** button replaces. In a narrow chat every chip under the composer shows only
+its icon, and its tooltip says the rest. A session started without a character stays without
 one. Start a new session to use another character or persona.
 
 `/clear` starts an empty session.
@@ -201,9 +202,9 @@ confirmation that says how many there are. Default cannot be deleted.
 ## System Prompts
 
 Every session links one system prompt: the built-in Roleplay when it has a character and the
-built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer. The chip shows only its icon while the session links its type's
-built-in and has no author's note, and the prompt's name with the note's position otherwise, such
-as "Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
+built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer. The
+chip shows the prompt's name, and the author's note's position when there is a note, such as
+"Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
 prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose Save
 creates the prompt, links it to the session and returns to the chat, while Cancel links nothing.
 Adding or removing a character moves a session on the built-in to the other type's built-in and

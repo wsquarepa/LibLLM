@@ -32,8 +32,7 @@ const CARD_SHADOW_OFFSET_Y: Pixels = px(1.);
 /// GPUI takes a shadow's blur as the Gaussian's deviation, half of the design's 3 px radius.
 const CARD_SHADOW_BLUR: Pixels = px(1.5);
 const CARD_SHADOW_ALPHA: f32 = 0.06;
-const BODY_MIN_HEIGHT: Pixels = px(52.);
-const BODY_PADDING_TOP: Pixels = px(14.);
+const BODY_PADDING_TOP: Pixels = px(12.);
 const BODY_PADDING_BOTTOM: Pixels = px(6.);
 const BODY_PADDING_X: Pixels = px(16.);
 /// The text field's size, whose own padding the body's padding makes up to the design's.
@@ -382,7 +381,6 @@ impl ChatView {
         div()
             .debug_selector(|| COMPOSER_SELECTOR.to_owned())
             .relative()
-            .min_h(BODY_MIN_HEIGHT)
             .pt(BODY_PADDING_TOP - FIELD_SIZE.input_py())
             .pb(BODY_PADDING_BOTTOM - FIELD_SIZE.input_py())
             .px(BODY_PADDING_X - FIELD_SIZE.input_px())

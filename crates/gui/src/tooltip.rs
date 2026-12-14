@@ -1,13 +1,12 @@
 //! Tooltips for buttons whose text is observable in headless window tests.
 
 use gpui::{
-    Div, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, div, prelude::FluentBuilder as _,
 };
-use gpui_component::button::Button;
 use gpui_component::tooltip::Tooltip;
 
-/// `button` marked with `selector`, showing `tooltip`, if any, while the pointer rests on it.
+/// `control` marked with `selector`, showing `tooltip`, if any, while the pointer rests on it.
 ///
 /// The tooltip's text is its selector, because a button's own tooltip would leave tests nothing
 /// to find. The wrapper's element id is the same with or without a tooltip: the button keys its
@@ -15,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 pub(crate) fn tooltipped(
     selector: impl Into<SharedString>,
     tooltip: Option<SharedString>,
-    button: Button,
+    control: impl IntoElement,
 ) -> Stateful<Div> {
     let selector = selector.into();
     div()
@@ -32,5 +31,5 @@ pub(crate) fn tooltipped(
                 .build(window, cx)
             })
         })
-        .child(button)
+        .child(control)
 }

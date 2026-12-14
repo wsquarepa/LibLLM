@@ -437,9 +437,9 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
         chat.right() - column.right(),
         "the column is centered"
     );
-    // A 52 px body over a 40 px footer, inside a 1 px border.
-    assert_eq!(card.size.height, px(94.));
-    assert_eq!(bounds(COMPOSER_SELECTOR).size.height, px(52.));
+    // A 39 px body over a 40 px footer, inside a 1 px border.
+    assert_eq!(card.size.height, px(81.));
+    assert_eq!(bounds(COMPOSER_SELECTOR).size.height, px(39.));
     assert_eq!(strip.top() - card.bottom(), px(6.));
     assert_eq!(window.height - strip.bottom(), px(12.));
     for chip in [

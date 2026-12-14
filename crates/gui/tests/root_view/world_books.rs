@@ -2313,10 +2313,10 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
     let _watch = visual.update(|window, cx| {
         let window = window.window_handle();
         cx.observe(&chips, move |chips, cx| {
-            let icon_only = chips.read(cx).icon_only(ChipKind::WorldBooks);
+            let loading = chips.read(cx).is_loading(ChipKind::WorldBooks);
             let label = chips.read(cx).label(ChipKind::WorldBooks).to_string();
-            let first_while_loading = icon_only && !seen.borrow().contains(&(true, label.clone()));
-            seen.borrow_mut().push((icon_only, label));
+            let first_while_loading = loading && !seen.borrow().contains(&(true, label.clone()));
+            seen.borrow_mut().push((loading, label));
             if first_while_loading {
                 // Opening the chip's menu through the chat view, before the books that are being read can land.
                 window
@@ -2341,7 +2341,7 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
     assert!(
         labels
             .iter()
-            .all(|(icon_only, label)| *icon_only || label == "1"),
+            .all(|(loading, label)| *loading || label == "1"),
         "{labels:?}"
     );
     assert_eq!(open_menu(&view, &visual), None);

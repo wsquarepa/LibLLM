@@ -212,11 +212,6 @@ impl ComposerChips {
         cx.notify();
     }
 
-    /// Whether the open session's books are still being read.
-    pub(super) fn world_books_loading(&self) -> bool {
-        self.chosen.is_some() && self.world_books.is_loading()
-    }
-
     /// Shows `active` as the open session's Active entries, in injection order.
     pub(crate) fn show_active_entries(
         &mut self,

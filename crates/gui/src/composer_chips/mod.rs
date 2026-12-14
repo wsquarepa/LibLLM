@@ -29,8 +29,8 @@ use adamantine_core::persona::PersonaId;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, deferred, div, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, container_query, deferred,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -67,6 +67,7 @@ pub use self::world_books::{
 use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::PortraitId;
 use crate::theme::type_scale::SECONDARY_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
 pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
@@ -106,16 +107,19 @@ const NAME_LINE_HEIGHT: Pixels = px(19.);
 const SECOND_LINE_HEIGHT: Pixels = px(16.);
 const TEXT_LINES_GAP: Pixels = px(1.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
-const CHIPS_GAP: Pixels = px(4.);
+/// The narrowest row whose chips show their labels. In a narrower one a label would have room for a
+/// few letters only, so every chip shows just its icon there.
+const LABELLED_ROW_MIN_WIDTH: Pixels = px(400.);
 const CHIP_HEIGHT: Pixels = px(28.);
 const CHIP_RADIUS: Pixels = px(8.);
-const CHIP_PADDING_X: Pixels = px(8.);
-const CHIP_CONTENT_GAP: Pixels = px(6.);
+const CHIP_PADDING_X: Pixels = px(4.);
+const CHIP_CONTENT_GAP: Pixels = px(3.);
 const CHIP_ICON_SIZE: Pixels = px(16.);
 const CHIP_CHEVRON_SIZE: Pixels = px(12.);
 const CHIP_LABEL_OPACITY: f32 = 0.85;
-/// A longer label is cut short, so that every chip fits beside Send in the narrowest chat.
-const CHIP_LABEL_MAX_WIDTH: Pixels = px(168.);
+/// A chip grows no wider than this in a wide row, so that the chips stay together.
+const CHIP_MAX_WIDTH: Pixels = px(168.);
+const ERROR_PADDING_X: Pixels = px(4.);
 
 /// Names a chip's chevron, which points up while the chip's menu is open.
 pub fn chip_chevron_selector(kind: ChipKind, open: bool) -> String {
@@ -134,7 +138,7 @@ pub enum ChipKind {
 
 impl ChipKind {
     /// The chips left to right, which is also their Tab order.
-    const ALL: [ChipKind; 5] = [
+    pub const ALL: [ChipKind; 5] = [
         ChipKind::Character,
         ChipKind::Persona,
         ChipKind::Sampling,
@@ -162,6 +166,18 @@ impl ChipKind {
         }
     }
 
+    /// The chip's share of a row that shows labels: room for a usual name, or for World books for a
+    /// count. It never depends on the label itself, so that no label moves another chip.
+    fn labelled_width(self) -> Pixels {
+        match self {
+            Self::Character => px(103.),
+            Self::Persona => px(95.),
+            Self::Sampling => px(86.),
+            Self::WorldBooks => px(57.),
+            Self::Prompt => px(95.),
+        }
+    }
+
     fn icon(self) -> IconName {
         match self {
             Self::Character => IconName::UserRound,
@@ -171,6 +187,17 @@ impl ChipKind {
             Self::Prompt => IconName::FileText,
         }
     }
+}
+
+/// What a chip can do now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChipState {
+    /// Nothing: it only tells the choice.
+    Label,
+    /// It has a menu that cannot be opened now.
+    Disabled,
+    Closed,
+    Open,
 }
 
 /// What the user asked of a chip: a choice, or to manage the sampling presets, the system prompts
@@ -515,13 +542,11 @@ impl ComposerChips {
                     || NO_SAMPLING_PRESET.into(),
                     |preset| preset.name.clone().into(),
                 ),
-            ChipKind::WorldBooks if self.world_books_loading() => WORLD_BOOKS_LOADING.into(),
+            ChipKind::WorldBooks if self.is_loading(kind) => WORLD_BOOKS_LOADING.into(),
             ChipKind::WorldBooks => {
                 world_books::label(self.applying_world_books(), self.active.len()).into()
             }
-            ChipKind::Prompt if chosen.is_some() && self.prompt.is_loading() => {
-                PROMPTS_LOADING.into()
-            }
+            ChipKind::Prompt if self.is_loading(kind) => PROMPTS_LOADING.into(),
             ChipKind::Prompt => self
                 .prompt()
                 .and_then(linked_prompt_label)
@@ -590,20 +615,15 @@ impl ComposerChips {
         self.prompt.loaded().map(|prompt| &prompt.choices)
     }
 
-    /// Whether the chip shows its icon alone: the Prompt chip does while the session links its
-    /// type's built-in and has no author's note, and shows the prompt's name and the note's
-    /// position otherwise. The Prompt and World books chips also do while they load.
-    pub fn icon_only(&self, kind: ChipKind) -> bool {
-        match kind {
-            ChipKind::WorldBooks => self.world_books_loading(),
-            ChipKind::Prompt => {
-                self.prompt.is_loading()
-                    || self.prompt().is_some_and(|choices| {
-                        choices.linked == choices.built_in && choices.note.is_blank()
-                    })
+    /// Whether what the chip tells is being read for the open session, during which it shows no
+    /// label, as the reading is over before one could be read.
+    pub fn is_loading(&self, kind: ChipKind) -> bool {
+        self.chosen.is_some()
+            && match kind {
+                ChipKind::WorldBooks => self.world_books.is_loading(),
+                ChipKind::Prompt => self.prompt.is_loading(),
+                ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => false,
             }
-            ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => false,
-        }
     }
 
     /// Replaces the World books on offer, or shows why they could not be listed.
@@ -760,9 +780,10 @@ impl ComposerChips {
         &self.focus[kind as usize]
     }
 
-    /// Why the chip shows its choice without a menu: a chat keeps the character and persona it
-    /// was created with, and only a deleted character is replaced. A group's Character chip is
-    /// the Cast chip, whose menu shows and edits the cast rather than swapping the role.
+    /// Why the chip is a label: no session is open to choose anything for, or the chip shows a
+    /// choice without a menu. A chat keeps the character and persona it was created with, and only
+    /// a deleted character is replaced. A group's Character chip is the Cast chip, whose menu shows
+    /// and edits the cast rather than swapping the role.
     fn locked_reason(&self, kind: ChipKind) -> Option<&'static str> {
         let chosen = self.chosen.as_ref()?;
         match kind {
@@ -796,11 +817,13 @@ impl ComposerChips {
         if self.chosen.is_none() {
             return Some(NO_OPEN_CHAT);
         }
+        if let Some(locked) = self.locked_reason(kind) {
+            return Some(locked);
+        }
         match kind {
-            ChipKind::Character | ChipKind::Persona if self.roles.is_err() => {
-                Some(CHOICES_UNLISTED)
+            ChipKind::Character | ChipKind::Persona => {
+                self.roles.is_err().then_some(CHOICES_UNLISTED)
             }
-            ChipKind::Character | ChipKind::Persona => self.locked_reason(kind),
             ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
             ChipKind::WorldBooks => self
                 .world_books
@@ -834,45 +857,97 @@ impl ComposerChips {
         }
     }
 
-    fn chip(&self, kind: ChipKind, cx: &mut Context<Self>) -> AnyElement {
-        let menu = self.menu.as_ref().filter(|menu| menu.kind == kind);
-        let open = menu.is_some();
-        let locked = self.locked_reason(kind).is_some();
-        let disabled = !locked && self.disabled_reason(kind).is_some();
-        let label = self.label(kind);
-        let shown_label = (!self.icon_only(kind)).then(|| label.clone());
-        let face = chip_face(kind, shown_label, open, disabled, locked, cx);
+    fn chip_state(&self, kind: ChipKind) -> ChipState {
+        if self.locked_reason(kind).is_some() {
+            ChipState::Label
+        } else if self.disabled_reason(kind).is_some() {
+            ChipState::Disabled
+        } else if self.open_menu_kind() == Some(kind) {
+            ChipState::Open
+        } else {
+            ChipState::Closed
+        }
+    }
+
+    /// The chips in one row of `width`, which alone decides where each of them is and whether they
+    /// show their labels.
+    fn row(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+        let labelled = width >= LABELLED_ROW_MIN_WIDTH;
+        let chips = ChipKind::ALL.map(|kind| {
+            let label = (labelled && !self.is_loading(kind)).then(|| self.label(kind));
+            let chip = div().min_w_0().child(self.chip(kind, label, cx));
+            if labelled {
+                chip.flex_1()
+                    .flex_basis(kind.labelled_width())
+                    .max_w(CHIP_MAX_WIDTH)
+            } else {
+                chip.flex_none()
+            }
+        });
+        h_flex().w_full().justify_end().children(chips)
+    }
+
+    /// The chip of `kind`, with `label` beside its icon if it shows one. Its tooltip has its name
+    /// and its whole label either way.
+    fn chip(
+        &self,
+        kind: ChipKind,
+        label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let name = SharedString::from(
+            if kind == ChipKind::Character && self.cast_menu_group().is_some() {
+                self.label(kind).to_string()
+            } else {
+                format!("{}: {}", kind.title(), self.label(kind))
+            },
+        );
+        let state = self.chip_state(kind);
+        let face = chip_face(kind, label, state, cx);
+        let control = if state == ChipState::Label {
+            locked_chip(kind, name.clone(), face).into_any_element()
+        } else {
+            self.menu_chip(kind, name.clone(), state, face, cx)
+        };
         let top = self.chip_tops[kind as usize].clone();
         let chip = div()
-            .debug_selector(move || kind.selector().to_owned())
             .on_children_prepainted(move |bounds, _, _| {
                 top.set(bounds.first().map(|bounds| bounds.top()));
-            });
-        if locked {
-            return chip
-                .child(locked_chip(kind, &label, face))
-                .into_any_element();
-        }
+            })
+            .child(control);
+        tooltipped(
+            kind.selector(),
+            (state != ChipState::Open).then_some(name),
+            chip,
+        )
+    }
+
+    /// A chip with a menu, which a disabled one cannot open.
+    fn menu_chip(
+        &self,
+        kind: ChipKind,
+        name: SharedString,
+        state: ChipState,
+        face: Div,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = state == ChipState::Open;
+        let disabled = state == ChipState::Disabled;
         let button = Button::new(kind.selector())
             .track_focus(self.focus(kind))
             .ghost()
+            .w_full()
             .h(CHIP_HEIGHT)
             .px(CHIP_PADDING_X)
             .rounded(CHIP_RADIUS)
             .when(open, |button| button.bg(cx.theme().accent))
-            .accessibility_label(
-                if kind == ChipKind::Character && self.cast_menu_group().is_some() {
-                    label.to_string()
-                } else {
-                    format!("{}: {label}", kind.title())
-                },
-            )
+            .accessibility_label(name)
             .aria_expanded(open)
             .disabled(disabled)
             .child(face);
         // A popover opens on any press of its trigger, so a disabled chip has none.
         if disabled {
-            return chip.child(button).into_any_element();
+            return button.into_any_element();
         }
 
         let this = cx.entity().downgrade();
@@ -891,52 +966,49 @@ impl ComposerChips {
                     .ok();
                 }
             })
+            .trigger_style(StyleRefinement::default().w_full())
             .trigger(button);
+        let menu = self.menu.as_ref().filter(|_| open);
         let Some((menu, contents)) = menu.zip(self.contents(kind, cx)) else {
-            return chip.child(popover).into_any_element();
+            return popover.into_any_element();
         };
         let view = menu.state.view.clone();
         let focus = view.focus_handle(cx);
         let top = self.chip_tops[kind as usize].clone();
-        chip.child(popover.track_focus(&focus).content(move |_, _, cx| {
-            let room = top
-                .get()
-                .map(|top| top - MENU_OFFSET - POPOVER_WINDOW_MARGIN);
-            menu::render(&contents, &view, room, &this, cx)
-        }))
-        .into_any_element()
+        popover
+            .track_focus(&focus)
+            .content(move |_, _, cx| {
+                let room = top
+                    .get()
+                    .map(|top| top - MENU_OFFSET - POPOVER_WINDOW_MARGIN);
+                menu::render(&contents, &view, room, &this, cx)
+            })
+            .into_any_element()
     }
 }
 
 /// The chip of a choice that is not changed, which is not a control: it takes no hover, press
-/// or focus, and a screen reader reads it as the label "Character: <name>".
-fn locked_chip(kind: ChipKind, label: &SharedString, face: Div) -> Stateful<Div> {
+/// or focus, and a screen reader reads it as the label `name`.
+fn locked_chip(kind: ChipKind, name: SharedString, face: Div) -> Stateful<Div> {
     div()
         .id(("composer-chip-locked", kind as usize))
         .role(gpui::Role::Label)
-        .aria_label(format!("{}: {label}", kind.title()))
+        .aria_label(name)
         .cursor_default()
         .flex()
         .items_center()
-        .justify_center()
         .h(CHIP_HEIGHT)
         .px(CHIP_PADDING_X)
         .rounded(CHIP_RADIUS)
         .child(face)
 }
 
-/// What a chip shows: the icon of its kind, the current choice, and a chevron that points up
-/// while the menu is open.
-fn chip_face(
-    kind: ChipKind,
-    label: Option<SharedString>,
-    open: bool,
-    disabled: bool,
-    locked: bool,
-    cx: &App,
-) -> Div {
+/// What a chip shows: the icon of its kind, `label` if it has room for one, and for a chip with a
+/// menu a chevron that points up while the menu is open.
+fn chip_face(kind: ChipKind, label: Option<SharedString>, state: ChipState, cx: &App) -> Div {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    let disabled = state == ChipState::Disabled;
     // The character's icon is drawn in the foreground colour and the other chips' icons muted.
     let icon_color = match kind {
         ChipKind::Character if !disabled => theme.foreground,
@@ -951,22 +1023,25 @@ fn chip_face(
     } else {
         theme.foreground.opacity(CHIP_LABEL_OPACITY)
     };
-    let chevron = if open {
-        IconName::ChevronUp
-    } else {
-        IconName::ChevronDown
+    let chevron = match state {
+        ChipState::Label => None,
+        ChipState::Open => Some(IconName::ChevronUp),
+        ChipState::Disabled | ChipState::Closed => Some(IconName::ChevronDown),
     };
     h_flex()
+        .w_full()
+        .min_w_0()
         .gap(CHIP_CONTENT_GAP)
         .child(
             Icon::new(kind.icon())
                 .size(CHIP_ICON_SIZE)
+                .flex_shrink_0()
                 .text_color(icon_color),
         )
         .when_some(label, |face, label| {
             face.child(
                 div()
-                    .max_w(CHIP_LABEL_MAX_WIDTH)
+                    .min_w_0()
                     .truncate()
                     .text_size(SECONDARY_SIZE)
                     .font_medium()
@@ -974,10 +1049,11 @@ fn chip_face(
                     .child(label),
             )
         })
-        .when(!locked, |face| {
+        .when_some(chevron, |face, chevron| {
             face.child(
                 div()
-                    .debug_selector(move || chip_chevron_selector(kind, open))
+                    .flex_shrink_0()
+                    .debug_selector(move || chip_chevron_selector(kind, state == ChipState::Open))
                     .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
             )
         })
@@ -1037,7 +1113,6 @@ fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
 impl Render for ComposerChips {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.leave_locked_chips(window, cx);
-        let chips = ChipKind::ALL.map(|kind| self.chip(kind, cx));
         // The error floats under the chips, so that saying it moves neither the composer nor the
         // messages.
         let error = self.error().map(|error| {
@@ -1049,7 +1124,7 @@ impl Render for ComposerChips {
                     .right_0()
                     .max_w_full()
                     .occlude()
-                    .px(CHIPS_GAP)
+                    .px(ERROR_PADDING_X)
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
@@ -1063,17 +1138,11 @@ impl Render for ComposerChips {
                     )),
             )
         });
-        div()
-            .relative()
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(CHIPS_GAP)
-                    .children(chips),
-            )
-            .children(error)
+        let this = cx.entity();
+        let row = container_query(move |row, _, cx| {
+            this.update(cx, |chips, cx| chips.row(row.width, cx))
+        });
+        div().relative().child(row.h(CHIP_HEIGHT)).children(error)
     }
 }
 
@@ -1095,6 +1164,9 @@ mod tests {
 
     const SMALLEST_WINDOW: (f32, f32) = (520., 400.);
     const NORMAL_WINDOW: (f32, f32) = (1200., 800.);
+    /// How wide the composer makes the chips' row in those windows.
+    const SMALLEST_ROW: Pixels = px(194.);
+    const NORMAL_ROW: Pixels = px(437.);
     const LONG_NAME: &str = "Cyd Marsh of the very long name that no row has room for";
 
     type Show = fn(&mut ComposerChips, &mut Context<ComposerChips>);
@@ -1105,13 +1177,16 @@ mod tests {
     struct Host(Entity<ComposerChips>);
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let smallest = window.viewport_size().width <= px(SMALLEST_WINDOW.0);
+            let row = if smallest { SMALLEST_ROW } else { NORMAL_ROW };
             v_flex()
                 .size_full()
                 .justify_end()
+                .items_end()
                 .pb(px(40.))
                 .px(px(16.))
-                .child(self.0.clone())
+                .child(div().w(row).child(self.0.clone()))
         }
     }
 

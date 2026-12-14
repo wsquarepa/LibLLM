@@ -26,7 +26,9 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
     SamplingEditor, rail_selector,
 };
+use adamantine_gui::new_chat::{WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR};
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
+use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_storage::ObjectKind;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -789,6 +791,92 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
         "{states:?}"
     );
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
+}
+
+/// Commits the import of Grace that the Library shows and closes it, then lets `ask` open
+/// something whose read is held until the commit has ended. That read found the cards as they
+/// were before it: the cards come first in what it reads, and `config.toml`, which is held, later.
+#[cfg(unix)]
+fn import_grace_behind_the_read_of(
+    visual: &mut VisualTestContext,
+    directory: &std::path::Path,
+    ask: &'static str,
+) {
+    let config_path = adamantine_config::config_path();
+    adamantine_config::save(&Config::default()).expect("the config is written");
+    let write_lock = hold_write_lock();
+    click_unsettled(visual, IMPORT_COMMIT_SELECTOR);
+    press_unsettled(visual, "escape");
+    let replacement = directory.join("config.toml.next");
+    std::fs::copy(&config_path, &replacement).expect("the config is copied");
+    let mut held_read = HeldFile::new(config_path.clone());
+
+    click_unsettled(visual, ask);
+    wait_until(visual, |_| held_read.has_reader());
+    // Whatever reads the config from here on gets a file; the held read keeps the FIFO.
+    std::fs::rename(&replacement, &config_path).expect("the config is back");
+    let toasts = toast_count(visual);
+    let (release, holder) = write_lock;
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(visual, |visual| toast_count(visual) > toasts);
+
+    held_read.release();
+    settle_stored_work(visual);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn the_library_lists_what_an_import_stored_while_it_was_being_read(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+
+    import_grace_behind_the_read_of(&mut visual, data_dir.path(), LIBRARY_BUTTON_SELECTOR);
+
+    assert_eq!(card_labels(&view, &visual).len(), 3);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+
+    import_grace_behind_the_read_of(&mut visual, data_dir.path(), NEW_CHAT_SELECTOR);
+
+    assert!(wizard_is_open(&view, &visual));
+    assert!(rendered(&mut visual, leak(new_chat_card("Grace Hopper"))).is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_library_read_during_an_import_leaves_the_wizard_under_it_the_new_card(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, startup_after(|_| {}));
+    open_wizard(&view, &mut visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    click(&mut visual, WIZARD_IMPORT_SELECTOR);
+    visual.simulate_path_prompt_response(|_| Some(paths));
+    import_rows(&view, &mut visual);
+
+    import_grace_behind_the_read_of(&mut visual, data_dir.path(), WIZARD_CREATE_SELECTOR);
+
+    assert!(!library_closed(&view, &visual));
+    assert!(rendered(&mut visual, leak(new_chat_card("Grace Hopper"))).is_some());
 }
 
 #[gpui::test]

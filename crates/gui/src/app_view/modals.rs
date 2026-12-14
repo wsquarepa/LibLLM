@@ -3,6 +3,7 @@
 
 use std::mem;
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 use gpui::{
@@ -115,6 +116,9 @@ impl AppView {
 
     /// Reads what the Library, the wizard or Edit group… opens with and gives it to `open`, unless
     /// another of them is asked for meanwhile: the last one asked for opens.
+    ///
+    /// An import stores outside the queue that reads wait for, so the lists are read once more
+    /// when one was storing as this was asked for.
     pub(super) fn read_to_open<T, E>(
         &mut self,
         read: impl FnOnce(&Database) -> Result<T, E> + Send + 'static,
@@ -124,7 +128,18 @@ impl AppView {
         T: Send + 'static,
         E: From<DbError> + Into<anyhow::Error> + 'static,
     {
-        self.read(Read::OpensNext, read, open, cx);
+        let importing = self.data_operations.running() == Some(DataOperation::ImportCommit);
+        self.read(
+            Read::OpensNext,
+            read,
+            move |view, read, window, cx| {
+                open(view, read, window, cx);
+                if importing {
+                    view.relist_after_import(cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// Opens `modal` in a dialog. It gives the focus to `returns_focus` once it closes, and

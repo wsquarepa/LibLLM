@@ -23,7 +23,7 @@ use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::edit_group::Next;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
-use crate::library::{Arrival, StoredList, usage_label};
+use crate::library::{Arrival, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
@@ -431,14 +431,10 @@ impl AppView {
         self.publish_world_book_chip(cx);
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
-        self.recheck_new_chat_cards(cx);
-        let library = self.library().cloned();
-        if library.is_some() {
-            self.read_library_lists(StoredList::ALL, cx);
-        } else if self.new_chat_wizard().is_some() {
-            self.read_library_lists([StoredList::Cards], cx);
-        }
-        let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
+        self.relist_after_import(cx);
+        let shown = self
+            .library()
+            .is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
             let reopen = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 view.reopen_import(import.clone(), cx);

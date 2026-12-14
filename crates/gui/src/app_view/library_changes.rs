@@ -389,8 +389,18 @@ fn failure_title(request: &LibraryRequest) -> &'static str {
 }
 
 impl AppView {
+    /// Reads again what the open Library and the open wizard offer, as an import changed it.
+    pub(super) fn relist_after_import(&mut self, cx: &mut Context<Self>) {
+        self.recheck_new_chat_cards(cx);
+        if self.library().is_some() {
+            self.read_library_lists(StoredList::ALL, cx);
+        } else if self.new_chat_wizard().is_some() {
+            self.read_library_lists([StoredList::Cards], cx);
+        }
+    }
+
     /// Reads `lists` off the foreground and shows them in the open Library.
-    pub(super) fn read_library_lists(
+    fn read_library_lists(
         &mut self,
         lists: impl IntoIterator<Item = StoredList>,
         cx: &mut Context<Self>,

@@ -88,10 +88,10 @@ impl AppView {
         let live = self.portraits.live_keys();
         self.read_to_open(
             move |db| -> anyhow::Result<_> {
-                let saved = adamantine_config::load_at(&config_path)?;
                 let offer = read_offer(db)?;
                 let pictures =
                     read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
+                let saved = adamantine_config::load_at(&config_path)?;
                 Ok((saved.default_persona, offer, pictures))
             },
             move |view, read, window, cx| match read {

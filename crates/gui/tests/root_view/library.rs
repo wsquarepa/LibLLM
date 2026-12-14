@@ -9,9 +9,11 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::group_chat::CharacterAttachment;
+use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Session;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
+use adamantine_core::worldinfo::WorldBook;
 use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
     observe_path_reveals,
@@ -29,7 +31,7 @@ use adamantine_gui::library::{
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, MacroEditor,
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
-    SystemPromptEditorStart, rail_count_selector, rail_selector,
+    SystemPromptEditorStart, object_selector, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
@@ -728,6 +730,56 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
 
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
+}
+
+#[gpui::test]
+async fn deleting_the_last_row_shown_from_its_details_in_a_narrow_window_goes_to_the_filter(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let prompt = Uuid::new_v4();
+    let db = set_up_plaintext(&dir).unwrap().database;
+    let book = db
+        .insert_worldbook(&WorldBook {
+            name: "Only".to_owned(),
+            entries: Vec::new(),
+        })
+        .expect("the book is stored");
+    let preset = store_preset(&db, "Only", 0.5);
+    db.insert_system_prompt(prompt, "Only", "").unwrap();
+    drop(db);
+    store_rules(&[display_rule("Only", "", RuleTarget::User)]);
+    let rule = stored_database().list_regex_rules().unwrap()[0].id;
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (_window, view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+
+    for (kind, id, query) in [
+        (Kind::WorldBook, book, ""),
+        (Kind::RegexRule, rule, ""),
+        (Kind::SamplingPreset, preset, "only"),
+        (Kind::SystemPrompt, prompt, "only"),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        click(&mut visual, LIBRARY_FILTER_SELECTOR);
+        type_text(&mut visual, query);
+        click(&mut visual, leak(object_selector(kind, id)));
+        assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_some());
+
+        click(&mut visual, action(kind, Act::Delete));
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+        assert!(
+            rendered(&mut visual, LIBRARY_FILTER_SELECTOR).is_some(),
+            "{kind:?}"
+        );
+        press(&mut visual, NEW_ITEM_KEYS);
+        assert!(
+            editor_breadcrumb(&view, &visual).is_some(),
+            "the keys still reach the Library: {kind:?}"
+        );
+        press(&mut visual, "escape");
+    }
 }
 
 #[gpui::test]

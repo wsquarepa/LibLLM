@@ -775,15 +775,7 @@ impl Library {
             self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         }
         self.browser.filter(query, cx);
-        self.leave_empty_detail_view();
         cx.notify();
-    }
-
-    /// Leaves the narrow layout's details when no system prompt is left at the cursor to show.
-    fn leave_empty_detail_view(&mut self) {
-        if self.browser.kind == Kind::SystemPrompt && self.browser.selected().is_none() {
-            self.detail_view = false;
-        }
     }
 
     pub(crate) fn switch_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
@@ -860,10 +852,17 @@ impl Library {
         cx.notify();
     }
 
-    /// Keeps the focused control on screen when the window's width changes the layout.
+    /// Keeps the focused control on screen when the window's width changes the layout, or nothing is
+    /// left at the cursor to show the details of.
     fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
-        if layout == Layout::Narrow {
-            if self.detail_focus.contains_focused(window, cx) {
+        let in_details = self.detail_focus.contains_focused(window, cx);
+        if self.selected().is_none() && self.browser.selected().is_none() {
+            self.detail_view = false;
+            if in_details {
+                window.focus(&self.filter_focus(cx), cx);
+            }
+        } else if layout == Layout::Narrow {
+            if in_details {
                 self.detail_view = true;
             }
         } else if std::mem::take(&mut self.detail_view) && self.back_focus.is_focused(window) {

@@ -486,6 +486,27 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
 }
 
 #[gpui::test]
+async fn after_deleting_the_last_book_the_keys_still_reach_the_library(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let only = store_book(&db, "Only", Vec::new());
+    drop(db);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    click(&mut visual, book_row(only));
+    press(&mut visual, "delete");
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    press(&mut visual, NEW_ITEM_KEYS);
+    assert!(editor_open(&view, &visual));
+}
+
+#[gpui::test]
 async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_confirmation(
     cx: &mut TestAppContext,
 ) {

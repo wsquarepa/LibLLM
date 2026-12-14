@@ -32,9 +32,10 @@ use crate::cast::{Cast, CastMember};
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    CutLine, close_button, columns, footer_bar, header_bar, labelled_button, page, room,
-    scroll_to_drawn, search_field,
+    close_button, columns, footer_bar, header_bar, labelled_button, page, room, scroll_to_drawn,
+    search_field,
 };
+use crate::feedback_line::{Tone, cut_line};
 use crate::group_settings::{GroupChoices, GroupSettings};
 use crate::keyboard::EDIT_GROUP_CONTEXT;
 use crate::portrait::portrait;
@@ -500,13 +501,9 @@ impl EditGroupDialog {
             .primary()
             .disabled(saving || self.members.problem().is_some())
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)));
-        let failure = self.error().map(|reason| CutLine {
-            failed: true,
-            selector: EDIT_GROUP_ERROR_SELECTOR,
-            title: TITLE,
-            reason,
-            report: None,
-        });
+        let failure = self
+            .error()
+            .map(|reason| cut_line(EDIT_GROUP_ERROR_SELECTOR, TITLE, reason, Tone::Failed));
         footer_bar(None, failure, [cancel, save], cx)
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())
     }

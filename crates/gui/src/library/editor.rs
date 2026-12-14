@@ -16,8 +16,8 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{GAP, Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{CutLine, footer_bar, labelled_button, page};
-use crate::feedback_line::{Tone, beside, summed_up_line};
+use crate::dialog_controls::{footer_bar, labelled_button, page};
+use crate::feedback_line::{Tone, beside, cut_line, summed_up_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
@@ -241,13 +241,10 @@ pub(super) fn editor_page<E: LibraryEditor>(
     leading: Option<Button>,
     cx: &Context<E>,
 ) -> Div {
-    let refused = head.error.clone().map(|reason| CutLine {
-        failed: true,
-        selector: EDITOR_ERROR_SELECTOR,
-        title: "Not saved",
-        reason,
-        report: None,
-    });
+    let refused = head
+        .error
+        .clone()
+        .map(|reason| cut_line(EDITOR_ERROR_SELECTOR, "Not saved", reason, Tone::Failed));
     let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)
         .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)));
     let save = labelled_button(EDITOR_SAVE_SELECTOR, None, "Save", None)

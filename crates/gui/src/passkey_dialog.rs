@@ -13,7 +13,8 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Disableable as _, v_flex};
 use zeroize::Zeroizing;
 
-use crate::dialog_controls::{CutLine, footer_bar, labelled_button, page};
+use crate::dialog_controls::{footer_bar, labelled_button, page};
+use crate::feedback_line::{Tone, cut_line};
 use crate::screens::{check_new_passkey, submitting_passkey_input, take_text};
 
 pub const PASSKEY_DIALOG_SELECTOR: &str = "passkey-dialog";
@@ -149,15 +150,14 @@ impl PasskeyDialog {
 impl Render for PasskeyDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let changing = self.busy.then(|| CHANGING.into());
-        let said = changing
-            .or_else(|| self.error.clone())
-            .map(|reason| CutLine {
-                failed: !self.busy,
-                selector: PASSKEY_DIALOG_ERROR_SELECTOR,
-                title: TITLE,
+        let said = changing.or_else(|| self.error.clone()).map(|reason| {
+            cut_line(
+                PASSKEY_DIALOG_ERROR_SELECTOR,
+                TITLE,
                 reason,
-                report: None,
-            });
+                if self.busy { Tone::Quiet } else { Tone::Failed },
+            )
+        });
         let cancel = labelled_button(CANCEL_PASSKEY_SELECTOR, None, "Cancel", None)
             .disabled(self.busy)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PasskeyDialogEvent::Cancel)));

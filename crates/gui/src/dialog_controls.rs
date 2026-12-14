@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
-    SharedString, Size, Styled, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, ScrollHandle, SharedString,
+    Size, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
@@ -21,21 +21,12 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use crate::app_view::feedback::show_report;
-use crate::feedback_line::{Report, details_selector, with_details};
-use crate::theme::type_scale::SUPPORTING_SIZE;
-
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
 const ICON_BUTTON_ICON_SIZE: Pixels = px(16.);
 const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
-/// Two of these lines fit in the height of a control.
-const ERROR_LINE_HEIGHT: Pixels = px(15.);
-/// How far the letters of the last line reach below it, where the clamp would cut them.
-const ERROR_DESCENT: Pixels = px(1.);
-const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
 const BAR_PADDING_X: Pixels = px(16.);
@@ -274,80 +265,6 @@ pub(crate) fn search_field<L: Into<SharedString>>(
                 .text_color(cx.theme().muted_foreground),
         );
     div().w_full().child(Styled::h(search, CONTROL_SIZE))
-}
-
-/// The Details button beside text that does not show all of `report`. It opens the whole of it
-/// under the heading `title`.
-pub(crate) fn details_button(
-    selector: impl Into<SharedString>,
-    title: &'static str,
-    report: SharedString,
-) -> impl IntoElement {
-    let selector = selector.into();
-    let id = selector.clone();
-    div()
-        .debug_selector(move || selector.to_string())
-        .flex_shrink_0()
-        .child(
-            Button::new(id)
-                .link()
-                .xsmall()
-                .label("Details")
-                .accessibility_label(format!("Details of {title}"))
-                .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx)),
-        )
-}
-
-/// Why something `failed`, or a quiet note, for a room of fixed height such as that beside the
-/// buttons of a dialog's footer: at most two lines, no taller than a button, so that showing it
-/// takes no height from what is around it. Details opens the whole `reason`, or the `report` that says
-/// more than it, under the heading `title`, and is there when the line does not show that.
-#[derive(IntoElement)]
-pub(crate) struct CutLine {
-    pub(crate) failed: bool,
-    pub(crate) selector: &'static str,
-    pub(crate) title: &'static str,
-    pub(crate) reason: SharedString,
-    pub(crate) report: Option<SharedString>,
-}
-
-impl RenderOnce for CutLine {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            failed,
-            selector,
-            title,
-            reason,
-            report,
-        } = self;
-        let line = h_flex()
-            .id(selector)
-            .debug_selector(|| selector.to_owned())
-            .when(failed, |line| line.role(Role::Alert))
-            .aria_label(reason.clone())
-            .flex_1()
-            .min_w_0()
-            .gap(ERROR_DETAILS_GAP)
-            .text_size(SUPPORTING_SIZE)
-            .text_color(if failed {
-                cx.theme().danger
-            } else {
-                cx.theme().muted_foreground
-            });
-        let room = div()
-            .flex_1()
-            .min_w_0()
-            .line_clamp(2)
-            .text_ellipsis()
-            .line_height(ERROR_LINE_HEIGHT)
-            .pb(ERROR_DESCENT);
-        let report = Report {
-            details_selector: details_selector(selector).into(),
-            title,
-            text: report.unwrap_or_else(|| reason.clone()),
-        };
-        with_details(line, room, reason, report, window, cx)
-    }
 }
 
 /// `slider`, which a press of the pointer moves without focusing it. The toolkit rings a focused

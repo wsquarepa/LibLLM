@@ -29,12 +29,13 @@ use uuid::Uuid;
 
 use self::character_step::CharacterStep;
 use self::finalize_step::{FinalizeStep, Subject};
+pub(crate) use self::persona_step::MISSING_DEFAULT_PERSONA;
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
-pub(crate) use self::persona_step::MISSING_DEFAULT_PERSONA;
 pub use self::picker::CardPicker;
 use self::picker::PickerEvent;
-use crate::dialog_controls::{CutLine, close_button, footer_bar, header_bar, labelled_button};
+use crate::dialog_controls::{close_button, footer_bar, header_bar, labelled_button};
+use crate::feedback_line::{Tone, cut_line};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::grid::CardGridHost as _;
@@ -508,14 +509,7 @@ impl NewChatWizard {
         // An error takes the summary's place.
         let said = match self.error() {
             Some(reason) => Some(
-                CutLine {
-                    failed: true,
-                    selector: WIZARD_ERROR_SELECTOR,
-                    title: TITLE,
-                    reason,
-                    report: None,
-                }
-                .into_any_element(),
+                cut_line(WIZARD_ERROR_SELECTOR, TITLE, reason, Tone::Failed).into_any_element(),
             ),
             None => self.summary_element(cx).map(|summary| {
                 let summary = div()

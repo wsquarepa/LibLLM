@@ -23,7 +23,7 @@ use super::{
     RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
     WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
 };
-use crate::dialog_controls::CutLine;
+use crate::feedback_line::{Tone, summed_up_line};
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
 const CARD_RADIUS: Pixels = px(16.);
@@ -521,13 +521,16 @@ impl ChatView {
                 .px(STATUS_PADDING_X)
                 .pb(FAILURE_PADDING_BOTTOM)
                 .gap(STATUS_GAP)
-                .child(CutLine {
-                    failed: true,
-                    selector: CHAT_ERROR_SELECTOR,
-                    title: FAILURE_REPORT_TITLE,
-                    reason: failure.reason.clone(),
-                    report: Some(failure.report.clone()),
-                })
+                .child(
+                    summed_up_line(
+                        CHAT_ERROR_SELECTOR,
+                        FAILURE_REPORT_TITLE,
+                        failure.reason.clone(),
+                        failure.report.clone(),
+                        Tone::Failed,
+                    )
+                    .two_lines(),
+                )
                 .children(retry),
         )
     }

@@ -9,7 +9,8 @@ use super::{
     IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow, ImportView,
     Phase, Row, RowState, State, collision_select_selector, kind_select_selector, row_selector,
 };
-use crate::dialog_controls::{CONTROL_SIZE, CutLine, footer_bar, page};
+use crate::dialog_controls::{CONTROL_SIZE, footer_bar, page};
+use crate::feedback_line::{Tone, cut_line};
 use crate::settings_modal::choices::Choice;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -99,13 +100,12 @@ impl ImportView {
         }
         .into();
         let label: SharedString = format!("{}, {detail}", shown.name).into();
-        let line = CutLine {
-            failed,
-            selector: "import-row-line",
-            title: if failed { "Not imported" } else { "Preview" },
-            reason: detail,
-            report: None,
+        let (title, tone) = if failed {
+            ("Not imported", Tone::Failed)
+        } else {
+            ("Preview", Tone::Quiet)
         };
+        let line = cut_line("import-row-line", title, detail, tone);
         h_flex()
             .id(SharedString::from(row_selector(index, item)))
             .debug_selector(move || row_selector(index, item))
@@ -177,13 +177,9 @@ impl ImportView {
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
-        let status = self.status().map(|status| CutLine {
-            failed: false,
-            selector: IMPORT_STATUS_SELECTOR,
-            title: "Import",
-            reason: status.into(),
-            report: None,
-        });
+        let status = self
+            .status()
+            .map(|status| cut_line(IMPORT_STATUS_SELECTOR, "Import", status.into(), Tone::Quiet));
         let commit = Button::new(IMPORT_COMMIT_SELECTOR)
             .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
             .track_focus(&self.button_focus)

@@ -1548,6 +1548,24 @@ async fn escape_keeps_the_focus_in_the_form_or_takes_it_to_the_list_across_the_w
 }
 
 #[gpui::test]
+async fn a_number_refused_while_the_content_is_expanded_is_shown_with_the_focus_in_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_numbered_book(cx, 3);
+    type_into(&mut visual, ENTRY_ORDER_SELECTOR, "first");
+    click(&mut visual, ENTRY_EXPAND_SELECTOR);
+
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(rendered(&mut visual, ENTRY_ORDER_SELECTOR).is_some());
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "7");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(!editor_open(&view, &visual), "the refused number is mended");
+}
+
+#[gpui::test]
 async fn the_number_fields_show_100_whole_and_the_arrows_keep_the_entry_on_show(
     cx: &mut TestAppContext,
 ) {

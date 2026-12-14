@@ -366,6 +366,7 @@ impl WorldBookEditor {
             .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
         {
             self.select(Some(index), window, cx);
+            self.collapse(window, cx);
             self.half = Half::Form;
             let field = match error {
                 DraftError::Depth => &self.form.depth,

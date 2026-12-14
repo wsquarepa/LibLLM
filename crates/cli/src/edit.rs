@@ -186,12 +186,15 @@ async fn run_editor(path: &Path) -> Result<()> {
 
 /// The shell running `editor`, a command that may have arguments and quoting of its own, with
 /// `path` as its last argument, as Git runs it.
+///
+/// The trap keeps a Ctrl+C that the editor survives from ending the shell, as it would end dash,
+/// the `sh` of Debian and Ubuntu. A trapped signal, unlike an ignored one, still reaches the editor.
 #[cfg(unix)]
 fn shell_command(editor: &str, path: &Path) -> Command {
     let mut command = Command::new("sh");
     command
         .arg("-c")
-        .arg(format!("{editor} \"$@\""))
+        .arg(format!("trap : INT QUIT; {editor} \"$@\""))
         .arg(editor)
         .arg(path);
     command

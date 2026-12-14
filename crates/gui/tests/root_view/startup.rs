@@ -619,7 +619,6 @@ async fn closing_waits_for_the_first_set_up_to_end(cx: &mut TestAppContext) {
 }
 
 /// Long enough for an unlock that was given up on to have shown what it does.
-#[cfg(unix)]
 const LATE_FOR: Duration = Duration::from_millis(1500);
 
 /// An askpass program that waits for [`HungAskpass::answer`], then runs a shell command.
@@ -651,7 +650,6 @@ impl HungAskpass {
     }
 }
 
-#[cfg(unix)]
 fn run_for(visual: &mut VisualTestContext, duration: Duration) {
     visual.executor().allow_parking();
     let started = std::time::Instant::now();

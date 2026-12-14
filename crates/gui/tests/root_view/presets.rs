@@ -634,7 +634,7 @@ async fn each_preset_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut 
     assert_eq!(menu_row(&view, &visual), None);
     assert_eq!(
         stored_preset_names(),
-        ["Creative", "Creative copy", "Default"]
+        ["Creative", "Creative (copy)", "Default"]
     );
 
     right_click(&mut visual, preset_row(creative));
@@ -695,7 +695,7 @@ async fn the_new_and_duplicate_keys_work_from_the_filter(cx: &mut TestAppContext
 
     assert_eq!(
         row_labels(&view, &visual),
-        ["Creative", "Creative copy", "Default"]
+        ["Creative", "Creative (copy)", "Default"]
     );
     let copy = selected_row(&view, &visual).expect("the copy is selected");
     assert_eq!(stored_preset(copy).params.temperature, 1.3);
@@ -720,7 +720,7 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
 
     assert_eq!(
         row_labels(&view, &visual),
-        ["Creative", "Creative copy", "Default"]
+        ["Creative", "Creative (copy)", "Default"]
     );
 }
 
@@ -832,7 +832,7 @@ async fn a_rename_asked_for_while_a_duplicate_is_stored_is_stored_after_it(
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
 
-    let names = ["Creative copy", "Default", "Warm"];
+    let names = ["Creative (copy)", "Default", "Warm"];
     assert_eq!(stored_preset_names(), names, "the copy was made first");
     assert_eq!(row_labels(&view, &visual), names);
     let refusal = rename_error(&view, &visual);
@@ -985,9 +985,9 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / Sampling presets / Creative copy")
+        Some("Library / Sampling presets / Creative (copy)")
     );
-    assert_eq!(editor_name(&view, &visual), "Creative copy");
+    assert_eq!(editor_name(&view, &visual), "Creative (copy)");
     assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
@@ -1003,7 +1003,7 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
         .expect("presets are listed");
     let copy = stored
         .iter()
-        .find(|preset| preset.name == "Creative copy")
+        .find(|preset| preset.name == "Creative (copy)")
         .expect("the copy is stored");
     assert_eq!(copy.params, stored_preset(creative).params);
     assert_eq!(stored.len(), 3);
@@ -1043,7 +1043,7 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
 
     for (keystrokes, title) in [
         ("f2", "Creative"),
-        (DUPLICATE_ITEM_KEYS, "Creative copy"),
+        (DUPLICATE_ITEM_KEYS, "Creative (copy)"),
         (NEW_ITEM_KEYS, "New preset"),
     ] {
         click(&mut visual, SAMPLING_CHIP_SELECTOR);

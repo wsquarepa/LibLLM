@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use adamantine_app::theme_store::{Mode, copy_name, same_theme_name};
+use adamantine_app::theme_store::{Mode, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeChoice};
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{copy_name, error_chain};
 use gpui::{App, Context, Div, Pixels, Role, SharedString, Stateful, Window, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 

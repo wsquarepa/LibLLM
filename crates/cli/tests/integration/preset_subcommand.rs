@@ -263,22 +263,25 @@ fn duplicate_stores_a_copy_under_the_first_free_copy_name_and_says_so() {
         assert_eq!(
             first,
             format!(
-                "Duplicated the {} preset \"{}\" as \"{} copy\".\n",
+                "Duplicated the {} preset \"{}\" as \"{} (copy)\".\n",
                 kind.name, kind.kept, kind.kept
             )
         );
         assert!(
-            second.contains(&format!("\"{} copy 2\"", kind.kept)),
+            second.contains(&format!("\"{} (copy 2)\"", kind.kept)),
             "{second}"
         );
         let names = listed_names(dir.path(), &kind);
-        assert!(names.contains(&format!("{} copy", kind.kept)), "{names:?}");
         assert!(
-            names.contains(&format!("{} copy 2", kind.kept)),
+            names.contains(&format!("{} (copy)", kind.kept)),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&format!("{} (copy 2)", kind.kept)),
             "{names:?}"
         );
         assert_eq!(
-            nameless(shown(dir.path(), &kind, &format!("{} copy", kind.kept))),
+            nameless(shown(dir.path(), &kind, &format!("{} (copy)", kind.kept))),
             nameless(shown(dir.path(), &kind, kind.kept)),
             "{}",
             kind.name
@@ -291,7 +294,7 @@ fn rename_changes_only_the_name_and_refuses_what_the_app_refuses() {
     let dir = new_data_dir();
 
     for kind in KINDS {
-        let copy = format!("{} copy", kind.kept);
+        let copy = format!("{} (copy)", kind.kept);
         succeeds(preset(dir.path(), "duplicate", &kind, &[kind.kept]));
         let before = nameless(shown(dir.path(), &kind, &copy));
 
@@ -333,7 +336,7 @@ fn delete_removes_a_preset_and_refuses_each_kinds_default_and_locked_preset() {
     let dir = new_data_dir();
 
     for kind in KINDS {
-        let copy = format!("{} copy", kind.kept);
+        let copy = format!("{} (copy)", kind.kept);
         succeeds(preset(dir.path(), "duplicate", &kind, &[kind.kept]));
 
         let said = succeeds(preset(dir.path(), "delete", &kind, &[&copy]));
@@ -360,18 +363,18 @@ fn deleting_a_sampling_preset_moves_its_sessions_to_default_and_says_how_many() 
         .list_sampling_presets()
         .unwrap()
         .into_iter()
-        .find(|preset| preset.name == "Default copy")
+        .find(|preset| preset.name == "Default (copy)")
         .unwrap();
     db.insert_session("linked", &common::linear_session(Vec::new()), None)
         .unwrap();
     db.set_session_sampling_preset("linked", copy.id).unwrap();
     drop(db);
 
-    let said = succeeds(preset(dir.path(), "delete", &SAMPLING, &["Default copy"]));
+    let said = succeeds(preset(dir.path(), "delete", &SAMPLING, &["Default (copy)"]));
 
     assert_eq!(
         said,
-        "Deleted the sampling preset \"Default copy\". 1 session moved to Default.\n"
+        "Deleted the sampling preset \"Default (copy)\". 1 session moved to Default.\n"
     );
     let db = Database::open(&dir.path().join("data.db"), None).unwrap();
     assert_eq!(
@@ -386,7 +389,7 @@ fn default_sets_the_settings_default_and_deleting_it_points_the_config_back_at_t
     succeeds(preset(dir.path(), "duplicate", &CONTEXT, &["Default"]));
     for (kind, setting, target, fallback) in [
         (INSTRUCT, "instruct_preset", "ChatML", "Mistral V3-Tekken"),
-        (CONTEXT, "template_preset", "Default copy", "Default"),
+        (CONTEXT, "template_preset", "Default (copy)", "Default"),
         (REASONING, "reasoning_preset", "DeepSeek", "Off"),
     ] {
         let said = succeeds(preset(dir.path(), "default", &kind, &[target]));
@@ -454,7 +457,7 @@ fn edit_opens_the_presets_json_in_the_editor_and_saves_what_it_leaves() {
     let dir = new_data_dir();
 
     for kind in KINDS {
-        let copy = format!("{} copy", kind.kept);
+        let copy = format!("{} (copy)", kind.kept);
         succeeds(preset(dir.path(), "duplicate", &kind, &[kind.kept]));
         let scripts = common::temp_dir();
         let capture = scripts.path().join("seen.json");
@@ -516,8 +519,8 @@ fn edit_refuses_what_the_app_refuses_and_keeps_the_stored_preset() {
     let unbalanced = refused(edit(
         dir.path(),
         &CONTEXT,
-        "Default copy",
-        r#"{"name":"Default copy","story_string":"{{#if persona}}{{persona}}"}"#,
+        "Default (copy)",
+        r#"{"name":"Default (copy)","story_string":"{{#if persona}}{{persona}}"}"#,
     ));
     assert!(
         unbalanced.contains("cannot be saved until its errors are fixed"),
@@ -525,12 +528,12 @@ fn edit_refuses_what_the_app_refuses_and_keeps_the_stored_preset() {
     );
     assert!(unbalanced.contains("{{/if}}"), "{unbalanced}");
     assert_ne!(
-        shown(dir.path(), &CONTEXT, "Default copy")["story_string"],
+        shown(dir.path(), &CONTEXT, "Default (copy)")["story_string"],
         "{{#if persona}}{{persona}}"
     );
 
     for kind in KINDS {
-        let copy = format!("{} copy", kind.kept);
+        let copy = format!("{} (copy)", kind.kept);
         if kind.name != "context" {
             succeeds(preset(dir.path(), "duplicate", &kind, &[kind.kept]));
         }
@@ -564,7 +567,7 @@ fn squat(dir: &Path, kind: &Kind, holder: &str, taken: &str) {
         dir,
         "rename",
         kind,
-        &[&format!("{holder} copy"), &taken.to_lowercase()],
+        &[&format!("{holder} (copy)"), &taken.to_lowercase()],
     ));
 }
 

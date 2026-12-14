@@ -92,7 +92,7 @@ admc preset show --kind context "Default"     # the preset as JSON
 admc preset export --kind instruct ChatML chatml.json  # SillyTavern-compatible JSON in a file
 admc preset import --kind instruct chatml.json         # a new preset, named by the file
 admc preset rename --kind reasoning DeepSeek "DeepSeek R1"
-admc preset duplicate --kind sampling Default # stores "Default copy"
+admc preset duplicate --kind sampling Default # stores "Default (copy)"
 admc preset delete --kind instruct ChatML
 admc preset edit --kind instruct ChatML       # opens the JSON in $EDITOR
 admc preset default --kind instruct ChatML    # the Settings default; not for sampling

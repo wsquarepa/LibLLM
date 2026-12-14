@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use adamantine_config::ConfigError;
-use adamantine_core::text::{first_free_name, folded_name};
+use adamantine_core::text::copy_name;
 use adamantine_core::worldinfo::{WorldBook, configured_worldbook_id, serialize_worldbook_json};
 use adamantine_storage::db::Database;
 use adamantine_storage::{DbError, ObjectKind};
@@ -186,27 +186,13 @@ pub fn export(db: &Database, id: Uuid) -> Result<ExportFile, ExportError> {
     Ok(ExportFile::new(book.name, json, FALLBACK_EXPORT_STEM))
 }
 
-/// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on whose
-/// folded name is not in `taken`.
-fn copy_name(source: &str, taken: &HashSet<String>) -> String {
-    first_free_name(
-        format!("{source} (copy)"),
-        |number| format!("{source} (copy {number})"),
-        |name| taken.contains(&folded_name(name)),
-    )
-}
-
 /// Stores a copy of the World book `id` under a new UUID, with its entries and the first copy
 /// name no book has in any capitalisation, attached to nothing. Returns the copy's UUID.
 pub fn duplicate(db: &Database, id: Uuid) -> Result<Uuid, DbError> {
     let source = db.get_worldbook(id)?;
-    let taken: HashSet<String> = db
-        .list_worldbooks()?
-        .iter()
-        .map(|listing| folded_name(&listing.name))
-        .collect();
+    let stored = db.list_worldbooks()?;
     db.insert_worldbook(&WorldBook {
-        name: copy_name(&source.name, &taken),
+        name: copy_name(&source.name, stored.iter().map(|book| book.name.as_str())),
         entries: source.entries,
     })
 }
@@ -406,18 +392,6 @@ mod tests {
             for_session(&db, &config_path, "gone"),
             Err(WorldBookError::Database(DbError::SessionNotFound { .. }))
         ));
-    }
-
-    #[test]
-    fn a_copy_takes_the_first_copy_name_free_in_any_capitalisation() {
-        let taken = |names: &[&str]| names.iter().map(|name| folded_name(name)).collect();
-
-        assert_eq!(copy_name("Lore", &taken(&[])), "Lore (copy)");
-        assert_eq!(
-            copy_name("Lore", &taken(&["LORE (COPY)", "lore (copy 2)"])),
-            "Lore (copy 3)"
-        );
-        assert_eq!(copy_name("Lore", &taken(&["Lore (copy 2)"])), "Lore (copy)");
     }
 
     #[test]

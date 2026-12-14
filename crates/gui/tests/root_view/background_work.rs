@@ -123,7 +123,7 @@ impl Write {
                 .list_sampling_presets()
                 .expect("the presets are listed")
                 .iter()
-                .any(|preset| preset.name == "Creative copy"),
+                .any(|preset| preset.name == "Creative (copy)"),
         }
     }
 }

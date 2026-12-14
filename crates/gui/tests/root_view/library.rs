@@ -1409,7 +1409,7 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / System prompts / Assistant copy")
+        Some("Library / System prompts / Assistant (copy)")
     );
     assert!(rendered(&mut visual, PROMPT_USAGE).is_none());
     keys(&mut visual, "escape");
@@ -1453,7 +1453,7 @@ async fn system_prompt_shortcuts_work_from_the_filter_and_back_returns_to_the_li
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
-        Some("Library / System prompts / Assistant copy")
+        Some("Library / System prompts / Assistant (copy)")
     );
     click(&mut visual, EDITOR_BACK_SELECTOR);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -1603,7 +1603,7 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     let id = saved.get().unwrap();
     let prompt = stored_database().load_system_prompt(id).unwrap();
     assert_ne!(id, ASSISTANT_SYSTEM_PROMPT_ID);
-    assert_eq!(prompt.name, "Assistant copy");
+    assert_eq!(prompt.name, "Assistant (copy)");
     assert_eq!(prompt.content, "Stay **brief**.");
 }
 

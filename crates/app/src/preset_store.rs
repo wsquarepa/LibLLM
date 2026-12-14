@@ -10,7 +10,7 @@ use adamantine_core::preset::{
     ContextPreset, InstructPreset, NamedPreset, PresetKind, ReasoningPreset, Severity, Stored,
     blocks_save,
 };
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{copy_name, folded_name};
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, PresetRow};
 use adamantine_storage::error::Result;
@@ -19,7 +19,6 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::export_file::ExportFile;
-use crate::sampling_presets::first_free_copy_name;
 
 /// A preset kind that is global (ADR-0029): Settings › Generation holds the one default every
 /// session uses, under [`NamedPreset::KIND`]'s setting.
@@ -225,17 +224,12 @@ pub fn save<T: GlobalPreset>(
     Ok(db.save_preset(id, preset)?)
 }
 
-/// Stores a copy of preset `id` at once, under the first of "`name` copy", "`name` copy 2" and so
-/// on that no preset of the kind has in any case, and returns its UUID. A copy of a locked preset
-/// is an ordinary one. Errors with [`DbError::NotFound`].
+/// Stores a copy of preset `id` at once, under the first [`copy_name`] that no preset of the kind
+/// has, and returns its UUID. A copy of a locked preset is an ordinary one. Errors with [`DbError::NotFound`].
 pub fn duplicate<T: GlobalPreset>(db: &Database, id: Uuid) -> Result<Uuid> {
     let mut copy = db.get_preset::<T>(id)?.preset;
-    let taken: Vec<String> = db
-        .list_presets::<T>()?
-        .iter()
-        .map(|row| folded_name(row.preset.name()))
-        .collect();
-    let name = first_free_copy_name(copy.name(), |name| taken.contains(&folded_name(name)));
+    let stored = db.list_presets::<T>()?;
+    let name = copy_name(copy.name(), stored.iter().map(|row| row.preset.name()));
     copy.set_name(name);
     create(db, &copy)
 }

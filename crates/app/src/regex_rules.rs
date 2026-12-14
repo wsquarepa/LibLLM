@@ -21,7 +21,7 @@ pub fn create(db: &Database, rule: &RegexRule) -> Result<Uuid> {
     Ok(id)
 }
 
-/// Stores a disabled copy of the rule, named its name followed by " copy", directly below it and
+/// Stores a disabled copy of the rule, named its name followed by " (copy)", directly below it and
 /// returns the copy's UUID. Returns `RegexRuleNotFound`.
 pub fn duplicate(db: &mut Database, id: Uuid) -> Result<Uuid> {
     let copy = Uuid::new_v4();
@@ -136,14 +136,14 @@ mod tests {
             StoredRegexRule {
                 id: copy,
                 rule: RegexRule {
-                    name: "a copy".to_owned(),
+                    name: "a (copy)".to_owned(),
                     enabled: false,
                     ..rule("a")
                 },
             }
         );
         assert_ne!(copy, a);
-        assert_eq!(names(&db), ["a", "a copy", "b", "c"]);
+        assert_eq!(names(&db), ["a", "a (copy)", "b", "c"]);
         assert!(listed[0].rule.enabled, "the source stays enabled");
     }
 }

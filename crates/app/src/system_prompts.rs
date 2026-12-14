@@ -1,12 +1,9 @@
 //! Operations on the system prompt library (ADR-0018).
 
 use adamantine_core::system_prompt::SystemPrompt;
-use adamantine_core::text::folded_name;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::Result;
 use uuid::Uuid;
-
-use crate::sampling_presets::first_free_copy_name;
 
 /// A stored prompt and the number of sessions that link it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,40 +34,12 @@ pub fn create(db: &Database, name: &str, content: &str) -> Result<Uuid> {
     Ok(id)
 }
 
-/// The name a copy of the prompt named `source` starts with: the first of "`source` copy",
-/// "`source` copy 2" and so on that no prompt in `prompts` has, ignoring case as prompt names
-/// are unique.
-pub fn copy_name<'a>(source: &str, prompts: impl IntoIterator<Item = &'a SystemPrompt>) -> String {
-    let taken: Vec<String> = prompts
-        .into_iter()
-        .map(|prompt| folded_name(&prompt.name))
-        .collect();
-    first_free_copy_name(source, |name| taken.contains(&folded_name(name)))
-}
-
 #[cfg(test)]
 mod tests {
     use adamantine_core::session::Session;
     use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
 
     use super::*;
-
-    fn prompt(name: &str) -> SystemPrompt {
-        SystemPrompt {
-            id: Uuid::new_v4(),
-            name: name.to_owned(),
-            content: String::new(),
-            builtin: false,
-        }
-    }
-
-    #[test]
-    fn a_copy_takes_the_first_name_free_ignoring_case() {
-        let prompts = [prompt("Muse"), prompt("muse COPY"), prompt("Muse copy 2")];
-
-        assert_eq!(copy_name("Muse", &prompts), "Muse copy 3");
-        assert_eq!(copy_name("Other", &prompts), "Other copy");
-    }
 
     #[test]
     fn the_listing_counts_the_sessions_linking_each_prompt() {

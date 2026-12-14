@@ -1,14 +1,13 @@
 //! The characters and personas a session can use, and choosing them for a stored session. Every
 //! operation is persisted before it returns.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use adamantine_config::ConfigError;
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_core::session::{Message, MessageTree, Role, Session};
-use adamantine_core::text::{error_chain, first_free_name, folded_name};
+use adamantine_core::text::{copy_name, error_chain};
 use adamantine_storage::db::{CharacterBinding, Database, StoredPicture};
 use adamantine_storage::{DbError, ObjectKind};
 use uuid::Uuid;
@@ -332,20 +331,8 @@ pub fn to_edit<Id: RoleId>(
     })
 }
 
-/// The first of "`source` (copy)", "`source` (copy 2)", "`source` (copy 3)" and so on that no
-/// name in `taken` equals, ignoring case and surrounding whitespace as character and persona
-/// names are.
-fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
-    let taken: HashSet<String> = taken.into_iter().map(folded_name).collect();
-    first_free_name(
-        format!("{source} (copy)"),
-        |number| format!("{source} (copy {number})"),
-        |name| taken.contains(&folded_name(name)),
-    )
-}
-
-/// Reads the stored `id` and its picture as an unsaved copy named "`name` (copy)", "`name` (copy 2)"
-/// and so on, the first that no stored one has in any case. Nothing is stored: a save of the copy does that.
+/// Reads the stored `id` and its picture as an unsaved copy under the first [`copy_name`] that no
+/// stored one has. Nothing is stored: a save of the copy does that.
 ///
 /// Errors as [`to_edit`] does.
 pub fn duplicate<Id: RoleId>(
@@ -1092,18 +1079,6 @@ pub(crate) mod tests {
             open_session(&db, "group").expect("opens").characters.len(),
             2
         );
-    }
-
-    #[test]
-    fn a_copy_takes_the_first_copy_name_no_live_card_has_in_any_capitalisation() {
-        assert_eq!(copy_name("Ada", []), "Ada (copy)");
-        assert_eq!(copy_name("Ada", ["Bob (copy)"]), "Ada (copy)");
-        assert_eq!(copy_name("Ada", ["ADA (Copy)"]), "Ada (copy 2)");
-        assert_eq!(
-            copy_name("Ada", ["Ada (copy)", "ada (COPY 2)", "Ada (copy 4)"]),
-            "Ada (copy 3)"
-        );
-        assert_eq!(copy_name("Ada", ["Ada (copy 2)"]), "Ada (copy)");
     }
 
     /// Stores a group of `cast`, with one reply spoken by each member, and returns its id.

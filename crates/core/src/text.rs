@@ -1,5 +1,6 @@
 //! Text formatting and sanitization shared across crates.
 
+use std::collections::HashSet;
 use std::error::Error;
 
 const KIB: u64 = 1024;
@@ -49,6 +50,17 @@ pub fn first_free_name(
         candidate = numbered(number);
     }
     candidate
+}
+
+/// What a copy of the object named `source` is called: the first of "`source` (copy)",
+/// "`source` (copy 2)" and so on that no name in `taken` equals as [`folded_name`] compares them.
+pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: HashSet<String> = taken.into_iter().map(folded_name).collect();
+    first_free_name(
+        format!("{source} (copy)"),
+        |number| format!("{source} (copy {number})"),
+        |name| taken.contains(&folded_name(name)),
+    )
 }
 
 /// Removes terminal control sequences from `input` while keeping the full-text index's
@@ -122,7 +134,9 @@ pub fn truncate_bytes_with_ellipsis(text: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_free_name, strip_terminal_controls, truncate_bytes_with_ellipsis};
+    use super::{
+        copy_name, first_free_name, strip_terminal_controls, truncate_bytes_with_ellipsis,
+    };
 
     #[test]
     fn the_first_free_name_is_the_first_candidate_or_the_lowest_free_number_from_two() {
@@ -137,6 +151,21 @@ mod tests {
         assert_eq!(free(&[]), "Lore");
         assert_eq!(free(&["Lore 2"]), "Lore");
         assert_eq!(free(&["Lore", "Lore 2", "Lore 4"]), "Lore 3");
+    }
+
+    #[test]
+    fn a_copy_takes_the_first_copy_name_free_in_any_capitalisation() {
+        for (taken, copy) in [
+            (["Ada", "Bob (copy)", "Ada (copy 2)"], "Ada (copy)"),
+            (["ADA (Copy)", "Ada (copy 4)", ""], "Ada (copy 2)"),
+            (
+                ["Ada (copy)", "ada (COPY 2) ", "Ada (copy 4)"],
+                "Ada (copy 3)",
+            ),
+        ] {
+            assert_eq!(copy_name("Ada", taken), copy, "{taken:?}");
+        }
+        assert_eq!(copy_name("Écho", ["éCHO (copy)"]), "Écho (copy 2)");
     }
 
     #[test]

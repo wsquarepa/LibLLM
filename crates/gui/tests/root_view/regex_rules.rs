@@ -239,14 +239,14 @@ async fn a_duplicate_is_a_disabled_copy_directly_below_its_rule(cx: &mut TestApp
         stored_names(),
         [
             "american-spelling",
-            "american-spelling copy",
+            "american-spelling (copy)",
             "broken",
             "shout"
         ]
     );
     assert_eq!(
         row_labels(&view, &visual)[1],
-        "american-spelling copy, off, Display · Assistant"
+        "american-spelling (copy), off, Display · Assistant"
     );
     assert_eq!(selected_row(&view, &visual), Some(stored_ids()[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -260,11 +260,11 @@ async fn a_duplicate_is_a_disabled_copy_directly_below_its_rule(cx: &mut TestApp
         stored_names(),
         [
             "american-spelling",
-            "american-spelling copy",
+            "american-spelling (copy)",
             "broken",
-            "broken copy",
+            "broken (copy)",
             "shout",
-            "shout copy"
+            "shout (copy)"
         ]
     );
 }

@@ -309,12 +309,12 @@ fn the_built_in_default_can_be_edited_and_renamed_but_raw_is_locked() {
 #[test]
 fn duplicating_stores_a_copy_at_once_under_the_first_free_copy_name() {
     let data = DataDir::new();
-    data.create("chatml COPY");
+    data.create("chatml (COPY)");
 
     let first = preset_store::duplicate::<InstructPreset>(&data.db, CHATML_ID).unwrap();
     let raw = preset_store::duplicate::<InstructPreset>(&data.db, RAW_INSTRUCT_PRESET_ID).unwrap();
 
-    assert_eq!(data.name(first), "ChatML copy 2");
+    assert_eq!(data.name(first), "ChatML (copy 2)");
     let original = data
         .db
         .get_preset::<InstructPreset>(CHATML_ID)
@@ -324,14 +324,14 @@ fn duplicating_stores_a_copy_at_once_under_the_first_free_copy_name() {
     assert_eq!(
         copy,
         InstructPreset {
-            name: "ChatML copy 2".to_owned(),
+            name: "ChatML (copy 2)".to_owned(),
             ..original
         }
     );
-    assert_eq!(data.name(raw), "Raw copy");
+    assert_eq!(data.name(raw), "Raw (copy)");
     let entry = data.entry(raw);
     assert_eq!((entry.origin, entry.locked), (Origin::Authored, false));
-    preset_store::save(&data.db, raw, &full_preset("Raw copy")).unwrap();
+    preset_store::save(&data.db, raw, &full_preset("Raw (copy)")).unwrap();
 }
 
 fn delete(data: &mut DataDir, id: Uuid) -> Result<SettingsDefault, PresetDeleteError> {
@@ -516,7 +516,7 @@ fn context_presets_are_listed_stored_renamed_and_duplicated_like_instruct_ones()
 
     let copy = preset_store::duplicate::<ContextPreset>(&data.db, id).unwrap();
     let copied = data.db.get_preset::<ContextPreset>(copy).unwrap().preset;
-    assert_eq!(copied, story("Renamed copy", "{{persona}}"));
+    assert_eq!(copied, story("Renamed (copy)", "{{persona}}"));
 }
 
 #[test]
@@ -609,9 +609,9 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
         preset_store::duplicate::<ReasoningPreset>(&data.db, OFF_REASONING_PRESET_ID).unwrap();
     assert_eq!(
         data.db.get_preset::<ReasoningPreset>(copy).unwrap().preset,
-        thinking("Off copy", "", "")
+        thinking("Off (copy)", "", "")
     );
-    preset_store::save(&data.db, copy, &thinking("Off copy", "<a>", "</a>")).unwrap();
+    preset_store::save(&data.db, copy, &thinking("Off (copy)", "<a>", "</a>")).unwrap();
 
     preset_store::save(
         &data.db,

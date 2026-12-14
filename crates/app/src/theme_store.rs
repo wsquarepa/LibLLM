@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use adamantine_core::character::slugify;
-use adamantine_core::text::{error_chain, first_free_name};
+use adamantine_core::text::error_chain;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::error::TrySendError;
@@ -119,18 +119,6 @@ impl ThemeEdit {
             }
         }
     }
-}
-
-/// The name a copy of the theme called `source` starts with: the first of "`source` (copy)",
-/// "`source` (copy 2)" and so on that none of `taken` has, ignoring case as theme names are
-/// unique.
-pub fn copy_name<'a>(source: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
-    let taken: Vec<String> = taken.into_iter().map(theme_name_key).collect();
-    first_free_name(
-        format!("{source} (copy)"),
-        |number| format!("{source} (copy {number})"),
-        |name| taken.contains(&theme_name_key(name)),
-    )
 }
 
 /// One custom theme as its file holds it, with a valid name and mode.

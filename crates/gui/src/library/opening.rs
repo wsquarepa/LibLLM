@@ -1,9 +1,9 @@
 //! Opening the editor of a row's object: on a new one, the stored one, or an unsaved copy of it.
 
 use adamantine_app::macros;
-use adamantine_app::system_prompts;
 use adamantine_core::macros::Macro;
 use adamantine_core::preset::PresetKind;
+use adamantine_core::text::copy_name;
 use gpui::{Context, Window};
 use uuid::Uuid;
 
@@ -213,13 +213,10 @@ impl Library {
             }
             SystemPromptEditorStart::Duplicate(id) => {
                 let prompt = &stored(id)?.prompt;
-                let others = self.browser.all().iter().filter_map(|item| match item {
-                    Item::SystemPrompt(entry) => Some(&entry.prompt),
-                    _ => None,
-                });
+                let names = self.browser.all().iter().map(Item::name);
                 EditorDraft::unsaved(SystemPromptDraft {
                     id: None,
-                    name: system_prompts::copy_name(&prompt.name, others),
+                    name: copy_name(&prompt.name, names),
                     content: prompt.content.clone(),
                 })
             }

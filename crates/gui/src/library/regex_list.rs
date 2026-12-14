@@ -347,16 +347,8 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
 
-    use adamantine_app::data_operation::DataOperations;
-    use adamantine_app::settings::Environment;
-    use adamantine_core::config::Config;
-    use gpui::{InputEvent as _, MouseUpEvent, TestAppContext, VisualTestContext, px, size};
-
-    use super::super::request::Listing;
     use super::*;
-    use crate::settings::SettingsStore;
 
     fn rule(scopes: &[Scope], targets: &[Target]) -> RegexRule {
         RegexRule {
@@ -379,86 +371,5 @@ mod tests {
             "Display, Prompt receive, Export · User, Summary"
         );
         assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope · No target");
-    }
-
-    /// A Library in a window `width` wide, on the rules "a" and "b", which are both on.
-    fn library_of_two_rules(
-        cx: &mut TestAppContext,
-        width: f32,
-    ) -> (
-        Entity<Library>,
-        &mut VisualTestContext,
-        [StoredRegexRule; 2],
-    ) {
-        cx.update(gpui_component::init);
-        let rules = ["a", "b"].map(|name| StoredRegexRule {
-            id: Uuid::new_v4(),
-            rule: RegexRule {
-                name: name.to_owned(),
-                ..rule(&[], &[])
-            },
-        });
-        let settings = cx
-            .new(|_| SettingsStore::new(Config::default(), Environment::default(), PathBuf::new()));
-        let (library, visual) = cx.add_window_view(|window, cx| {
-            let mut library = Library::new(DataOperations::default(), settings, window, cx);
-            library.switch_kind(Kind::RegexRule, window, cx);
-            library.show(Listing::RegexRules(Ok(rules.to_vec())), window, cx);
-            library
-        });
-        visual.simulate_resize(size(px(width), px(800.)));
-        (library, visual, rules)
-    }
-
-    /// Lists `rules` and then, before the window draws them, clicks where `selector` was drawn.
-    fn click_as_listed(
-        library: &Entity<Library>,
-        visual: &mut VisualTestContext,
-        rules: &[StoredRegexRule],
-        selector: String,
-        click_count: usize,
-    ) {
-        let position = visual
-            .debug_bounds(Box::leak(selector.into_boxed_str()))
-            .expect("the row is drawn")
-            .center();
-        let down = MouseDownEvent {
-            position,
-            click_count,
-            ..Default::default()
-        };
-        let up = MouseUpEvent {
-            position,
-            click_count,
-            ..Default::default()
-        };
-        visual.update(|window, cx| {
-            library.update(cx, |library, cx| {
-                library.show(Listing::RegexRules(Ok(rules.to_vec())), window, cx);
-            });
-            window.dispatch_event(down.to_platform_input(), cx);
-            window.dispatch_event(up.to_platform_input(), cx);
-        });
-    }
-
-    #[gpui::test]
-    fn a_click_on_the_switch_of_a_rule_just_deleted_leaves_the_others_on(cx: &mut TestAppContext) {
-        let (library, visual, [a, b]) = library_of_two_rules(cx, 1200.);
-        let switch = regex_rule_switch_selector(b.id);
-
-        click_as_listed(&library, visual, &[a], switch, 1);
-
-        let labels = library.read_with(visual, |library, cx| library.row_labels(cx));
-        assert_eq!(labels, ["a, on, No scope · No target"]);
-    }
-
-    #[gpui::test]
-    fn a_click_on_a_rule_just_deleted_opens_no_other(cx: &mut TestAppContext) {
-        let (library, visual, [a, b]) = library_of_two_rules(cx, 600.);
-        let row = object_selector(Kind::RegexRule, b.id);
-
-        click_as_listed(&library, visual, &[a], row, 1);
-
-        assert_eq!(visual.debug_bounds(super::super::DETAIL_SELECTOR), None);
     }
 }

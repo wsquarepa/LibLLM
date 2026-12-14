@@ -178,3 +178,119 @@ impl Library {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use adamantine_app::data_operation::DataOperations;
+    use adamantine_app::settings::Environment;
+    use adamantine_core::config::Config;
+    use adamantine_core::regex_rules::{RegexRule, StoredRegexRule};
+    use gpui::{
+        AppContext as _, Entity, InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent,
+        TestAppContext, VisualTestContext, px, size,
+    };
+    use uuid::Uuid;
+
+    use super::super::regex_list::regex_rule_switch_selector;
+    use super::super::{DETAIL_SELECTOR, object_selector};
+    use super::*;
+    use crate::settings::SettingsStore;
+
+    const WIDE: f32 = 1200.;
+    const NARROW: f32 = 600.;
+
+    /// A Library in a window `width` wide, showing `listing` as the objects of `kind`.
+    fn library_of(
+        cx: &mut TestAppContext,
+        width: f32,
+        kind: Kind,
+        listing: Listing,
+    ) -> (Entity<Library>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let settings = cx
+            .new(|_| SettingsStore::new(Config::default(), Environment::default(), PathBuf::new()));
+        let (library, visual) = cx.add_window_view(|window, cx| {
+            let mut library = Library::new(DataOperations::default(), settings, window, cx);
+            library.switch_kind(kind, window, cx);
+            library.show(listing, window, cx);
+            library
+        });
+        visual.simulate_resize(size(px(width), px(800.)));
+        (library, visual)
+    }
+
+    /// Shows `listing` and then, before the window draws it, clicks with `button` where `selector`
+    /// was drawn.
+    fn click_as_listed(
+        library: &Entity<Library>,
+        visual: &mut VisualTestContext,
+        listing: Listing,
+        button: MouseButton,
+        selector: String,
+    ) {
+        let position = visual
+            .debug_bounds(Box::leak(selector.into_boxed_str()))
+            .expect("the selector is drawn")
+            .center();
+        let down = MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        visual.update(|window, cx| {
+            library.update(cx, |library, cx| library.show(listing, window, cx));
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    fn rules<const N: usize>(names: [&str; N]) -> [StoredRegexRule; N] {
+        names.map(|name| StoredRegexRule {
+            id: Uuid::new_v4(),
+            rule: RegexRule {
+                name: name.to_owned(),
+                pattern: "a".to_owned(),
+                replacement: "b".to_owned(),
+                scopes: [].into(),
+                targets: [].into(),
+                enabled: true,
+            },
+        })
+    }
+
+    fn listed(rules: &[&StoredRegexRule]) -> Listing {
+        Listing::RegexRules(Ok(rules.iter().copied().cloned().collect()))
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_switch_of_a_rule_just_deleted_leaves_the_others_on(cx: &mut TestAppContext) {
+        let [a, b] = &rules(["a", "b"]);
+        let (library, visual) = library_of(cx, WIDE, Kind::RegexRule, listed(&[a, b]));
+        let switch = regex_rule_switch_selector(b.id);
+
+        click_as_listed(&library, visual, listed(&[a]), MouseButton::Left, switch);
+
+        let labels = library.read_with(visual, |library, cx| library.row_labels(cx));
+        assert_eq!(labels, ["a, on, No scope · No target"]);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_rule_just_deleted_opens_no_other(cx: &mut TestAppContext) {
+        let [a, b] = &rules(["a", "b"]);
+        let (library, visual) = library_of(cx, NARROW, Kind::RegexRule, listed(&[a, b]));
+        let row = object_selector(Kind::RegexRule, b.id);
+
+        click_as_listed(&library, visual, listed(&[a]), MouseButton::Left, row);
+
+        assert_eq!(visual.debug_bounds(DETAIL_SELECTOR), None);
+    }
+}

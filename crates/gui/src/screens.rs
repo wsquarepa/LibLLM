@@ -40,6 +40,9 @@ pub const REMEMBER_NOTE: &str = if cfg!(target_os = "linux") {
 };
 
 pub const WRONG_PASSKEY_MESSAGE: &str = "Wrong passkey";
+/// What the Unlock button says while an earlier attempt, given up on, still has the database.
+pub const FINISHING_EARLIER_ATTEMPT: &str = "Finishing the earlier attempt…";
+const UNLOCKING: &str = "Unlocking...";
 pub const PLAINTEXT_WARNING: &str = "Anyone with access to this device can read your chats.";
 
 const FORM_WIDTH: gpui::Pixels = px(380.);
@@ -191,6 +194,8 @@ pub struct UnlockScreen {
     passkey: Entity<InputState>,
     error: Option<SharedString>,
     busy: bool,
+    /// What the Unlock button says while busy.
+    progress: &'static str,
     /// A passkey source other than the field is being asked, so the field waits and the user can
     /// give up on the source.
     waiting_on_source: bool,
@@ -209,6 +214,7 @@ impl UnlockScreen {
             passkey,
             error: None,
             busy: false,
+            progress: UNLOCKING,
             waiting_on_source: false,
             can_remember,
             remember: false,
@@ -243,6 +249,21 @@ impl UnlockScreen {
         self.busy = true;
         self.waiting_on_source = true;
         self.error = None;
+        cx.notify();
+    }
+
+    pub fn progress(&self) -> &'static str {
+        self.progress
+    }
+
+    /// Says that an earlier attempt still has the database, until [`Self::earlier_attempt_over`].
+    pub(crate) fn wait_for_earlier_attempt(&mut self, cx: &mut Context<Self>) {
+        self.progress = FINISHING_EARLIER_ATTEMPT;
+        cx.notify();
+    }
+
+    pub(crate) fn earlier_attempt_over(&mut self, cx: &mut Context<Self>) {
+        self.progress = UNLOCKING;
         cx.notify();
     }
 
@@ -324,7 +345,7 @@ impl Render for UnlockScreen {
                 Button::new("unlock")
                     .accessibility_label("Unlock")
                     .primary()
-                    .label(if self.busy { "Unlocking..." } else { "Unlock" })
+                    .label(if self.busy { self.progress } else { "Unlock" })
                     .loading(self.busy)
                     .disabled(self.busy)
                     .on_click(

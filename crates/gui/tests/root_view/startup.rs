@@ -26,13 +26,13 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::launch::{self, Args, Failure, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
-#[cfg(unix)]
-use adamantine_gui::screens::TYPE_PASSKEY_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, ERROR_TITLE_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR,
     FIRST_RUN_SELECTOR, QUIT_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR,
     WRONG_PASSKEY_MESSAGE,
 };
+#[cfg(unix)]
+use adamantine_gui::screens::{FINISHING_EARLIER_ATTEMPT, TYPE_PASSKEY_SELECTOR};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::startup::{
@@ -798,6 +798,9 @@ async fn an_unlock_given_up_on_as_it_opens_the_database_reports_once_and_frees_t
         };
         if typed_meanwhile {
             visual.simulate_keystrokes("enter");
+            let screen = unlock_screen(&view, &visual);
+            let progress = screen.read_with(&visual, |screen, _| screen.progress());
+            assert_eq!(progress, FINISHING_EARLIER_ATTEMPT);
             settled_at(&mut visual, 2 * OPENING);
         }
 

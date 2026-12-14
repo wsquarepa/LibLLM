@@ -350,8 +350,12 @@ impl AppView {
                     if let Ok(unlocked) = outcome {
                         view.opening_reports.push(unlocked.opened.report);
                     }
-                    if matches!(view.screen, Screen::Main) {
-                        view.report_skipped_imports(window, cx);
+                    match &view.screen {
+                        Screen::Main => view.report_skipped_imports(window, cx),
+                        Screen::Unlock(screen) => {
+                            screen.update(cx, |screen, cx| screen.earlier_attempt_over(cx));
+                        }
+                        Screen::FirstRun(_) | Screen::Opening | Screen::Error(_) => {}
                     }
                     return;
                 }
@@ -528,7 +532,13 @@ impl AppView {
         if screen.read(cx).is_busy() {
             return;
         }
-        let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
+        let is_next = self.opening_turns.try_lock().is_ok();
+        let passkey = screen.update(cx, |screen, cx| {
+            if !is_next {
+                screen.wait_for_earlier_attempt(cx);
+            }
+            screen.take_passkey(window, cx)
+        });
         self.open_directory(Unlock::Passkey(passkey), window, cx);
     }
 

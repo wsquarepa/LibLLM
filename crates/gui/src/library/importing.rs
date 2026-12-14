@@ -47,9 +47,9 @@ impl Kind {
         !matches!(self, Self::SamplingPreset | Self::RegexRule)
     }
 
-    /// The kind an Import… button of this kind's view forces. `None` for the instruct, context
-    /// and reasoning lists, whose button detects each file's kind from its keys, so a master
-    /// export still expands into its rows.
+    /// The kind an Import… button of this kind's view gives a file whose content does not say
+    /// what it is. `None` for the instruct, context and reasoning lists, since those kinds read
+    /// any JSON object, whatever its keys.
     pub(super) fn import_kind(self) -> Option<ImportKind> {
         match self {
             Self::Character => Some(ImportKind::Object(ObjectKind::Character)),

@@ -1,6 +1,6 @@
 //! The one import engine behind `admc import` and the app's Import view (ADR-0023).
 //!
-//! The engine owns detection order, forced kinds, size checks and per-item results. Each
+//! The engine owns detection order, chosen kinds, size checks and per-item results. Each
 //! importable kind is an adapter module declaring its extensions, signature, parser with size
 //! cap and per-item preview line.
 //!
@@ -113,6 +113,18 @@ impl ImportSurface {
             Self::Admc => kind != ImportKind::Theme,
         }
     }
+}
+
+/// What settles a file's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAs {
+    /// Its content.
+    Detected,
+    /// Its content, and for a file whose content no kind recognises this kind, if it reads the
+    /// file's extension: that of the list the file was opened from.
+    DetectedOr(ImportKind),
+    /// This kind, whatever the content: the user chose it for the file.
+    Chosen(ImportKind),
 }
 
 impl ImportKind {
@@ -425,7 +437,7 @@ pub struct ParsedFile {
 }
 
 impl ParsedFile {
-    /// The kind the file was detected as, or the kind it was forced to. `None` for a master
+    /// The kind the file was detected as, or the kind it was read as without. `None` for a master
     /// export, whose items each have a kind of their own.
     pub fn kind(&self) -> Option<ImportKind> {
         match self.format {
@@ -543,6 +555,13 @@ pub enum ImportError {
         path: PathBuf,
         #[source]
         source: adamantine_core::redact::JsonError,
+    },
+
+    #[error("{path}: this file holds {}, not {}", with_article(.found), with_article(.wanted))]
+    WrongKind {
+        path: PathBuf,
+        found: ImportKind,
+        wanted: ImportKind,
     },
 
     /// No signature matched, so the file's kind must be chosen. `candidates` lists the kinds
@@ -678,48 +697,48 @@ fn kind_list(kinds: &[ImportKind]) -> String {
         .join(", ")
 }
 
-/// Reads and parses one file, detecting its kind by signature unless `forced` names it.
+/// Reads and parses one file as the kind `read_as` settles.
 ///
 /// The file is opened first, so a missing file or a folder says so whatever its name.
 /// Detection tries the kinds `surface` offers that read the file's extension in the fixed
-/// detection order and takes the first whose signature matches; a forced kind is read whether or
-/// not `surface` offers it. A forced kind skips the signature check and the
-/// engine's own reading of JSON, so the parser's reason is reported when the file is not of that
-/// kind. The file's length is
-/// checked before it is read against the largest cap among the kinds it may be, and once its
-/// kind is known, against that kind's cap. The file's length and kind are recorded in the `bytes`
-/// and `kind` fields of the caller's tracing span, where it declares them.
+/// detection order and takes the first whose signature matches; a kind `read_as` names is read
+/// whether or not `surface` offers it. A chosen kind skips the signature check and the engine's
+/// own reading of JSON, so the parser's reason is reported when the file is not of that kind.
+/// The file's length is checked before it is read against the largest cap among the kinds it may
+/// be, and once its kind is known, against that kind's cap. The file's length and kind are
+/// recorded in the `bytes` and `kind` fields of the caller's tracing span, where it declares them.
 ///
 /// Errors when the file is missing or unreadable, its extension is unsupported or not read by
-/// the forced kind, it exceeds the cap, no signature matches, it does not parse, or an item's
+/// the chosen kind, it exceeds the cap, its kind is not settled, it does not parse, or an item's
 /// name is empty or not one its adapter can store.
 pub fn read_file(
     path: &Path,
-    forced: Option<ImportKind>,
+    read_as: ReadAs,
     surface: ImportSurface,
 ) -> Result<ParsedFile, ImportError> {
     let span = tracing::Span::current();
-    if let Some(kind) = forced {
+    if let ReadAs::Chosen(kind) = read_as {
         span.record("kind", tracing::field::display(kind));
     }
     let opened = open_regular_file(path)?;
     span.record("bytes", opened.length);
     let extension = lowercase_extension(path);
-    let candidates = candidate_kinds(path, &extension, forced, surface)?;
+    let Candidates {
+        detectable,
+        otherwise,
+    } = candidates(path, &extension, read_as, surface)?;
     let not_detected = || ImportError::KindNotDetected {
         path: path.to_owned(),
         candidates: kinds_reading(&extension, surface),
     };
-    if candidates.is_empty() {
-        return Err(not_detected());
-    }
-    let limit = candidates
+    let limit = detectable
         .iter()
+        .chain(&otherwise)
         .map(|format| format.size_cap(&extension))
         .max()
-        .unwrap_or_default();
+        .ok_or_else(not_detected)?;
     let bytes = read_capped(path, opened, limit)?;
-    let json_object = if forced.is_none() && extension == "json" {
+    let json_object = if !detectable.is_empty() && extension == "json" {
         json_object(path, &bytes)?
     } else {
         None
@@ -730,10 +749,10 @@ pub fn read_file(
         bytes: &bytes,
         json_object,
     };
-    let format = candidates
-        .iter()
-        .copied()
-        .find(|format| forced.is_some() || format.signature_matches(&file))
+    let format = detectable
+        .into_iter()
+        .find(|format| format.signature_matches(&file))
+        .or(otherwise)
         .ok_or_else(not_detected)?;
     span.record("kind", tracing::field::display(format));
     let cap = format.size_cap(&extension);
@@ -752,15 +771,21 @@ pub fn read_file(
     Ok(ParsedFile { format, items })
 }
 
-/// The formats a file may be parsed as: the forced kind, or the detectable formats `surface`
-/// offers that read its extension. Errors when no kind `surface` offers reads the extension or
-/// the forced kind does not.
-fn candidate_kinds(
+/// The formats a file may be parsed as.
+struct Candidates {
+    /// Those its content is checked against, in detection order.
+    detectable: Vec<Format>,
+    /// What it is read as when its content matches none of them.
+    otherwise: Option<Format>,
+}
+
+/// Errors when no kind `surface` offers reads `extension` or the chosen kind does not.
+fn candidates(
     path: &Path,
     extension: &str,
-    forced: Option<ImportKind>,
+    read_as: ReadAs,
     surface: ImportSurface,
-) -> Result<Vec<Format>, ImportError> {
+) -> Result<Candidates, ImportError> {
     if kinds_reading(extension, surface).is_empty() {
         let mut supported: Vec<&str> = ALL_KINDS
             .iter()
@@ -779,18 +804,30 @@ fn candidate_kinds(
                 .join(", "),
         });
     }
-    match forced {
-        Some(kind) if kind.accepts(extension) => Ok(vec![Format::Kind(kind)]),
-        Some(kind) => Err(ImportError::ExtensionNotAccepted {
-            path: path.to_owned(),
-            kind,
-            extension: extension.to_owned(),
-        }),
-        None => Ok(DETECTION_ORDER
+    let otherwise = match read_as {
+        ReadAs::Chosen(kind) if kind.accepts(extension) => {
+            return Ok(Candidates {
+                detectable: Vec::new(),
+                otherwise: Some(Format::Kind(kind)),
+            });
+        }
+        ReadAs::Chosen(kind) => {
+            return Err(ImportError::ExtensionNotAccepted {
+                path: path.to_owned(),
+                kind,
+                extension: extension.to_owned(),
+            });
+        }
+        ReadAs::DetectedOr(kind) if kind.accepts(extension) => Some(Format::Kind(kind)),
+        ReadAs::DetectedOr(_) | ReadAs::Detected => None,
+    };
+    Ok(Candidates {
+        detectable: DETECTION_ORDER
             .into_iter()
             .filter(|format| format.offered_by(surface) && format.accepts(extension))
-            .collect()),
-    }
+            .collect(),
+        otherwise,
+    })
 }
 
 /// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
@@ -1031,7 +1068,9 @@ pub fn import_without_overwrite(
     path: &Path,
     forced: Option<ObjectKind>,
 ) -> Result<Vec<ItemResult>, ImportError> {
-    let forced = forced.map(ImportKind::Object);
+    let read_as = forced.map_or(ReadAs::Detected, |kind| {
+        ReadAs::Chosen(ImportKind::Object(kind))
+    });
     let path_field = path.display().to_string();
     let parsed = adamantine_core::timed_result!(
         tracing::Level::INFO,
@@ -1040,7 +1079,7 @@ pub fn import_without_overwrite(
         forced = forced.is_some(),
         kind = tracing::field::Empty,
         bytes = tracing::field::Empty
-        ; { read_file(path, forced, ImportSurface::Admc) }
+        ; { read_file(path, read_as, ImportSurface::Admc) }
     )?;
     Ok(parsed
         .into_items()

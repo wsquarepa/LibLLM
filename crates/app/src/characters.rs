@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 pub use adamantine_storage::db::LibraryEntry;
 
-use crate::import::{ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, read_file};
+use crate::import::{
+    ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, ReadAs, read_file,
+};
 pub use crate::pictures::{PictureError, encode_picture};
 use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
 
@@ -32,21 +34,29 @@ pub enum CharacterImportError {
 }
 
 /// Reads a JSON or PNG file as a character card, with the file's bytes as the picture of a PNG
-/// card. The checks are those of an import whose kind is chosen as Character card.
+/// card.
 ///
-/// Errors as [`read_file`] does.
+/// Errors as [`read_file`] does, and with [`ImportError::WrongKind`] when the file holds
+/// something else.
 pub(crate) fn read_character_card(
     path: &Path,
 ) -> Result<(CharacterCard, Option<Vec<u8>>), ImportError> {
-    let kind = ImportKind::Object(ObjectKind::Character);
-    let item = read_file(path, Some(kind), ImportSurface::Admc)?
+    let wanted = ImportKind::Object(ObjectKind::Character);
+    let item = read_file(path, ReadAs::DetectedOr(wanted), ImportSurface::Admc)?
         .into_items()
         .into_iter()
         .next();
-    let Some(ImportItem::Object(ImportObject::CharacterCard { card, picture, .. })) = item else {
-        unreachable!("a file read as a character card yields one");
-    };
-    Ok((*card, picture))
+    match item {
+        Some(ImportItem::Object(ImportObject::CharacterCard { card, picture, .. })) => {
+            Ok((*card, picture))
+        }
+        Some(other) => Err(ImportError::WrongKind {
+            path: path.to_owned(),
+            found: other.kind(),
+            wanted,
+        }),
+        None => unreachable!("a parsed file holds at least one item"),
+    }
 }
 
 /// Imports a JSON or PNG character card, returning its id and parsed card. A PNG

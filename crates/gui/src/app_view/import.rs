@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::import::{self, CommitError, ImportError, ImportKind, StoredNames};
+use adamantine_app::import::{self, CommitError, ImportError, ImportKind, ReadAs, StoredNames};
 use adamantine_app::stored;
 use adamantine_app::theme_store::{ThemeStore, same_theme_name};
 use adamantine_core::config::BackupConfig;
@@ -133,11 +133,11 @@ impl AppView {
         self.import_files(paths.paths().to_vec(), None, Arrival::Outside, window, cx);
     }
 
-    /// Asks for files with the platform's dialog and imports them as `kind`, which is never
-    /// detected again, or by detection when it is `None`.
+    /// Asks for files with the platform's dialog and imports them, opened from the list of
+    /// `list` when there is one.
     pub(super) fn choose_import_files(
         &mut self,
-        kind: Option<ImportKind>,
+        list: Option<ImportKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -175,7 +175,7 @@ impl AppView {
                     Some(_) => Arrival::List,
                     None => Arrival::Outside,
                 };
-                view.import_files(paths.clone(), kind, arrival, window, cx);
+                view.import_files(paths.clone(), list, arrival, window, cx);
             });
             this.update_in(cx, |view, window, cx| {
                 view.after_edit_group(import, window, cx);
@@ -185,12 +185,13 @@ impl AppView {
         .detach();
     }
 
-    /// Opens the Library at a new Import view of `paths`, read as `forced` when it is set.
+    /// Opens the Library at a new Import view of `paths`, each read as what it holds, or as
+    /// `list`, the kind of the list they were opened from, where its content does not say.
     /// Nothing happens while a data operation runs or the Library shows a commit still running.
     pub(super) fn import_files(
         &mut self,
         paths: Vec<PathBuf>,
-        forced: Option<ImportKind>,
+        list: Option<ImportKind>,
         arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -211,11 +212,12 @@ impl AppView {
         }
         tracing::info!(
             files = paths.len(),
-            forced = forced.is_some(),
+            from_list = list.is_some(),
             "app_view.import"
         );
         let operations = self.data_operations.clone();
-        let import = cx.new(|cx| ImportView::new(paths, forced, operations, window, cx));
+        let read_as = list.map_or(ReadAs::Detected, ReadAs::DetectedOr);
+        let import = cx.new(|cx| ImportView::new(paths, read_as, operations, window, cx));
         cx.subscribe_in(
             &import,
             window,

@@ -245,9 +245,11 @@ template sends for sample arguments.
 Drop character cards, World books, personas, system prompts, preset files, Macro files or theme
 files anywhere on the window outside the composer, and the Library opens at the **Import view**. A
 drop on the composer attaches the files instead. **Import…** on the Library's Characters,
-Personas, World books, System prompts, Macros and Themes lists opens the file dialog, and the files
-it picks are read as that kind. **Import…** on the Instruct, Context and Reasoning lists reads each
-file as the kind its keys say, so a SillyTavern master export of presets also works there. The
+Personas, World books, System prompts, Macros, Themes, Instruct, Context and Reasoning lists opens
+the file dialog. Each file is imported as what it holds, whichever list it was picked from, so a
+World book picked in Characters is still a World book, and a SillyTavern master export of presets
+works anywhere. Only a file that does not say what it is, such as a `.txt`, takes the kind of the
+list: a persona in Personas, a system prompt in System prompts. The
 Sampling presets list has no Import…; drop a sampling preset file on the window.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's

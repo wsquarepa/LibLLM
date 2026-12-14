@@ -362,25 +362,57 @@ async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
 }
 
 #[gpui::test]
-async fn import_in_characters_reads_every_file_as_a_character_card(cx: &mut TestAppContext) {
+async fn import_in_characters_reads_each_file_as_what_it_is_and_one_it_cannot_tell_as_a_card(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK)]);
+    let (_files, paths) = files_to_import(&[
+        ("lore.json", DROPPED_BOOK),
+        ("bare.json", r#"{"name": "Bare"}"#),
+        ("Dana.txt", "A dancer."),
+    ]);
 
     import_through_the_dialog(&mut visual, &paths);
     let rows = import_rows(&view, &mut visual);
 
     assert_eq!(
         row_summaries(&rows),
-        [(
-            Some(CHARACTER_CARD),
-            "Lore",
-            "0 greetings · no picture",
-            &RowState::Ready
-        )],
-        "the World book signature is not looked at"
+        [
+            (Some(WORLD_BOOK), "Lore", "2 entries", &RowState::Ready),
+            (
+                Some(CHARACTER_CARD),
+                "Bare",
+                "0 greetings · no picture",
+                &RowState::Ready
+            ),
+            (
+                None,
+                "Dana.txt",
+                "",
+                &RowState::Unreadable("Not a recognised file; choose its kind".to_owned())
+            ),
+        ]
     );
+    pick(
+        &mut visual,
+        leak(kind_select_selector(1)),
+        kind_option_selector(1, MACRO),
+    );
+    assert!(
+        matches!(
+            &import_rows(&view, &mut visual)[1].state,
+            RowState::Unreadable(_)
+        ),
+        "a kind chosen for the file is the kind it is read as"
+    );
+    commit_import(&view, &mut visual);
+    assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
+    let books = stored_database()
+        .list_worldbooks()
+        .expect("the books are read");
+    assert!(books.iter().any(|book| book.name == "Lore"), "{books:?}");
 }
 
 #[gpui::test]
@@ -500,19 +532,14 @@ async fn import_in_system_prompts_reads_a_text_file_as_a_system_prompt_and_offer
 }
 
 #[gpui::test]
-async fn import_in_macros_reads_every_file_as_a_macro_and_lists_the_stored_one(
-    cx: &mut TestAppContext,
-) {
+async fn import_in_macros_lists_the_stored_macro(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let (_files, paths) = files_to_import(&[
-        (
-            "greet.json",
-            r#"{"kind": "macro", "name": "greet", "template": "Hello {{1}}"}"#,
-        ),
-        ("ada.json", DROPPED_ADA),
-    ]);
+    let (_files, paths) = files_to_import(&[(
+        "greet.json",
+        r#"{"kind": "macro", "name": "greet", "template": "Hello {{1}}"}"#,
+    )]);
     click(&mut visual, leak(rail_selector(Kind::Macro)));
 
     import_through_the_dialog(&mut visual, &paths);
@@ -526,11 +553,6 @@ async fn import_in_macros_reads_every_file_as_a_macro_and_lists_the_stored_one(
     assert_eq!(
         (rows[0].name.as_str(), &rows[0].state),
         ("greet", &RowState::Ready)
-    );
-    assert!(
-        matches!(&rows[1].state, RowState::Unreadable(reason) if reason.contains("not a Macro file")),
-        "a Character card is read as a Macro too, and refused: {:?}",
-        rows[1].state
     );
 
     commit_import(&view, &mut visual);
@@ -2208,7 +2230,7 @@ async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
             Some(REASONING),
             Some(INSTRUCT),
         ],
-        "a Context list's button forces nothing"
+        "a Context list takes every kind"
     );
     commit_import(&view, &mut visual);
     let names: Vec<String> = stored_database()

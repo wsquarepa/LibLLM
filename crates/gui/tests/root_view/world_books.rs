@@ -24,7 +24,7 @@ use adamantine_gui::confirm::{
     UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::import_view::{
-    IMPORT_COMMIT_SELECTOR, RowState, collision_option_selector, collision_select_selector,
+    IMPORT_COMMIT_SELECTOR, collision_option_selector, collision_select_selector,
 };
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
@@ -1643,27 +1643,6 @@ async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_
     assert_eq!(
         stored_book_named("lore").map(|book| contents(&book)),
         Some(vec!["d".to_owned(), "c".to_owned()])
-    );
-}
-
-#[gpui::test]
-async fn import_in_world_books_forces_the_kind_on_a_file_the_detection_would_read_otherwise(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = world_books_startup();
-    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    show_world_books(&mut visual);
-    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
-
-    import_through_the_dialog(&mut visual, &paths);
-
-    let rows = import_rows(&view, &mut visual);
-    assert_eq!(rows.len(), 1);
-    assert!(
-        matches!(rows[0].state, RowState::Unreadable(_)),
-        "a card is not a World book: {:?}",
-        rows[0].state
     );
 }
 

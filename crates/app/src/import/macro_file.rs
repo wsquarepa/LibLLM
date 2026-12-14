@@ -80,7 +80,7 @@ mod tests {
 
     use super::*;
     use crate::import::batch::{Batch, BatchEntry, CollisionChoice, Resolution, StoredNames};
-    use crate::import::{ImportItem, ImportKind, ImportSurface, read_file};
+    use crate::import::{ImportItem, ImportKind, ImportSurface, ReadAs, read_file};
 
     const MACRO: ImportKind = ImportKind::Object(ObjectKind::Macro);
 
@@ -94,7 +94,8 @@ mod tests {
         path: &Path,
         forced: Option<ImportKind>,
     ) -> Result<crate::import::ParsedFile, ImportError> {
-        read_file(path, forced, ImportSurface::DesktopApp)
+        let read_as = forced.map_or(ReadAs::Detected, ReadAs::Chosen);
+        read_file(path, read_as, ImportSurface::DesktopApp)
     }
 
     fn only_macro(parsed: crate::import::ParsedFile) -> Macro {

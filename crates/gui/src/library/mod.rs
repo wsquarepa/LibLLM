@@ -465,8 +465,8 @@ pub(crate) enum LibraryEvent {
     OpenSettings(Section),
     /// Import these dropped files into a new Import view, shown in place of the list.
     ImportFiles(Vec<PathBuf>),
-    /// Ask for files with the platform's dialog and import them as this kind, or as the kind
-    /// each one's keys say when there is none.
+    /// Ask for files with the platform's dialog and import each as what it holds, or as this
+    /// kind where its content does not say.
     ChooseImportFiles(Option<ImportKind>),
     /// Render a turn prompt preview and hand it to its pane.
     TurnPromptPreview(PreviewWanted),

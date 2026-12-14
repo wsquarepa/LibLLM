@@ -15,7 +15,7 @@ use std::sync::Arc;
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_app::import::{
     self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
-    ImportSurface, ParsedFile, Resolution, StoredNames,
+    ImportSurface, ParsedFile, ReadAs, Resolution, StoredNames,
 };
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
@@ -290,8 +290,7 @@ impl Row {
 struct ImportFile {
     path: PathBuf,
     kinds: Vec<ImportKind>,
-    /// The kind the file is read as without detection: preset by an Import… button, or chosen.
-    forced: Option<ImportKind>,
+    read_as: ReadAs,
     kind_select: Option<ChoiceSelect<ImportKind>>,
     /// Replacing it drops the read before, so an older read never shows over a newer one.
     reading: Option<Task<()>>,
@@ -320,10 +319,10 @@ impl Focusable for ImportView {
 }
 
 impl ImportView {
-    /// Starts reading `paths`, each as `forced` when it is set and by detection otherwise.
+    /// Starts reading `paths`, each as `read_as` says until the user chooses a kind for it.
     pub(crate) fn new(
         paths: Vec<PathBuf>,
-        forced: Option<ImportKind>,
+        read_as: ReadAs,
         data_operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -362,7 +361,7 @@ impl ImportView {
             view.files.push(ImportFile {
                 path,
                 kinds,
-                forced,
+                read_as,
                 kind_select,
                 reading: None,
                 _kind_subscription: kind_subscription,
@@ -554,10 +553,10 @@ impl ImportView {
         let Some(file) = self.files.get_mut(index) else {
             return;
         };
-        if self.phase != Phase::Choosing || file.forced == Some(kind) {
+        if self.phase != Phase::Choosing || file.read_as == ReadAs::Chosen(kind) {
             return;
         }
-        file.forced = Some(kind);
+        file.read_as = ReadAs::Chosen(kind);
         self.refusal = None;
         self.read(index, window, cx);
     }
@@ -567,10 +566,10 @@ impl ImportView {
         let Some(file) = self.files.get_mut(index) else {
             return;
         };
-        let (path, forced) = (file.path.clone(), file.forced);
+        let (path, read_as) = (file.path.clone(), file.read_as);
         let reading = tokio_bridge::spawn_blocking(cx, {
             let path = path.clone();
-            move || import::read_file(&path, forced, ImportSurface::DesktopApp)
+            move || import::read_file(&path, read_as, ImportSurface::DesktopApp)
         });
         file.reading = Some(cx.spawn_in(window, async move |view, cx| {
             let read = reading.await;

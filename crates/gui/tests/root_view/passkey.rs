@@ -16,7 +16,7 @@ use adamantine_app::writer_lock::WriterLock;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::{BackupConfig, Config};
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, Screen};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText, Screen};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::passkey_dialog::{
@@ -793,10 +793,9 @@ async fn keys_the_keyring_takes_after_the_passkey_changed_are_not_remembered(
     keys(&mut visual, "escape");
 
     unlock_keyring.send(()).expect("the store is waiting");
-    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    let refusal = FeedbackText::Toast("Could not remember this device".into());
+    wait_until(&mut visual, |_| feedback.borrow().contains(&refusal));
 
-    advance_feedback_clock(&visual, Duration::from_secs(1));
-    assert_toast_text(&feedback, "Could not remember this device");
     assert_eq!(
         store.get(&remembered_account()).expect("the store answers"),
         None

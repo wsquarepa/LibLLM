@@ -25,13 +25,14 @@ use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switc
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR,
-    IMPORT_SELECTOR, Kind, NEW_SELECTOR, object_selector, rail_selector,
+    IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
 };
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    Entity, FileDropEvent, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use uuid::Uuid;
 
@@ -724,6 +725,52 @@ async fn a_refused_delete_that_finds_no_rule_left_leaves_the_narrow_details(
 
     assert!(rendered(&mut visual, EMPTY_SELECTOR).is_some());
     assert_toast_text(&feedback, "Could not change the regex rules");
+}
+
+/// Asks to delete `rule`, does `leave` before that is stored, and checks that the focus then stays
+/// where it is.
+fn assert_late_delete_leaves_the_focus(
+    visual: &mut VisualTestContext,
+    rule: Uuid,
+    leave: impl FnOnce(&mut VisualTestContext),
+) {
+    click(visual, rule_row(rule));
+    click(visual, action(Kind::RegexRule, Act::Delete));
+    let held = hold_write_lock();
+    click_unsettled(visual, CONFIRM_ACCEPT_SELECTOR);
+    leave(visual);
+    let before = visual.update(|window, cx| window.focused(cx));
+
+    store_what_waits(held, visual);
+
+    assert!(!stored_ids().contains(&rule));
+    assert!(visual.update(|window, cx| window.focused(cx)) == before);
+}
+
+#[gpui::test]
+async fn a_delete_stored_once_another_section_shows_leaves_the_focus(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+
+    assert_late_delete_leaves_the_focus(&mut visual, ids[0], |visual| {
+        click_unsettled(visual, leak(rail_selector(Kind::Macro)));
+    });
+}
+
+#[gpui::test]
+async fn a_delete_stored_once_an_import_is_open_leaves_the_focus(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let [only, ..] = three_rules();
+    let (view, mut visual, ids) = open_regex_rules(cx, &[only]);
+    let (_files, paths) = files_to_import(&[("notes.txt", "A prompt")]);
+
+    assert_late_delete_leaves_the_focus(&mut visual, ids[0], |visual| {
+        let position = bounds_of(visual, LIBRARY_SELECTOR).center();
+        drag_files_over(visual, position, &paths);
+        visual.simulate_event(FileDropEvent::Submit { position });
+        visual.run_until_parked();
+        assert!(import_view(&view, visual).is_some());
+    });
 }
 
 #[gpui::test]

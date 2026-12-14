@@ -14,6 +14,7 @@ use adamantine_core::regex_rules::StoredRegexRule;
 use adamantine_core::sampling::SamplingPreset;
 use uuid::Uuid;
 
+use super::Kind;
 use super::character_editor::CharacterSave;
 use super::editor::EditorId;
 use super::macro_editor::MacroDraft;
@@ -66,6 +67,20 @@ pub(crate) enum ItemId {
 }
 
 impl ItemId {
+    /// The kind the Library shows the object under.
+    pub(super) fn kind(&self) -> Kind {
+        match self {
+            Self::Card(PortraitId::Character(_)) => Kind::Character,
+            Self::Card(PortraitId::Persona(_)) => Kind::Persona,
+            Self::Row(RowItem::WorldBook(_)) => Kind::WorldBook,
+            Self::Row(RowItem::SamplingPreset(_)) => Kind::SamplingPreset,
+            Self::Row(RowItem::GlobalPreset(kind, _)) => (*kind).into(),
+            Self::SystemPrompt(_) => Kind::SystemPrompt,
+            Self::RegexRule(_) => Kind::RegexRule,
+            Self::Macro(_) => Kind::Macro,
+        }
+    }
+
     pub(crate) fn list(&self) -> StoredList {
         match self {
             Self::Card(_) => StoredList::Cards,

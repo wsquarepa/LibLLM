@@ -153,7 +153,11 @@ impl Library {
     /// Puts the focus where the cursor is after `item` was deleted. The question that had it gives
     /// it back to the cards or the Macros, which neither an emptied list nor the details view
     /// draws. The details of the other kinds go on with the next object, if the list shows one.
+    /// Leaves the focus alone once another section, an editor or an import is on show.
     pub(crate) fn deleted(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if item.kind() != self.browser.kind || self.holds_editor_or_import() {
+            return;
+        }
         match item {
             ItemId::Card(_) => self.close_detail_view(window, cx),
             ItemId::Macro(_) => self.return_to_rows(window, cx),

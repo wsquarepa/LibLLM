@@ -31,7 +31,7 @@ fn at_risk(
     written.then(|| (session_name.cloned(), content.clone(), files))
 }
 
-/// Where `messages` were typed, and how to keep them.
+/// Where `messages` were left, which may be files without text, and how to keep them.
 pub(super) fn how_to_keep(messages: &[AtRisk]) -> String {
     let sessions: Vec<String> = messages
         .iter()
@@ -41,7 +41,7 @@ pub(super) fn how_to_keep(messages: &[AtRisk]) -> String {
         })
         .collect();
     format!(
-        "It was typed in {}. To keep it, send it there. Closing the window again discards it.",
+        "It was left in {}. To keep it, send it there. Closing the window again discards it.",
         sessions.join(" and in ")
     )
 }

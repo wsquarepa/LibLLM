@@ -27,9 +27,9 @@ use adamantine_gui::edit_group::{
     EDIT_GROUP_SETTINGS_TAB_SELECTOR,
 };
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
-use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 #[cfg(unix)]
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 #[cfg(unix)]
 use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
@@ -417,6 +417,29 @@ async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut Test
         });
         assert_eq!(shown, (Kind::Macro, None), "from {kind:?}");
     }
+}
+
+#[gpui::test]
+async fn a_question_that_waited_does_not_open_over_an_editor_opened_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_section(&mut visual, Kind::SamplingPreset);
+    click(&mut visual, preset_row(creative));
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    press_unsettled(&mut visual, "delete");
+    press_unsettled(&mut visual, NEW_ITEM_KEYS);
+    store_what_waits(held, &mut visual);
+
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Sampling presets / New preset")
+    );
 }
 
 #[gpui::test]

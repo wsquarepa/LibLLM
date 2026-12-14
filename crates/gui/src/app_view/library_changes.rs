@@ -447,7 +447,8 @@ impl AppView {
         self.store_library_change(library.clone(), request, None, cx);
     }
 
-    /// Reads what `request` destroys, asks the user about it and then stores it.
+    /// Reads what `request` destroys, asks the user about it and then stores it. An editor or import
+    /// opened meanwhile stays as it is, without the question over it.
     fn ask_library_change(
         &mut self,
         library: Entity<Library>,
@@ -482,6 +483,9 @@ impl AppView {
                         return;
                     }
                 };
+                if library.read(cx).holds_editor_or_import() {
+                    return;
+                }
                 let this = cx.weak_entity();
                 let list = request.list();
                 let confirmed = move |reported, cx: &mut gpui::App| {

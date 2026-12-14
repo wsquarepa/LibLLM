@@ -534,6 +534,7 @@ impl AppView {
                     .read(cx)
                     .focus_after_removing(&deleted, window, cx)
             });
+        let left = self.open_session_id().map(str::to_owned);
         self.open = match open {
             Some(Ok(open)) => {
                 let id = Some(open.id.clone());
@@ -552,6 +553,13 @@ impl AppView {
         self.publish_sessions(sessions, pictures, window, cx);
         if let Some(focus) = focus_after_delete {
             window.focus(&focus, cx);
+        } else if left.as_deref() != self.open_session_id() {
+            // Opening a session from its row is done to write in it. A row keeps the keyboard when
+            // the sessions are only listed again. A question asked on the way leaves no focus.
+            let from_its_row = self.sidebar.read(cx).open_row_focused(window);
+            if from_its_row || window.focused(cx).is_none() {
+                self.focus_shown_chat(window, cx);
+            }
         }
         self.reveal_jumped_message(window, cx);
         if session_for_draft.is_some() && session_for_draft.as_deref() == self.open_session_id() {

@@ -514,7 +514,8 @@ async fn one_cursor_runs_from_the_field_through_sessions_then_messages_and_back(
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
 
     // Past the last hit the cursor stays; Esc on a result goes back to the field.
-    keys(&mut visual, "down down down escape down");
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "down down down down escape down");
     activate_focused(&mut visual);
     assert_eq!(
         open_id(&view, &visual).as_deref(),
@@ -522,7 +523,8 @@ async fn one_cursor_runs_from_the_field_through_sessions_then_messages_and_back(
         "Esc went back to the field, so Down reached the session row again"
     );
 
-    keys(&mut visual, "down down");
+    keys(&mut visual, filter_shortcut());
+    keys(&mut visual, "down down down");
     let expected = hit_row(&view, &visual, 1).snippet.text;
     keys(&mut visual, "down up");
     let first = hit_row(&view, &visual, 0).snippet.text;

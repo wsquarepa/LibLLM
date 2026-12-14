@@ -550,6 +550,7 @@ impl AppView {
             }
             SidebarEvent::Open(id) if self.open_session_id() == Some(id.as_str()) => {
                 self.show_sessions(Opening::Session(id), cx);
+                self.focus_shown_chat(window, cx);
             }
             SidebarEvent::Open(id) => self.leave_session(window, cx, move |view, _, cx| {
                 view.show_sessions(Opening::Session(id.clone()), cx)

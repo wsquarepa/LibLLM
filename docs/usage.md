@@ -54,7 +54,7 @@ With "Send with Enter" switched off in Settings › General, Enter inserts a new
 
 The app draws its own bar across the top of the window, with the sidebar toggle and the minimise, maximise or restore, and close controls. Drag the bar to move the window and double-click it to maximise or restore it. A window manager that keeps its own title bar on Linux keeps the controls on that bar.
 
-The sidebar lists the saved sessions, the most recently changed first. A row shows the character's picture (a monogram where there is none), the session's name, the first line of its last message and how long ago that message was sent. Beside the search field are the **Library** and **New session** buttons, and the gear at the bottom opens Settings. Right-click a row for **Rename**, **Export as** and **Delete**.
+The sidebar lists the saved sessions, the most recently changed first. A row shows the character's picture (a monogram where there is none), the session's name, the first line of its last message and how long ago that message was sent. Beside the search field are the **Library** and **New session** buttons, and the gear at the bottom opens Settings. Opening a session, by click or Enter, puts the keyboard in its composer. Right-click a row for **Rename**, **Export as** and **Delete**.
 
 The search field filters the rows by name as you type. From three characters it also lists, under **Messages**, at most 200 hits in the text of every stored message, on every branch, best first. It takes the [query language](#search) of `admc search`. Enter on a hit opens its session at that message and keeps the query and results.
 

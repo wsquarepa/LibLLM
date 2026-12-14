@@ -243,6 +243,13 @@ impl Sidebar {
         ))
     }
 
+    /// Whether the keyboard is on the row of the open session.
+    pub(crate) fn open_row_focused(&self, window: &Window) -> bool {
+        self.open_id()
+            .and_then(|id| self.row_focus.get(id))
+            .is_some_and(|row| row.is_focused(window))
+    }
+
     /// Puts the keyboard in the search field.
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search

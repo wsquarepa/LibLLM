@@ -1299,9 +1299,22 @@ async fn sidebar_arrows_select_without_opening_and_enter_opens_the_focused_row(
     assert_eq!(open_id(&view, &visual), originally_open);
     activate_focused(&mut visual);
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[1].as_str()));
-    visual.simulate_keystrokes("up");
-    activate_focused(&mut visual);
-    assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
+    assert_typing_reaches_the_composer(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn a_click_on_a_row_puts_the_keyboard_in_the_composer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 2), ("Beta", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    for opened in ["another session", "the open session"] {
+        keys(&mut visual, PANE_FOCUS_KEYS[0]);
+        click_row(&mut visual, &ids[0]);
+
+        assert_eq!(open_id(&view, &visual), Some(ids[0].clone()));
+        assert!(composer_focused(&view, &mut visual), "{opened}");
+    }
 }
 
 #[gpui::test]

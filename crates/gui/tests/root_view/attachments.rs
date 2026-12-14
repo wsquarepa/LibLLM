@@ -25,8 +25,8 @@ use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
 use gpui::{
-    ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Focusable as _, Keystroke, Modifiers,
-    Point, TestAppContext, VisualTestContext, point, px,
+    ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -1788,9 +1788,7 @@ async fn a_lookup_that_ends_after_the_focus_left_the_composer_asks_nothing(
 }
 
 #[gpui::test]
-async fn switching_sessions_closes_the_question_and_leaves_the_keyboard_where_it_was_clicked(
-    cx: &mut TestAppContext,
-) {
+async fn switching_sessions_closes_the_question(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("First", 1), ("Second", 1)]);
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
@@ -1806,14 +1804,7 @@ async fn switching_sessions_closes_the_question_and_leaves_the_keyboard_where_it
     );
     assert_eq!(paste_confirm(&view, &visual), None);
     assert!(!paste_as_text_focused(&view, &mut visual));
-    let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
-    assert!(
-        visual.update(|window, cx| sidebar
-            .read(cx)
-            .focus_handle(cx)
-            .contains_focused(window, cx)),
-        "a session switch from the sidebar keeps the keyboard there"
-    );
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]

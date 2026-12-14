@@ -60,7 +60,6 @@ use adamantine_app::file_summarizer::SummariesInFlight;
 use adamantine_app::settings::Connection;
 use adamantine_app::theme_store::ThemeStore;
 use adamantine_app::update_check::{NewerRelease, UpdateCheck};
-use adamantine_core::commands::{Action, CommandInfo};
 use adamantine_core::config::{Config, RESERVED_THEME_NAMES};
 use adamantine_core::crypto::KeySet;
 use adamantine_protocol::tokenizer::TokenCounter;
@@ -391,7 +390,7 @@ impl AppView {
                         view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
                     }
                 }
-                ChatViewEvent::Command(command) => view.run_command(command, window, cx),
+                ChatViewEvent::NewSession => view.open_new_session(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
                 ChatViewEvent::Template(action) => {
@@ -515,30 +514,9 @@ impl AppView {
             .map(|directory| directory.path())
     }
 
-    /// Runs a slash command, whether it was typed in the composer or picked in the command
-    /// drawer.
-    pub fn run_command(
-        &mut self,
-        command: &'static CommandInfo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.screen, Screen::Main) {
-            return;
-        }
-        match command.action {
-            Action::NewChat => {
-                self.leave_session(window, cx, |view, _, cx| view.create_session(cx));
-            }
-            Action::Retry => self.chat.update(cx, |chat, cx| chat.retry_last(window, cx)),
-            Action::Continue => self
-                .chat
-                .update(cx, |chat, cx| chat.continue_last(window, cx)),
-            Action::Macro => self
-                .chat
-                .update(cx, |chat, cx| chat.start_macro_entry(window, cx)),
-            Action::Next => self.chat.update(cx, |chat, cx| chat.next_round(window, cx)),
-        }
+    /// Leaves the open session for a new, empty one.
+    pub fn open_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_session(window, cx, |view, _, cx| view.create_session(cx));
     }
 
     /// Opens the command drawer on the composer of the main screen, unless a modal is open.

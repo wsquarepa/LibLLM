@@ -26,7 +26,7 @@ use adamantine_app::message_header::{MessageAuthors, sent_label};
 use adamantine_app::prompt::{Activation, RoleNames};
 use adamantine_app::server_template::TemplateSuggestion;
 use adamantine_core::character::CharacterId;
-use adamantine_core::commands::{self, Action, CommandInfo, Input};
+use adamantine_core::commands::{self, Action, Input};
 use adamantine_core::config::{ChatWidth, FilesConfig};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
@@ -53,7 +53,7 @@ pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
 use self::condensing::ActiveCondensing;
-use self::drawer::MacroList;
+use self::drawer::{Accept, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
     DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
@@ -86,7 +86,6 @@ use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::sidebar::message_hits::UnopenedHit;
-use crate::slash_commands;
 use crate::theme;
 use crate::theme::app_colours::speaker_colour;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -438,8 +437,8 @@ pub enum ChatViewEvent {
     /// The user saved an edit made in its row, or a reply that could not be stored. The owner
     /// stores it, tells the chat what came of it, and shows the session again.
     Save(Save),
-    /// A slash command was submitted from the composer. The owner runs it.
-    Command(&'static CommandInfo),
+    /// `/clear` was submitted from the composer. The owner opens a new, empty session.
+    NewSession,
     /// The composer submitted a Macro invocation for the owner to expand.
     RunMacro(String),
     /// The command drawer's "New macro…" row was taken. The owner opens Library › Macros at a
@@ -1428,11 +1427,11 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Acts on what is in the composer: a command is handed to the owner, an unknown one, or
-    /// `/next` given a name in a group, is refused with its text kept for fixing, anything else is
-    /// sent as a message. A command the open chat cannot run, such as `/next` outside a group, is
-    /// handed on and refused by its own handler, which clears the composer as every command
-    /// run does. During a Save everything stays as typed.
+    /// Acts on what is in the composer: a command runs, an unknown one, or `/next` given a name in
+    /// a group, is refused with its text kept for fixing, anything else is sent as a message. A
+    /// command the open chat cannot run, such as `/next` outside a group, is refused by its own
+    /// handler, with the composer cleared as every command run does. During a Save everything
+    /// stays as typed.
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.submit(self.composer.read(cx).value().to_string(), window, cx);
     }
@@ -1451,25 +1450,32 @@ impl ChatView {
                 self.close_drawer(cx);
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
             }
-            Input::Command { command, args } if command.action == Action::Macro => {
-                if args.is_empty() {
-                    self.start_macro_entry(window, cx);
-                } else {
-                    cx.emit(ChatViewEvent::RunMacro(text));
+            Input::Command { command, args } => match command.action {
+                Action::Macro if args.is_empty() => {
+                    self.accept(Accept::Fill(format!("{} ", command.name)), window, cx);
                 }
-            }
-            Input::Command { command, args }
-                if slash_commands::group_only(command)
-                    && !args.is_empty()
-                    && self.answerer() == Answerer::Cast =>
-            {
-                self.close_drawer(cx);
-                self.show_note(steering::NEXT_TAKES_NO_NAME, cx);
-            }
-            Input::Command { command, .. } => {
-                self.clear_composer(window, cx);
-                cx.emit(ChatViewEvent::Command(command));
-            }
+                Action::Macro => cx.emit(ChatViewEvent::RunMacro(text)),
+                Action::Next if !args.is_empty() && self.answerer() == Answerer::Cast => {
+                    self.close_drawer(cx);
+                    self.show_note(steering::NEXT_TAKES_NO_NAME, cx);
+                }
+                Action::Next => {
+                    self.clear_composer(window, cx);
+                    self.next_round(window, cx);
+                }
+                Action::NewChat => {
+                    self.clear_composer(window, cx);
+                    cx.emit(ChatViewEvent::NewSession);
+                }
+                Action::Retry => {
+                    self.clear_composer(window, cx);
+                    self.retry_last(window, cx);
+                }
+                Action::Continue => {
+                    self.clear_composer(window, cx);
+                    self.continue_last(window, cx);
+                }
+            },
             Input::Unknown { name } => {
                 self.close_drawer(cx);
                 self.show_note(format!("Unknown command {name}"), cx);
@@ -1567,7 +1573,7 @@ impl ChatView {
 
     /// Asks again for the last reply, or for the answer to the last message when it has none
     /// (the /retry command).
-    pub fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = match self.messages().last() {
             Some(ChatMessage {
                 role: Role::Assistant,
@@ -1612,7 +1618,7 @@ impl ChatView {
     }
 
     /// Extends the current reply as a new branch (the /continue command).
-    pub fn continue_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn continue_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .messages()
             .last()

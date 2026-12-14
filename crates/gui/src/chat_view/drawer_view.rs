@@ -23,7 +23,7 @@ use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 
 use super::dock::docked_surface;
-use super::drawer::{Accept, Drawer, Row, Unlisted, drawer_for, macro_invocation};
+use super::drawer::{Accept, Drawer, Row, Unlisted, drawer_for};
 use super::{ChatView, ChatViewEvent};
 use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
@@ -172,11 +172,6 @@ impl ChatView {
         } else {
             self.relist_drawer(cx);
         }
-    }
-
-    /// Fills `/macro ` in, which lists the Macros.
-    pub(crate) fn start_macro_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.accept(Accept::Fill(macro_invocation("")), window, cx);
     }
 
     /// Lists the Macros as the owner read them, sorted by name, or says why it could not. The owner

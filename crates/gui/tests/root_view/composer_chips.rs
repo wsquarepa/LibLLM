@@ -1758,14 +1758,6 @@ async fn a_note_that_cannot_be_stored_says_so_on_the_chips(cx: &mut TestAppConte
     );
 }
 
-fn run_command(view: &Entity<AppView>, visual: &mut VisualTestContext, name: &str) {
-    let command = adamantine_core::commands::find(name).expect("a command");
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.run_command(command, window, cx));
-    });
-    settle_stored_work(visual);
-}
-
 #[gpui::test]
 async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
     cx: &mut TestAppContext,
@@ -1776,7 +1768,10 @@ async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
 
-    run_command(&view, &mut visual, "/clear");
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_new_session(window, cx));
+    });
+    settle_stored_work(&mut visual);
 
     let second = open_id(&view, &visual).expect("a session is open");
     assert_ne!(second, first);

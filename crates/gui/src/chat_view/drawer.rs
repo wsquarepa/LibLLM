@@ -203,13 +203,6 @@ fn command_row(command: &CommandInfo) -> Row {
     }
 }
 
-/// The text that runs the Macro called `name`, up to where its arguments go. With no name, up to
-/// where the name goes, which lists the Macros.
-pub(super) fn macro_invocation(name: &str) -> String {
-    let after_name = if name.is_empty() { "" } else { " " };
-    format!("{} {name}{after_name}", MACRO.name)
-}
-
 /// The partial Macro name in `text` when it is `/macro ` or one of its aliases followed by text
 /// with no whitespace in it, which may be empty. `None` for any other text.
 fn macro_name_prefix(text: &str) -> Option<&str> {
@@ -239,7 +232,7 @@ fn macros_for(text: &str, macros: &MacroList) -> Option<Drawer> {
 /// The row of `listed` while the composer holds `text`, which names a Macro as far as `typed`, a
 /// folded name. The key that sends runs a Macro whose name is typed in full.
 fn macro_row(listed: &Macro, text: &str, typed: &str) -> Row {
-    let fill = Accept::Fill(macro_invocation(&listed.name));
+    let fill = Accept::Fill(format!("{} {} ", MACRO.name, listed.name));
     Row {
         icon: IconName::SquareTerminal,
         name: listed.name.clone(),

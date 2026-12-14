@@ -8,7 +8,6 @@ use adamantine_app::display::DisplaySettings;
 use adamantine_app::regex_rules;
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterId;
-use adamantine_core::commands::{Action, COMMANDS};
 use adamantine_core::config::Config;
 use adamantine_core::macros::Macro;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
@@ -320,12 +319,8 @@ async fn a_restore_waits_for_a_session_write_asked_for_while_its_dialog_is_open(
 }
 
 pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    let new_chat = COMMANDS
-        .iter()
-        .find(|command| command.action == Action::NewChat)
-        .expect("there is a command for a new session");
     visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.run_command(new_chat, window, cx));
+        view.update(cx, |view, cx| view.open_new_session(window, cx));
     });
     visual.run_until_parked();
 }

@@ -111,7 +111,7 @@ impl ChatView {
     /// Starts a new round and runs the group's turn chain again from the head (the /next
     /// command). Outside a group, in Directed mode, which never picks a speaker, and without a
     /// connection, it is refused in a note.
-    pub fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn next_round(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.speaker_mode() {
             None => self.show_note(NEXT_OUTSIDE_A_GROUP, cx),
             Some(ChatMode::Directed) => self.show_note(DIRECTED_NEXT, cx),

@@ -450,10 +450,14 @@ pub fn unlock(
     path: &Path,
     passkey: Zeroizing<String>,
 ) -> Result<(MainDatabase, KeySet), UnlockError> {
-    require_state(path, DataDirState::Encrypted)?;
-    let salt = crypto::load_or_create_salt(&path.join(SALT_FILE)).map_err(DataDirError::from)?;
-    let keys = derive_key_set(passkey, &salt).map_err(UnlockError::KeyDerivation)?;
-    unlock_with_keys(path, keys)
+    unlock_with_keys(path, derive_keys(path, passkey)?)
+}
+
+/// Derives the keys of the encrypted directory `path` from `passkey`, without checking that they
+/// open its database. Slow by design (Argon2): call it off the UI thread.
+pub fn derive_keys(path: &Path, passkey: Zeroizing<String>) -> Result<KeySet, UnlockError> {
+    let salt = read_salt(path)?;
+    derive_key_set(passkey, &salt).map_err(UnlockError::KeyDerivation)
 }
 
 /// The salt of the encrypted directory `path`, which binds a remembered device to it.

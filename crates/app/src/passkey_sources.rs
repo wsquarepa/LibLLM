@@ -102,49 +102,35 @@ impl KeySource {
         }
     }
 
-    /// Unlocks the encrypted directory `path` with this source, then tries `remaining` in order
-    /// if needed. Returns all source failures if none can unlock the directory. Blocks, so call
-    /// it off the UI thread.
-    pub fn unlock_with_fallbacks(
-        &self,
-        path: &Path,
-        remaining: &[Self],
-    ) -> Result<AutomaticUnlock, AutomaticUnlockFailure> {
-        let mut failures = Vec::new();
-        for source in std::iter::once(self).chain(remaining) {
-            match source.unlock(path) {
-                Ok((database, keys)) => {
-                    return Ok(AutomaticUnlock {
-                        database,
-                        keys,
-                        skipped: failures,
-                    });
-                }
-                Err(error) => failures.push(error),
-            }
-        }
-        Err(AutomaticUnlockFailure(failures))
-    }
-
-    /// Tries to open `path` with this source.
-    fn unlock(&self, path: &Path) -> Result<(MainDatabase, KeySet), AutomaticUnlockError> {
+    /// Gets the keys of the encrypted directory `path` from this source.
+    fn keys(&self, path: &Path) -> Result<KeySet, AutomaticUnlockError> {
         match self {
             Self::RememberedDevice {
                 store,
                 authenticator,
-            } => Ok(remembered_device::unlock(
+            } => Ok(remembered_device::remembered_keys(
                 store.as_ref(),
                 authenticator.as_ref(),
                 path,
             )?),
             Self::Askpass { program } => {
                 let passkey = askpass::run_askpass(program, askpass::PASSKEY_PROMPT)?;
-                data_dir::unlock(path, passkey).map_err(|error| match error {
-                    UnlockError::WrongPasskey => AutomaticUnlockError::WrongPasskey,
-                    other => AutomaticUnlockError::Unlock(other),
-                })
+                data_dir::derive_keys(path, passkey).map_err(AutomaticUnlockError::Unlock)
             }
         }
+    }
+
+    /// Opens the database of `path` with the `keys` this source gave.
+    fn open(
+        &self,
+        path: &Path,
+        keys: KeySet,
+    ) -> Result<(MainDatabase, KeySet), AutomaticUnlockError> {
+        data_dir::unlock_with_keys(path, keys).map_err(|error| match (self, error) {
+            (Self::RememberedDevice { .. }, error) => remembered_device::unlock_error(error).into(),
+            (Self::Askpass { .. }, UnlockError::WrongPasskey) => AutomaticUnlockError::WrongPasskey,
+            (Self::Askpass { .. }, error) => AutomaticUnlockError::Unlock(error),
+        })
     }
 }
 
@@ -166,20 +152,43 @@ pub fn obtain_passkey(
 }
 
 /// An encrypted directory opened by a source, and the sources tried before it that failed.
-pub struct AutomaticUnlock {
+pub struct AutomaticUnlock<G> {
     pub database: MainDatabase,
     pub keys: KeySet,
     /// Why earlier sources were not used, for the caller to show: nothing else would.
     pub skipped: Vec<AutomaticUnlockError>,
+    /// What `still_wanted` of [`unlock_automatically`] gave to open the directory with.
+    pub held: G,
 }
 
-/// Unlocks the encrypted directory `path` with the first source that works. `None` when there
-/// are no sources, so the caller shows its own prompt. Slow (Argon2) and blocking, so call it off
-/// the UI thread.
-pub fn unlock_automatically(
+/// Unlocks the encrypted directory `path` with the first of `sources` that works, or fails with
+/// why each did not. Slow (Argon2) and blocking, so call it off the UI thread.
+///
+/// A source can take as long as the user does to answer, so `still_wanted` is asked after each one:
+/// `None` ends the attempt, with the database not opened and no further source asked. What it
+/// returns is held while the database is opened, and handed over with it.
+pub fn unlock_automatically<G>(
     path: &Path,
     sources: &[KeySource],
-) -> Option<Result<AutomaticUnlock, AutomaticUnlockFailure>> {
-    let (first, remaining) = sources.split_first()?;
-    Some(first.unlock_with_fallbacks(path, remaining))
+    still_wanted: impl Fn() -> Option<G>,
+) -> Result<AutomaticUnlock<G>, AutomaticUnlockFailure> {
+    let mut failures = Vec::new();
+    for source in sources {
+        let keys = source.keys(path);
+        let Some(held) = still_wanted() else {
+            break;
+        };
+        match keys.and_then(|keys| source.open(path, keys)) {
+            Ok((database, keys)) => {
+                return Ok(AutomaticUnlock {
+                    database,
+                    keys,
+                    skipped: failures,
+                    held,
+                });
+            }
+            Err(error) => failures.push(error),
+        }
+    }
+    Err(AutomaticUnlockFailure(failures))
 }

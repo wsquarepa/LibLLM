@@ -10,7 +10,7 @@ use gpui::{App, Context, Div, ParentElement as _, SharedString, Styled as _, Win
 use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
-use super::{AppView, Screen, feedback};
+use super::{AppView, feedback};
 use crate::library::Leave;
 
 const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the chat. Closing the window \
@@ -59,7 +59,8 @@ impl AppView {
     /// other operation can begin while it waits, so the wait ends with the one that runs. While
     /// the database is lent to a worker that replaces it (see [`AppView::lend_database`]),
     /// every further request is held instead, signals included, because closing mid-swap could
-    /// leave no database behind: it is answered once the database is back.
+    /// leave no database behind: it is answered once the database is back. So is one made while the
+    /// directory is set up on a first run, or opened with nothing to type.
     ///
     /// A note typed in the open Prompt menu is stored before the window goes, and so are what was
     /// typed in Settings and what has arrived of a reply, which is stopped: before the backup is
@@ -100,7 +101,7 @@ impl AppView {
         if let Some(availability) = &self.focus_availability {
             availability.pause();
         }
-        if matches!(self.screen, Screen::Opening) {
+        if self.is_setting_up(cx) {
             self.hold_close(request);
             return false;
         }

@@ -462,11 +462,8 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     let (view, mut visual) = relaunch(cx);
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    assert_eq!(
-        unlock_error(&view, &visual).as_deref(),
-        Some(WRONG_PASSKEY_MESSAGE),
-        "the old passkey is refused"
-    );
+    let error = unlock_error(&view, &visual).expect("the old passkey is refused");
+    assert!(error.starts_with(WRONG_PASSKEY_MESSAGE), "{error}");
     unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));

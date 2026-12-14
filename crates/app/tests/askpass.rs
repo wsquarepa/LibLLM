@@ -17,7 +17,8 @@ use adamantine_app::askpass::{AskpassError, PROMPT_ENV, run_askpass};
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::os_reauth::{OsAuthenticator, ScriptedAuthenticator};
 use adamantine_app::passkey_sources::{
-    AutomaticUnlockError, AutomaticUnlockFailure, KeySource, key_sources, unlock_automatically,
+    AutomaticUnlock, AutomaticUnlockError, AutomaticUnlockFailure, KeySource, key_sources,
+    unlock_automatically,
 };
 use adamantine_app::remembered_device::{CredentialStore, Gate, InMemoryCredentialStore, remember};
 use zeroize::Zeroizing;
@@ -162,16 +163,20 @@ fn encrypted_dir() -> tempfile::TempDir {
     dir
 }
 
-fn unlock_with(program: &Path, data: &Path) -> Option<Result<(), AutomaticUnlockFailure>> {
-    unlock_automatically(data, &key_sources(None, false, Some(program)))
-        .map(|result| result.map(|_| ()))
+fn unlock(
+    data: &Path,
+    sources: &[KeySource],
+) -> Result<AutomaticUnlock<()>, AutomaticUnlockFailure> {
+    unlock_automatically(data, sources, || Some(()))
+}
+
+fn unlock_with(program: &Path, data: &Path) -> Result<(), AutomaticUnlockFailure> {
+    unlock(data, &key_sources(None, false, Some(program))).map(|_| ())
 }
 
 #[test]
 fn without_an_askpass_program_there_are_no_sources() {
     assert!(key_sources(None, false, None).is_empty());
-    let data = encrypted_dir();
-    assert!(unlock_automatically(data.path(), &[]).is_none());
 }
 
 #[test]
@@ -188,7 +193,7 @@ fn a_correct_askpass_passkey_unlocks_the_directory() {
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), &format!("echo '{PASSKEY}'"));
-    assert!(matches!(unlock_with(&program, data.path()), Some(Ok(()))));
+    assert!(matches!(unlock_with(&program, data.path()), Ok(())));
 }
 
 #[test]
@@ -196,7 +201,7 @@ fn a_wrong_askpass_passkey_is_reported_as_wrong() {
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), "echo nope");
-    let Some(Err(error)) = unlock_with(&program, data.path()) else {
+    let Err(error) = unlock_with(&program, data.path()) else {
         panic!("a wrong passkey unlocked the directory");
     };
     assert!(matches!(
@@ -211,7 +216,7 @@ fn a_failing_askpass_program_is_reported_with_its_message() {
     let data = encrypted_dir();
     let tools = tempfile::tempdir().unwrap();
     let program = askpass_printing(tools.path(), "echo 'vault is locked' >&2\nexit 1");
-    let Some(Err(error)) = unlock_with(&program, data.path()) else {
+    let Err(error) = unlock_with(&program, data.path()) else {
         panic!("a failing program unlocked the directory");
     };
     let message = error.to_string();
@@ -252,10 +257,7 @@ fn a_remembered_device_unlocks_before_askpass_is_run() {
         Some(&program),
     );
 
-    assert!(matches!(
-        unlock_automatically(data.path(), &sources),
-        Some(Ok(_))
-    ));
+    assert!(unlock(data.path(), &sources).is_ok());
 
     assert!(
         !ran.exists(),
@@ -272,13 +274,10 @@ fn an_unavailable_credential_store_does_not_block_askpass() {
         Arc::new(InMemoryCredentialStore::unavailable("no Secret Service"));
 
     let sources = key_sources(with_authenticator(Arc::clone(&store)), true, Some(&program));
-    assert!(matches!(
-        unlock_automatically(data.path(), &sources),
-        Some(Ok(_))
-    ));
+    assert!(unlock(data.path(), &sources).is_ok());
 
     let failing = askpass_printing(tools.path(), "exit 1");
-    let Some(Err(failure)) = unlock_automatically(
+    let Err(failure) = unlock(
         data.path(),
         &key_sources(with_authenticator(store), true, Some(&failing)),
     ) else {
@@ -298,7 +297,7 @@ fn a_re_salted_directory_stays_locked_and_reports_the_stale_entry_before_askpass
     let store = remembering_store(data.path());
     std::fs::write(data.path().join(".salt"), [9u8; 16]).unwrap();
 
-    let Some(Err(failure)) = unlock_automatically(
+    let Err(failure) = unlock(
         data.path(),
         &key_sources(with_authenticator(store), true, Some(&program)),
     ) else {
@@ -337,7 +336,7 @@ fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
     store.set(&account, &[3]).unwrap();
 
     let sources = key_sources(with_authenticator(store), true, Some(&program));
-    let Some(Ok(unlocked)) = unlock_automatically(data.path(), &sources) else {
+    let Ok(unlocked) = unlock(data.path(), &sources) else {
         panic!("askpass did not unlock the directory");
     };
 
@@ -350,4 +349,25 @@ fn a_stale_entry_is_reported_as_skipped_when_askpass_then_unlocks() {
         "{message}"
     );
     assert!(message.contains("unknown format version (3)"), "{message}");
+}
+
+#[test]
+fn an_attempt_no_longer_wanted_asks_no_further_source_and_opens_nothing() {
+    let data = encrypted_dir();
+    std::fs::write(data.path().join("data.db"), b"").unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let ran = tools.path().join("ran");
+    let program = askpass_printing(
+        tools.path(),
+        &format!("echo run >> '{}'\necho '{PASSKEY}'", ran.display()),
+    );
+    let sources = [(), ()].map(|()| KeySource::Askpass {
+        program: program.clone(),
+    });
+
+    let outcome = unlock_automatically(data.path(), &sources, || None::<()>);
+
+    assert!(outcome.is_err());
+    assert_eq!(std::fs::read_to_string(ran).unwrap(), "run\n");
+    assert_eq!(std::fs::read(data.path().join("data.db")).unwrap(), b"");
 }

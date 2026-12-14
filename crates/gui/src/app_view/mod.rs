@@ -242,10 +242,10 @@ pub struct AppView {
     /// What the OS sign-in row showed last, kept so that a Settings opened while it is busy
     /// shows the work still running.
     os_sign_in: OsSignIn,
-    /// Counts the unlock attempts started, so the result of one the user gave up on is ignored.
-    unlock_attempt: u64,
-    /// How many results arrived for attempts the user had given up on, which nothing else shows.
-    dropped_unlock_results: u64,
+    /// The attempt to open the directory under way. Dropping it gives up on it.
+    attempt: Option<Arc<unlock::Attempt>>,
+    /// Held by the one attempt that opens the database.
+    opening_turns: Arc<tokio::sync::Mutex<()>>,
     focus_handle: FocusHandle,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
@@ -439,8 +439,8 @@ impl AppView {
             preset_for_wizard: None,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),
-            unlock_attempt: 0,
-            dropped_unlock_results: 0,
+            attempt: None,
+            opening_turns: Arc::default(),
             focus_handle,
             panes,
             open: None,

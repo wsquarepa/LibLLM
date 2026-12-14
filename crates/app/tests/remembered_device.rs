@@ -135,9 +135,10 @@ fn an_enabled_device_with_no_entry_is_stale() {
         "no remembered entry found"
     );
     let store: Arc<dyn CredentialStore> = Arc::new(store);
-    let Some(Err(failure)) = unlock_automatically(
+    let Err(failure) = unlock_automatically(
         directory.path(),
         &key_sources(Some((store, passing_authenticator())), true, None),
+        || Some(()),
     ) else {
         panic!("a missing entry unlocked the directory");
     };
@@ -172,14 +173,12 @@ impl CredentialStore for UntouchableStore {
 
 #[test]
 fn a_disabled_remembered_device_never_touches_the_store() {
-    let directory = encrypted_dir(PASSKEY);
     let store = Arc::new(UntouchableStore::default());
     let shared: Arc<dyn CredentialStore> = store.clone();
 
     let sources = key_sources(Some((shared, passing_authenticator())), false, None);
 
     assert!(sources.is_empty());
-    assert!(unlock_automatically(directory.path(), &sources).is_none());
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -452,9 +451,10 @@ fn a_failing_remembered_device_is_reported_by_the_automatic_unlock() {
     let directory = encrypted_dir(PASSKEY);
     let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::unavailable("locked"));
 
-    let Some(Err(failure)) = unlock_automatically(
+    let Err(failure) = unlock_automatically(
         directory.path(),
         &key_sources(Some((store, passing_authenticator())), true, None),
+        || Some(()),
     ) else {
         panic!("an unavailable store unlocked the directory");
     };
@@ -712,7 +712,7 @@ fn a_cancelled_denied_or_unavailable_os_check_falls_through_to_askpass() {
         let shared: Arc<dyn OsAuthenticator> = authenticator.clone();
         let sources = key_sources(Some((Arc::clone(&store), shared)), true, Some(&program));
 
-        let Some(Ok(unlocked)) = unlock_automatically(directory.path(), &sources) else {
+        let Ok(unlocked) = unlock_automatically(directory.path(), &sources, || Some(())) else {
             panic!("askpass did not unlock the directory after {outcome:?}");
         };
 

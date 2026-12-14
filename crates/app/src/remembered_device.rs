@@ -449,15 +449,25 @@ pub fn unlock(
     authenticator: &dyn OsAuthenticator,
     path: &Path,
 ) -> Result<(MainDatabase, KeySet), RememberedDeviceError> {
-    let Some(keys) = recall(store, authenticator, path, &salt_of(path)?)? else {
-        return Err(stale("no remembered entry found"));
-    };
-    match data_dir::unlock_with_keys(path, keys) {
-        Ok(opened) => Ok(opened),
-        Err(UnlockError::WrongPasskey) => {
-            Err(stale("the remembered keys do not open this database"))
-        }
-        Err(error) => Err(RememberedDeviceError::Unlock(error)),
+    let keys = remembered_keys(store, authenticator, path)?;
+    data_dir::unlock_with_keys(path, keys).map_err(unlock_error)
+}
+
+/// The key set remembered for `path`, as [`unlock`] gets it and with its errors.
+pub(crate) fn remembered_keys(
+    store: &dyn CredentialStore,
+    authenticator: &dyn OsAuthenticator,
+    path: &Path,
+) -> Result<KeySet, RememberedDeviceError> {
+    recall(store, authenticator, path, &salt_of(path)?)?
+        .ok_or_else(|| stale("no remembered entry found"))
+}
+
+/// What `error`, of opening the database with the remembered keys, says about them.
+pub(crate) fn unlock_error(error: UnlockError) -> RememberedDeviceError {
+    match error {
+        UnlockError::WrongPasskey => stale("the remembered keys do not open this database"),
+        error => RememberedDeviceError::Unlock(error),
     }
 }
 

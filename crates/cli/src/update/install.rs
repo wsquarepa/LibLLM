@@ -15,6 +15,7 @@ use adamantine_core::text::error_chain;
 
 use super::asset::{download_asset, release_asset, write_executable};
 use super::{CHANNEL, TARGET};
+use crate::interactive::{DefaultAnswer, ask};
 
 /// Whether the running binary is `release`. Commits are compared when the release records one.
 /// A stable release made for an existing tag records a branch name instead, so a stable build
@@ -262,7 +263,7 @@ pub(super) fn confirm(risk: &Risk<'_>, yes: bool) -> Result<bool> {
         anyhow::bail!("{refusal}");
     }
     eprintln!("{warning}");
-    let confirmed = crate::interactive::confirm_yes("\nContinue?")?;
+    let confirmed = ask("\nContinue?", DefaultAnswer::No)?;
     tracing::info!(
         kind,
         from,

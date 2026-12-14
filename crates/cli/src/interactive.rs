@@ -5,7 +5,7 @@
 //! each subcommand does not re-implement it.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context, Result};
 use dialoguer::console::{Key, Style, Term, style};
@@ -46,19 +46,40 @@ pub fn confirm(prompt: &str, default: bool) -> Result<Option<bool>> {
         .context("failed to show confirm prompt")
 }
 
-/// Asks `message` followed by `[y/N]` on stderr and reads one line from stdin. True on `y` or
-/// `yes` in any case; false on anything else, including end of input and an empty line.
-/// Errors when the question cannot be shown or the answer cannot be read.
-pub fn confirm_yes(message: &str) -> Result<bool> {
-    eprint!("{message} [y/N] ");
+/// The answer a question takes for an empty line or the end of input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultAnswer {
+    Yes,
+    No,
+}
+
+impl DefaultAnswer {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Yes => "[Y/n]",
+            Self::No => "[y/N]",
+        }
+    }
+
+    /// Whether `line` says yes: `y` or `yes` in any case, or nothing when that is the default.
+    fn accepts(self, line: &str) -> bool {
+        match line.trim() {
+            "" => self == Self::Yes,
+            answer => answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"),
+        }
+    }
+}
+
+/// Asks `question` on stderr and reads one line from stdin, also when that is no terminal. Errors
+/// when the question cannot be shown or the answer cannot be read.
+pub fn ask(question: &str, default: DefaultAnswer) -> Result<bool> {
+    eprint!("{question} {} ", default.hint());
     io::stderr().flush().context("failed to flush stderr")?;
     let mut line = String::new();
-    let read = io::stdin()
-        .lock()
+    io::stdin()
         .read_line(&mut line)
         .context("failed to read the answer")?;
-    let answer = line.trim();
-    Ok(read > 0 && (answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")))
+    Ok(default.accepts(&line))
 }
 
 /// First index shown in the [`arrow_select`] viewport, given the current selection.
@@ -154,6 +175,21 @@ pub fn arrow_select(prompt: &str, items: &[String], default: usize) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_yes_spelled_out_or_the_default() {
+        for (line, yes_by_default, no_by_default) in [
+            ("y\n", true, true),
+            (" YES \r\n", true, true),
+            ("n\n", false, false),
+            ("yep\n", false, false),
+            ("\n", true, false),
+            ("", true, false),
+        ] {
+            let accepted = [DefaultAnswer::Yes, DefaultAnswer::No].map(|d| d.accepts(line));
+            assert_eq!(accepted, [yes_by_default, no_by_default], "{line:?}");
+        }
+    }
 
     #[test]
     fn window_centers_selection_when_list_exceeds_viewport() {

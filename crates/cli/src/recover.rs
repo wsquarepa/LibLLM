@@ -1,7 +1,6 @@
 //! Database backup recovery subcommands: list, verify, restore, rebuild-index. The work is done by
 //! the backup operations of `adamantine_app`; this is their arguments, questions and output.
 
-use std::io::{self, Write};
 use std::path::Path;
 
 use adamantine_app::backup_points::{BackupPoint, KeyStatus, backup_points};
@@ -22,6 +21,7 @@ use clap::CommandFactory;
 use zeroize::Zeroizing;
 
 use crate::cli::RecoverCommand;
+use crate::interactive::{DefaultAnswer, ask};
 use crate::time::format_relative;
 use crate::validation;
 
@@ -75,7 +75,7 @@ pub fn run(
                 .find(|point| point.id == *id)
                 .with_context(|| format!("backup id not found: {id}"))?;
             print_restore_target(&point);
-            if !*yes && !confirm_on_stdin()? {
+            if !*yes && !ask("Continue?", DefaultAnswer::No)? {
                 println!("Aborted.");
                 tracing::info!(
                     phase = "aborted",
@@ -535,17 +535,6 @@ fn refuse_replacing(rebuilt: &RebuiltIndex, copy: Option<&Path>) -> String {
     }
 }
 
-/// Asks on stdout whether to go on, and reads a line from stdin. Only `y` is yes.
-fn confirm_on_stdin() -> Result<bool> {
-    print!("Continue? [y/N] ");
-    io::stdout().flush().context("failed to flush stdout")?;
-    let mut input = String::new();
-    io::stdin()
-        .read_line(&mut input)
-        .context("failed to read confirmation")?;
-    Ok(input.trim().eq_ignore_ascii_case("y"))
-}
-
 fn print_restore_target(point: &BackupPoint) {
     println!("Restore target:");
     println!("  ID:          {}", point.id);
@@ -674,7 +663,7 @@ mod tests {
 
     #[test]
     fn a_failure_that_is_not_about_discarding_newer_data_does_not_offer_to_discard_it() {
-        let io_error = || io::Error::other("disk full");
+        let io_error = || std::io::Error::other("disk full");
         for failure in [
             RestoreError::NewerBackup { found: 99 },
             RestoreError::BackupVersion(unreadable()),

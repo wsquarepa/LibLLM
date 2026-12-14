@@ -1,5 +1,6 @@
 //! Legacy file-based storage detection and migration utility download.
 
+use crate::interactive::{DefaultAnswer, ask};
 use crate::update;
 use crate::update::asset::{download_asset, release_asset, write_executable};
 use crate::validation::{self, PasskeyKind};
@@ -7,7 +8,7 @@ use adamantine_app::data_dir::{data_flag, with_suffix};
 use adamantine_app::data_dir_validation::legacy_dir_count;
 use adamantine_app::update_check::{DEFAULT_API_BASE, REPO, build_client, fetch_release_by_tag};
 use anyhow::{Context, Result};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use tokio::process::Command;
 use tracing::Instrument as _;
@@ -124,7 +125,13 @@ pub async fn check_and_run_migration(
             );
         }
 
-        let accepted = tokio::task::spawn_blocking(confirm_download).await??;
+        let accepted = tokio::task::spawn_blocking(|| {
+            ask(
+                "Download migration utility from GitHub?",
+                DefaultAnswer::Yes,
+            )
+        })
+        .await??;
         tracing::debug!(
             phase = "prompt_download",
             result = if accepted { "accepted" } else { "declined" },
@@ -186,14 +193,6 @@ pub async fn check_and_run_migration(
 
     eprintln!("Migration complete.");
     Ok(())
-}
-
-fn confirm_download() -> Result<bool> {
-    eprint!("Download migration utility from GitHub? [Y/n] ");
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    Ok(answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("y"))
 }
 
 async fn download_migrate_binary(dest: &Path, github_token: Option<&str>) -> Result<()> {

@@ -437,12 +437,8 @@ impl AppView {
                 import.finish_commit(Some(error), cx);
             }
         });
-        let tally = import.read(cx).tally();
-        tracing::info!(
-            imported = tally.imported,
-            total = tally.total(),
-            "app_view.import_commit"
-        );
+        let imported = import.read(cx).tally().imported;
+        tracing::info!(imported, "app_view.import_commit");
         self.reload_themes(cx);
         // This lists again what the composer's chips offer, too.
         self.relist_sessions(cx);

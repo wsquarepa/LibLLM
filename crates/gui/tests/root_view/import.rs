@@ -20,8 +20,8 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow,
-    RowState, collision_option_selector, collision_select_selector, kind_option_selector,
-    kind_select_selector, row_detail_selector, row_selector,
+    ROW_DETAILS_SELECTOR, RowState, collision_option_selector, collision_select_selector,
+    kind_option_selector, kind_select_selector, row_selector,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -412,6 +412,13 @@ async fn import_in_characters_reads_each_file_as_what_it_is_and_one_it_cannot_te
         "a kind chosen for the file is the kind it is read as"
     );
     commit_import(&view, &mut visual);
+    assert_eq!(
+        import_rows(&view, &mut visual)[2].state,
+        RowState::Unreadable(
+            "Not a recognised file; import it again to choose its kind".to_owned()
+        ),
+        "nothing can be chosen any more"
+    );
     assert_eq!(stored_character_names(), ["Ada Lovelace", "Bob Builder"]);
     let books = stored_database()
         .list_worldbooks()
@@ -443,6 +450,36 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
         row_summaries(&rows),
         [(Some(WORLD_BOOK), "Lore", LEFT_OUT, &RowState::Imported)]
     );
+    draw_next_frame(&mut visual);
+    assert!(
+        rendered(&mut visual, ROW_DETAILS_SELECTOR).is_none(),
+        "the whole line fits"
+    );
+}
+
+#[gpui::test]
+async fn a_line_that_does_not_fit_its_row_has_details_whether_or_not_the_row_failed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(gpui::size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    allow_library_reads(&visual);
+    let long_name = format!("{}.json", "the lore of the northern coast ".repeat(6));
+    let (_files, paths) = files_to_import(&[(&long_name, DROPPED_BOOK)]);
+    let position = somewhere_in_the_window(&mut visual);
+
+    drop_files(&mut visual, position, &paths);
+
+    assert_eq!(
+        import_rows(&view, &mut visual)[0].state,
+        RowState::Ready,
+        "the row did not fail"
+    );
+    // Whether the line was cut is known once a frame has drawn it.
+    draw_next_frame(&mut visual);
+    assert!(rendered(&mut visual, ROW_DETAILS_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -490,24 +527,27 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
         let position = somewhere_in_the_window(&mut visual);
         drag_files_over(&mut visual, position, &paths);
         visual.simulate_event(FileDropEvent::Submit { position });
-        let places = |visual: &mut VisualTestContext| -> Vec<_> {
+        let rows = |visual: &mut VisualTestContext| -> Vec<_> {
             (0..paths.len())
-                .flat_map(|file| [row_selector(file, 0), row_detail_selector(file, 0)])
-                .map(|selector| bounds_of(visual, leak(selector)))
+                .map(|file| {
+                    [row_selector(file, 0), kind_select_selector(file)]
+                        .map(|selector| bounds_of(visual, leak(selector)))
+                })
                 .collect()
         };
-        let reading = places(&mut visual);
+        let reading = rows(&mut visual);
         let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
-        for detail in reading.iter().skip(1).step_by(2) {
+        for [row, kind] in &reading {
             assert!(
-                detail.size.width >= view_width / 2.,
-                "{window:?}: the file has {:?} of {view_width:?}",
-                detail.size.width
+                kind.top() > row.center().y || kind.left() - row.left() >= view_width / 2.,
+                "{window:?}: the file has too little room beside {kind:?} in {row:?}"
             );
         }
 
         import_rows(&view, &mut visual);
-        assert_eq!(places(&mut visual), reading, "{window:?}: once read");
+        assert_eq!(rows(&mut visual), reading, "{window:?}: once read");
+        let collision = leak(collision_select_selector(2, 0));
+        let choice = bounds_of(&mut visual, collision);
         store_grace_behind_the_import_view();
         commit_import(&view, &mut visual);
         let states: Vec<RowState> = import_rows(&view, &mut visual)
@@ -526,7 +566,8 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
             ),
             "{states:?}"
         );
-        assert_eq!(places(&mut visual), reading, "{window:?}: once stored");
+        assert_eq!(rows(&mut visual), reading, "{window:?}: once stored");
+        assert_eq!(bounds_of(&mut visual, collision), choice, "{window:?}");
     }
 }
 

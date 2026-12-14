@@ -25,9 +25,9 @@ const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
 /// Two of these lines fit in the height of a control.
-const SMALL_LINE_HEIGHT: Pixels = px(15.);
+const ERROR_LINE_HEIGHT: Pixels = px(15.);
 /// How far the letters of the last line reach below it, where the clamp would cut them.
-const SMALL_LINE_DESCENT: Pixels = px(1.);
+const ERROR_DESCENT: Pixels = px(1.);
 const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
@@ -194,22 +194,13 @@ pub(crate) fn details_button(
         )
 }
 
-/// Small text of at most two lines, no taller than a button.
-pub(crate) fn two_small_lines() -> Div {
-    div()
-        .text_size(SUPPORTING_SIZE)
-        .line_height(SMALL_LINE_HEIGHT)
-        .line_clamp(2)
-        .text_ellipsis()
-        .pb(SMALL_LINE_DESCENT)
-}
-
-/// Why something failed, for a room of fixed height such as that beside the buttons of a dialog's
-/// footer: at most two lines, no taller than a button, so that showing it takes no height from
-/// what is around it. Details opens the whole `report` under the heading `title`, and is there
-/// when the report says more than `reason` or the reason is cut short.
+/// Why something `failed`, or a quiet note, for a room of fixed height such as that beside the
+/// buttons of a dialog's footer: at most two lines, no taller than a button, so that showing it
+/// takes no height from what is around it. Details opens the whole `report` under the heading
+/// `title`, and is there when the report says more than `reason` or the reason is cut short.
 #[derive(IntoElement)]
-pub(crate) struct ErrorLine {
+pub(crate) struct CutLine {
+    pub(crate) failed: bool,
     pub(crate) selector: &'static str,
     pub(crate) details_selector: &'static str,
     pub(crate) title: &'static str,
@@ -217,9 +208,10 @@ pub(crate) struct ErrorLine {
     pub(crate) report: SharedString,
 }
 
-impl RenderOnce for ErrorLine {
+impl RenderOnce for CutLine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            failed,
             selector,
             details_selector,
             title,
@@ -243,13 +235,27 @@ impl RenderOnce for ErrorLine {
         h_flex()
             .id(selector)
             .debug_selector(|| selector.to_owned())
-            .role(Role::Alert)
+            .when(failed, |line| line.role(Role::Alert))
             .aria_label(reason.clone())
             .flex_1()
             .min_w_0()
             .gap(ERROR_DETAILS_GAP)
-            .text_color(cx.theme().danger)
-            .child(two_small_lines().flex_1().min_w_0().child(shown))
+            .text_size(SUPPORTING_SIZE)
+            .text_color(if failed {
+                cx.theme().danger
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .line_height(ERROR_LINE_HEIGHT)
+                    .pb(ERROR_DESCENT)
+                    .child(shown),
+            )
             .child(watch)
             .when(is_cut || report != reason, |line| {
                 line.child(details_button(details_selector, title, report))

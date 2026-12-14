@@ -32,9 +32,13 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
 pub const IMPORT_COMMIT_SELECTOR: &str = "import-commit";
 pub const IMPORT_STATUS_SELECTOR: &str = "import-status";
+/// Names the Details button of each row whose line is cut short.
+pub const ROW_DETAILS_SELECTOR: &str = "import-row-line-details";
 
 /// What a file no signature recognised says on its row.
 const NOT_RECOGNISED: &str = "Not a recognised file; choose its kind";
+/// What it says once the import has finished, when no kind can be chosen any more.
+const NOT_RECOGNISED_IN_TIME: &str = "Not a recognised file; import it again to choose its kind";
 
 /// The choices a taken name offers, in the order its select lists them. Replace, last and in
 /// danger colour, is offered only when a stored item has the name.
@@ -97,12 +101,6 @@ fn collision_choices(id: ItemId, offers_replace: bool) -> Vec<Choice<CollisionCh
 /// Names the row of the `item`th item of the `file`th file.
 pub fn row_selector(file: usize, item: usize) -> String {
     format!("import-row-{file}-{item}")
-}
-
-/// Names the line of that row that says which file it is from, and what it holds or why it
-/// cannot be stored.
-pub fn row_detail_selector(file: usize, item: usize) -> String {
-    format!("import-row-detail-{file}-{item}")
 }
 
 /// Names the kind select of the `file`th file, in the order the files were given.
@@ -210,7 +208,7 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    pub(crate) fn total(&self) -> usize {
+    fn total(&self) -> usize {
         self.importing + self.imported + self.failed
     }
 }
@@ -723,51 +721,43 @@ impl ImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Row {
-        let refused = match &item {
-            ImportItem::Theme(theme) => crate::theme::check_import(path, id.item, theme, cx).err(),
-            _ => None,
-        };
-        let kind = Some(item.kind());
-        let name = item.name().to_owned();
-        let preview = item.preview();
-        let (name, state) = match refused {
-            Some(reason) => {
-                let reason = without_path(path, &error_chain(reason.as_ref()));
-                let name = if name.is_empty() {
-                    // Only a theme can be without a name.
-                    file_name(path)
-                } else {
-                    name
-                };
-                (name, State::Unreadable(reason))
+        let (kind, preview) = (Some(item.kind()), item.preview());
+        let mut name = item.name().to_owned();
+        if let ImportItem::Theme(theme) = &item
+            && let Err(reason) = crate::theme::check_import(path, id.item, theme, cx)
+        {
+            if name.is_empty() {
+                name = file_name(path);
             }
-            None => {
-                let (choice_select, subscription) = choice_select(
-                    collision_choices(id, false),
-                    window,
-                    cx,
-                    move |view: &mut Self, choice, window, cx| {
-                        view.choose(id, choice, window, cx);
-                    },
-                );
-                show_choice(&choice_select, &CollisionChoice::default(), window, cx);
-                let pending = Pending {
-                    content: item,
-                    choice: CollisionChoice::default(),
-                    resolution: None,
-                    outcome: None,
-                    choice_select,
-                    _subscription: subscription,
-                };
-                (name, State::Item(pending))
-            }
-        };
+            let reason = without_path(path, &error_chain(reason.as_ref()));
+            return Row {
+                id,
+                kind,
+                name,
+                preview,
+                state: State::Unreadable(reason),
+            };
+        }
+        let (choice_select, subscription) = choice_select(
+            collision_choices(id, false),
+            window,
+            cx,
+            move |view: &mut Self, choice, window, cx| view.choose(id, choice, window, cx),
+        );
+        show_choice(&choice_select, &CollisionChoice::default(), window, cx);
         Row {
             id,
             kind,
             name,
             preview,
-            state,
+            state: State::Item(Pending {
+                content: item,
+                choice: CollisionChoice::default(),
+                resolution: None,
+                outcome: None,
+                choice_select,
+                _subscription: subscription,
+            }),
         }
     }
 
@@ -922,9 +912,16 @@ impl ImportView {
             || "The import stopped before this item.".to_owned(),
             |error| error_chain(&error),
         );
-        for pending in self.rows.iter_mut().filter_map(Row::pending_mut) {
-            if let Some(outcome @ Outcome::Importing) = &mut pending.outcome {
-                *outcome = Outcome::Failed(reason.clone());
+        for row in &mut self.rows {
+            match &mut row.state {
+                State::Item(Pending {
+                    outcome: Some(outcome @ Outcome::Importing),
+                    ..
+                }) => *outcome = Outcome::Failed(reason.clone()),
+                State::Unreadable(reason) if reason == NOT_RECOGNISED => {
+                    *reason = NOT_RECOGNISED_IN_TIME.to_owned();
+                }
+                _ => {}
             }
         }
         self.phase = Phase::Finished;

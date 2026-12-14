@@ -30,7 +30,7 @@ use crate::app_view::AppView;
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
-    DIALOG_BORDER, ErrorLine, close_button, dialog_size, labelled_button, search_field,
+    CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
 };
 use crate::group_settings::GroupSettings;
 use crate::keyboard::EDIT_GROUP_CONTEXT;
@@ -561,7 +561,8 @@ impl EditGroupDialog {
             .border_t_1()
             .border_color(cx.theme().border)
             .map(|footer| match self.error() {
-                Some(reason) => footer.child(ErrorLine {
+                Some(reason) => footer.child(CutLine {
+                    failed: true,
                     selector: EDIT_GROUP_ERROR_SELECTOR,
                     details_selector: EDIT_GROUP_ERROR_DETAILS_SELECTOR,
                     title: TITLE,

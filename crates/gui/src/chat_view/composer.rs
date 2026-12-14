@@ -23,7 +23,7 @@ use super::{
     SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
     WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
 };
-use crate::dialog_controls::ErrorLine;
+use crate::dialog_controls::CutLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
 
 const CARD_RADIUS: Pixels = px(16.);
@@ -553,7 +553,8 @@ impl ChatView {
                 .px(STATUS_PADDING_X)
                 .pb(FAILURE_PADDING_BOTTOM)
                 .gap(STATUS_GAP)
-                .child(ErrorLine {
+                .child(CutLine {
+                    failed: true,
                     selector: CHAT_ERROR_SELECTOR,
                     details_selector: CHAT_ERROR_DETAILS_SELECTOR,
                     title: FAILURE_REPORT_TITLE,

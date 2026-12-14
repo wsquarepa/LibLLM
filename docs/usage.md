@@ -57,6 +57,11 @@ chat, who likely replies next. When what you typed cannot be sent or run now, th
 what to do or wait for. Send is then disabled for the same reason, and pressing Enter shows it over
 the composer. What you typed stays.
 
+The chips in the composer's footer show the session's character, persona, sampling preset, World
+books and system prompt. World books show how many apply and, after a dot, how many entries were
+active in the last turn. A chip's tooltip has its whole text. In a narrow chat every chip shows only
+its icon.
+
 In messages, use Up/Down to focus a message, then Tab to reach its thought toggle,
 previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
 Enter and Space activate the focused control. The controls under a message are visible while the
@@ -164,8 +169,7 @@ The character and persona picked here are the session's for good: the prompt is 
 current card at every turn and the messages do not record who spoke, so changing either later
 would rewrite the conversation. The Character and Persona chips under the composer show them
 without a menu. The one exception is a deleted character, which the chip's menu or the banner's
-**Choose a character** button replaces. In a narrow chat every chip under the composer shows only
-its icon, and its tooltip says the rest. A session started without a character stays without
+**Choose a character** button replaces. A session started without a character stays without
 one. Start a new session to use another character or persona.
 
 `/clear` starts an empty session.

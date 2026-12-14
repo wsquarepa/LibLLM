@@ -387,11 +387,7 @@ impl EditGroupDialog {
             .border_color(cx.theme().border)
             .child(div().text_size(HEADING_SIZE).font_semibold().child(TITLE))
             .child(div().flex_1())
-            .child(
-                div()
-                    .debug_selector(|| EDIT_GROUP_CLOSE_SELECTOR.to_owned())
-                    .child(close),
-            )
+            .child(close.debug_selector(|| EDIT_GROUP_CLOSE_SELECTOR.to_owned()))
     }
 
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -426,7 +422,7 @@ impl EditGroupDialog {
             .disabled(!self.can_remove())
             .on_click(cx.listener(move |dialog, _, _, cx| dialog.remove(&id, cx)));
         self.character_row(member)
-            .child(div().debug_selector(move || selector).child(remove))
+            .child(remove.debug_selector(move || selector))
     }
 
     fn joinable_row(&self, listed: &Listed, cx: &Context<Self>) -> Div {
@@ -438,7 +434,7 @@ impl EditGroupDialog {
             .disabled(self.members.len() >= MAX_GROUP_SIZE)
             .on_click(cx.listener(move |dialog, _, _, cx| dialog.add(joining.clone(), cx)));
         self.character_row(listed)
-            .child(div().debug_selector(move || selector).child(add))
+            .child(add.debug_selector(move || selector))
     }
 
     fn character_row(&self, listed: &Listed) -> Div {
@@ -571,16 +567,8 @@ impl EditGroupDialog {
                 }),
                 None => footer.child(div().flex_1()),
             })
-            .child(
-                div()
-                    .debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned())
-                    .child(cancel),
-            )
-            .child(
-                div()
-                    .debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned())
-                    .child(save),
-            )
+            .child(cancel.debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned()))
+            .child(save.debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned()))
     }
 }
 

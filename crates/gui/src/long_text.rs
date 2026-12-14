@@ -201,14 +201,13 @@ impl Render for LongTextField {
                             .child(tokens),
                     )
                     .child(
-                        div().debug_selector(|| selectors.expand.to_string()).child(
-                            Button::new(selectors.expand)
-                                .ghost()
-                                .label(if self.expanded { "Collapse" } else { "Expand" })
-                                .on_click(cx.listener(|field, _, window, cx| {
-                                    field.toggle_expand(window, cx);
-                                })),
-                        ),
+                        Button::new(selectors.expand.clone())
+                            .debug_selector(|| selectors.expand.to_string())
+                            .ghost()
+                            .label(if self.expanded { "Collapse" } else { "Expand" })
+                            .on_click(cx.listener(|field, _, window, cx| {
+                                field.toggle_expand(window, cx);
+                            })),
                     ),
             )
     }

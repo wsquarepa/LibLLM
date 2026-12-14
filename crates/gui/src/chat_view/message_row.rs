@@ -660,20 +660,16 @@ impl ChatView {
                             .child("Not saved"),
                     )
                     .child(
-                        div()
+                        Button::new("chat-draft-save")
                             .debug_selector(|| SAVE_UNSAVED_SELECTOR.to_owned())
-                            .child(
-                                Button::new("chat-draft-save")
-                                    .label("Save")
-                                    .xsmall()
-                                    .disabled(
-                                        self.open.turn.is_saving_reply()
-                                            || self.open.condensing.is_some(),
-                                    )
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.save_unsaved_reply(cx);
-                                    })),
-                            ),
+                            .label("Save")
+                            .xsmall()
+                            .disabled(
+                                self.open.turn.is_saving_reply() || self.open.condensing.is_some(),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.save_unsaved_reply(cx);
+                            })),
                     )
                     .into_any_element(),
             );

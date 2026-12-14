@@ -338,13 +338,10 @@ impl Render for AttachmentViewer {
                     .gap_2()
                     .justify_end()
                     .child(
-                        div()
+                        Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
                             .debug_selector(|| ATTACHMENT_VIEWER_COPY_SELECTOR.to_owned())
-                            .child(
-                                Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
-                                    .label("Copy")
-                                    .on_click(cx.listener(|viewer, _, _, cx| viewer.copy(cx))),
-                            ),
+                            .label("Copy")
+                            .on_click(cx.listener(|viewer, _, _, cx| viewer.copy(cx))),
                     )
                     .child(
                         Button::new("attachment-viewer-close")

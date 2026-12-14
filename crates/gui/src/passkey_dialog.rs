@@ -6,7 +6,7 @@
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -152,25 +152,23 @@ impl Render for PasskeyDialog {
                     .gap_2()
                     .justify_end()
                     .child(
-                        div().debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned()).child(
-                            Button::new("passkey-dialog-cancel")
-                                .label("Cancel")
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(PasskeyDialogEvent::Cancel);
-                                })),
-                        ),
+                        Button::new("passkey-dialog-cancel")
+                            .debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned())
+                            .label("Cancel")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(PasskeyDialogEvent::Cancel);
+                            })),
                     )
                     .child(
-                        div().debug_selector(|| CHANGE_PASSKEY_SELECTOR.to_owned()).child(
-                            Button::new("passkey-dialog-change")
-                                .primary()
-                                .label("Change passkey")
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|dialog, _, window, cx| {
-                                    dialog.submit(window, cx);
-                                })),
-                        ),
+                        Button::new("passkey-dialog-change")
+                            .debug_selector(|| CHANGE_PASSKEY_SELECTOR.to_owned())
+                            .primary()
+                            .label("Change passkey")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|dialog, _, window, cx| {
+                                dialog.submit(window, cx);
+                            })),
                     ),
             )
     }

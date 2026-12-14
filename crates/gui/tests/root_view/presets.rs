@@ -2155,6 +2155,32 @@ async fn restoring_a_built_in_restored_elsewhere_meanwhile_says_there_is_nothing
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
 }
 
+#[gpui::test]
+async fn a_restore_refused_once_another_section_shows_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+        let renamed = InstructPreset {
+            name: "Mine".to_owned(),
+            ..bundled_chatml()
+        };
+        preset_store::save(db, chatml_id(), &renamed).unwrap();
+    });
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
+    let held = hold_write_lock_then(format!(
+        "UPDATE instruct_presets SET name = 'ChatML', name_key = 'chatml' WHERE id = '{}'",
+        alpaca_id()
+    ));
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    click_unsettled(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
+    store_what_waits(held, &mut visual);
+
+    assert_toast_text(&feedback, "Could not restore the preset");
+    assert_eq!(list_note(&view, &visual), None);
+}
+
 fn alpaca_id() -> Uuid {
     builtin_instruct_presets()
         .into_iter()

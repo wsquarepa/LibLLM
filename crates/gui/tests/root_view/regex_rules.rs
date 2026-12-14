@@ -744,10 +744,11 @@ async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
 }
 
 #[gpui::test]
-async fn a_change_that_fails_once_another_section_shows_leaves_no_note_there(
+async fn a_change_that_fails_once_another_section_shows_is_raised_as_a_toast(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
     let held = hold_write_lock_then(format!("DELETE FROM regex_rules WHERE id = '{}'", ids[0]));
@@ -756,6 +757,7 @@ async fn a_change_that_fails_once_another_section_shows_leaves_no_note_there(
     click_unsettled(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
     store_what_waits(held, &mut visual);
 
+    assert_toast_text(&feedback, "Could not change the regex rules");
     assert_eq!(list_note(&view, &visual), None);
 }
 

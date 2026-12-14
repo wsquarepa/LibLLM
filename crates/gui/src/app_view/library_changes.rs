@@ -669,14 +669,13 @@ impl AppView {
                     library.update(cx, |library, cx| library.deleted(&item, window, cx));
                 }
             }
-            Outcome::Restored(kind, refused) => match refused {
-                Some(reason) if !self.shows_library(library) => {
-                    feedback::failure(failure_title(request), reason, window, cx);
-                }
-                refused => library.update(cx, |library, cx| {
-                    library.show_note(kind.into(), refused, cx);
-                }),
-            },
+            Outcome::Restored(kind, Some(reason)) => {
+                let title = failure_title(request);
+                self.say_at_list(library, kind.into(), title, reason, window, cx);
+            }
+            Outcome::Restored(kind, None) => {
+                library.update(cx, |library, cx| library.show_note(kind.into(), None, cx));
+            }
             Outcome::PictureChanged(card, picture) => {
                 self.show_stored_picture(card, picture, cx);
                 self.relist_sessions(cx);
@@ -741,6 +740,26 @@ impl AppView {
         self.show_listing(listing, window, cx);
     }
 
+    /// Says `reason` at the list of `kind` in `library`, or in a toast titled `title` while that list
+    /// is not on show.
+    fn say_at_list(
+        &self,
+        library: &Entity<Library>,
+        kind: Kind,
+        title: &'static str,
+        reason: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let said = self.shows_library(library)
+            && library.update(cx, |library, cx| {
+                library.show_note(kind, Some(reason.clone()), cx)
+            });
+        if !said {
+            feedback::failure(title, reason, window, cx);
+        }
+    }
+
     /// Says why `request` was not stored where it was asked for: in the question that `reported`
     /// answers, in its editor or its row, at the switch or above the list, or in a toast once that
     /// is off the screen.
@@ -765,7 +784,6 @@ impl AppView {
             reported.fail(reason, window, cx);
             return;
         }
-        let shown = self.shows_library(library);
         let title = failure_title(request);
         match request {
             LibraryRequest::Save(editor, _) => library.update(cx, |library, cx| {
@@ -783,21 +801,20 @@ impl AppView {
                 self.picture_change_failed(card.clone(), error, window, cx);
             }
             LibraryRequest::SetGlobal { id, .. }
-                if shown && library.read(cx).selected_row() == Some(*id) =>
+                if self.shows_library(library) && library.read(cx).selected_row() == Some(*id) =>
             {
                 library.update(cx, |library, cx| {
                     library.show_note(Kind::WorldBook, Some(reason), cx);
                 });
             }
             _ if request.list() == StoredList::RegexRules => {
-                let message = format!("{title}: {reason}");
-                if shown {
-                    library.update(cx, |library, cx| {
-                        library.regex_change_failed(request, message, cx);
-                    });
-                } else {
-                    feedback::failure("Could not change the regex rules", message, window, cx);
+                if let LibraryRequest::MoveRule { .. } = request {
+                    library.update(cx, |library, cx| library.rule_not_moved(cx));
                 }
+                let kind = Kind::RegexRule;
+                let message = format!("{title}: {reason}");
+                let title = "Could not change the regex rules";
+                self.say_at_list(library, kind, title, message, window, cx);
             }
             _ => feedback::failure(title, reason, window, cx),
         }

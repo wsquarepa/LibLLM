@@ -144,21 +144,12 @@ impl Library {
         }
     }
 
-    /// Says above the list why `request` was not stored, and withdraws the announcement of a
-    /// move. The list is put right by [`Self::show`].
-    pub(crate) fn regex_change_failed(
-        &mut self,
-        request: &LibraryRequest,
-        message: String,
-        cx: &mut Context<Self>,
-    ) {
-        if let LibraryRequest::MoveRule { .. } = request {
-            self.regex
-                .order
-                .update(cx, |order, cx| order.clear_status(cx));
-        }
-        self.regex.error = Some(message.into());
-        cx.notify();
+    /// Withdraws the announcement of a move that was not stored. The list is put right by
+    /// [`Self::show`].
+    pub(crate) fn rule_not_moved(&self, cx: &mut Context<Self>) {
+        self.regex
+            .order
+            .update(cx, |order, cx| order.clear_status(cx));
     }
 
     /// Puts the cursor on the row a press inside the list focused, such as one on its drag

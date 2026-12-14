@@ -26,6 +26,7 @@ use super::ChatView;
 use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
 use super::viewer_summary::{self, Holding, Requested, SummaryState, SummaryTarget};
+use crate::dialog_controls::CONTROL_SIZE;
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 
@@ -37,6 +38,8 @@ pub const ATTACHMENT_VIEWER_NAME_SELECTOR: &str = "attachment-viewer-name";
 pub const ATTACHMENT_VIEWER_TEXT_SELECTOR: &str = "attachment-viewer-text";
 /// Names the button that copies the extracted text.
 pub const ATTACHMENT_VIEWER_COPY_SELECTOR: &str = "attachment-viewer-copy";
+/// Names the button that closes the viewer.
+pub const ATTACHMENT_VIEWER_CLOSE_SELECTOR: &str = "attachment-viewer-close";
 /// Names the file summary section.
 pub const ATTACHMENT_VIEWER_SUMMARY_SELECTOR: &str = "attachment-viewer-summary";
 /// Names the Summarize now or Regenerate button.
@@ -44,7 +47,9 @@ pub const ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR: &str = "attachment-viewer-summar
 
 const DIALOG_TITLE: &str = "Attachment";
 const DIALOG_WIDTH: Pixels = px(720.);
+/// Less where the window is too low for it, down to [`TEXT_MIN_HEIGHT`].
 const TEXT_HEIGHT: Pixels = px(420.);
+const TEXT_MIN_HEIGHT: Pixels = px(80.);
 const SUMMARY_MAX_HEIGHT: Pixels = px(120.);
 
 /// What the viewer says of the token count while it has none.
@@ -237,6 +242,8 @@ impl AttachmentViewer {
         Some(
             h_flex()
                 .debug_selector(|| ATTACHMENT_VIEWER_SUMMARY_SELECTOR.to_owned())
+                .min_h(CONTROL_SIZE)
+                .max_h(SUMMARY_MAX_HEIGHT)
                 .gap_2()
                 .items_start()
                 .justify_between()
@@ -245,7 +252,7 @@ impl AttachmentViewer {
                         .id("attachment-viewer-summary-text")
                         .flex_1()
                         .min_w_0()
-                        .max_h(SUMMARY_MAX_HEIGHT)
+                        .max_h_full()
                         .overflow_y_scroll()
                         .text_size(SECONDARY_SIZE)
                         .children(
@@ -292,10 +299,6 @@ impl AttachmentViewer {
         };
         cx.notify();
     }
-
-    fn copy(&self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.file.text.to_string()));
-    }
 }
 
 impl Render for AttachmentViewer {
@@ -303,6 +306,7 @@ impl Render for AttachmentViewer {
         let label = format!("Extracted text of {}", self.file.name);
         v_flex()
             .debug_selector(|| ATTACHMENT_VIEWER_SELECTOR.to_owned())
+            .min_h_0()
             .gap_3()
             .child(
                 v_flex()
@@ -326,27 +330,12 @@ impl Render for AttachmentViewer {
                 div()
                     .debug_selector(|| ATTACHMENT_VIEWER_TEXT_SELECTOR.to_owned())
                     .h(TEXT_HEIGHT)
+                    .min_h(TEXT_MIN_HEIGHT)
                     .child(
                         Editor::new(&self.text_view)
                             .readonly(true)
                             .aria_label(label)
                             .h_full(),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
-                            .debug_selector(|| ATTACHMENT_VIEWER_COPY_SELECTOR.to_owned())
-                            .label("Copy")
-                            .on_click(cx.listener(|viewer, _, _, cx| viewer.copy(cx))),
-                    )
-                    .child(
-                        Button::new("attachment-viewer-close")
-                            .label("Close")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),
             )
     }
@@ -382,6 +371,7 @@ impl ChatView {
     ) {
         let count_needed = file.tokens.is_none();
         let text = file.text.clone();
+        let copied = text.clone();
         let target = self
             .shown()
             .and_then(|shown| SummaryTarget::of(&shown.id, &file, holding));
@@ -404,10 +394,23 @@ impl ChatView {
         let text_focus = viewer.read(cx).text_view.focus_handle(cx);
         let shown = viewer.clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let shown = shown.clone();
+            let copied = copied.clone();
+            let copy = Button::new(ATTACHMENT_VIEWER_COPY_SELECTOR)
+                .debug_selector(|| ATTACHMENT_VIEWER_COPY_SELECTOR.to_owned())
+                .label("Copy")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
+                });
+            let close = Button::new(ATTACHMENT_VIEWER_CLOSE_SELECTOR)
+                .debug_selector(|| ATTACHMENT_VIEWER_CLOSE_SELECTOR.to_owned())
+                .label("Close")
+                .on_click(|_, window, cx| window.close_dialog(cx));
             dialog
                 .title(DIALOG_TITLE)
                 .w(DIALOG_WIDTH)
-                .child(shown.clone())
+                .content(move |body, _, _| body.min_h_0().child(shown.clone()))
+                .footer(h_flex().gap_2().justify_end().child(copy).child(close))
         });
         window.focus(&text_focus, cx);
     }

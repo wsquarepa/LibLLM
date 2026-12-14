@@ -4,12 +4,18 @@ use adamantine_app::preset_store;
 use adamantine_app::regex_rules;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::settings::{NumberSetting, PromptKind};
+use adamantine_core::files::{FileSummary, build_snapshot_body, content_hash_hex};
 use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
 use adamantine_core::preset::{ContextPreset, ReasoningPreset, builtin_instruct_presets};
 use adamantine_core::regex_rules::Target as RuleTarget;
-use adamantine_core::session::{Session, generate_session_id};
+use adamantine_core::session::{Message, MessageTree, Role, Session, generate_session_id};
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::AppView;
+use adamantine_gui::chat_view::{
+    ATTACHMENT_VIEWER_CLOSE_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
+    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, attachment_chip_selector,
+};
 use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, cast_member_selector,
 };
@@ -73,6 +79,8 @@ const GROUP_SIZE: usize = 8;
 const OTHER_CHARACTERS: usize = 22;
 const LORE_ENTRIES: usize = 12;
 const BACKUP_POINTS: usize = 8;
+/// The text of the file attached to the group's only message.
+const ATTACHED: &str = "ships\nsail";
 /// The least width a control can be used at.
 const USABLE_WIDTH: Pixels = px(24.);
 
@@ -236,7 +244,15 @@ fn store_one_of_everything(db: &mut Database) -> anyhow::Result<()> {
         })
         .collect();
     let persona = import_persona(db, stored_name(Kind::Persona), "An inventor of engines.");
+    let mut tree = MessageTree::default();
+    let snapshot = build_snapshot_body("notes.md", ATTACHED);
+    let file = tree.push(None, Message::new(Role::System, snapshot));
+    tree.push(
+        Some(file),
+        Message::new(Role::User, "About my notes".to_owned()),
+    );
     let group = Session {
+        tree,
         characters: characters
             .into_iter()
             .take(GROUP_SIZE)
@@ -245,7 +261,15 @@ fn store_one_of_everything(db: &mut Database) -> anyhow::Result<()> {
         persona: Some(persona),
         ..Session::default()
     };
-    db.insert_session(&generate_session_id(), &group, None)?;
+    let session = generate_session_id();
+    db.insert_session(&session, &group, None)?;
+    let summary = FileSummary::Done("It tells of the sea. ".repeat(60));
+    db.store_file_summary(
+        &session,
+        &content_hash_hex(ATTACHED.as_bytes()),
+        "notes.md",
+        &summary,
+    )?;
     store_preset(db, stored_name(Kind::SamplingPreset), 1.3);
     let mut chatml = builtin_instruct_presets()
         .into_iter()
@@ -560,6 +584,27 @@ fn edit_group_problems(view: &Entity<AppView>, visual: &mut VisualTestContext) -
     problems
 }
 
+fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
+    click(visual, leak(attachment_chip_selector(0, 0)));
+    settle_stored_work(visual);
+    let viewer = Layout {
+        case: "attachment".to_owned(),
+        surface: "dialog-0",
+        header: &[ATTACHMENT_VIEWER_NAME_SELECTOR],
+        footer: &[
+            ATTACHMENT_VIEWER_COPY_SELECTOR,
+            ATTACHMENT_VIEWER_CLOSE_SELECTOR,
+        ],
+        content: vec![
+            ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
+            ATTACHMENT_VIEWER_TEXT_SELECTOR,
+        ],
+    };
+    let problems = viewer.problems(visual);
+    press(visual, "escape");
+    problems
+}
+
 #[gpui::test]
 async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_control(
     cx: &mut TestAppContext,
@@ -574,6 +619,7 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
         found.extend(import_problems(&mut visual));
         found.extend(settings_problems(&view, &mut visual));
         found.extend(edit_group_problems(&view, &mut visual));
+        found.extend(attachment_problems(&mut visual));
         found.extend(wizard_problems(&view, &mut visual));
         problems.extend(
             found

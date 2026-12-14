@@ -113,9 +113,10 @@ pub(crate) fn scrolled(id: SharedString, contents: Vec<AnyElement>) -> Div {
     )
 }
 
-/// The row of actions that stays at the bottom of the panel.
+/// The actions that stay at the bottom of the panel, on as many lines as they need.
 pub(crate) fn footer() -> Div {
     h_flex()
+        .flex_wrap()
         .flex_shrink_0()
         .gap(FOOTER_GAP)
         .px(PADDING)

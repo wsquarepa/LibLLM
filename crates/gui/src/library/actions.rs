@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Div, SharedString, Stateful, Window, div, prelude::*};
+use gpui::{Context, Div, SharedString, Stateful, Window, prelude::*};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon};
@@ -246,10 +246,12 @@ impl Library {
             buttons.partition(|(_, action)| action.act == Act::Delete);
         let draw = |(look, action): (Look, Action)| action.button(kind, look, cx);
         detail_panel::footer()
-            .when(kind == Kind::Theme, |bar| bar.flex_wrap())
             .children(others.into_iter().map(draw))
-            .when(apart, |bar| bar.child(div().flex_1()))
-            .children(delete.into_iter().map(draw))
+            .children(
+                delete
+                    .into_iter()
+                    .map(|delete| draw(delete).when(apart, |delete| delete.ml_auto())),
+            )
     }
 }
 

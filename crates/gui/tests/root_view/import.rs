@@ -346,9 +346,6 @@ async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
         .expect("the lock is released");
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
     press_library_button(&mut visual);
-    wait_until(&mut visual, |visual| {
-        library(&view, visual).read_with(visual, |library, _| library.is_loaded())
-    });
     show_presets(&mut visual);
     press(&mut visual, NEW_ITEM_KEYS);
     type_into_focus(&mut visual, "Terse");
@@ -2608,10 +2605,7 @@ async fn an_import_lists_the_new_item_in_the_open_library_list_of_each_preset_an
             }
             _ => wait_until(&mut visual, |visual| {
                 library.read_with(visual, |library, cx| {
-                    library
-                        .global_preset_rows(kind, cx)
-                        .iter()
-                        .any(|row| row.contains(name))
+                    library.row_labels(cx).iter().any(|row| row.contains(name))
                 })
             }),
         }
@@ -2636,9 +2630,9 @@ async fn an_imported_sampling_preset_is_listed_without_reopening_the_library(
 
     let library = library(&view, &visual);
     wait_until(&mut visual, |visual| {
-        library.read_with(visual, |library, _| {
+        library.read_with(visual, |library, cx| {
             library
-                .preset_names()
+                .row_labels(cx)
                 .iter()
                 .any(|name| name == "Fixture Creative")
         })

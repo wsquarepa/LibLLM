@@ -949,10 +949,7 @@ async fn a_preset_created_in_the_library_can_be_chosen_from_the_chip(cx: &mut Te
     set_parameter(&mut visual, Parameter::Temperature, "1.7");
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert_eq!(
-        preset_names(&view, &visual),
-        ["Creative", "Default", "Warm"]
-    );
+    assert_eq!(row_labels(&view, &visual), ["Creative", "Default", "Warm"]);
     press(&mut visual, "escape");
 
     let stored = stored_database()

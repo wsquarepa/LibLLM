@@ -2,18 +2,31 @@
 //! the head of the form and the turn prompt preview beside it.
 
 use adamantine_app::preset_store::GlobalPreset;
-use adamantine_app::turn_prompt_preview::PresetDraft;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::TextareaState;
+use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorId, LibraryEditor};
-use super::global_preset_list::{GlobalDraft, LibraryPreset};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
-use super::{LibraryEvent, LibraryRequest};
+use super::{AnyPreset, Draft, ItemId, LibraryEvent, LibraryRequest, RowItem};
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.
 const FIELD_LINES: (usize, usize) = (1, 4);
+
+/// What a save stores. `id` is `None` for a preset that does not exist yet.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GlobalDraft<T> {
+    pub(crate) id: Option<Uuid>,
+    pub(crate) preset: T,
+}
+
+impl<T: GlobalPreset> GlobalDraft<T> {
+    /// The stored preset the draft is of.
+    pub(super) fn item(&self) -> Option<ItemId> {
+        Some(ItemId::Row(RowItem::GlobalPreset(T::KIND, self.id?)))
+    }
+}
 
 pub struct PresetForm<T> {
     /// The draft as it started or was last stored, which the form is compared with to tell whether
@@ -31,7 +44,7 @@ impl<T> PresetForm<T> {
     }
 }
 
-impl<T: GlobalPreset + Into<PresetDraft>> PresetForm<T> {
+impl<T: GlobalPreset + Into<AnyPreset>> PresetForm<T> {
     /// The shared part of the editor `E` of kind `T` that starts as `original`. The requests of
     /// its preview are relayed as the editor's events.
     pub(super) fn new<E: LibraryEditor>(
@@ -64,13 +77,13 @@ impl<T: GlobalPreset + Into<PresetDraft>> PresetForm<T> {
     /// editor started from.
     pub(super) fn save(&self, editor: EditorId, preset: T) -> LibraryEvent
     where
-        T: LibraryPreset,
+        Draft: From<GlobalDraft<T>>,
     {
         let draft = GlobalDraft {
             id: self.original.id,
             preset,
         };
-        LibraryRequest::save(editor, T::draft(draft)).into()
+        LibraryRequest::save(editor, draft.into()).into()
     }
 
     /// Takes `stored` for the draft the form is compared with and the next save overwrites.

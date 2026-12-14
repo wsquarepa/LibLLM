@@ -4,12 +4,12 @@
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{Context, EntityId, Pixels, Point, Window};
-use gpui_component::menu::PopupMenuItem;
 
+use super::actions::{Act, Action};
 use super::character_editor::CharacterEditor;
 use super::draft_identity::RoleStart;
 use super::persona_editor::PersonaEditor;
-use super::{Arrival, CardGridHost as _, Library, LibraryEvent};
+use super::{Arrival, CardGridHost as _, ItemId, Library, LibraryEvent};
 use crate::portrait::PortraitId;
 
 /// The stored card an editor is filled from.
@@ -26,20 +26,17 @@ pub(crate) enum CardStart {
     Persona(RoleStart<PersonaId>),
 }
 
+/// What can be done with `card`, in the order its menu lists it.
+pub(super) fn card_actions(card: &PortraitId) -> Vec<Action> {
+    let open = |act, source| Action::asks(act, LibraryEvent::OpenCard(source));
+    vec![
+        open(Act::Edit, CardSource::Stored(card.clone())),
+        open(Act::Duplicate, CardSource::CopyOf(card.clone())),
+        Action::deletes(ItemId::Card(card.clone())),
+    ]
+}
+
 impl Library {
-    /// The card at the cursor, while the Library shows Characters or Personas.
-    fn card_at_cursor(&self) -> Option<PortraitId> {
-        self.kind.cards()?;
-        self.selected_portrait().cloned()
-    }
-
-    /// Asks for `source` to be read and opened in its editor.
-    fn ask_for_card(&mut self, source: CardSource, cx: &mut Context<Self>) {
-        if !self.holds_editor_or_import() {
-            cx.emit(LibraryEvent::OpenCard(source));
-        }
-    }
-
     /// Opens the editor on an empty new character, which nothing stores until it is saved.
     pub(crate) fn new_character(
         &mut self,
@@ -80,20 +77,6 @@ impl Library {
         };
     }
 
-    /// Opens the editor on the card at the cursor, as F2 asks.
-    pub(super) fn edit_card_at_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.card_at_cursor() {
-            self.ask_for_card(CardSource::Stored(target), cx);
-        }
-    }
-
-    /// Opens the editor on a copy of the card at the cursor, as Ctrl/Cmd+D asks.
-    pub(super) fn duplicate_card_at_cursor(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.card_at_cursor() {
-            self.ask_for_card(CardSource::CopyOf(target), cx);
-        }
-    }
-
     /// Shows the picture chosen for the character or persona draft of the editor form
     /// `requester`: `Ok(None)` when the user chose no file, or why the file could not be used. Dropped once that form is
     /// no longer the open editor, so that it never reaches another draft.
@@ -126,34 +109,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.set_cursor(Some(position), cx);
-        let Some(target) = self.card_at_cursor() else {
-            return;
-        };
-        let library = cx.weak_entity();
-        let edit = PopupMenuItem::new("Edit\u{2026}").on_click({
-            let (library, target) = (library.clone(), target.clone());
-            move |_, _, cx| {
-                library
-                    .update(cx, |library, cx| {
-                        library.ask_for_card(CardSource::Stored(target.clone()), cx)
-                    })
-                    .ok();
-            }
-        });
-        let duplicate = PopupMenuItem::new("Duplicate").on_click({
-            let target = target.clone();
-            move |_, _, cx| {
-                library
-                    .update(cx, |library, cx| {
-                        library.ask_for_card(CardSource::CopyOf(target.clone()), cx)
-                    })
-                    .ok();
-            }
-        });
-        let delete = self.delete_menu_item(target, cx);
-        self.card_menu.update(cx, |menu, cx| {
-            menu.open(at, vec![edit, duplicate, delete], window, cx)
-        });
+        let items = self.menu_items(cx);
+        self.browser.open_menu(None, at, items, window, cx);
     }
 
     /// Moves the cursor onto the card of `target`, when the filter lists it.
@@ -161,9 +118,5 @@ impl Library {
         if let Some(position) = self.grid.position_of(self.all_cards(), target) {
             self.set_cursor(Some(position), cx);
         }
-    }
-
-    pub(super) fn close_card_menu(&self, cx: &mut Context<Self>) {
-        self.card_menu.update(cx, |menu, cx| menu.close(cx));
     }
 }

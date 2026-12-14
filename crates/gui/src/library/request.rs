@@ -5,6 +5,7 @@
 use adamantine_app::characters::LibraryEntries;
 use adamantine_app::preset_store::PresetEntry;
 use adamantine_app::system_prompts::PromptEntry;
+pub(crate) use adamantine_app::turn_prompt_preview::PresetDraft as AnyPreset;
 use adamantine_app::worldbooks::WorldBookSummary;
 use adamantine_core::macros::Macro;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
@@ -12,11 +13,12 @@ use adamantine_core::regex_rules::StoredRegexRule;
 use adamantine_core::sampling::SamplingPreset;
 use uuid::Uuid;
 
+use super::Kind;
 use super::character_editor::CharacterSave;
 use super::editor::EditorId;
-use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
 use super::macro_editor::MacroDraft;
 use super::persona_editor::PersonaSave;
+use super::preset_form::GlobalDraft;
 use super::regex_editor::RegexDraft;
 use super::sampling_editor::PresetDraft;
 use super::system_prompt_editor::SystemPromptDraft;
@@ -64,6 +66,20 @@ pub(crate) enum ItemId {
 }
 
 impl ItemId {
+    /// The kind the Library shows the object under.
+    pub(crate) fn kind(&self) -> Kind {
+        match self {
+            Self::Card(PortraitId::Character(_)) => Kind::Character,
+            Self::Card(PortraitId::Persona(_)) => Kind::Persona,
+            Self::Row(RowItem::WorldBook(_)) => Kind::WorldBook,
+            Self::Row(RowItem::SamplingPreset(_)) => Kind::SamplingPreset,
+            Self::Row(RowItem::GlobalPreset(kind, _)) => (*kind).into(),
+            Self::SystemPrompt(_) => Kind::SystemPrompt,
+            Self::RegexRule(_) => Kind::RegexRule,
+            Self::Macro(_) => Kind::Macro,
+        }
+    }
+
     pub(crate) fn list(&self) -> StoredList {
         match self {
             Self::Card(_) => StoredList::Cards,
@@ -79,17 +95,20 @@ impl ItemId {
     pub(crate) fn uuid(&self) -> Option<Uuid> {
         match self {
             Self::Card(card) => Some(card.uuid()),
-            Self::Row(
-                RowItem::WorldBook(id) | RowItem::SamplingPreset(id) | RowItem::GlobalPreset(_, id),
-            )
-            | Self::SystemPrompt(id)
-            | Self::RegexRule(id) => Some(*id),
+            Self::Row(item) => Some(item.uuid()),
+            Self::SystemPrompt(id) | Self::RegexRule(id) => Some(*id),
             Self::Macro(_) => None,
         }
     }
 }
 
 impl RowItem {
+    pub(super) fn uuid(self) -> Uuid {
+        match self {
+            Self::WorldBook(id) | Self::SamplingPreset(id) | Self::GlobalPreset(_, id) => id,
+        }
+    }
+
     fn list(self) -> StoredList {
         match self {
             Self::WorldBook(_) => StoredList::WorldBooks,
@@ -112,6 +131,24 @@ pub(crate) enum Draft {
     SystemPrompt(SystemPromptDraft),
     RegexRule(RegexDraft),
     Macro(MacroDraft),
+}
+
+impl From<GlobalDraft<InstructPreset>> for Draft {
+    fn from(draft: GlobalDraft<InstructPreset>) -> Self {
+        Self::InstructPreset(draft)
+    }
+}
+
+impl From<GlobalDraft<ContextPreset>> for Draft {
+    fn from(draft: GlobalDraft<ContextPreset>) -> Self {
+        Self::ContextPreset(draft)
+    }
+}
+
+impl From<GlobalDraft<ReasoningPreset>> for Draft {
+    fn from(draft: GlobalDraft<ReasoningPreset>) -> Self {
+        Self::ReasoningPreset(draft)
+    }
 }
 
 impl Draft {
@@ -347,7 +384,7 @@ impl StoredList {
             Self::Cards => Listing::Cards(Err(error)),
             Self::WorldBooks => Listing::WorldBooks(Err(error)),
             Self::SamplingPresets => Listing::SamplingPresets(Err(error)),
-            Self::GlobalPresets(kind) => with_preset_kind!(kind, T => T::listing(Err(error))),
+            Self::GlobalPresets(kind) => Listing::GlobalPresets(kind, Err(error)),
             Self::SystemPrompts => Listing::SystemPrompts(Err(error)),
             Self::RegexRules => Listing::RegexRules(Err(error)),
             Self::Macros => Listing::Macros(Err(error)),
@@ -360,9 +397,7 @@ pub(crate) enum Listing {
     Cards(anyhow::Result<LibraryEntries>),
     WorldBooks(anyhow::Result<Vec<WorldBookSummary>>),
     SamplingPresets(anyhow::Result<Vec<SamplingPreset>>),
-    InstructPresets(anyhow::Result<Vec<PresetEntry<InstructPreset>>>),
-    ContextPresets(anyhow::Result<Vec<PresetEntry<ContextPreset>>>),
-    ReasoningPresets(anyhow::Result<Vec<PresetEntry<ReasoningPreset>>>),
+    GlobalPresets(PresetKind, anyhow::Result<Vec<PresetEntry<AnyPreset>>>),
     SystemPrompts(anyhow::Result<Vec<PromptEntry>>),
     RegexRules(anyhow::Result<Vec<StoredRegexRule>>),
     Macros(anyhow::Result<Vec<Macro>>),

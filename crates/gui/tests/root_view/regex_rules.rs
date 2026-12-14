@@ -13,16 +13,14 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    Act, BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR,
-    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
     REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
     REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
     REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_ERROR_SELECTOR,
-    RegexEditor, ordered_handle_selector, ordered_row_selector, rail_selector,
-    regex_rule_row_selector, regex_rule_switch_selector, regex_scope_selector,
-    regex_target_selector,
+    RegexEditor, object_selector, ordered_handle_selector, ordered_row_selector, rail_selector,
+    regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
 };
 use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
@@ -126,22 +124,8 @@ fn open_regex_rules_in(
     (view, visual, stored_ids())
 }
 
-fn rule_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| library.regex_rule_labels())
-}
-
-fn selected_rule(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, _| library.selected_regex_rule())
-}
-
-fn list_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, _| {
-        library.regex_rule_error().map(str::to_owned)
-    })
-}
-
 fn rule_row(id: Uuid) -> &'static str {
-    leak(regex_rule_row_selector(id))
+    leak(object_selector(Kind::RegexRule, id))
 }
 
 #[gpui::test]
@@ -153,7 +137,7 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
 
     assert_eq!(chat_note(&view, &visual), None);
     assert_eq!(
-        rule_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "american-spelling, on, Display · Assistant",
             "broken, on, Display · User, invalid pattern",
@@ -161,7 +145,7 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
         ]
     );
     // The ordered list's row, which takes the focus, carries the label and wraps the rule's row.
-    for (id, label) in ids.iter().zip(rule_labels(&view, &visual)) {
+    for (id, label) in ids.iter().zip(row_labels(&view, &visual)) {
         let labelled = rendered(&mut visual, leak(ordered_row_selector(&label)))
             .unwrap_or_else(|| panic!("no row is announced as {label:?}"));
         let content = rendered(&mut visual, rule_row(*id)).expect("the rule's row is drawn");
@@ -179,18 +163,18 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
 
     type_into_focus(&mut visual, "SHO");
     assert_eq!(
-        rule_labels(&view, &visual),
+        row_labels(&view, &visual),
         ["shout, off, Display, Prompt receive · Assistant"]
     );
     press(&mut visual, "ctrl-a backspace");
 
     click(&mut visual, rule_row(ids[0]));
-    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[0]));
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
     press(&mut visual, "down down");
-    assert_eq!(selected_rule(&view, &visual), Some(ids[2]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[2]));
     press(&mut visual, "up");
-    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[1]));
 }
 
 #[gpui::test]
@@ -215,7 +199,7 @@ async fn space_turns_the_focused_rule_on_and_off_and_the_chat_shows_it_at_once(
     press(&mut visual, "space");
 
     assert_eq!(
-        rule_labels(&view, &visual)[0],
+        row_labels(&view, &visual)[0],
         "american-spelling, off, Display · Assistant"
     );
     assert!(!stored_rules()[0].2);
@@ -252,14 +236,14 @@ async fn a_duplicate_is_a_disabled_copy_directly_below_its_rule(cx: &mut TestApp
         ]
     );
     assert_eq!(
-        rule_labels(&view, &visual)[1],
+        row_labels(&view, &visual)[1],
         "american-spelling copy, off, Display · Assistant"
     );
-    assert_eq!(selected_rule(&view, &visual), Some(stored_ids()[1]));
+    assert_eq!(selected_row(&view, &visual), Some(stored_ids()[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
 
     click(&mut visual, rule_row(ids[2]));
-    click(&mut visual, REGEX_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::RegexRule, Act::Duplicate));
     right_click(&mut visual, rule_row(ids[1]));
     choose_from_menu(&mut visual, 2);
 
@@ -299,10 +283,10 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(stored_names(), ["american-spelling", "broken", "shout"]);
 
-    click(&mut visual, REGEX_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::RegexRule, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(stored_names(), ["american-spelling", "shout"]);
-    assert_eq!(rule_labels(&view, &visual).len(), 2);
+    assert_eq!(row_labels(&view, &visual).len(), 2);
 
     right_click(&mut visual, rule_row(ids[0]));
     choose_from_menu(&mut visual, 3);
@@ -356,10 +340,10 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     assert_eq!(bounds_of(&mut visual, rule_row(ids[0])), before);
 
     assert_eq!(
-        rule_labels(&view, &visual)[0],
+        row_labels(&view, &visual)[0],
         "american-spelling, on, Display · Assistant"
     );
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("Could not turn the rule off: "),
         "{error}"
@@ -371,7 +355,7 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
 
     click(&mut visual, rule_row(ids[1]));
     press(&mut visual, "space");
-    assert_eq!(list_error(&view, &visual), None);
+    assert_eq!(list_note(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -398,12 +382,12 @@ async fn leaving_the_kind_dismisses_why_a_change_failed(cx: &mut TestAppContext)
         .delete_regex_rule(ids[0])
         .expect("the rule is deleted behind the app");
     press(&mut visual, "space");
-    assert!(list_error(&view, &visual).is_some());
+    assert!(list_note(&view, &visual).is_some());
 
     click(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
     click(&mut visual, leak(rail_selector(Kind::RegexRule)));
 
-    assert_eq!(list_error(&view, &visual), None);
+    assert_eq!(list_note(&view, &visual), None);
     assert_eq!(rendered(&mut visual, REGEX_ERROR_SELECTOR), None);
 }
 
@@ -435,10 +419,10 @@ async fn alt_up_moves_the_focused_rule_says_where_it_landed_and_the_chat_applies
     assert_eq!(stored_ids(), [ids[1], ids[0], ids[2]]);
     assert!(rendered(&mut visual, "Moved to position 1 of 3").is_some());
     assert_eq!(
-        rule_labels(&view, &visual)[0],
+        row_labels(&view, &visual)[0],
         "hue, on, Display · Assistant"
     );
-    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
 
     press(&mut visual, "alt-down");
@@ -505,8 +489,8 @@ async fn moves_made_while_one_is_stored_wait_their_turn(cx: &mut TestAppContext)
 
     assert_eq!(stored_ids(), [ids[1], ids[2], ids[0]]);
     assert!(rendered(&mut visual, "Moved to position 3 of 3").is_some());
-    assert_eq!(list_error(&view, &visual), None);
-    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+    assert_eq!(list_note(&view, &visual), None);
+    assert_eq!(selected_row(&view, &visual), Some(ids[0]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
 }
 
@@ -572,13 +556,13 @@ async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored
 
     assert_eq!(stored_ids(), [ids[1], ids[2]]);
     assert_eq!(
-        rule_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "hue, off, Display · Assistant",
             "shout, off, Display, Prompt receive · Assistant",
         ]
     );
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("Could not turn the rule off: "),
         "{error}"
@@ -597,13 +581,13 @@ async fn a_failed_move_shows_the_rules_as_they_are_stored(cx: &mut TestAppContex
     press(&mut visual, "alt-up");
 
     assert_eq!(
-        rule_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "american-spelling, on, Display · Assistant",
             "shout, off, Display, Prompt receive · Assistant",
         ]
     );
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(error.starts_with("Could not move the rule: "), "{error}");
     assert_eq!(rendered(&mut visual, "Moved to position 1 of 3"), None);
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -631,13 +615,13 @@ async fn rules_cannot_be_moved_while_the_filter_hides_some(cx: &mut TestAppConte
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
     type_into_focus(&mut visual, "s");
-    assert_eq!(rule_labels(&view, &visual).len(), 2);
+    assert_eq!(row_labels(&view, &visual).len(), 2);
     click(&mut visual, rule_row(ids[0]));
 
     press(&mut visual, "alt-down");
 
     assert_eq!(stored_ids(), ids);
-    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[0]));
 }
 
 #[gpui::test]
@@ -660,7 +644,7 @@ async fn a_click_on_a_grip_puts_the_cursor_on_its_rule_and_moves_nothing(cx: &mu
 
     click(&mut visual, leak(ordered_handle_selector(2)));
 
-    assert_eq!(selected_rule(&view, &visual), Some(ids[2]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[2]));
     assert_eq!(stored_ids(), ids);
     press(&mut visual, "space");
     assert!(
@@ -676,7 +660,7 @@ async fn enter_on_a_rule_in_a_narrow_window_shows_its_details(cx: &mut TestAppCo
     click(&mut visual, rule_row(ids[1]));
     click(&mut visual, LIBRARY_BACK_SELECTOR);
     assert_eq!(rendered(&mut visual, LIBRARY_BACK_SELECTOR), None);
-    assert_eq!(selected_rule(&view, &visual), Some(ids[1]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[1]));
 
     press(&mut visual, "enter");
 
@@ -695,7 +679,7 @@ async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppCo
 
     press(&mut visual, DUPLICATE_ITEM_KEYS);
 
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("Could not duplicate the rule: "),
         "{error}"
@@ -709,7 +693,7 @@ async fn a_failed_duplicate_or_delete_says_why_above_the_list(cx: &mut TestAppCo
         .expect("the rule is deleted behind the app");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(error.starts_with("Could not delete the rule: "), "{error}");
     assert_eq!(stored_names(), ["shout"]);
 }
@@ -793,7 +777,7 @@ async fn after_a_switch_that_could_not_open_the_database_the_chat_applies_the_st
 
     press(&mut visual, "space");
 
-    let error = list_error(&view, &visual).expect("the failure is shown");
+    let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("Could not turn the rule off: failed to restrict permissions"),
         "{error}"
@@ -896,8 +880,8 @@ async fn new_opens_an_editor_whose_save_appends_the_rule_and_the_chat_shows_it(
         }
     );
     assert!(!editor_open(&view, &visual));
-    assert_eq!(selected_rule(&view, &visual), Some(stored[3]));
-    assert_eq!(rule_labels(&view, &visual).len(), 4);
+    assert_eq!(selected_row(&view, &visual), Some(stored[3]));
+    assert_eq!(row_labels(&view, &visual).len(), 4);
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The color is blue"]);
 }
 
@@ -944,7 +928,7 @@ async fn edit_opens_the_rule_from_f2_the_detail_panel_and_the_context_menu(
     click(&mut visual, EDITOR_BACK_SELECTOR);
     assert!(!editor_open(&view, &visual));
 
-    click(&mut visual, REGEX_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::RegexRule, Act::Edit));
     assert!(editor_open(&view, &visual));
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
 
@@ -1090,7 +1074,7 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
     assert_eq!(stored_rule(ids[0]).replacement, "COLOR");
     assert_eq!(stored_names(), ["american-spelling", "broken", "shout"]);
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The COLOR is red"]);
-    assert_eq!(selected_rule(&view, &visual), Some(ids[0]));
+    assert_eq!(selected_row(&view, &visual), Some(ids[0]));
 
     press(&mut visual, "f2");
     type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "hue");
@@ -1105,7 +1089,7 @@ async fn saving_an_edit_rebuilds_the_chat_and_a_failed_write_keeps_the_editor_an
         editor_error(&view, &visual),
         Some(format!("regex rule not found: {}", ids[0]))
     );
-    assert_eq!(list_error(&view, &visual), None);
+    assert_eq!(list_note(&view, &visual), None);
     assert_eq!(shown_texts(&view, &visual), ["Hi", "The COLOR is red"]);
     assert_eq!(stored_names(), ["broken", "shout"]);
 }
@@ -1202,7 +1186,7 @@ async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
     });
 
     assert_eq!(
-        rule_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "broken, on, Display · Assistant, invalid pattern",
             "also-broken, on, Display · Assistant, invalid pattern",

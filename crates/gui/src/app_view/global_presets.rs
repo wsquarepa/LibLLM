@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::library::PRESET_EDITOR;
 use super::{AppView, feedback};
-use crate::library::{Arrival, with_preset_kind};
+use crate::library::Arrival;
 use crate::settings_modal::Section;
 
 const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";
@@ -48,9 +48,7 @@ impl AppView {
         self.open_library_editor(
             &PRESET_EDITOR,
             move |library, window, cx| {
-                with_preset_kind!(kind, T => {
-                    library.edit_global_from_outside::<T>(id, arrival, window, cx)
-                })
+                library.edit_preset_from_outside(kind.into(), id, arrival, window, cx)
             },
             cx,
         );

@@ -29,18 +29,15 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    Act, BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
     CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
-    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR,
-    GLOBAL_PRESET_DUPLICATE_SELECTOR, GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR,
-    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
+    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
-    InstructField, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PRESET_DELETE_SELECTOR,
-    PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR, PreviewSourceKind,
+    InstructField, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PreviewSourceKind,
     REASONING_EDITOR_SUFFIX_SELECTOR, RENAME_ERROR_SELECTOR, ReasoningEditor, SamplingEditor,
-    TurnPromptPreviewPane, editor_diagnostic_selector, global_preset_row_selector,
-    instruct_field_selector, rail_selector, slider_selector,
+    TurnPromptPreviewPane, editor_diagnostic_selector, instruct_field_selector, object_selector,
+    rail_selector, slider_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -83,24 +80,21 @@ async fn the_preset_list_is_in_name_order_filtered_and_driven_by_the_keyboard(
     let beta = store_preset(&stored_database(), "beta", 0.5);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_presets(&mut visual);
-    assert_eq!(
-        preset_names(&view, &visual),
-        ["beta", "Creative", "Default"]
-    );
+    assert_eq!(row_labels(&view, &visual), ["beta", "Creative", "Default"]);
 
     press(&mut visual, filter_shortcut());
     type_into_focus(&mut visual, "EAT");
-    assert_eq!(preset_names(&view, &visual), ["Creative"]);
+    assert_eq!(row_labels(&view, &visual), ["Creative"]);
     press(&mut visual, "ctrl-a backspace");
 
     click(&mut visual, preset_row(beta));
-    assert_eq!(selected_preset(&view, &visual), Some(beta));
+    assert_eq!(selected_row(&view, &visual), Some(beta));
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
     press(&mut visual, "down");
-    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(selected_row(&view, &visual), Some(creative));
     press(&mut visual, "down down");
     assert_eq!(
-        selected_preset(&view, &visual),
+        selected_row(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
     press(&mut visual, "up");
@@ -157,13 +151,13 @@ async fn an_edit_saved_in_the_library_is_used_by_the_next_request(cx: &mut TestA
     press_library_button(&mut visual);
     show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
-    click(&mut visual, PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Edit));
 
     set_parameter(&mut visual, Parameter::Temperature, "0.3");
     click(&mut visual, EDITOR_SAVE_SELECTOR);
 
     assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(selected_row(&view, &visual), Some(creative));
     assert_eq!(stored_preset(creative).params.temperature, 0.3);
     press(&mut visual, "escape");
     send_message(&view, &mut visual, "hi");
@@ -257,9 +251,7 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
     assert_eq!(bounds_of(&mut visual, preset_row(creative)), before);
 
     assert!(rendered(&mut visual, RENAME_ERROR_SELECTOR).is_some());
-    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
-        library.rename_error().map(str::to_owned)
-    });
+    let refusal = rename_error(&view, &visual);
     assert_eq!(
         refusal.as_deref(),
         Some("a sampling preset named \"Default\" already exists")
@@ -277,12 +269,12 @@ async fn renaming_a_preset_to_a_taken_name_is_refused_in_its_row(cx: &mut TestAp
     activate_focused(&mut visual);
 
     assert_eq!(stored_preset(creative).name, "Warm");
-    assert_eq!(preset_names(&view, &visual), ["Default", "Warm"]);
-    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(row_labels(&view, &visual), ["Default", "Warm"]);
+    assert_eq!(selected_row(&view, &visual), Some(creative));
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Warm");
     press(&mut visual, "up");
     assert_eq!(
-        selected_preset(&view, &visual),
+        selected_row(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID),
         "the list has the keyboard again"
     );
@@ -388,7 +380,7 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
     assert!(!dialog_open(&mut visual));
     press_library_button(&mut visual);
     show_presets(&mut visual);
-    preset_names(&view, &visual)
+    row_labels(&view, &visual)
 }
 
 #[gpui::test]
@@ -547,12 +539,12 @@ async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &m
         "Cancel has the focus"
     );
 
-    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(stored_preset_names(), ["Default"]);
     assert_eq!(linked_preset(&first), DEFAULT_SAMPLING_PRESET_ID);
-    assert_eq!(preset_names(&view, &visual), ["Default"]);
+    assert_eq!(row_labels(&view, &visual), ["Default"]);
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
     assert!(!library_closed(&view, &visual));
 }
@@ -563,11 +555,19 @@ async fn the_preset_details_icon_buttons_have_tooltips(cx: &mut TestAppContext) 
     let (_view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
 
     for (preset, button, tooltip) in [
-        (creative, PRESET_DUPLICATE_SELECTOR, "Duplicate"),
-        (creative, PRESET_DELETE_SELECTOR, "Delete"),
+        (
+            creative,
+            action(Kind::SamplingPreset, Act::Duplicate),
+            "Duplicate",
+        ),
+        (
+            creative,
+            action(Kind::SamplingPreset, Act::Delete),
+            "Delete",
+        ),
         (
             DEFAULT_SAMPLING_PRESET_ID,
-            PRESET_DELETE_SELECTOR,
+            action(Kind::SamplingPreset, Act::Delete),
             "The Default preset cannot be deleted",
         ),
     ] {
@@ -590,15 +590,13 @@ async fn the_default_preset_cannot_be_deleted(cx: &mut TestAppContext) {
 
     press(&mut visual, "delete");
 
-    let note = library(&view, &visual).read_with(&visual, |library, _| {
-        library.preset_note().map(str::to_owned)
-    });
+    let note = list_note(&view, &visual);
     assert_eq!(
         note.as_deref(),
         Some("The Default preset cannot be deleted")
     );
     assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
-    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Delete));
     assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
 }
@@ -609,17 +607,17 @@ async fn each_preset_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut 
     let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
 
     right_click(&mut visual, preset_row(creative));
-    assert_eq!(preset_menu(&view, &visual), Some(creative));
-    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(menu_row(&view, &visual), Some(creative));
+    assert_eq!(selected_row(&view, &visual), Some(creative));
     press(&mut visual, "escape");
-    assert_eq!(preset_menu(&view, &visual), None);
+    assert_eq!(menu_row(&view, &visual), None);
     assert!(!library_closed(&view, &visual));
 
     press(&mut visual, "shift-f10");
-    assert_eq!(preset_menu(&view, &visual), Some(creative));
+    assert_eq!(menu_row(&view, &visual), Some(creative));
     press(&mut visual, "down down down");
     activate_focused(&mut visual);
-    assert_eq!(preset_menu(&view, &visual), None);
+    assert_eq!(menu_row(&view, &visual), None);
     assert_eq!(
         stored_preset_names(),
         ["Creative", "Creative copy", "Default"]
@@ -668,7 +666,7 @@ async fn a_preset_menu_opened_by_key_sits_at_its_row_and_closes_when_the_focus_l
 
     press(&mut visual, filter_shortcut());
 
-    assert_eq!(preset_menu(&view, &visual), None);
+    assert_eq!(menu_row(&view, &visual), None);
     assert!(!menu_is_open(&mut visual));
 }
 
@@ -682,10 +680,10 @@ async fn the_new_and_duplicate_keys_work_from_the_filter(cx: &mut TestAppContext
     press(&mut visual, DUPLICATE_ITEM_KEYS);
 
     assert_eq!(
-        preset_names(&view, &visual),
+        row_labels(&view, &visual),
         ["Creative", "Creative copy", "Default"]
     );
-    let copy = selected_preset(&view, &visual).expect("the copy is selected");
+    let copy = selected_row(&view, &visual).expect("the copy is selected");
     assert_eq!(stored_preset(copy).params.temperature, 1.3);
 
     press(&mut visual, NEW_ITEM_KEYS);
@@ -707,7 +705,7 @@ async fn a_duplicate_asked_for_again_before_it_is_stored_makes_one_copy(cx: &mut
     );
 
     assert_eq!(
-        preset_names(&view, &visual),
+        row_labels(&view, &visual),
         ["Creative", "Creative copy", "Default"]
     );
 }
@@ -725,7 +723,7 @@ async fn an_editor_opened_before_a_rename_is_stored_starts_from_the_new_name(
     type_into_focus(&mut visual, "Wild");
     press_unsettled(&mut visual, "enter");
 
-    click_unsettled(&mut visual, PRESET_EDIT_SELECTOR);
+    click_unsettled(&mut visual, action(Kind::SamplingPreset, Act::Edit));
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
@@ -778,9 +776,7 @@ async fn a_rename_that_fails_after_another_began_says_so_in_a_toast(cx: &mut Tes
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
 
-    let rename_error = library(&view, &visual).read_with(&visual, |library, _| {
-        library.rename_error().map(str::to_owned)
-    });
+    let rename_error = rename_error(&view, &visual);
     assert_eq!(rename_error, None, "beta's own rename is still being typed");
     assert_toast_text(&shown, "Could not rename the preset");
 }
@@ -824,10 +820,8 @@ async fn a_rename_asked_for_while_a_duplicate_is_stored_is_stored_after_it(
 
     let names = ["Creative copy", "Default", "Warm"];
     assert_eq!(stored_preset_names(), names, "the copy was made first");
-    assert_eq!(preset_names(&view, &visual), names);
-    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
-        library.rename_error().map(str::to_owned)
-    });
+    assert_eq!(row_labels(&view, &visual), names);
+    let refusal = rename_error(&view, &visual);
     assert_eq!(refusal, None);
 }
 
@@ -840,7 +834,7 @@ async fn a_narrow_library_shows_a_presets_details_before_its_editor(cx: &mut Tes
     click(&mut visual, preset_row(creative));
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
     assert_eq!(editor_breadcrumb(&view, &visual), None);
-    click(&mut visual, PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Edit));
 
     assert_eq!(editor_name(&view, &visual), "Creative");
 }
@@ -869,7 +863,7 @@ async fn going_back_from_a_presets_details_returns_the_focus_to_the_preset_list(
         press(&mut visual, "down");
 
         assert_eq!(
-            selected_preset(&view, &visual),
+            selected_row(&view, &visual),
             Some(DEFAULT_SAMPLING_PRESET_ID),
             "after {way} the arrows move through the presets"
         );
@@ -891,7 +885,7 @@ async fn widening_a_presets_details_with_back_focused_returns_the_focus_to_the_p
     press(&mut visual, "down");
 
     assert_eq!(
-        selected_preset(&view, &visual),
+        selected_row(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
 }
@@ -959,16 +953,12 @@ async fn back_from_an_editor_opened_from_the_chip_shows_the_list(cx: &mut TestAp
     let (startup, _, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
-    let library = library(&view, &visual);
-    wait_until(&mut visual, |visual| {
-        library.read_with(visual, |library, _| library.is_loaded())
-    });
 
     click(&mut visual, EDITOR_BACK_SELECTOR);
 
     assert_eq!(editor_breadcrumb(&view, &visual), None);
-    assert_eq!(preset_names(&view, &visual), ["Creative", "Default"]);
-    assert_eq!(selected_preset(&view, &visual), Some(creative));
+    assert_eq!(row_labels(&view, &visual), ["Creative", "Default"]);
+    assert_eq!(selected_row(&view, &visual), Some(creative));
 }
 
 #[gpui::test]
@@ -1182,33 +1172,27 @@ async fn the_library_keeps_the_keyboard_after_the_detail_panel_deletes_a_preset(
     let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_presets(&mut visual);
     click(&mut visual, preset_row(creative));
-    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Delete));
 
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
-    assert_eq!(preset_names(&view, &visual), ["Basic", "Default"]);
+    assert_eq!(row_labels(&view, &visual), ["Basic", "Default"]);
     assert_eq!(
-        selected_preset(&view, &visual),
+        selected_row(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
     press(&mut visual, "up");
-    assert_eq!(selected_preset(&view, &visual), Some(basic));
+    assert_eq!(selected_row(&view, &visual), Some(basic));
     press(&mut visual, "down");
-    click(&mut visual, PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Edit));
     assert_eq!(editor_name(&view, &visual), "Default");
     press(&mut visual, "escape");
     press(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
 }
 
-fn instruct_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, cx| {
-        library.global_preset_rows(Kind::InstructPreset, cx)
-    })
-}
-
 fn instruct_row(id: Uuid) -> &'static str {
-    leak(global_preset_row_selector(Kind::InstructPreset, id))
+    leak(object_selector(Kind::InstructPreset, id))
 }
 
 fn instruct_editor_stops(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -1271,7 +1255,7 @@ async fn the_instruct_presets_list_badges_the_default_the_built_ins_and_the_lock
     let _data_dir = isolated_data_dir();
     let (view, visual) = open_instruct_library(cx);
 
-    let rows = instruct_rows(&view, &visual);
+    let rows = row_labels(&view, &visual);
     let mut names: Vec<&str> = rows
         .iter()
         .map(|row| row.split(", ").next().expect("a row has a name"))
@@ -1296,27 +1280,28 @@ async fn raw_has_no_edit_or_delete_and_the_default_has_no_delete(cx: &mut TestAp
     let (view, mut visual) = open_instruct_library(cx);
 
     click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
+    assert_eq!(selected_row(&view, &visual), Some(RAW_INSTRUCT_PRESET_ID));
     assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, cx| library
-            .selected_global_preset(Kind::InstructPreset, cx)),
-        Some(RAW_INSTRUCT_PRESET_ID)
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Edit)),
+        None
     );
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
-    assert!(rendered(&mut visual, GLOBAL_PRESET_DUPLICATE_SELECTOR).is_some());
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Delete)),
+        None
+    );
+    assert!(rendered(&mut visual, action(Kind::InstructPreset, Act::Duplicate)).is_some());
     press(&mut visual, "enter");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
 
     click(&mut visual, instruct_row(DEFAULT_INSTRUCT_PRESET_ID));
-    assert!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+    assert!(rendered(&mut visual, action(Kind::InstructPreset, Act::Edit)).is_some());
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Delete)),
+        None
+    );
     press(&mut visual, "delete");
     assert_eq!(
-        library(&view, &visual)
-            .read_with(&visual, |library, cx| library
-                .global_preset_note(Kind::InstructPreset, cx)
-                .map(str::to_owned))
-            .as_deref(),
+        list_note(&view, &visual).as_deref(),
         Some("The built-in instruct default cannot be deleted")
     );
     assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
@@ -1331,7 +1316,7 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
     let chatml = chatml_id();
     let before = stored_instruct(chatml);
     click(&mut visual, instruct_row(chatml));
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Instruct presets / ChatML")
@@ -1369,9 +1354,9 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
     assert_eq!(after.system_same_as_user, !before.system_same_as_user);
     assert_eq!(after.input_sequence, before.input_sequence);
     assert!(
-        instruct_rows(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        row_labels(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
         "{:?}",
-        instruct_rows(&view, &visual)
+        row_labels(&view, &visual)
     );
 }
 
@@ -1395,7 +1380,7 @@ async fn an_instruct_editors_preview_follows_its_draft(cx: &mut TestAppContext) 
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_instruct_library(cx);
     click(&mut visual, instruct_row(chatml_id()));
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
     let preview = instruct_preview(&view, &visual);
 
     wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
@@ -1426,7 +1411,7 @@ async fn a_reasoning_presets_details_preview_the_sample_conversation(cx: &mut Te
     let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
     click(
         &mut visual,
-        leak(global_preset_row_selector(
+        leak(object_selector(
             Kind::ReasoningPreset,
             DEEPSEEK_REASONING_PRESET_ID,
         )),
@@ -1445,11 +1430,11 @@ async fn moving_the_cursor_to_another_preset_renders_it_at_once_and_hides_the_la
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
-    let deepseek = leak(global_preset_row_selector(
+    let deepseek = leak(object_selector(
         Kind::ReasoningPreset,
         DEEPSEEK_REASONING_PRESET_ID,
     ));
-    let off = leak(global_preset_row_selector(
+    let off = leak(object_selector(
         Kind::ReasoningPreset,
         OFF_REASONING_PRESET_ID,
     ));
@@ -1482,10 +1467,6 @@ fn open_library_on(cx: &mut TestAppContext, kind: Kind) -> (Entity<AppView>, Vis
     let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(kind)));
     (view, visual)
-}
-
-fn global_rows(view: &Entity<AppView>, visual: &VisualTestContext, kind: Kind) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, cx| library.global_preset_rows(kind, cx))
 }
 
 fn wait_for_global_presets(view: &Entity<AppView>, visual: &mut VisualTestContext) {
@@ -1549,13 +1530,10 @@ async fn the_context_and_reasoning_lists_badge_the_default_the_built_ins_and_the
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_library_on(cx, Kind::ContextPreset);
 
-    assert_eq!(
-        global_rows(&view, &visual, Kind::ContextPreset),
-        ["Default, Default, Built-in"]
-    );
+    assert_eq!(row_labels(&view, &visual), ["Default, Default, Built-in"]);
     click(&mut visual, leak(rail_selector(Kind::ReasoningPreset)));
     assert_eq!(
-        global_rows(&view, &visual, Kind::ReasoningPreset),
+        row_labels(&view, &visual),
         ["DeepSeek, Built-in", "Off, Default, Built-in, Locked"]
     );
 }
@@ -1567,27 +1545,36 @@ async fn off_has_no_edit_or_delete_and_the_context_default_has_no_delete(cx: &mu
 
     click(
         &mut visual,
-        leak(global_preset_row_selector(
+        leak(object_selector(
             Kind::ReasoningPreset,
             OFF_REASONING_PRESET_ID,
         )),
     );
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
-    assert!(rendered(&mut visual, GLOBAL_PRESET_DUPLICATE_SELECTOR).is_some());
+    assert_eq!(
+        rendered(&mut visual, action(Kind::ReasoningPreset, Act::Edit)),
+        None
+    );
+    assert_eq!(
+        rendered(&mut visual, action(Kind::ReasoningPreset, Act::Delete)),
+        None
+    );
+    assert!(rendered(&mut visual, action(Kind::ReasoningPreset, Act::Duplicate)).is_some());
     press(&mut visual, "enter");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
 
     click(&mut visual, leak(rail_selector(Kind::ContextPreset)));
     click(
         &mut visual,
-        leak(global_preset_row_selector(
+        leak(object_selector(
             Kind::ContextPreset,
             DEFAULT_CONTEXT_PRESET_ID,
         )),
     );
-    assert!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR), None);
+    assert!(rendered(&mut visual, action(Kind::ContextPreset, Act::Edit)).is_some());
+    assert_eq!(
+        rendered(&mut visual, action(Kind::ContextPreset, Act::Delete)),
+        None
+    );
 }
 
 const BLOCKED_STORY_STRING: &str = "the context preset cannot be saved until its errors are \
@@ -1602,12 +1589,12 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
     let before = stored_context(DEFAULT_CONTEXT_PRESET_ID);
     click(
         &mut visual,
-        leak(global_preset_row_selector(
+        leak(object_selector(
             Kind::ContextPreset,
             DEFAULT_CONTEXT_PRESET_ID,
         )),
     );
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::ContextPreset, Act::Edit));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Context presets / Default")
@@ -1651,7 +1638,7 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
         "{{persona}}{{mood}}"
     );
     assert_eq!(
-        global_rows(&view, &visual, Kind::ContextPreset),
+        row_labels(&view, &visual),
         ["Default, Default, Built-in \u{b7} edited"]
     );
 }
@@ -1664,12 +1651,12 @@ async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_r
     let (view, mut visual) = open_library_on(cx, Kind::ReasoningPreset);
     click(
         &mut visual,
-        leak(global_preset_row_selector(
+        leak(object_selector(
             Kind::ReasoningPreset,
             DEEPSEEK_REASONING_PRESET_ID,
         )),
     );
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::ReasoningPreset, Act::Edit));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Reasoning presets / DeepSeek")
@@ -1732,14 +1719,6 @@ fn open_instruct_library_after(
     (view, visual)
 }
 
-fn instruct_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, cx| {
-        library
-            .global_preset_note(Kind::InstructPreset, cx)
-            .map(str::to_owned)
-    })
-}
-
 #[gpui::test]
 async fn restore_built_in_shows_only_on_an_edited_built_in_and_clears_its_badge_after_a_typed_confirmation(
     cx: &mut TestAppContext,
@@ -1749,33 +1728,42 @@ async fn restore_built_in_shows_only_on_an_edited_built_in_and_clears_its_badge_
         preset_store::save(db, chatml_id(), &edited_chatml()).unwrap();
     });
     assert!(
-        instruct_rows(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        row_labels(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
         "{:?}",
-        instruct_rows(&view, &visual)
+        row_labels(&view, &visual)
     );
     click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Restore)),
+        None
+    );
     click(&mut visual, instruct_row(DEFAULT_INSTRUCT_PRESET_ID));
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Restore)),
+        None
+    );
     click(&mut visual, instruct_row(chatml_id()));
 
-    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     activate_focused(&mut visual);
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(stored_instruct(chatml_id()).separator_sequence, "<sep>");
 
-    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
     assert!(
-        instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()),
+        row_labels(&view, &visual).contains(&"ChatML, Built-in".to_owned()),
         "{:?}",
-        instruct_rows(&view, &visual)
+        row_labels(&view, &visual)
     );
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Restore)),
+        None
+    );
 }
 
 /// The title of the confirmation the menu entry `downs` presses of the down key reach on the
@@ -1847,11 +1835,11 @@ async fn restore_built_in_is_refused_in_the_list_while_another_preset_holds_the_
     });
     click(&mut visual, instruct_row(chatml_id()));
 
-    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
-    assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
+    assert_eq!(list_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
     assert_eq!(stored_instruct(chatml_id()), renamed);
 }
 
@@ -1879,7 +1867,7 @@ async fn a_restore_refused_after_the_library_closed_says_so_in_a_toast(cx: &mut 
 
     for (restore, says) in [
         (
-            GLOBAL_PRESET_RESTORE_SELECTOR,
+            action(Kind::InstructPreset, Act::Restore),
             "Could not restore the preset",
         ),
         (
@@ -1914,21 +1902,21 @@ async fn restore_deleted_built_ins_shows_only_while_one_is_missing_and_brings_it
         None
     );
     click(&mut visual, instruct_row(chatml_id()));
-    click(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
-    assert!(!instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
+    assert!(!row_labels(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
 
     click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
-    assert!(instruct_rows(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
+    assert!(row_labels(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
     assert_eq!(
         rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR),
         None
     );
-    assert_eq!(instruct_note(&view, &visual), None);
+    assert_eq!(list_note(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -1945,7 +1933,7 @@ async fn restore_deleted_built_ins_reports_each_refusal_and_stays_while_one_is_m
     click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
-    assert_eq!(instruct_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
+    assert_eq!(list_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
     assert!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR).is_some());
     assert!(
         stored_database()
@@ -1969,9 +1957,9 @@ fn export_from_the_details(
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = exported_path(&out, file_name);
     click(&mut visual, leak(rail_selector(kind)));
-    click(&mut visual, leak(global_preset_row_selector(kind, id)));
+    click(&mut visual, leak(object_selector(kind, id)));
 
-    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    click(&mut visual, action(kind, Act::Export));
     answer_save_dialog(&mut visual, Some(file.clone()));
     wait_until(&mut visual, |_| {
         matches!(shown.borrow().last(), Some(FeedbackText::Toast(_)))
@@ -2041,14 +2029,17 @@ async fn a_locked_preset_can_be_exported_and_a_cancelled_dialog_writes_nothing(
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_instruct_library(cx);
     click(&mut visual, instruct_row(RAW_INSTRUCT_PRESET_ID));
-    assert_eq!(rendered(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, action(Kind::InstructPreset, Act::Edit)),
+        None
+    );
     assert_eq!(rendered(&mut visual, "Export\u{2026}"), None);
-    hover(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    hover(&mut visual, action(Kind::InstructPreset, Act::Export));
     visual.executor().advance_clock(Duration::from_secs(1));
     visual.run_until_parked();
     assert!(rendered(&mut visual, "Export\u{2026}").is_some());
 
-    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Export));
     answer_save_dialog(&mut visual, None);
 
     assert_eq!(toast_count(&mut visual), 0);
@@ -2063,7 +2054,7 @@ async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut
     let out = tempfile::tempdir().expect("a directory to save in");
     let unwritable = out.path().join("missing").join("chatml.json");
 
-    click(&mut visual, GLOBAL_PRESET_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Export));
     answer_save_dialog(&mut visual, Some(unwritable.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
@@ -2089,7 +2080,7 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(&mut visual, instruct_row(chatml_id()));
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
     let preview = instruct_preview(&view, &visual);
     wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
         source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nHello")
@@ -2151,12 +2142,12 @@ async fn restoring_a_built_in_restored_elsewhere_meanwhile_says_there_is_nothing
     preset_store::restore::<InstructPreset>(&stored_database(), chatml_id())
         .expect("restored outside the window");
 
-    click(&mut visual, GLOBAL_PRESET_RESTORE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(
-        instruct_note(&view, &visual).as_deref(),
+        list_note(&view, &visual).as_deref(),
         Some(
             "the instruct preset ChatML is not an edited built-in, so there is nothing to restore"
         )
@@ -2179,7 +2170,7 @@ async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mu
     let (view, mut visual) = open_instruct_library(cx);
     click(&mut visual, instruct_row(alpaca_id()));
 
-    click(&mut visual, GLOBAL_PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Delete));
 
     assert_eq!(
         shown.borrow().last(),
@@ -2203,11 +2194,11 @@ async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mu
             .is_err()
     );
     assert!(
-        !instruct_rows(&view, &visual)
+        !row_labels(&view, &visual)
             .iter()
             .any(|row| row.starts_with("Alpaca")),
         "{:?}",
-        instruct_rows(&view, &visual)
+        row_labels(&view, &visual)
     );
 }
 
@@ -2218,7 +2209,7 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_instruct_library(cx);
     click(&mut visual, instruct_row(chatml_id()));
-    click(&mut visual, GLOBAL_PRESET_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
     click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(&mut visual, "alpaca");

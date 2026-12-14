@@ -1,59 +1,96 @@
 //! What the Library does with the answer to a [`LibraryRequest`](super::LibraryRequest): the lists
 //! it shows again, and the editor, row or cursor the answer is for.
 
-use adamantine_app::preset_store::PresetEntry;
-use adamantine_app::worldbooks::WorldBookSummary;
-use adamantine_core::sampling::SamplingPreset;
-use adamantine_core::text::folded_name;
 use gpui::{Context, Window};
 
-use super::Library;
 use super::character_editor::CharacterEditor;
 use super::context_editor::ContextEditor;
 use super::editor::EditorId;
 use super::instruct_editor::InstructEditor;
+use super::items::{Item, ListedMacro};
 use super::macro_editor::MacroEditor;
 use super::persona_editor::PersonaEditor;
 use super::reasoning_editor::ReasoningEditor;
 use super::regex_editor::RegexEditor;
-use super::request::{Draft, ItemId, Listing, RowItem, with_preset_kind};
+use super::request::{Draft, ItemId, Listing};
 use super::sampling_editor::SamplingEditor;
 use super::system_prompt_editor::SystemPromptEditor;
 use super::world_book_editor::WorldBookEditor;
+use super::{Kind, Library};
 
 impl Library {
     /// Shows `listing` in place of what its list showed, and keeps the selection.
     pub(crate) fn show(&mut self, listing: Listing, window: &mut Window, cx: &mut Context<Self>) {
         match listing {
             Listing::Cards(entries) => self.load(entries, cx),
-            Listing::WorldBooks(listed) => self.show_world_books(listed, cx),
-            Listing::SamplingPresets(listed) => self.show_presets(listed, cx),
-            Listing::InstructPresets(listed) => self.show_global_presets(listed, cx),
-            Listing::ContextPresets(listed) => self.show_global_presets(listed, cx),
-            Listing::ReasoningPresets(listed) => self.show_global_presets(listed, cx),
-            Listing::SystemPrompts(listed) => self.show_system_prompts(listed, cx),
-            Listing::RegexRules(listed) => self.show_regex_rules(listed, window, cx),
-            Listing::Macros(listed) => self.show_macros(listed, cx),
+            Listing::WorldBooks(listed) => {
+                self.relist(Kind::WorldBook, listed, Item::WorldBook, cx);
+            }
+            Listing::SamplingPresets(listed) => {
+                self.relist(Kind::SamplingPreset, listed, Item::SamplingPreset, cx);
+            }
+            Listing::GlobalPresets(kind, listed) => {
+                self.relist(kind.into(), listed, Item::GlobalPreset, cx);
+            }
+            Listing::SystemPrompts(listed) => {
+                self.relist(Kind::SystemPrompt, listed, Item::SystemPrompt, cx);
+                self.leave_empty_detail_view();
+            }
+            Listing::RegexRules(listed) => self.keeping_rule_focus(window, cx, |library, cx| {
+                let listed = listed.map(|rules| {
+                    let rules = rules.into_iter();
+                    rules.map(|rule| library.listed_rule(rule, cx)).collect()
+                });
+                library.relist(Kind::RegexRule, listed, Item::RegexRule, cx);
+            }),
+            Listing::Macros(listed) => {
+                let item = |stored| Item::Macro(ListedMacro::new(stored));
+                self.relist(Kind::Macro, listed, item, cx);
+            }
         }
     }
 
-    /// Puts the cursor of its list on `item`.
+    /// Lists each of `listed` as the `item` it is, or why they could not be read.
+    fn relist<T>(
+        &mut self,
+        kind: Kind,
+        listed: anyhow::Result<Vec<T>>,
+        item: impl FnMut(T) -> Item,
+        cx: &mut Context<Self>,
+    ) {
+        let items = listed
+            .map(|listed| listed.into_iter().map(item).collect())
+            .map_err(|error| format!("{error:#}"));
+        self.browser.relist(kind, items, cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor of its list on `item`, while that list is on show.
     pub(crate) fn select_item(
         &mut self,
         item: &ItemId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match item {
-            ItemId::Card(card) => self.select_card(card, cx),
-            ItemId::Row(RowItem::WorldBook(id)) => self.select_world_book(*id, cx),
-            ItemId::Row(RowItem::SamplingPreset(id)) => self.select_preset(*id, cx),
-            ItemId::Row(RowItem::GlobalPreset(kind, id)) => {
-                with_preset_kind!(kind, T => self.select_global_preset::<T>(*id, cx));
-            }
-            ItemId::SystemPrompt(id) => self.select_system_prompt(*id, cx),
-            ItemId::RegexRule(id) => self.select_regex_rule(*id, window, cx),
-            ItemId::Macro(name) => self.select_macro(folded_name(name), cx),
+        if item.kind() != self.browser.kind {
+            return;
+        }
+        if let ItemId::Card(card) = item {
+            self.select_card(card, cx);
+            return;
+        }
+        self.keeping_rule_focus(window, cx, |library, cx| {
+            library.browser.select_id(&item.row(), cx);
+        });
+        cx.notify();
+    }
+
+    /// Says why the last change asked of the list of `kind`, or of its selected row, did nothing,
+    /// or, with `None`, clears what was said.
+    pub(crate) fn show_note(&mut self, kind: Kind, note: Option<String>, cx: &mut Context<Self>) {
+        if kind == self.browser.kind {
+            self.browser.note = note.map(Into::into);
+            cx.notify();
         }
     }
 
@@ -103,39 +140,22 @@ impl Library {
         }
     }
 
-    /// Ends the rename of `row` to `name`, with the cursor on it, or says at the row why `name` was
-    /// refused. Returns `false`, and leaves the row as it is, when its input no longer holds that
-    /// name.
-    pub(crate) fn rename_answered(
-        &mut self,
-        row: RowItem,
-        name: &str,
-        answer: Result<(), &str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match row {
-            RowItem::WorldBook(id) => {
-                self.renamed::<WorldBookSummary>(id, name, answer, window, cx)
-            }
-            RowItem::SamplingPreset(id) => {
-                self.renamed::<SamplingPreset>(id, name, answer, window, cx)
-            }
-            RowItem::GlobalPreset(kind, id) => with_preset_kind!(kind, T => {
-                self.renamed::<PresetEntry<T>>(id, name, answer, window, cx)
-            }),
-        }
-    }
-
     /// Puts the focus where the cursor is after `item` was deleted: the question that had it gives
     /// it back to the cards or the Macros, which neither an emptied list nor the details view draws.
     pub(crate) fn deleted(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         match item {
-            ItemId::Macro(_) if self.macros.rows.shown_count() == 0 => {
-                self.focus_filter(window, cx);
-            }
-            ItemId::Card(_) | ItemId::Macro(_) => self.close_detail_view(window, cx),
+            ItemId::Card(_) => self.close_detail_view(window, cx),
+            ItemId::Macro(_) => self.return_to_rows(window, cx),
             ItemId::Row(_) | ItemId::SystemPrompt(_) | ItemId::RegexRule(_) => {}
+        }
+    }
+
+    /// Focuses the rows the last deletion left, or the filter when it left none.
+    pub(crate) fn return_to_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.selected().is_none() {
+            self.focus_filter(window, cx);
+        } else {
+            self.close_detail_view(window, cx);
         }
     }
 }

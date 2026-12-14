@@ -13,8 +13,7 @@ use gpui_component::v_flex;
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
 };
-use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
-use super::preset_form::PresetForm;
+use super::preset_form::{GlobalDraft, PresetForm};
 use super::turn_prompt_preview::beside_preview;
 use super::{Kind, LibraryEvent};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
@@ -105,7 +104,7 @@ impl ContextEditor {
 }
 
 impl LibraryEditor for ContextEditor {
-    const KIND: Kind = ContextPreset::LIBRARY_KIND;
+    const KIND: Kind = Kind::ContextPreset;
 
     type Stored = GlobalDraft<ContextPreset>;
 

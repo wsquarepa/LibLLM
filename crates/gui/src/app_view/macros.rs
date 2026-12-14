@@ -8,7 +8,7 @@ use gpui::{Context, Window};
 
 use super::work::Read;
 use super::{AppView, Screen};
-use crate::library::Arrival;
+use crate::library::{Arrival, Kind};
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.
@@ -22,7 +22,12 @@ pub struct MacroLookupHold {
 
 impl AppView {
     pub(super) fn open_macros(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_library(|library, window, cx| library.browse_macros(window, cx), cx);
+        self.open_library(
+            |library, window, cx| {
+                library.browse(Kind::Macro, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Expands a named invocation and gives its outcome back to the composer that submitted it.

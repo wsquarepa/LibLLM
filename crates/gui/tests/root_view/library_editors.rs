@@ -10,15 +10,15 @@ use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR}
 #[cfg(unix)]
 use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::library::{
+    Act, CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_SAVE_SELECTOR, EMPTY_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
+    NEW_SELECTOR, rail_selector,
+};
 #[cfg(unix)]
 use adamantine_gui::library::{
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, PERSONA_EDITOR_PICTURE_SELECTOR,
     PersonaEditor,
-};
-use adamantine_gui::library::{
-    CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
-    EDITOR_SAVE_SELECTOR, EMPTY_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
 use gpui::Image;
@@ -519,7 +519,7 @@ async fn the_log_names_each_changed_object_by_its_id_and_never_a_macro(cx: &mut 
     type_into_focus(&mut visual, "Kept");
     press(&mut visual, DUPLICATE_ITEM_KEYS);
     let copy = stored_id("worldbooks", "Kept (copy)");
-    click(&mut visual, WORLD_BOOK_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     let with_ids = STORED_KINDS.iter().filter(|(kind, _)| *kind != Kind::Macro);

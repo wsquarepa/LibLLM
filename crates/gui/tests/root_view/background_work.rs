@@ -19,7 +19,7 @@ use adamantine_gui::app_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::{Kind, card_selector, rail_selector, regex_rule_row_selector};
+use adamantine_gui::library::{Kind, object_selector, rail_selector};
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, TLS_SELECTOR,
@@ -78,7 +78,7 @@ impl Write {
                     .expect("the rules are listed")[0]
                     .id;
                 show_library(visual, Kind::RegexRule);
-                click(visual, leak(regex_rule_row_selector(rule)));
+                click(visual, leak(object_selector(Kind::RegexRule, rule)));
             }
             Self::Preset => {
                 show_library(visual, Kind::SamplingPreset);
@@ -675,7 +675,7 @@ fn delete_bob_then_open_settings(
     show_library(&mut visual, Kind::Character);
     click(
         &mut visual,
-        leak(card_selector(Kind::Character, bob.uuid())),
+        leak(object_selector(Kind::Character, bob.uuid())),
     );
     keys(&mut visual, "delete");
     let key = derived_keys(PASSKEY).db_key().clone();

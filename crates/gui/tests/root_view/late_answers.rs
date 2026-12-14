@@ -36,8 +36,7 @@ use adamantine_gui::library::{
     CharacterEditor, EDITOR_NAME_ERROR_SELECTOR,
 };
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, card_selector, global_preset_row_selector,
-    rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, object_selector, rail_selector,
 };
 use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
@@ -95,15 +94,10 @@ async fn a_library_reopened_before_a_preset_is_duplicated_lists_the_presets(
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let kind = Kind::InstructPreset;
     show_section(&mut visual, kind);
-    let rows = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        library(view, visual).read_with(visual, |library, cx| {
-            library.global_preset_rows(kind, cx).len()
-        })
-    };
-    let before = rows(&view, &visual);
+    let before = row_labels(&view, &visual).len();
     click(
         &mut visual,
-        leak(global_preset_row_selector(kind, DEFAULT_INSTRUCT_PRESET_ID)),
+        leak(object_selector(kind, DEFAULT_INSTRUCT_PRESET_ID)),
     );
     let held = hold_write_lock();
     press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
@@ -111,7 +105,7 @@ async fn a_library_reopened_before_a_preset_is_duplicated_lists_the_presets(
     press_unsettled(&mut visual, "escape");
     reopen_library(&mut visual, kind, held);
 
-    assert_eq!(rows(&view, &visual), before + 1);
+    assert_eq!(row_labels(&view, &visual).len(), before + 1);
 }
 
 #[gpui::test]
@@ -367,9 +361,7 @@ async fn a_refused_rename_says_so_in_a_toast_and_not_at_the_name_typed_since(
 
     let (view, visual) = rename_twice(cx, "default", "Second!");
 
-    let refusal = library(&view, &visual).read_with(&visual, |library, _| {
-        library.rename_error().map(str::to_owned)
-    });
+    let refusal = rename_error(&view, &visual);
     assert_eq!(refusal, None);
     assert_toast_text(&shown, "Could not rename the preset");
 }
@@ -399,7 +391,7 @@ async fn an_editor_asked_for_in_a_section_left_since_does_not_open(cx: &mut Test
     let (startup, _, creative) = startup_with_preset();
     let ada = import_card(&stored_database(), ADA_CARD);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let character = leak(card_selector(Kind::Character, ada.uuid()));
+    let character = leak(object_selector(Kind::Character, ada.uuid()));
     for (kind, row, edit) in [
         (Kind::SamplingPreset, preset_row(creative), "enter"),
         (Kind::Character, character, "f2"),
@@ -571,7 +563,7 @@ async fn closing_the_library_drops_the_editor_or_question_that_waits_to_open(
         click_unsettled(&mut visual, leak(rail_selector(Kind::Character)));
         click_unsettled(
             &mut visual,
-            leak(card_selector(Kind::Character, ada.uuid())),
+            leak(object_selector(Kind::Character, ada.uuid())),
         );
         press_unsettled(&mut visual, asks);
 

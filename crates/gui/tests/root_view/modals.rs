@@ -23,8 +23,7 @@ use adamantine_gui::confirm::{
 use adamantine_gui::edit_group::EDIT_GROUP_CLOSE_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, Kind, THEME_DUPLICATE_SELECTOR,
-    rail_selector,
+    Act, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, Kind, rail_selector,
 };
 use adamantine_gui::new_chat::{
     NewChatWizard, WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR,
@@ -383,7 +382,7 @@ async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAp
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::Theme)));
     click(&mut visual, "library-theme-row-Dark");
-    click(&mut visual, THEME_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::Theme, Act::Duplicate));
     assert_ne!(window_colour(&mut visual), configured);
 
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);

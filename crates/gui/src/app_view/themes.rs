@@ -21,7 +21,7 @@ use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    Arrival, EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
+    Arrival, EditorId, Kind, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
     ThemeEditor, ThemeEditorStart, ThemeRequest,
 };
 use crate::settings_modal::Section;
@@ -87,7 +87,7 @@ impl AppView {
     pub(super) fn open_themes(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.open_library(
             |library, window, cx| {
-                if !library.browse_themes(window, cx) {
+                if !library.browse(Kind::Theme, window, cx) {
                     feedback::failure(
                         "Could not open Themes",
                         "The Library has an editor or an import open. Close it to open Themes.",
@@ -378,7 +378,7 @@ impl AppView {
             library.saved::<ThemeEditor>(
                 editor,
                 StoredThemeDraft { path, draft },
-                |library, _, _| library.select_theme(&name),
+                |library, _, cx| library.select_theme(&name, cx),
                 window,
                 cx,
             );
@@ -500,7 +500,7 @@ impl AppView {
                     reported.finish(window, cx);
                     if let Some(library) = view.library().cloned() {
                         library.update(cx, |library, cx| {
-                            library.return_to_themes_after_delete(window, cx);
+                            library.return_to_rows(window, cx);
                         });
                     }
                 }

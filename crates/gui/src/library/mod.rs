@@ -6,8 +6,9 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
+mod actions;
 mod answers;
-mod card_deleting;
+mod browser;
 mod cards;
 mod character_editor;
 mod colour_field;
@@ -16,40 +17,31 @@ mod detail;
 mod draft_identity;
 mod editing;
 mod editor;
-mod global_preset_detail;
-mod global_preset_list;
 mod grid;
 mod importing;
 mod instruct_editor;
-mod macro_detail;
+mod item_details;
+mod items;
 mod macro_editor;
-mod macro_list;
+mod opening;
 mod persona_editor;
-mod preset_detail;
 mod preset_form;
-mod preset_list;
 mod rail;
 mod reasoning_editor;
-mod regex_detail;
 mod regex_editor;
 mod regex_list;
 mod request;
 mod row_list;
 mod sampling_editor;
 mod system_prompt_editor;
-mod system_prompts;
 mod theme_colours;
-mod theme_detail;
 mod theme_editor;
 mod theme_list;
 mod toolbar;
 mod toolkit_colour;
 mod turn_prompt_preview;
-mod world_book_detail;
 mod world_book_draft;
-mod world_book_editing;
 mod world_book_editor;
-mod world_book_list;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -59,7 +51,7 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntries, LibraryEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::import::ImportKind;
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset};
+use adamantine_core::preset::PresetKind;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, Hsla, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
@@ -69,6 +61,8 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
+pub use self::actions::{Act, action_selector};
+use self::browser::Browser;
 pub(crate) use self::cards::{CardSource, CardStart};
 pub use self::character_editor::{
     CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
@@ -95,15 +89,6 @@ pub use self::editor::{
     DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
 };
-pub use self::global_preset_detail::{
-    GLOBAL_PRESET_BADGES_SELECTOR, GLOBAL_PRESET_DELETE_SELECTOR, GLOBAL_PRESET_DUPLICATE_SELECTOR,
-    GLOBAL_PRESET_EDIT_SELECTOR, GLOBAL_PRESET_EXPORT_SELECTOR, GLOBAL_PRESET_RESTORE_SELECTOR,
-};
-use self::global_preset_list::PresetShelf;
-pub use self::global_preset_list::{
-    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, global_preset_row_selector,
-};
-pub(crate) use self::global_preset_list::{GlobalDraft, LibraryPreset};
 pub(crate) use self::grid::{
     CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,
     moved, name_matches, render_card_grid,
@@ -115,23 +100,18 @@ pub use self::instruct_editor::{
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
     InstructField, instruct_field_selector, instruct_stop_remove_selector, instruct_stop_selector,
 };
+pub use self::item_details::{
+    GLOBAL_PRESET_BADGES_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
+};
 pub use self::macro_editor::MacroEditor;
-use self::macro_list::MacroList;
 pub use self::persona_editor::{
     PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
     PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SELECTOR, PersonaEditor,
 };
-pub use self::preset_detail::{
-    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
-};
-use self::preset_list::PresetList;
-pub use self::preset_list::preset_row_selector;
+pub(crate) use self::preset_form::GlobalDraft;
 pub use self::reasoning_editor::{
     REASONING_EDITOR_PREFIX_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
     ReasoningEditor,
-};
-pub use self::regex_detail::{
-    REGEX_DELETE_SELECTOR, REGEX_DUPLICATE_SELECTOR, REGEX_EDIT_SELECTOR,
 };
 pub(crate) use self::regex_editor::RegexDraft;
 pub use self::regex_editor::{
@@ -141,11 +121,9 @@ pub use self::regex_editor::{
     RegexEditor, regex_scope_selector, regex_target_selector,
 };
 use self::regex_list::RegexList;
-pub use self::regex_list::{
-    REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
-};
+pub use self::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
 pub(crate) use self::request::{
-    Draft, ExportRequest, ItemId, LibraryRequest, Listing, Relists, RowItem, StoredList,
+    AnyPreset, Draft, ExportRequest, ItemId, LibraryRequest, Listing, Relists, RowItem, StoredList,
     with_preset_kind,
 };
 pub use self::row_list::RENAME_ERROR_SELECTOR;
@@ -155,25 +133,19 @@ pub use self::sampling_editor::{
 };
 pub(crate) use self::system_prompt_editor::SystemPromptDraft;
 pub use self::system_prompt_editor::SystemPromptEditorStart;
-use self::system_prompts::SystemPromptList;
 pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
-pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
 pub(crate) use self::theme_editor::{StoredThemeDraft, ThemeDraft};
 pub use self::theme_editor::{
     THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
     ThemeEditor, theme_mode_selector,
 };
-use self::theme_list::ThemeList;
 pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};
+pub use self::toolbar::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
 pub(crate) use self::turn_prompt_preview::{Pace, PreviewOutcome, PreviewWanted};
 pub use self::turn_prompt_preview::{
     PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_SOURCE_SELECTOR,
     TURN_PROMPT_PREVIEW_TOKENS_SELECTOR, TurnPromptPreviewPane, source_option_selector,
-};
-pub use self::world_book_detail::{
-    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
-    WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
 };
 pub(crate) use self::world_book_draft::{WorldBookDraft, entry_name};
 pub use self::world_book_editor::{
@@ -184,8 +156,6 @@ pub use self::world_book_editor::{
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
     WorldBookEditor, entry_row_selector, key_chip_selector,
 };
-use self::world_book_list::WorldBookList;
-pub use self::world_book_list::world_book_row_selector;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
@@ -198,7 +168,6 @@ pub use crate::ordered_list::{
 };
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
-use crate::row_menu::RowMenu;
 use crate::settings::SettingsStore;
 use crate::settings_modal::Section;
 use crate::theme::type_scale::HEADING_SIZE;
@@ -208,18 +177,6 @@ pub const CLOSE_SELECTOR: &str = "library-close";
 pub const DETAIL_SELECTOR: &str = "library-detail";
 pub const BACK_SELECTOR: &str = "library-back";
 pub const CHANGE_PICTURE_SELECTOR: &str = "library-change-picture";
-/// The details' Edit… of the character at the cursor.
-pub const CHARACTER_EDIT_SELECTOR: &str = "library-character-edit";
-/// The details' Duplicate of the character at the cursor.
-pub const CHARACTER_DUPLICATE_SELECTOR: &str = "library-character-duplicate";
-/// The details' Edit… of the persona at the cursor.
-pub const PERSONA_EDIT_SELECTOR: &str = "library-persona-edit";
-/// The details' Duplicate of the persona at the cursor.
-pub const PERSONA_DUPLICATE_SELECTOR: &str = "library-persona-duplicate";
-/// The details' Delete of the character at the cursor.
-pub const CHARACTER_DELETE_SELECTOR: &str = "library-character-delete";
-/// The details' Delete of the persona at the cursor.
-pub const PERSONA_DELETE_SELECTOR: &str = "library-persona-delete";
 pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
@@ -257,7 +214,6 @@ actions!(
         NewItem,
         DuplicateItem,
         EditItem,
-        RenameItem,
         DeleteItem,
         ToggleItem,
         ShowItemMenu,
@@ -317,39 +273,49 @@ impl Kind {
             Self::SystemPrompt => "system-prompt",
             Self::RegexRule => "regex-rule",
             Self::Macro => "macro",
+            Self::Theme => "theme",
+        }
+    }
+
+    /// What the kind holds, as it is written within a sentence.
+    fn plural(self) -> &'static str {
+        match self {
+            Self::Character => "characters",
+            Self::Persona => "personas",
+            Self::WorldBook => "World books",
+            Self::SamplingPreset => "sampling presets",
+            Self::InstructPreset => "instruct presets",
+            Self::ContextPreset => "context presets",
+            Self::ReasoningPreset => "reasoning presets",
+            Self::SystemPrompt => "system prompts",
+            Self::RegexRule => "regex rules",
+            Self::Macro => "macros",
             Self::Theme => "themes",
         }
     }
 
-    fn empty_label(self) -> &'static str {
-        match self {
-            Self::Character => "No characters",
-            Self::Persona => "No personas",
-            Self::WorldBook => "No World books",
-            Self::SamplingPreset => "No sampling presets",
-            Self::InstructPreset => "No instruct presets",
-            Self::ContextPreset => "No context presets",
-            Self::ReasoningPreset => "No reasoning presets",
-            Self::SystemPrompt => "No system prompts",
-            Self::RegexRule => "No regex rules",
-            Self::Macro => "No macros",
-            Self::Theme => "No themes",
-        }
+    fn empty_label(self) -> String {
+        format!("No {}", self.plural())
     }
 
-    fn filter_label(self) -> &'static str {
+    fn filter_label(self) -> String {
+        format!("Filter {}", self.plural())
+    }
+
+    /// The kind of presets it lists, for the kinds that ship with built-ins (ADR-0029).
+    fn preset_kind(self) -> Option<PresetKind> {
         match self {
-            Self::Character => "Filter characters",
-            Self::Persona => "Filter personas",
-            Self::WorldBook => "Filter World books",
-            Self::SamplingPreset => "Filter sampling presets",
-            Self::InstructPreset => "Filter instruct presets",
-            Self::ContextPreset => "Filter context presets",
-            Self::ReasoningPreset => "Filter reasoning presets",
-            Self::SystemPrompt => "Filter system prompts",
-            Self::RegexRule => "Filter regex rules",
-            Self::Macro => "Filter macros",
-            Self::Theme => "Filter themes",
+            Self::InstructPreset => Some(PresetKind::Instruct),
+            Self::ContextPreset => Some(PresetKind::Context),
+            Self::ReasoningPreset => Some(PresetKind::Reasoning),
+            Self::Character
+            | Self::Persona
+            | Self::WorldBook
+            | Self::SamplingPreset
+            | Self::SystemPrompt
+            | Self::RegexRule
+            | Self::Macro
+            | Self::Theme => None,
         }
     }
 
@@ -370,6 +336,16 @@ impl Kind {
     }
 }
 
+impl From<PresetKind> for Kind {
+    fn from(kind: PresetKind) -> Self {
+        match kind {
+            PresetKind::Instruct => Self::InstructPreset,
+            PresetKind::Context => Self::ContextPreset,
+            PresetKind::Reasoning => Self::ReasoningPreset,
+        }
+    }
+}
+
 impl CardKind {
     fn kind(self) -> Kind {
         match self {
@@ -379,8 +355,8 @@ impl CardKind {
     }
 }
 
-/// Names an object's grid card so headless tests can find it.
-pub fn card_selector(kind: Kind, id: Uuid) -> String {
+/// Names an object's card or row so headless tests can find it.
+pub fn object_selector(kind: Kind, id: Uuid) -> String {
     format!("library-{}-{id}", kind.key())
 }
 
@@ -431,6 +407,7 @@ pub(crate) struct PictureRequest {
 /// Opens the editor of a listed object, filled from its row.
 pub(crate) type OpenFromRow = Rc<dyn Fn(&mut Library, &mut Window, &mut Context<Library>)>;
 
+#[derive(Clone)]
 pub(crate) enum LibraryEvent {
     /// Open an editor from the rows once they show every change asked for before, unless another
     /// is asked for meanwhile. Answered by [`Library::open_stored`].
@@ -479,6 +456,7 @@ impl From<LibraryRequest> for LibraryEvent {
 }
 
 /// What the theme editor's draft asks of the window and the themes folder.
+#[derive(Clone)]
 pub(crate) enum ThemeDraftRequest {
     /// Show this theme object on the window in place of the configured theme.
     Preview(serde_json::Map<String, serde_json::Value>),
@@ -494,6 +472,7 @@ struct PictureFailure {
 }
 
 /// The Library's characters and personas, each entry under the [`PortraitId`] its card shows.
+#[derive(Default)]
 struct PortraitEntries {
     characters: Vec<LibraryEntry<PortraitId>>,
     personas: Vec<LibraryEntry<PortraitId>>,
@@ -525,8 +504,7 @@ fn portrait_entries<Id: Into<PortraitId>>(
 }
 
 pub struct Library {
-    entries: Option<Result<PortraitEntries, String>>,
-    kind: Kind,
+    entries: Result<PortraitEntries, String>,
     filter: Entity<InputState>,
     grid: CardGrid,
     detail_text: DetailText,
@@ -541,19 +519,10 @@ pub struct Library {
     rail_scroll: ScrollHandle,
     detail_focus: FocusHandle,
     back_focus: FocusHandle,
-    presets: PresetList,
-    instruct: PresetShelf<InstructPreset>,
-    context: PresetShelf<ContextPreset>,
-    reasoning: PresetShelf<ReasoningPreset>,
-    system_prompts: SystemPromptList,
+    browser: Browser,
     regex: RegexList,
-    macros: MacroList,
-    themes: ThemeList,
     /// The bytes of each theme file as the themes were last listed.
     theme_contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
-    world_books: WorldBookList,
-    /// The context menu of a card.
-    card_menu: Entity<RowMenu>,
     editor: Option<OpenEditor>,
     import: Option<OpenImport>,
     /// The import waiting while the unsaved-changes guard asks about the draft.
@@ -597,15 +566,7 @@ impl Library {
             }
         });
         let rows_changed = cx.observe_in(&cx.entity(), window, |library, _, window, cx| {
-            library.presets.rows.close_orphaned_menu(window, cx);
-            library.instruct.rows.close_orphaned_menu(window, cx);
-            library.context.rows.close_orphaned_menu(window, cx);
-            library.reasoning.rows.close_orphaned_menu(window, cx);
-            library.system_prompts.rows.close_orphaned_menu(window, cx);
-            library.regex.rows.close_orphaned_menu(window, cx);
-            library.macros.rows.close_orphaned_menu(window, cx);
-            library.themes.close_orphaned_menu(window, cx);
-            library.world_books.rows.close_orphaned_menu(window, cx);
+            library.browser.close_orphaned_menu(window, cx);
             library.preview_selected_preset(cx);
         });
         let detail_preview = cx.new(|_| TurnPromptPreviewPane::read_only());
@@ -614,8 +575,7 @@ impl Library {
                 cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));
             });
         Self {
-            entries: None,
-            kind,
+            entries: Ok(PortraitEntries::default()),
             filter,
             grid: CardGrid::new(cx),
             detail_text: DetailText::default(),
@@ -628,17 +588,9 @@ impl Library {
             rail_scroll: ScrollHandle::new(),
             detail_focus: cx.focus_handle(),
             back_focus: cx.focus_handle().tab_stop(true),
-            presets: PresetList::new(cx),
-            instruct: PresetShelf::new(cx),
-            context: PresetShelf::new(cx),
-            reasoning: PresetShelf::new(cx),
-            system_prompts: SystemPromptList::new(cx),
+            browser: Browser::new(kind, cx),
             regex: RegexList::new(cx),
-            macros: MacroList::new(cx),
-            themes: ThemeList::new(cx),
             theme_contents: Rc::default(),
-            world_books: WorldBookList::new(cx),
-            card_menu: cx.new(|_| RowMenu::default()),
             editor: None,
             import: None,
             held_import: None,
@@ -658,17 +610,13 @@ impl Library {
         self.filter.read(cx).focus_handle(cx)
     }
 
-    /// Shows the stored characters and personas, or why they could not be read, and closes a card
-    /// menu, whose card may be gone.
+    /// Shows the stored characters and personas, or why they could not be read.
     fn load(&mut self, entries: anyhow::Result<LibraryEntries>, cx: &mut Context<Self>) {
-        self.close_card_menu(cx);
-        self.entries = Some(
-            entries
-                .map(PortraitEntries::of)
-                .map_err(|error| format!("{error:#}")),
-        );
-        // The presets do not wait for these, so a selection among them is left alone.
-        match self.kind.cards() {
+        self.entries = entries
+            .map(PortraitEntries::of)
+            .map_err(|error| format!("{error:#}"));
+        // The rows do not wait for these, so a selection among them is left alone.
+        match self.browser.kind.cards() {
             Some(_) => self.refilter(cx),
             None => cx.notify(),
         }
@@ -676,12 +624,7 @@ impl Library {
 
     /// The section the Library shows, which an editor open in it belongs to.
     pub fn kind(&self) -> Kind {
-        self.kind
-    }
-
-    /// Whether the stored objects, or the reason they cannot be read, have arrived.
-    pub fn is_loaded(&self) -> bool {
-        self.entries.is_some()
+        self.browser.kind
     }
 
     /// The accessible labels of the cards the grid lists, in order.
@@ -690,25 +633,17 @@ impl Library {
     }
 
     /// The filter field's name, which is also its placeholder.
-    pub fn filter_label(&self) -> &'static str {
-        self.kind.filter_label()
+    pub fn filter_label(&self) -> String {
+        self.browser.kind.filter_label()
     }
 
-    /// How many objects of `kind` are stored, once they have been read.
+    /// How many objects of `kind` are stored, unless they could not be read.
     fn stored_count(&self, kind: Kind) -> Option<usize> {
-        let entries = || self.entries.as_ref()?.as_ref().ok();
+        let entries = || self.entries.as_ref().ok();
         match kind {
             Kind::Character => Some(entries()?.characters.len()),
             Kind::Persona => Some(entries()?.personas.len()),
-            Kind::SamplingPreset => self.presets.rows.count(),
-            Kind::InstructPreset => self.instruct.rows.count(),
-            Kind::ContextPreset => self.context.rows.count(),
-            Kind::ReasoningPreset => self.reasoning.rows.count(),
-            Kind::SystemPrompt => self.system_prompts.rows.count(),
-            Kind::RegexRule => self.regex.rows.count(),
-            Kind::Macro => self.macros.rows.count(),
-            Kind::Theme => self.themes.count(),
-            Kind::WorldBook => self.world_books.rows.count(),
+            _ => Some(self.browser.stored(kind).ok()?.len()),
         }
     }
 
@@ -775,57 +710,32 @@ impl Library {
     }
 
     fn selected_target(&self) -> Option<PortraitId> {
-        self.kind.cards().and(self.selected_portrait().cloned())
+        self.browser
+            .kind
+            .cards()
+            .and(self.selected_portrait().cloned())
     }
 
     /// Makes a new object of the kind on show, as the New button and its key ask.
     fn new_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.kind {
+        match self.browser.kind {
             Kind::Character => self.new_character(Arrival::List, window, cx),
             Kind::Persona => self.new_persona(window, cx),
             Kind::WorldBook => {
                 self.new_world_book(Arrival::List, window, cx);
             }
-            Kind::SamplingPreset => self.new_preset(window, cx),
-            Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
-            Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),
-            Kind::ReasoningPreset => self.new_global_preset::<ReasoningPreset>(window, cx),
+            Kind::SamplingPreset => {
+                self.open_preset_draft(PresetDraft::default(), Arrival::List, window, cx);
+            }
+            Kind::InstructPreset => self.new_global_preset(PresetKind::Instruct, window, cx),
+            Kind::ContextPreset => self.new_global_preset(PresetKind::Context, window, cx),
+            Kind::ReasoningPreset => self.new_global_preset(PresetKind::Reasoning, window, cx),
             Kind::SystemPrompt => self.new_system_prompt(window, cx),
-            Kind::RegexRule => self.new_regex_rule(window, cx),
+            Kind::RegexRule => {
+                self.open_regex_draft(RegexDraft::default(), Arrival::List, window, cx);
+            }
             Kind::Macro => self.new_macro(Arrival::List, window, cx),
             Kind::Theme => self.new_theme(window, cx),
-        }
-    }
-
-    /// Duplicates the object at the cursor of the list on show.
-    fn duplicate_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.kind {
-            Kind::Character | Kind::Persona => self.duplicate_card_at_cursor(cx),
-            Kind::WorldBook => {
-                if let Some(id) = self.selected_world_book() {
-                    self.duplicate_world_book(id, cx);
-                }
-            }
-            Kind::SamplingPreset => {
-                if let Some(id) = self.selected_preset() {
-                    self.duplicate_preset(id, cx);
-                }
-            }
-            Kind::InstructPreset => self.duplicate_selected_global_preset::<InstructPreset>(cx),
-            Kind::ContextPreset => self.duplicate_selected_global_preset::<ContextPreset>(cx),
-            Kind::ReasoningPreset => self.duplicate_selected_global_preset::<ReasoningPreset>(cx),
-            Kind::SystemPrompt => {
-                if let Some(entry) = self.system_prompts.rows.selected() {
-                    self.duplicate_system_prompt(entry.prompt.id, window, cx);
-                }
-            }
-            Kind::RegexRule => {
-                if let Some(id) = self.selected_regex_rule() {
-                    self.duplicate_regex_rule(id, cx);
-                }
-            }
-            Kind::Macro => self.duplicate_selected_macro(window, cx),
-            Kind::Theme => self.duplicate_selected_theme(window, cx),
         }
     }
 
@@ -851,40 +761,33 @@ impl Library {
     /// Lists what the filter keeps, with the cursor on the first of them.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.filter.read(cx).value().to_string();
-        match self.kind {
-            Kind::SamplingPreset => return self.filter_presets(query, cx),
-            Kind::InstructPreset => {
-                return self.filter_global_presets::<InstructPreset>(query, cx);
-            }
-            Kind::ContextPreset => {
-                return self.filter_global_presets::<ContextPreset>(query, cx);
-            }
-            Kind::ReasoningPreset => {
-                return self.filter_global_presets::<ReasoningPreset>(query, cx);
-            }
-            Kind::SystemPrompt => return self.filter_system_prompts(query, cx),
-            Kind::RegexRule => return self.filter_regex_rules(query, cx),
-            Kind::Macro => return self.filter_macros(query, cx),
-            Kind::Theme => return self.filter_themes(query, cx),
-            Kind::WorldBook => return self.filter_world_books(query, cx),
-            Kind::Character | Kind::Persona => {}
-        }
         self.set_cursor(None, cx);
-        let kept = matching_positions(self.all_cards(), &query);
-        self.grid.list(kept);
-        self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
+        if self.browser.kind.cards().is_some() {
+            let kept = matching_positions(self.all_cards(), &query);
+            self.grid.list(kept);
+            self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
+        }
+        self.browser.filter(query, cx);
+        self.leave_empty_detail_view();
         cx.notify();
+    }
+
+    /// Leaves the narrow layout's details when no system prompt is left at the cursor to show.
+    fn leave_empty_detail_view(&mut self) {
+        if self.browser.kind == Kind::SystemPrompt && self.browser.selected().is_none() {
+            self.detail_view = false;
+        }
     }
 
     pub(crate) fn switch_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_kind(kind);
-        if self.kind == kind {
+        if self.browser.kind == kind {
             return;
         }
         // The cursor points into the old kind's entries, so it goes before the kind does.
         self.set_cursor(None, cx);
-        self.settle_lists(cx);
-        self.kind = kind;
+        self.settle_list(cx);
+        self.browser.show_kind(kind);
         self.filter.update(cx, |filter, cx| {
             filter.set_value("", window, cx);
             filter.set_placeholder(kind.filter_label(), window, cx);
@@ -892,18 +795,26 @@ impl Library {
         self.refilter(cx);
     }
 
-    /// Ends whatever was in progress on a row of any list.
-    fn settle_lists(&mut self, cx: &mut Context<Self>) {
-        self.presets.settle(cx);
-        self.instruct.settle(cx);
-        self.context.settle(cx);
-        self.reasoning.settle(cx);
-        self.system_prompts.rows.close_menu(cx);
-        self.regex.settle(cx);
-        self.macros.rows.close_menu(cx);
-        self.themes.close_menu(cx);
-        self.world_books.settle(cx);
-        self.close_card_menu(cx);
+    /// Shows the list of `kind` with the focus in its filter, unless an editor or an import that
+    /// this must not replace is open. Returns whether it did.
+    pub(crate) fn browse(
+        &mut self,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.holds_editor_or_import() {
+            return false;
+        }
+        self.switch_kind(kind, window, cx);
+        self.focus_filter(window, cx);
+        true
+    }
+
+    /// Ends whatever was in progress in the list, as the user moves on from it.
+    fn settle_list(&mut self, cx: &mut Context<Self>) {
+        self.browser.settle(cx);
+        self.regex.error = None;
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -927,20 +838,10 @@ impl Library {
     /// The focus of what the kind's entries are shown in: the card grid, or a row list. The
     /// Library's own for a kind that holds nothing, which shows no entries to focus.
     fn items_focus(&self) -> &FocusHandle {
-        if self.stored_count(self.kind) == Some(0) {
-            return &self.focus;
-        }
-        match self.kind {
-            Kind::Character | Kind::Persona => self.grid.focus(),
-            Kind::WorldBook => &self.world_books.rows.focus,
-            Kind::SamplingPreset => &self.presets.rows.focus,
-            Kind::InstructPreset => &self.instruct.rows.focus,
-            Kind::ContextPreset => &self.context.rows.focus,
-            Kind::ReasoningPreset => &self.reasoning.rows.focus,
-            Kind::SystemPrompt => &self.system_prompts.rows.focus,
-            Kind::RegexRule => self.regex.focus(),
-            Kind::Macro => &self.macros.rows.focus,
-            Kind::Theme => &self.themes.focus,
+        match self.browser.kind.cards() {
+            _ if self.stored_count(self.browser.kind) == Some(0) => &self.focus,
+            Some(_) => self.grid.focus(),
+            None => self.browser.row_focus(),
         }
     }
 
@@ -1048,84 +949,80 @@ impl Library {
 
     /// The cards or rows of the kind, in a column `width` wide.
     fn items(&self, width: Pixels, layout: Layout, cx: &Context<Self>) -> AnyElement {
-        if self.stored_count(self.kind) == Some(0) {
+        let kind = self.browser.kind;
+        if self.stored_count(kind) == Some(0) {
             return self.empty_kind(cx).into_any_element();
         }
+        let list = match kind.cards() {
+            Some(cards) => {
+                render_card_grid(self, cards, width + GRID_RING * 2., layout, cx).into_any_element()
+            }
+            None => self.row_list(width, layout, cx),
+        };
         v_flex()
             .flex_1()
             .min_h_0()
             // Lines the cards or rows up with the toolbar, outside the space their focus ring
             // reserves.
             .m(-GRID_RING)
-            .when(self.kind.cards().is_some(), |items| {
-                items.on_action(cx.listener(|library, _: &EditItem, _, cx| {
-                    library.edit_card_at_cursor(cx);
-                }))
-            })
-            .when(self.kind.cards().is_some(), |items| {
-                items.on_action(cx.listener(|library, _: &DeleteItem, _, cx| {
-                    library.delete_card_at_cursor(cx);
-                }))
-            })
-            .map(|items| match self.kind {
-                Kind::Character | Kind::Persona => items.children(self.kind.cards().map(|cards| {
-                    render_card_grid(self, cards, width + GRID_RING * 2., layout, cx)
-                })),
-                Kind::WorldBook => items.child(self.world_book_list(width, layout, cx)),
-                Kind::SamplingPreset => items.child(self.preset_list(width, layout, cx)),
-                Kind::InstructPreset => {
-                    items.child(self.global_preset_list::<InstructPreset>(width, layout, cx))
-                }
-                Kind::ContextPreset => {
-                    items.child(self.global_preset_list::<ContextPreset>(width, layout, cx))
-                }
-                Kind::ReasoningPreset => {
-                    items.child(self.global_preset_list::<ReasoningPreset>(width, layout, cx))
-                }
-                Kind::SystemPrompt => items.child(self.system_prompt_rows(width, layout, cx)),
-                Kind::RegexRule => items.child(self.regex_list(layout, cx)),
-                Kind::Macro => items.child(self.macro_list(width, layout, cx)),
-                Kind::Theme => items.child(self.theme_list(width, layout, cx)),
-            })
+            .on_action(cx.listener(|library, _: &EditItem, window, cx| {
+                let act = match library.browser.kind {
+                    Kind::WorldBook
+                    | Kind::SamplingPreset
+                    | Kind::InstructPreset
+                    | Kind::ContextPreset
+                    | Kind::ReasoningPreset
+                    | Kind::SystemPrompt => Act::Rename,
+                    Kind::Character
+                    | Kind::Persona
+                    | Kind::RegexRule
+                    | Kind::Macro
+                    | Kind::Theme => Act::Edit,
+                };
+                library.act(act, window, cx);
+            }))
+            .on_action(cx.listener(|library, _: &DeleteItem, window, cx| {
+                library.act(Act::Delete, window, cx);
+            }))
+            .child(list)
             .into_any_element()
     }
 
-    /// The detail panel in `layout`, empty without anything at the cursor.
+    /// The detail panel in `layout`, empty without anything at the cursor. In the narrow layout, a
+    /// view of its own, the details start with Back.
     fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
-        let parts = match self.kind {
-            Kind::Character | Kind::Persona => self.card_detail(layout, window, cx),
-            Kind::WorldBook => self.world_book_detail(layout, cx).map(Vec::from),
-            Kind::SamplingPreset => self.preset_detail(layout, cx).map(Vec::from),
-            Kind::InstructPreset => self
-                .global_preset_detail::<InstructPreset>(layout, cx)
-                .map(Vec::from),
-            Kind::ContextPreset => self
-                .global_preset_detail::<ContextPreset>(layout, cx)
-                .map(Vec::from),
-            Kind::ReasoningPreset => self
-                .global_preset_detail::<ReasoningPreset>(layout, cx)
-                .map(Vec::from),
-            Kind::SystemPrompt => self.system_prompt_detail(layout, window, cx),
-            Kind::RegexRule => self.regex_detail(layout, cx).map(Vec::from),
-            Kind::Macro => self.macro_detail(layout, window, cx).map(Vec::from),
-            Kind::Theme => self.theme_detail(layout, cx).map(Vec::from),
-        };
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
             .rounded_br(inner_corner(cx));
-        match parts {
-            Some(parts) => panel
-                .debug_selector(|| DETAIL_SELECTOR.to_owned())
-                .children(parts),
-            None => panel,
+        let kind = self.browser.kind;
+        let described = match kind.cards() {
+            Some(_) => self.selected().map(|entry| {
+                let selector = object_selector(kind, entry.id.uuid());
+                (selector, self.card_details(entry, window, cx))
+            }),
+            None => self.browser.selected().map(|item| {
+                let mut contents = vec![detail_panel::heading(item.name()).into_any_element()];
+                contents.extend(self.item_details(item, window, cx));
+                (item.selector(), contents)
+            }),
+        };
+        let Some((selector, mut contents)) = described else {
+            return panel;
+        };
+        if layout == Layout::Narrow {
+            contents.insert(0, self.detail_back(cx).into_any_element());
         }
+        // Without its own id every object would share one scroll position.
+        let scroll = SharedString::from(format!("{selector}-details"));
+        panel
+            .debug_selector(|| DETAIL_SELECTOR.to_owned())
+            .child(detail_panel::scrolled(scroll, contents))
+            .child(self.action_bar(cx))
     }
 }
 
 impl CardGridHost for Library {
     type Id = PortraitId;
-
-    const SOURCE: &'static str = "the Library";
 
     fn card_grid(&self) -> &CardGrid {
         &self.grid
@@ -1135,27 +1032,17 @@ impl CardGridHost for Library {
         &mut self.grid
     }
 
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<PortraitId>], &str>> {
-        Some(match self.entries.as_ref()? {
-            Ok(entries) => Ok(match self.kind {
-                Kind::Character => entries.characters.as_slice(),
-                Kind::Persona => entries.personas.as_slice(),
-                Kind::WorldBook
-                | Kind::SamplingPreset
-                | Kind::InstructPreset
-                | Kind::ContextPreset
-                | Kind::ReasoningPreset
-                | Kind::SystemPrompt
-                | Kind::RegexRule
-                | Kind::Macro
-                | Kind::Theme => &[],
-            }),
-            Err(error) => Err(error.as_str()),
+    fn stored_cards(&self) -> Result<&[LibraryEntry<PortraitId>], &str> {
+        let entries = self.entries.as_ref().map_err(String::as_str)?;
+        Ok(match self.browser.kind.cards() {
+            Some(CardKind::Character) => &entries.characters,
+            Some(CardKind::Persona) => &entries.personas,
+            None => &[],
         })
     }
 
     fn card_element_selector(&self, kind: CardKind, id: &PortraitId) -> String {
-        card_selector(kind.kind(), id.uuid())
+        object_selector(kind.kind(), id.uuid())
     }
 
     fn card_width(&self, state: CardState) -> Pixels {
@@ -1261,7 +1148,7 @@ impl Render for Library {
                 if library.holds_editor_or_import() {
                     cx.propagate();
                 } else {
-                    library.duplicate_item(window, cx);
+                    library.act(Act::Duplicate, window, cx);
                 }
             }))
             .on_drag_move(
@@ -1280,16 +1167,7 @@ impl Render for Library {
                         .ok();
                 }
             }))
-            .child(self.presets.rows.row_menu.clone())
-            .child(self.instruct.rows.row_menu.clone())
-            .child(self.context.rows.row_menu.clone())
-            .child(self.reasoning.rows.row_menu.clone())
-            .child(self.system_prompts.rows.row_menu.clone())
-            .child(self.regex.rows.row_menu.clone())
-            .child(self.macros.rows.row_menu.clone())
-            .child(self.themes.row_menu.clone())
-            .child(self.world_books.rows.row_menu.clone())
-            .child(self.card_menu.clone())
+            .child(self.browser.menu.clone())
             .child(content)
             .children(overlay)
     }

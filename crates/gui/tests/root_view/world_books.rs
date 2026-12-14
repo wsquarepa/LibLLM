@@ -31,7 +31,7 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    Act, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
     EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
     ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
@@ -39,10 +39,8 @@ use adamantine_gui::library::{
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
     ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
     NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, RENAME_ERROR_SELECTOR,
-    WORLD_BOOK_DELETE_SELECTOR, WORLD_BOOK_DUPLICATE_SELECTOR, WORLD_BOOK_EDIT_SELECTOR,
-    WORLD_BOOK_EXPORT_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
-    WorldBookEditor, entry_row_selector, key_chip_selector, ordered_row_selector, rail_selector,
-    world_book_row_selector,
+    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WorldBookEditor, entry_row_selector,
+    key_chip_selector, object_selector, ordered_row_selector, rail_selector,
 };
 use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::ObjectKind;
@@ -162,15 +160,7 @@ fn show_world_books(visual: &mut VisualTestContext) {
 }
 
 fn book_row(id: Uuid) -> &'static str {
-    leak(world_book_row_selector(id))
-}
-
-fn book_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| library.world_book_labels())
-}
-
-fn selected_book(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, _| library.selected_world_book())
+    leak(object_selector(Kind::WorldBook, id))
 }
 
 fn book_details(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<[String; 3]> {
@@ -191,16 +181,16 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
     show_world_books(&mut visual);
 
     assert_eq!(
-        book_labels(&view, &visual),
+        row_labels(&view, &visual),
         ["Alpha, 3 entries", "beta, 1 entry", "Coastline, 0 entries"]
     );
     press(&mut visual, filter_shortcut());
     type_into_focus(&mut visual, "COAST");
-    assert_eq!(book_labels(&view, &visual), ["Coastline, 0 entries"]);
+    assert_eq!(row_labels(&view, &visual), ["Coastline, 0 entries"]);
     press(&mut visual, "ctrl-a backspace");
 
     click(&mut visual, book_row(books.alpha));
-    assert_eq!(selected_book(&view, &visual), Some(books.alpha));
+    assert_eq!(selected_row(&view, &visual), Some(books.alpha));
     assert_eq!(
         book_details(&view, &visual),
         details(
@@ -210,7 +200,7 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
         )
     );
     press(&mut visual, "down");
-    assert_eq!(selected_book(&view, &visual), Some(books.beta));
+    assert_eq!(selected_row(&view, &visual), Some(books.beta));
     assert_eq!(
         book_details(&view, &visual),
         details(
@@ -220,9 +210,9 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
         )
     );
     press(&mut visual, "down");
-    assert_eq!(selected_book(&view, &visual), Some(books.coastline));
+    assert_eq!(selected_row(&view, &visual), Some(books.coastline));
     press(&mut visual, "up up");
-    assert_eq!(selected_book(&view, &visual), Some(books.alpha));
+    assert_eq!(selected_row(&view, &visual), Some(books.alpha));
 }
 
 fn global_entries() -> Vec<String> {
@@ -326,7 +316,7 @@ async fn a_duplicate_takes_the_next_free_copy_name_and_no_attachments(cx: &mut T
 
     press(&mut visual, DUPLICATE_ITEM_KEYS);
 
-    let copy = selected_book(&view, &visual).expect("the copy is selected");
+    let copy = selected_row(&view, &visual).expect("the copy is selected");
     assert_ne!(copy, books.alpha);
     assert_eq!(stored_book(copy).name, "Alpha (copy 2)");
     assert_eq!(
@@ -337,9 +327,9 @@ async fn a_duplicate_takes_the_next_free_copy_name_and_no_attachments(cx: &mut T
     assert_eq!(chats_with(books.alpha), 1);
 
     click(&mut visual, book_row(books.alpha));
-    click(&mut visual, WORLD_BOOK_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Duplicate));
     assert_eq!(
-        book_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "Alpha, 3 entries",
             "Alpha (copy 2), 3 entries",
@@ -349,12 +339,6 @@ async fn a_duplicate_takes_the_next_free_copy_name_and_no_attachments(cx: &mut T
             "Coastline, 0 entries"
         ]
     );
-}
-
-fn rename_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, _| {
-        library.world_book_rename_error().map(str::to_owned)
-    })
 }
 
 /// Saves a configuration that attaches `books` to every session.
@@ -398,11 +382,11 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     activate_focused(&mut visual);
 
     assert_eq!(stored_book(books.alpha).name, "Middle Earth");
-    assert_eq!(selected_book(&view, &visual), Some(books.alpha));
+    assert_eq!(selected_row(&view, &visual), Some(books.alpha));
     assert_eq!(chats_with(books.alpha), 1);
     assert_eq!(global_entries(), [books.alpha.to_string()]);
     assert_eq!(
-        book_labels(&view, &visual),
+        row_labels(&view, &visual),
         [
             "beta, 1 entry",
             "Coastline, 0 entries",
@@ -411,7 +395,7 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     );
     press(&mut visual, "up");
     assert_eq!(
-        selected_book(&view, &visual),
+        selected_row(&view, &visual),
         Some(books.coastline),
         "the list has the keyboard again"
     );
@@ -432,7 +416,7 @@ async fn an_editor_opened_before_a_rename_is_stored_starts_from_the_new_name(
     type_into_focus(&mut visual, "Middle Earth");
     press_unsettled(&mut visual, "enter");
 
-    click_unsettled(&mut visual, WORLD_BOOK_EDIT_SELECTOR);
+    click_unsettled(&mut visual, action(Kind::WorldBook, Act::Edit));
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
@@ -486,12 +470,12 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
         "Cancel has the focus"
     );
 
-    click(&mut visual, WORLD_BOOK_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
-        book_labels(&view, &visual),
+        row_labels(&view, &visual),
         ["beta, 1 entry", "Coastline, 0 entries"]
     );
     assert_eq!(chats_with(books.alpha), 0);
@@ -550,10 +534,6 @@ async fn a_configuration_that_cannot_be_read_after_a_delete_is_reported_in_the_c
     assert!(!library_closed(&view, &visual));
 }
 
-fn book_menu(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, cx| library.world_book_menu(cx))
-}
-
 #[gpui::test]
 async fn each_book_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -562,21 +542,21 @@ async fn each_book_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut Te
     show_world_books(&mut visual);
 
     right_click(&mut visual, book_row(books.beta));
-    assert_eq!(book_menu(&view, &visual), Some(books.beta));
-    assert_eq!(selected_book(&view, &visual), Some(books.beta));
+    assert_eq!(menu_row(&view, &visual), Some(books.beta));
+    assert_eq!(selected_row(&view, &visual), Some(books.beta));
     press(&mut visual, "escape");
-    assert_eq!(book_menu(&view, &visual), None);
+    assert_eq!(menu_row(&view, &visual), None);
     assert!(!library_closed(&view, &visual));
 
     press(&mut visual, "shift-f10");
-    assert_eq!(book_menu(&view, &visual), Some(books.beta));
+    assert_eq!(menu_row(&view, &visual), Some(books.beta));
     press(&mut visual, "down down down");
     activate_focused(&mut visual);
-    assert_eq!(book_menu(&view, &visual), None);
+    assert_eq!(menu_row(&view, &visual), None);
     assert!(
-        book_labels(&view, &visual).contains(&"beta (copy), 1 entry".to_owned()),
+        row_labels(&view, &visual).contains(&"beta (copy), 1 entry".to_owned()),
         "{:?}",
-        book_labels(&view, &visual)
+        row_labels(&view, &visual)
     );
 
     right_click(&mut visual, book_row(books.beta));
@@ -605,7 +585,7 @@ async fn a_narrow_library_shows_a_books_details_on_enter(cx: &mut TestAppContext
     press(&mut visual, "escape");
 
     assert!(rendered(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR).is_none());
-    assert_eq!(selected_book(&view, &visual), Some(books.alpha));
+    assert_eq!(selected_row(&view, &visual), Some(books.alpha));
     press(&mut visual, "enter");
     assert!(rendered(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR).is_some());
 }
@@ -625,9 +605,7 @@ async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it_until_it
     click(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
 
     assert!(rendered(&mut visual, WORLD_BOOK_NOTE_SELECTOR).is_some());
-    let note = library(&view, &visual).read_with(&visual, |library, _| {
-        library.world_book_note().map(str::to_owned)
-    });
+    let note = list_note(&view, &visual);
     assert!(
         note.as_deref()
             .is_some_and(|note| note.starts_with("failed to parse")),
@@ -736,7 +714,7 @@ fn editor_part(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Option
 
 fn edit_book(visual: &mut VisualTestContext, id: Uuid) {
     click(visual, book_row(id));
-    click(visual, WORLD_BOOK_EDIT_SELECTOR);
+    click(visual, action(Kind::WorldBook, Act::Edit));
 }
 
 /// Replaces what a field holds without pressing Enter, which a multi-line field takes as a new line.
@@ -766,7 +744,7 @@ async fn edit_opens_the_book_in_place_and_every_field_of_an_entry_is_saved(
     show_world_books(&mut visual);
 
     click(&mut visual, book_row(atlas));
-    click(&mut visual, WORLD_BOOK_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Edit));
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -813,7 +791,7 @@ async fn edit_opens_the_book_in_place_and_every_field_of_an_entry_is_saved(
     assert!(!first.enabled);
     assert_eq!((first.depth, first.order), (6, -3));
     assert_eq!(saved.entries[1].keys, ["lighthouse"]);
-    assert_eq!(selected_book(&view, &visual), Some(atlas));
+    assert_eq!(selected_row(&view, &visual), Some(atlas));
     let _ = books;
 }
 
@@ -900,9 +878,9 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_book(atlas).name, "Atlas of the coast");
     assert!(
-        book_labels(&view, &visual).contains(&"Atlas of the coast, 3 entries".to_owned()),
+        row_labels(&view, &visual).contains(&"Atlas of the coast, 3 entries".to_owned()),
         "{:?}",
-        book_labels(&view, &visual)
+        row_labels(&view, &visual)
     );
 }
 
@@ -941,7 +919,7 @@ async fn new_opens_an_unsaved_draft_with_a_free_name_and_stores_nothing_until_sa
         .expect("books are read")
         .expect("the draft is stored");
     assert_eq!(stored_book(saved.id).entries, [Entry::blank()]);
-    assert_eq!(selected_book(&view, &visual), Some(saved.id));
+    assert_eq!(selected_row(&view, &visual), Some(saved.id));
 
     press(&mut visual, NEW_ITEM_KEYS);
 
@@ -1638,7 +1616,7 @@ async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_
     commit_import(&view, &mut visual);
     click(&mut visual, IMPORT_BACK_SELECTOR);
     wait_until(&mut visual, |visual| {
-        book_labels(&view, visual).contains(&"Lore, 2 entries".to_owned())
+        row_labels(&view, visual).contains(&"Lore, 2 entries".to_owned())
     });
     assert_eq!(
         stored_book_named("lore").map(|book| contents(&book)),
@@ -1681,13 +1659,13 @@ async fn a_name_collision_defaults_to_rename_and_skip_stores_nothing(cx: &mut Te
         leak(collision_select_selector(0, 0)),
         collision_option_selector(0, 0, CollisionChoice::Skip),
     );
-    let before = book_labels(&view, &visual);
+    let before = row_labels(&view, &visual);
     click(&mut visual, IMPORT_COMMIT_SELECTOR);
     settle_stored_work(&mut visual);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| view.data_operations().running().is_none())
     });
-    assert_eq!(book_labels(&view, &visual), before);
+    assert_eq!(row_labels(&view, &visual), before);
     assert_eq!(stored_database().list_worldbooks().unwrap().len(), 4);
 }
 
@@ -1749,7 +1727,7 @@ async fn export_in_the_detail_panel_writes_the_normalized_json_and_toasts_the_pa
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = exported_path(&out, "atlas.json");
 
-    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Export));
     answer_save_dialog(&mut visual, Some(file.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
@@ -1814,7 +1792,7 @@ async fn an_export_neither_waits_for_a_write_nor_holds_one_up(cx: &mut TestAppCo
     visual.run_until_parked();
 
     // `click` would wait for the write, so the click is dispatched without it.
-    let export = bounds_of(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    let export = bounds_of(&mut visual, action(Kind::WorldBook, Act::Export));
     visual.simulate_click(export.center(), Modifiers::none());
     wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
     release.send(()).expect("the lock holder is waiting");
@@ -1834,7 +1812,7 @@ async fn cancelling_the_save_dialog_writes_nothing_and_shows_no_toast(cx: &mut T
     show_world_books(&mut visual);
     click(&mut visual, book_row(books.beta));
 
-    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Export));
     answer_save_dialog(&mut visual, None);
     visual.run_until_parked();
 
@@ -1852,7 +1830,7 @@ async fn an_export_failure_is_reported_and_the_library_stays_usable(cx: &mut Tes
     let out = tempfile::tempdir().expect("a directory to save in");
     let unwritable = out.path().join("missing").join("beta.json");
 
-    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Export));
     answer_save_dialog(&mut visual, Some(unwritable.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
@@ -1879,7 +1857,7 @@ async fn an_exported_file_dropped_on_the_window_is_detected_as_a_world_book_and_
     click(&mut visual, book_row(atlas));
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = exported_path(&out, "atlas.json");
-    click(&mut visual, WORLD_BOOK_EXPORT_SELECTOR);
+    click(&mut visual, action(Kind::WorldBook, Act::Export));
     answer_save_dialog(&mut visual, Some(file.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
     press(&mut visual, "escape");

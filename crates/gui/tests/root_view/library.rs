@@ -21,17 +21,14 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_DELETE_SELECTOR,
-    CHARACTER_DUPLICATE_SELECTOR, CHARACTER_EDIT_SELECTOR,
+    Act, BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
+    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, MacroEditor,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PERSONA_DELETE_SELECTOR, PERSONA_DUPLICATE_SELECTOR,
-    PERSONA_EDIT_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
-    PRESET_DELETE_SELECTOR, PRESET_DUPLICATE_SELECTOR, PRESET_EDIT_SELECTOR,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PICTURE_ERROR_SELECTOR as LIBRARY_PICTURE_ERROR_SELECTOR,
     SystemPromptEditorStart, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
@@ -161,7 +158,7 @@ async fn a_kind_that_cannot_be_read_hides_only_itself(cx: &mut TestAppContext) {
 
     assert!(!card_labels(&view, &visual).is_empty());
     show_presets(&mut visual);
-    assert!(!preset_names(&view, &visual).is_empty());
+    assert!(!row_labels(&view, &visual).is_empty());
     click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
     assert!(
         rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some(),
@@ -190,7 +187,7 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
         "no World books are stored"
     );
     keys(&mut visual, "down down");
-    assert_eq!(preset_names(&view, &visual), ["Default"]);
+    assert_eq!(row_labels(&view, &visual), ["Default"]);
     keys(&mut visual, "down down up up up up up up");
     assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
@@ -230,7 +227,7 @@ async fn library_opens_with_the_cursor_on_the_first_card_and_shows_its_about(
 
     show_presets(&mut visual);
     assert_eq!(
-        selected_preset(&view, &visual),
+        selected_row(&view, &visual),
         Some(DEFAULT_SAMPLING_PRESET_ID)
     );
     assert!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).is_some());
@@ -306,11 +303,11 @@ async fn library_rail_shows_each_kinds_count(cx: &mut TestAppContext) {
     assert_eq!(rail_labels(&view, &visual)[0], "Characters, 2");
 
     show_presets(&mut visual);
-    click(&mut visual, PRESET_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Duplicate));
     assert_eq!(rail_labels(&view, &visual)[4], "Sampling presets, 2");
 
     // The cursor is on the copy.
-    click(&mut visual, PRESET_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::SamplingPreset, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(rail_labels(&view, &visual)[4], "Sampling presets, 1");
 }
@@ -482,9 +479,9 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let preset_actions = [
-        PRESET_EDIT_SELECTOR,
-        PRESET_DUPLICATE_SELECTOR,
-        PRESET_DELETE_SELECTOR,
+        action(Kind::SamplingPreset, Act::Edit),
+        action(Kind::SamplingPreset, Act::Duplicate),
+        action(Kind::SamplingPreset, Act::Delete),
     ];
 
     // The filter, Import, New, the rail, Close, the grid, Change picture, Edit…, Duplicate and
@@ -493,16 +490,16 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
         (
             Kind::Character,
             10,
-            CHARACTER_EDIT_SELECTOR,
-            CHARACTER_DUPLICATE_SELECTOR,
-            CHARACTER_DELETE_SELECTOR,
+            action(Kind::Character, Act::Edit),
+            action(Kind::Character, Act::Duplicate),
+            action(Kind::Character, Act::Delete),
         ),
         (
             Kind::Persona,
             10,
-            PERSONA_EDIT_SELECTOR,
-            PERSONA_DUPLICATE_SELECTOR,
-            PERSONA_DELETE_SELECTOR,
+            action(Kind::Persona, Act::Edit),
+            action(Kind::Persona, Act::Duplicate),
+            action(Kind::Persona, Act::Delete),
         ),
     ] {
         click(&mut visual, leak(rail_selector(kind)));
@@ -1044,9 +1041,6 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
 
     keys(&mut visual, "escape");
     press_library_button(&mut visual);
-    wait_until(&mut visual, |visual| {
-        library(&view, visual).read_with(visual, |library, _| library.is_loaded())
-    });
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     wait_until(&mut visual, |visual| {
         library_picture(&view, visual, Kind::Persona, CHARLES_NAME) == stored
@@ -1092,17 +1086,13 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
 
     focus_composer(&mut visual);
     press_library_button(&mut visual);
-    let opened = library(&view, &visual);
-    wait_until(&mut visual, |visual| {
-        opened.read_with(visual, |library, _| library.is_loaded())
-    });
 
     for (kind, slug, chip_picture) in chip_pictures {
         click(&mut visual, leak(rail_selector(kind)));
         wait_until(&mut visual, |visual| {
             library_picture(&view, visual, kind, slug).is_some()
         });
-        let shown = opened.read_with(&visual, |library, _| {
+        let shown = library(&view, &visual).read_with(&visual, |library, _| {
             library.picture(&card_portrait(kind, slug)).cloned()
         });
         assert!(
@@ -1659,16 +1649,13 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
         "shift-tab down down down down down down down down down",
     );
     assert!(rendered(&mut visual, "library-macro-row-Alpha").is_some());
-    let labels = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        library(view, visual).read_with(visual, |library, _| library.macro_row_labels())
-    };
     assert_eq!(
-        labels(&view, &visual),
+        row_labels(&view, &visual),
         ["Alpha, First", "broken, {{0}}, Invalid", "zeta, Last"]
     );
     click(&mut visual, LIBRARY_FILTER_SELECTOR);
     type_text(&mut visual, "BROK");
-    assert_eq!(labels(&view, &visual), ["broken, {{0}}, Invalid"]);
+    assert_eq!(row_labels(&view, &visual), ["broken, {{0}}, Invalid"]);
     assert!(rendered(&mut visual, "library-macro-template-error").is_some());
     click(&mut visual, "library-macro-row-broken");
     keys(&mut visual, "shift-f10");

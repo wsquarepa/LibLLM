@@ -5,10 +5,9 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
-    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
-    PERSONA_DUPLICATE_SELECTOR, PERSONA_EDIT_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR,
-    PERSONA_EDITOR_PICTURE_ERROR_SELECTOR, PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
-    rail_selector,
+    Act, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind,
+    NEW_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -80,7 +79,7 @@ fn open_personas(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext
 
 fn edit_charles(visual: &mut VisualTestContext) {
     click(visual, charles_card());
-    click(visual, PERSONA_EDIT_SELECTOR);
+    click(visual, action(Kind::Persona, Act::Edit));
 }
 
 #[gpui::test]
@@ -246,9 +245,6 @@ async fn every_way_out_of_a_changed_persona_draft_asks_first(cx: &mut TestAppCon
         if matches!(route, Route::CloseButton) {
             assert!(library_closed(&view, &visual));
             press_library_button(&mut visual);
-            wait_until(&mut visual, |visual| {
-                library(&view, visual).read_with(visual, |library, _| library.is_loaded())
-            });
             click(&mut visual, leak(rail_selector(Kind::Persona)));
         } else {
             assert!(!editor_open(&view, &visual), "{route:?}");
@@ -417,7 +413,7 @@ async fn a_duplicate_opens_as_an_unsaved_copy_with_the_picture(cx: &mut TestAppC
     let copy_breadcrumb = |name: &str| Some(format!("Library / Personas / {name}"));
 
     click(&mut visual, charles_card());
-    click(&mut visual, PERSONA_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::Persona, Act::Duplicate));
 
     assert_eq!(
         editor_breadcrumb(&view, &visual),
@@ -472,7 +468,7 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     assert!(!editor_open(&view, &visual));
     click(&mut visual, leak(library_card(Kind::Persona, DANA_NAME)));
-    click(&mut visual, PERSONA_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::Persona, Act::Edit));
     assert!(editor_open(&view, &visual));
 
     visual.simulate_path_prompt_response(move |_| Some(vec![picture]));

@@ -16,9 +16,7 @@ use adamantine_gui::chat_view::{
     TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
 };
 use adamantine_gui::launch::{self, Target};
-use adamantine_gui::library::{
-    InstructEditor, Kind, PreviewSourceKind, global_preset_row_selector,
-};
+use adamantine_gui::library::{InstructEditor, Kind, PreviewSourceKind, object_selector};
 use adamantine_gui::settings_modal::{
     FORGET_DISMISSED_TEMPLATES_SELECTOR, Row, SERVER_TEMPLATE_MATCH_SELECTOR, Section,
     preset_option_selector, preset_select_selector, server_template_match_option_selector,
@@ -499,7 +497,7 @@ async fn a_template_like_no_preset_offers_the_instruct_presets(cx: &mut TestAppC
 
     allow_library_reads(&visual);
     click(&mut visual, TEMPLATE_OPEN_PRESETS_SELECTOR);
-    let default_row = leak(global_preset_row_selector(
+    let default_row = leak(object_selector(
         Kind::InstructPreset,
         DEFAULT_INSTRUCT_PRESET_ID,
     ));

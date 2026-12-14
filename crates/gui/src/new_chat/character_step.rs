@@ -396,8 +396,6 @@ impl NewChatWizard {
 impl CardGridHost for NewChatWizard {
     type Id = CharacterId;
 
-    const SOURCE: &'static str = "the characters";
-
     fn card_grid(&self) -> &CardGrid {
         &self.character.grid
     }
@@ -406,8 +404,8 @@ impl CardGridHost for NewChatWizard {
         &mut self.character.grid
     }
 
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<CharacterId>], &str>> {
-        Some(Ok(self.offer.characters.as_slice()))
+    fn stored_cards(&self) -> Result<&[LibraryEntry<CharacterId>], &str> {
+        Ok(&self.offer.characters)
     }
 
     fn card_element_selector(&self, _: CardKind, id: &CharacterId) -> String {

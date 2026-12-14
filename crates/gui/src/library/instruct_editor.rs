@@ -13,8 +13,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
-use super::preset_form::{PresetForm, text_input};
+use super::preset_form::{GlobalDraft, PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
 use super::{Kind, LibraryEvent};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -457,7 +456,7 @@ impl InstructEditor {
 }
 
 impl LibraryEditor for InstructEditor {
-    const KIND: Kind = InstructPreset::LIBRARY_KIND;
+    const KIND: Kind = Kind::InstructPreset;
 
     type Stored = GlobalDraft<InstructPreset>;
 

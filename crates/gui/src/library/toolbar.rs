@@ -8,13 +8,14 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use super::global_preset_list::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
 use super::{
     EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Layout, Library,
-    LibraryEvent, NEW_SELECTOR,
+    LibraryEvent, LibraryRequest, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
+
+pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 const GAP: Pixels = px(8.);
 const EMPTY_GAP: Pixels = px(12.);
@@ -55,10 +56,10 @@ impl Library {
     /// Import…, for a kind that has it, which asks for files and imports them as that kind, or
     /// as the kind each one's keys say for a preset list.
     fn import_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        if !self.kind.has_import() {
+        if !self.browser.kind.has_import() {
             return None;
         }
-        let kind = self.kind.import_kind();
+        let kind = self.browser.kind.import_kind();
         let busy = self.data_operations.running().is_some();
         Some(toolbar_button(
             IMPORT_SELECTOR,
@@ -78,15 +79,15 @@ impl Library {
     /// Restore deleted built-ins, while the list of an instruct, context or reasoning preset kind
     /// lacks one of the kind's built-ins.
     fn restore_deleted_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        self.browsed_built_ins_missing().then(|| {
+        self.restorable_kind().map(|kind| {
             toolbar_button(
                 GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
                 IconName::RotateCcw,
                 "Restore deleted built-ins",
                 icon_only,
                 |button| {
-                    button.on_click(cx.listener(|library, _, _, cx| {
-                        library.restore_browsed_deleted_built_ins(cx);
+                    button.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(LibraryRequest::RestoreDeleted(kind).into());
                     }))
                 },
             )
@@ -123,7 +124,7 @@ impl Library {
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.kind.empty_label()),
+                    .child(self.browser.kind.empty_label()),
             )
             .child(self.new_button(EMPTY_NEW_SELECTOR, false, cx))
     }

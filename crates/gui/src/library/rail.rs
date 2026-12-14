@@ -73,14 +73,14 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         let kinds: Vec<Kind> = entries().map(|(_, kind)| kind).collect();
-        let current = kinds.iter().position(|kind| *kind == self.kind);
+        let current = kinds.iter().position(|kind| *kind == self.browser.kind);
         if let Some(index) = cursor_index(current, kinds.len(), direction) {
             self.choose_kind(kinds[index], window, cx);
         }
     }
 
     fn choose_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if kind != self.kind {
+        if kind != self.browser.kind {
             cx.emit(LibraryEvent::SectionChosen);
         }
         self.switch_kind(kind, window, cx);
@@ -147,7 +147,7 @@ impl Library {
 
     fn rail_entry(&self, kind: Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fill = cx.theme().sidebar_accent;
-        let selected = kind == self.kind;
+        let selected = kind == self.browser.kind;
         h_flex()
             .id(kind.key())
             .debug_selector(move || rail_selector(kind))

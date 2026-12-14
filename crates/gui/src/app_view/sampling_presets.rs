@@ -86,8 +86,11 @@ impl AppView {
                     name,
                     params,
                 };
-                let opened =
-                    library.edit_preset_from_outside(EditorStart::Unsaved(copy), window, cx);
+                let opened = library.edit_sampling_preset_from_outside(
+                    EditorStart::Unsaved(copy),
+                    window,
+                    cx,
+                );
                 say_if_refused(opened, &PRESET_EDITOR, window, cx);
             },
             cx,
@@ -104,7 +107,7 @@ impl AppView {
         self.open_library_editor(
             &PRESET_EDITOR,
             |library, window, cx| {
-                library.edit_preset_from_outside(start, window, cx)?;
+                library.edit_sampling_preset_from_outside(start, window, cx)?;
                 library.tell_when_saved(on_saved);
                 Ok(())
             },

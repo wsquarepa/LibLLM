@@ -21,8 +21,7 @@ use adamantine_gui::edit_group::EDIT_GROUP_SETTINGS_TAB_SELECTOR;
 use adamantine_gui::group_settings::speaker_mode_selector;
 use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::library::{
-    GLOBAL_PRESET_RESTORE_SELECTOR, Kind, THEME_EDITOR_RESET_COLOURS_SELECTOR,
-    global_preset_row_selector, rail_selector, regex_rule_row_selector, world_book_row_selector,
+    Act, Kind, THEME_EDITOR_RESET_COLOURS_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::passkey_dialog::PASSKEY_DIALOG_ERROR_SELECTOR;
 use adamantine_gui::screens::{FIRST_RUN_ERROR_SELECTOR, UNLOCK_ERROR_SELECTOR};
@@ -252,7 +251,7 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
     let (_files, cards) = files_to_import(&[("ada.json", ADA_CARD)]);
     let (_copy_dir, copy) = plaintext_copy_with_session("copied", "From the file");
 
-    let preset_row = global_preset_row_selector(Kind::InstructPreset, chatml.id);
+    let preset_row = object_selector(Kind::InstructPreset, chatml.id);
     let data_security = |visual: &mut VisualTestContext| {
         open_settings_at(visual, Section::DataSecurity);
     };
@@ -276,7 +275,7 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
         asked_in_library(
             "Delete World book",
             Kind::WorldBook,
-            world_book_row_selector(book),
+            object_selector(Kind::WorldBook, book),
             press_delete,
         ),
         asked_in_library(
@@ -288,7 +287,7 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
         asked_in_library(
             "Delete preset",
             Kind::SamplingPreset,
-            adamantine_gui::library::preset_row_selector(creative),
+            object_selector(Kind::SamplingPreset, creative),
             press_delete,
         ),
         asked_in_library(
@@ -301,12 +300,12 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
             "Restore built-in preset",
             Kind::InstructPreset,
             preset_row,
-            |visual| click(visual, GLOBAL_PRESET_RESTORE_SELECTOR),
+            |visual| click(visual, action(Kind::InstructPreset, Act::Restore)),
         ),
         asked_in_library(
             "Delete rule",
             Kind::RegexRule,
-            regex_rule_row_selector(rule),
+            object_selector(Kind::RegexRule, rule),
             press_delete,
         ),
         asked_in_library(

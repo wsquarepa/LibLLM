@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, RoleId, SavedRole};
 use adamantine_app::export_file::ExportFile;
-use adamantine_app::preset_store::{self, PresetRestoreError};
+use adamantine_app::preset_store::{self, GlobalPreset, PresetEntry, PresetRestoreError};
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::{macros, regex_rules, sampling_presets, system_prompts, worldbooks};
 use adamantine_config::ConfigError;
@@ -28,7 +28,7 @@ use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    DRAFT_NOT_SAVED, Draft, EditorId, ExportRequest, GlobalDraft, ItemId, Library, LibraryPreset,
+    AnyPreset, DRAFT_NOT_SAVED, Draft, EditorId, ExportRequest, GlobalDraft, ItemId, Kind, Library,
     LibraryRequest, Listing, PresetDraft, RegexDraft, Relists, RoleSave, RowItem, StoredList,
     SystemPromptDraft, WorldBookDraft, with_preset_kind,
 };
@@ -84,6 +84,17 @@ struct Stored {
     presets: Option<Result<PresetLibrary, DbError>>,
 }
 
+/// `presets` as the Library lists the presets of every kind.
+fn any_presets<T: Into<AnyPreset>>(presets: Vec<PresetEntry<T>>) -> Vec<PresetEntry<AnyPreset>> {
+    let presets = presets.into_iter().map(|entry| PresetEntry {
+        id: entry.id,
+        preset: entry.preset.into(),
+        origin: entry.origin,
+        locked: entry.locked,
+    });
+    presets.collect()
+}
+
 /// `list` as the database holds it. Why it could not be read is logged here.
 pub(super) fn read_list(db: &Database, config_path: &Path, list: StoredList) -> Listing {
     fn logged<T, E: Into<anyhow::Error>>(
@@ -103,7 +114,9 @@ pub(super) fn read_list(db: &Database, config_path: &Path, list: StoredList) -> 
             Listing::SamplingPresets(logged(list, db.list_sampling_presets()))
         }
         StoredList::GlobalPresets(kind) => {
-            with_preset_kind!(kind, T => T::listing(logged(list, preset_store::list(db))))
+            let presets =
+                with_preset_kind!(kind, T => preset_store::list::<T>(db).map(any_presets));
+            Listing::GlobalPresets(kind, logged(list, presets))
         }
         StoredList::SystemPrompts => Listing::SystemPrompts(logged(list, system_prompts::list(db))),
         StoredList::RegexRules => Listing::RegexRules(logged(list, db.list_regex_rules())),
@@ -309,7 +322,7 @@ fn save_role<Id: RoleId + Send + Sync + 'static>(
     Ok((stored, picture))
 }
 
-fn save_global<T: LibraryPreset>(
+fn save_global<T: GlobalPreset>(
     db: &Database,
     GlobalDraft { id, preset }: GlobalDraft<T>,
 ) -> anyhow::Result<GlobalDraft<T>> {
@@ -661,7 +674,7 @@ impl AppView {
                     feedback::failure(failure_title(request), reason, window, cx);
                 }
                 refused => library.update(cx, |library, cx| {
-                    with_preset_kind!(kind, T => library.show_global_note::<T>(refused, cx));
+                    library.show_note(kind.into(), refused, cx);
                 }),
             },
             Outcome::PictureChanged(card, picture) => {
@@ -721,9 +734,7 @@ impl AppView {
                 );
             }
             Listing::RegexRules(Err(_))
-            | Listing::InstructPresets(_)
-            | Listing::ContextPresets(_)
-            | Listing::ReasoningPresets(_)
+            | Listing::GlobalPresets(..)
             | Listing::SystemPrompts(_)
             | Listing::Macros(_) => {}
         }
@@ -772,9 +783,11 @@ impl AppView {
                 self.picture_change_failed(card.clone(), error, window, cx);
             }
             LibraryRequest::SetGlobal { id, .. }
-                if shown && library.read(cx).selected_world_book() == Some(*id) =>
+                if shown && library.read(cx).selected_row() == Some(*id) =>
             {
-                library.update(cx, |library, cx| library.note_world_book_switch(reason, cx));
+                library.update(cx, |library, cx| {
+                    library.show_note(Kind::WorldBook, Some(reason), cx);
+                });
             }
             _ if request.list() == StoredList::RegexRules => {
                 let message = format!("{title}: {reason}");

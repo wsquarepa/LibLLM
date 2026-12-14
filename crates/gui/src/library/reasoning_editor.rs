@@ -9,8 +9,7 @@ use gpui_component::v_flex;
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
 };
-use super::global_preset_list::{GlobalDraft, LibraryPreset as _};
-use super::preset_form::{PresetForm, text_input};
+use super::preset_form::{GlobalDraft, PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
 use super::{Kind, LibraryEvent};
 
@@ -100,7 +99,7 @@ impl ReasoningEditor {
 }
 
 impl LibraryEditor for ReasoningEditor {
-    const KIND: Kind = ReasoningPreset::LIBRARY_KIND;
+    const KIND: Kind = Kind::ReasoningPreset;
 
     type Stored = GlobalDraft<ReasoningPreset>;
 

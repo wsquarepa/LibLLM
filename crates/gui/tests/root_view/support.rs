@@ -69,8 +69,8 @@ use adamantine_gui::import_view::{
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    DraftHead, Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, card_selector,
-    parameter_selector, preset_row_selector, rail_selector,
+    Act, DraftHead, Kind, Library, PreviewSourceKind, TurnPromptPreviewPane, action_selector,
+    object_selector, parameter_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -2355,7 +2355,7 @@ pub(crate) fn library_card(kind: Kind, name: &str) -> String {
         Kind::Persona => persona_id(name).uuid(),
         other => panic!("the {other:?} Library holds no portrait cards"),
     };
-    card_selector(kind, id)
+    object_selector(kind, id)
 }
 
 /// A plaintext start-up whose database holds the Ada and Bob cards, the persona Charles, and one
@@ -3126,10 +3126,6 @@ pub(crate) fn open_library(
     visual.run_until_parked();
     allow_library_reads(&visual);
     press_library_button(&mut visual);
-    let library = library(&view, &visual);
-    wait_until(&mut visual, |visual| {
-        library.read_with(visual, |library, _| library.is_loaded())
-    });
     settle_stored_work(&mut visual);
     (window, view, visual)
 }
@@ -3289,16 +3285,35 @@ pub(crate) fn set_parameter(visual: &mut VisualTestContext, parameter: Parameter
     type_into(visual, parameter_selector(parameter), text);
 }
 
-pub(crate) fn preset_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    library(view, visual).read_with(visual, |library, _| library.preset_names())
+/// The selector of the button for `act` in the footer of the details of an object of `kind`.
+pub(crate) fn action(kind: Kind, act: Act) -> &'static str {
+    leak(action_selector(kind, act))
 }
 
-pub(crate) fn selected_preset(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, _| library.selected_preset())
+pub(crate) fn row_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
+    library(view, visual).read_with(visual, |library, cx| library.row_labels(cx))
+}
+
+pub(crate) fn selected_row(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
+    library(view, visual).read_with(visual, |library, _| library.selected_row())
+}
+
+pub(crate) fn menu_row(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
+    library(view, visual).read_with(visual, |library, cx| library.menu_row(cx))
+}
+
+pub(crate) fn list_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, _| library.note().map(str::to_owned))
+}
+
+pub(crate) fn rename_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    library(view, visual).read_with(visual, |library, _| {
+        library.rename_error().map(str::to_owned)
+    })
 }
 
 pub(crate) fn preset_row(id: Uuid) -> &'static str {
-    leak(preset_row_selector(id))
+    leak(object_selector(Kind::SamplingPreset, id))
 }
 
 pub(crate) fn editor_breadcrumb(
@@ -3401,10 +3416,6 @@ pub(crate) fn stored_preset_names() -> Vec<String> {
 pub(crate) fn edit_from_list(visual: &mut VisualTestContext, id: Uuid) {
     click(visual, preset_row(id));
     press(visual, "enter");
-}
-
-pub(crate) fn preset_menu(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Uuid> {
-    library(view, visual).read_with(visual, |library, cx| library.preset_menu(cx))
 }
 
 pub(crate) fn right_click(visual: &mut VisualTestContext, selector: &'static str) {

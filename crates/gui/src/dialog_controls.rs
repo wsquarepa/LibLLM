@@ -155,11 +155,11 @@ pub(crate) fn close_button(id: impl Into<ElementId>, color: Hsla) -> Button {
 
 /// A search field with its icon, named `label` for a screen reader. The input's state holds the
 /// placeholder.
-pub(crate) fn search_field(
+pub(crate) fn search_field<L: Into<SharedString>>(
     state: &Entity<InputState>,
-    label: &'static str,
+    label: L,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> impl IntoElement + use<L> {
     let search = Input::new(state)
         .py_0()
         .text_base()

@@ -2,7 +2,9 @@
 //! the configured one of its kind, read for the current chat or the sample conversation through
 //! the path sending uses, with what the presets contribute marked and the prompt counted.
 
-use adamantine_core::preset::{ContextPreset, InstructPreset, ReasoningPreset, StopSequence};
+use adamantine_core::preset::{
+    ContextPreset, InstructPreset, PresetKind, ReasoningPreset, StopSequence,
+};
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::sample_conversation::{SAMPLE_THOUGHT_SECONDS, sample_reply};
 use adamantine_core::segmented_text::SegmentedText;
@@ -41,6 +43,22 @@ impl From<ReasoningPreset> for PresetDraft {
 }
 
 impl PresetDraft {
+    pub fn kind(&self) -> PresetKind {
+        match self {
+            Self::Instruct(_) => PresetKind::Instruct,
+            Self::Context(_) => PresetKind::Context,
+            Self::Reasoning(_) => PresetKind::Reasoning,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Instruct(preset) => &preset.name,
+            Self::Context(preset) => &preset.name,
+            Self::Reasoning(preset) => &preset.name,
+        }
+    }
+
     /// Whether this draft renders the same preview as `other`: they differ at most in what no
     /// preview shows, the name and, for an instruct preset, the stop strings.
     pub fn renders_like(&self, other: &Self) -> bool {

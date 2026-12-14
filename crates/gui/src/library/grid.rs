@@ -196,12 +196,8 @@ pub(crate) trait CardGridHost: Render {
 
     fn card_grid_mut(&mut self) -> &mut CardGrid;
 
-    /// The entries the grid draws from, `None` while they load, or why they cannot be read.
-    fn stored_cards(&self) -> Option<Result<&[LibraryEntry<Self::Id>], &str>>;
-
-    /// Where the entries are read from, as the grid's loading and failure lines name it:
-    /// "the Library".
-    const SOURCE: &'static str;
+    /// The entries the grid draws from, or why they cannot be read.
+    fn stored_cards(&self) -> Result<&[LibraryEntry<Self::Id>], &str>;
 
     /// Names an object's card so headless tests can find it.
     fn card_element_selector(&self, kind: CardKind, id: &Self::Id) -> String;
@@ -242,9 +238,9 @@ pub(crate) trait CardGridHost: Render {
     /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`].
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
 
-    /// Every stored entry, listed or filtered out; empty while they load or cannot be read.
+    /// Every stored entry, listed or filtered out; empty when they cannot be read.
     fn all_cards(&self) -> &[LibraryEntry<Self::Id>] {
-        self.stored_cards().and_then(Result::ok).unwrap_or_default()
+        self.stored_cards().unwrap_or_default()
     }
 
     /// The entry of the card at the cursor.
@@ -401,11 +397,10 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
 /// The line the grid shows instead of cards.
 fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
     match host.stored_cards() {
-        None => Some(format!("Loading {}\u{2026}", H::SOURCE).into()),
-        Some(Err(error)) => Some(format!("Could not read {}: {error}", H::SOURCE).into()),
-        Some(Ok([])) => Some(cards.kind().empty_label().into()),
-        Some(Ok(_)) if host.card_grid().filtered.is_empty() => Some("No matches".into()),
-        Some(Ok(_)) => None,
+        Err(error) => Some(format!("Could not read the Library: {error}").into()),
+        Ok([]) => Some(cards.kind().empty_label().into()),
+        Ok(_) if host.card_grid().filtered.is_empty() => Some("No matches".into()),
+        Ok(_) => None,
     }
 }
 

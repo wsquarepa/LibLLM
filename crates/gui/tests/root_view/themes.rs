@@ -18,10 +18,9 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::{
-    EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR,
+    Act, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR,
     EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, Kind, NEW_SELECTOR, SystemPromptEditorStart,
-    THEME_COLOUR_FILTER_SELECTOR, THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR,
-    THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
+    THEME_COLOUR_FILTER_SELECTOR, THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
     ThemeEditor, colour_derived_selector, colour_error_selector, colour_field_selector,
     rail_selector, theme_mode_selector,
@@ -1084,7 +1083,7 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
     );
 }
 
-const THEMES_RAIL: &str = "library-rail-themes";
+const THEMES_RAIL: &str = "library-rail-theme";
 
 fn show_themes(visual: &mut VisualTestContext) {
     allow_library_reads(visual);
@@ -1176,7 +1175,7 @@ async fn invalid_rows_name_the_file_key_and_value_and_prefer_the_files_own_fault
 
     show_themes(&mut visual);
 
-    let rows = library(&view, &visual).read_with(&visual, |library, _| library.theme_row_labels());
+    let rows = row_labels(&view, &visual);
     for (file, key, value) in [
         ("broken.json", "JSON", "not-json"),
         ("bad-light.json", "foreground", "midnight"),
@@ -1649,9 +1648,7 @@ async fn an_invalid_edit_to_the_applied_theme_keeps_its_last_valid_version_and_r
     } = open_showing_paper(cx);
     let applied = active_look(&mut visual);
     show_themes(&mut visual);
-    let rows = |visual: &mut VisualTestContext| {
-        library(&view, visual).read_with(visual, |library, _| library.theme_row_labels())
-    };
+    let rows = |visual: &mut VisualTestContext| row_labels(&view, visual);
 
     save_theme_file("paper.json", paper("not a colour"));
 
@@ -1748,7 +1745,7 @@ fn set_theme_name(visual: &mut VisualTestContext, name: &str) {
 fn edit_theme(visual: &mut VisualTestContext, name: &str) {
     show_themes(visual);
     click(visual, leak(format!("library-theme-row-{name}")));
-    click(visual, THEME_EDIT_SELECTOR);
+    click(visual, action(Kind::Theme, Act::Edit));
 }
 
 fn save_draft(visual: &mut VisualTestContext) {
@@ -1814,7 +1811,7 @@ async fn a_draft_of_the_other_mode_previews_in_its_mode_and_back_or_escape_resto
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert_eq!(active_look(&mut visual), light);
 
-    click(&mut visual, THEME_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::Theme, Act::Edit));
     assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
     keys(&mut visual, "escape");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -2172,7 +2169,7 @@ async fn duplicating_a_custom_theme_copies_its_stored_object_as_it_is(cx: &mut T
     show_themes(&mut visual);
     click(&mut visual, "library-theme-row-Paper");
 
-    click(&mut visual, THEME_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::Theme, Act::Duplicate));
     save_draft(&mut visual);
 
     let mut expected = paper;
@@ -2642,9 +2639,9 @@ async fn the_editors_own_saves_and_renames_never_show_the_notice(cx: &mut TestAp
     let listed_after_save = |visual: &mut VisualTestContext, file: &str, name: &str| {
         save_theme_file(file, theme_file(json!({ "name": name, "mode": "dark" })));
         wait_for_reload(visual, |visual| {
-            library(&view, visual).read_with(visual, |library, _| {
+            library(&view, visual).read_with(visual, |library, cx| {
                 library
-                    .theme_row_labels()
+                    .row_labels(cx)
                     .iter()
                     .any(|row| row.starts_with(name))
             })

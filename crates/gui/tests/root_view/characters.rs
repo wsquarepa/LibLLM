@@ -17,14 +17,12 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::library::{
-    BACK_SELECTOR, CHARACTER_DELETE_SELECTOR, CHARACTER_DUPLICATE_SELECTOR,
-    CHARACTER_EDIT_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
-    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
-    CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR, CharacterEditor, CharacterField,
-    DETAIL_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind,
-    NEW_SELECTOR, PERSONA_DELETE_SELECTOR, alternate_greeting_selector, rail_selector,
-    remove_greeting_selector,
+    Act, BACK_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR,
+    CharacterEditor, CharacterField, DETAIL_SELECTOR, EDITOR_CANCEL_SELECTOR,
+    EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
+    alternate_greeting_selector, rail_selector, remove_greeting_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -76,7 +74,7 @@ fn stored_picture(id: &CharacterId) -> Option<Vec<u8>> {
 /// Opens the editor on Ada from her card's Edit… in the details.
 fn edit_ada(visual: &mut VisualTestContext) {
     click(visual, ada_card());
-    click(visual, CHARACTER_EDIT_SELECTOR);
+    click(visual, action(Kind::Character, Act::Edit));
 }
 
 /// Scrolls the editor's page until the field named `selector` is in view, then clicks it.
@@ -371,9 +369,6 @@ async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppC
         if matches!(route, Route::CloseButton) {
             assert!(library_closed(&view, &visual));
             press_library_button(&mut visual);
-            wait_until(&mut visual, |visual| {
-                library(&view, visual).read_with(visual, |library, _| library.is_loaded())
-            });
         } else {
             assert!(!editor_open(&view, &visual), "{route:?}");
         }
@@ -471,7 +466,7 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     assert!(!editor_open(&view, &visual));
     click(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
-    click(&mut visual, CHARACTER_EDIT_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Edit));
     assert!(editor_open(&view, &visual));
 
     visual.simulate_path_prompt_response(move |_| Some(vec![picture]));
@@ -839,7 +834,7 @@ async fn a_duplicate_opens_as_an_unsaved_copy_of_every_field_and_the_picture(
     let copy_breadcrumb = |name: &str| Some(format!("Library / Characters / {name}"));
 
     click(&mut visual, ada_card());
-    click(&mut visual, CHARACTER_DUPLICATE_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Duplicate));
 
     assert_eq!(
         editor_breadcrumb(&view, &visual),
@@ -954,7 +949,7 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
     assert_eq!(questions(&shown), [question.clone(), question.clone()]);
     press(&mut visual, "escape");
 
-    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Delete));
     assert_eq!(questions(&shown).len(), 3);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
@@ -985,7 +980,7 @@ async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptie
     visual.run_until_parked();
     assert!(rendered(&mut visual, BACK_SELECTOR).is_some());
 
-    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     settle_stored_work(&mut visual);
 
@@ -1008,7 +1003,7 @@ async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptie
     press_enter(&mut visual);
     visual.run_until_parked();
     assert!(rendered(&mut visual, BACK_SELECTOR).is_some());
-    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Persona, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     settle_stored_work(&mut visual);
 
@@ -1058,7 +1053,7 @@ async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_t
             .is_some()
     );
 
-    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Persona, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
@@ -1098,13 +1093,9 @@ async fn settings_shows_no_default_persona_once_the_default_is_deleted(cx: &mut 
     press(&mut visual, "escape");
 
     press_library_button(&mut visual);
-    let shown = library(&view, &visual);
-    wait_until(&mut visual, |visual| {
-        shown.read_with(visual, |library, _| library.is_loaded())
-    });
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
-    click(&mut visual, PERSONA_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Persona, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     settle_stored_work(&mut visual);
     click(&mut visual, CLOSE_SELECTOR);
@@ -1133,7 +1124,7 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
     press_library_button(&mut visual);
     click(&mut visual, ada_card());
-    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     click(&mut visual, CLOSE_SELECTOR);
     assert!(library_closed(&view, &visual));
@@ -1294,7 +1285,7 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
     let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
     press_library_button(&mut visual);
     click(&mut visual, ada_card());
-    click(&mut visual, CHARACTER_DELETE_SELECTOR);
+    click(&mut visual, action(Kind::Character, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     click(&mut visual, CLOSE_SELECTOR);
     assert!(library_closed(&view, &visual));

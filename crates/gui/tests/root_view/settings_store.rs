@@ -21,9 +21,7 @@ use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 #[cfg(unix)]
 use adamantine_gui::launch::Startup;
-use adamantine_gui::library::{
-    EDITOR_NAME_SELECTOR, Kind, THEME_EDIT_SELECTOR, global_preset_row_selector, rail_selector,
-};
+use adamantine_gui::library::{Act, EDITOR_NAME_SELECTOR, Kind, object_selector, rail_selector};
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -120,7 +118,7 @@ async fn the_library_marks_the_default_chosen_just_before_it_opened(cx: &mut Tes
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(
         &mut visual,
-        leak(global_preset_row_selector(Kind::InstructPreset, chosen)),
+        leak(object_selector(Kind::InstructPreset, chosen)),
     );
     keys(&mut visual, "delete");
 
@@ -225,7 +223,7 @@ async fn settings_stops_listing_a_preset_whose_delete_was_under_way_as_it_opened
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(
         &mut visual,
-        leak(global_preset_row_selector(Kind::InstructPreset, deleted.id)),
+        leak(object_selector(Kind::InstructPreset, deleted.id)),
     );
     keys(&mut visual, "delete");
     let (release, holder) = hold_write_lock();
@@ -316,7 +314,7 @@ impl OutsideChange {
         match self {
             Self::DeleteChosenTheme => keys(visual, "delete"),
             Self::RenameChosenTheme => {
-                click(visual, THEME_EDIT_SELECTOR);
+                click(visual, action(Kind::Theme, Act::Edit));
                 click(visual, EDITOR_NAME_SELECTOR);
                 keys(visual, "ctrl-a");
                 type_text(visual, "Parchment");

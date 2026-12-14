@@ -12,11 +12,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorForm, EditorId, LibraryEditor, Refusal};
-use super::global_preset_list::{GlobalDraft, LibraryPreset};
-use super::regex_editor::{RegexDraft, RegexEditor};
-use super::row_list::{Row, RowList};
-use super::sampling_editor::{PresetDraft, SamplingEditor};
-use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart};
+use super::sampling_editor::PresetDraft;
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
 use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
@@ -30,15 +26,6 @@ pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 /// The title of the toast about a draft that was not stored after its editor is gone, which it only
 /// is when the Library was closed under a running save: every way out of an editor waits for one.
 pub(crate) const DRAFT_NOT_SAVED: &str = "Could not save the draft";
-
-/// Opens an editor with `open`, which fills it from the rows, once they show every change asked
-/// for before: a draft of a row that a change under way replaces would put the old one back.
-pub(super) fn open_once_stored(
-    cx: &mut Context<Library>,
-    open: impl Fn(&mut Library, &mut Window, &mut Context<Library>) + 'static,
-) {
-    cx.emit(LibraryEvent::OnceStored(Rc::new(open)));
-}
 
 /// Where the user is going when they leave an editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +80,7 @@ pub(crate) enum EditorRefused {
     Busy,
     /// The list the object is in could not be read.
     NotListed,
-    /// The preset is one that cannot be changed.
+    /// The preset is a locked one, which cannot be changed.
     Locked,
     /// The object the request names is no longer stored.
     NotStored,
@@ -122,14 +109,6 @@ pub(super) struct OpenEditor {
     on_saved: Option<OnSaved>,
     progress: Progress,
     _subscription: Subscription,
-}
-
-/// The row of the stored object `id`, which an editor asked for from outside the Library opens on.
-fn stored_row<T: Row>(rows: &RowList<T>, id: Uuid) -> Result<&T, EditorRefused> {
-    if rows.count().is_none() {
-        return Err(EditorRefused::NotListed);
-    }
-    rows.get(id).ok_or(EditorRefused::NotStored)
 }
 
 impl OpenEditor {
@@ -177,180 +156,6 @@ impl Library {
         }
     }
 
-    pub(super) fn new_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_preset_draft(PresetDraft::default(), Arrival::List, window, cx);
-    }
-
-    pub(super) fn edit_preset(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
-        open_once_stored(cx, move |library, window, cx| {
-            if let Some(preset) = library.presets.rows.get(id).cloned() {
-                library.open_preset_draft(preset.into(), Arrival::List, window, cx);
-            }
-        });
-    }
-
-    pub(super) fn new_global_preset<T: LibraryPreset>(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let draft = GlobalDraft {
-            id: None,
-            preset: T::default(),
-        };
-        self.open_global_draft(draft, Arrival::List, window, cx);
-    }
-
-    pub(super) fn edit_global_preset<T: LibraryPreset>(
-        &mut self,
-        id: Uuid,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        open_once_stored(cx, move |library, window, cx| {
-            if let Some(entry) = T::shelf(library).rows.get(id).filter(|entry| !entry.locked) {
-                let draft = GlobalDraft {
-                    id: Some(id),
-                    preset: entry.preset.clone(),
-                };
-                library.open_global_draft(draft, Arrival::List, window, cx);
-            }
-        });
-    }
-
-    /// Shows the presets of kind `T` and opens the editor on the stored preset `id`, for a user
-    /// who asked for it from outside the Library, where finishing it leads back through
-    /// `arrival`. An editor or import the Library already holds stays as it is, and a preset that
-    /// is not stored or is locked leaves the list showing.
-    pub(crate) fn edit_global_from_outside<T: LibraryPreset>(
-        &mut self,
-        id: Uuid,
-        arrival: Arrival,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), EditorRefused> {
-        if self.holds_editor_or_import() {
-            return Err(EditorRefused::Busy);
-        }
-        self.switch_kind(T::LIBRARY_KIND, window, cx);
-        let entry = stored_row(&T::shelf(self).rows, id)?;
-        if entry.locked {
-            return Err(EditorRefused::Locked);
-        }
-        let draft = GlobalDraft {
-            id: Some(id),
-            preset: entry.preset.clone(),
-        };
-        self.select_global_preset::<T>(id, cx);
-        self.open_global_draft(draft, arrival, window, cx);
-        Ok(())
-    }
-
-    fn open_global_draft<T: LibraryPreset>(
-        &mut self,
-        draft: GlobalDraft<T>,
-        arrival: Arrival,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_editor(arrival, window, cx, |window, cx| {
-            T::editor(draft, window, cx)
-        });
-    }
-
-    pub(super) fn new_regex_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_regex_draft(RegexDraft::default(), window, cx);
-    }
-
-    pub(super) fn edit_regex_rule(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {
-        open_once_stored(cx, move |library, window, cx| {
-            if let Some(stored) = library.regex.stored(id) {
-                library.open_regex_draft(stored.into(), window, cx);
-            }
-        });
-    }
-
-    /// Shows the Sampling presets and opens an editor on `start`, for a user who asked for it
-    /// from outside the Library. A preset that is not stored leaves the list showing, and an
-    /// editor or import the Library already holds stays as it is.
-    pub(crate) fn edit_preset_from_outside(
-        &mut self,
-        start: EditorStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), EditorRefused> {
-        if self.holds_editor_or_import() {
-            return Err(EditorRefused::Busy);
-        }
-        self.switch_kind(Kind::SamplingPreset, window, cx);
-        let draft = match start {
-            EditorStart::Stored(id) => {
-                let preset = stored_row(&self.presets.rows, id)?.clone();
-                self.select_preset(id, cx);
-                preset.into()
-            }
-            EditorStart::Unsaved(draft) => draft,
-        };
-        self.open_preset_draft(draft, Arrival::Outside, window, cx);
-        Ok(())
-    }
-
-    fn open_preset_draft(
-        &mut self,
-        draft: PresetDraft,
-        arrival: Arrival,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_editor(arrival, window, cx, |window, cx| {
-            SamplingEditor::new(draft, window, cx)
-        });
-    }
-
-    fn open_regex_draft(&mut self, draft: RegexDraft, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_editor(Arrival::List, window, cx, |window, cx| {
-            RegexEditor::new(draft, window, cx)
-        });
-    }
-
-    pub(crate) fn edit_system_prompt_from_outside(
-        &mut self,
-        start: SystemPromptEditorStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), EditorRefused> {
-        if self.holds_editor_or_import() {
-            return Err(EditorRefused::Busy);
-        }
-        self.switch_kind(Kind::SystemPrompt, window, cx);
-        self.open_system_prompt_draft(start, Arrival::Outside, window, cx)
-    }
-
-    pub(super) fn open_system_prompt_draft(
-        &mut self,
-        start: SystemPromptEditorStart,
-        arrival: Arrival,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), EditorRefused> {
-        if self.holds_editor_or_import() {
-            return Err(EditorRefused::Busy);
-        }
-        if self.system_prompts.rows.count().is_none()
-            && !matches!(start, SystemPromptEditorStart::New)
-        {
-            return Err(EditorRefused::NotListed);
-        }
-        let draft = self
-            .system_prompts
-            .editor_draft(start)
-            .ok_or(EditorRefused::NotStored)?;
-        self.open_editor(arrival, window, cx, |window, cx| {
-            SystemPromptEditor::new(draft, window, cx)
-        });
-        Ok(())
-    }
-
     /// Opens the editor that `build` makes, in the section of its kind, with the focus in it.
     /// Finishing it leads where `arrival` says. Returns whether it opened: an editor or import
     /// the Library already holds stays as it is.
@@ -365,7 +170,7 @@ impl Library {
             return false;
         }
         self.switch_kind(E::KIND, window, cx);
-        self.settle_lists(cx);
+        self.settle_list(cx);
         let form = cx.new(|cx| build(window, cx));
         let subscription = cx.subscribe_in(&form, window, Self::editor_asked);
         window.focus(&form.read(cx).initial_focus(cx), cx);
@@ -638,7 +443,7 @@ impl Library {
     /// was still waiting for is said in a toast and not where nobody sees it.
     pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
-        self.settle_lists(cx);
+        self.settle_list(cx);
     }
 
     /// Drops the editor and its draft. Leaving the theme editor ends its preview.

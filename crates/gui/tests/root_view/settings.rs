@@ -19,7 +19,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::{
     ContextEditor, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
-    InstructEditor, Kind, PersonaEditor, ReasoningEditor,
+    InstructEditor, PersonaEditor, ReasoningEditor,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -2507,16 +2507,15 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
         Some("Library / Reasoning presets / DeepSeek")
     );
     let library = view.read_with(&visual, |view, _| view.library().cloned().unwrap());
-    for kind in [
-        Kind::InstructPreset,
-        Kind::ContextPreset,
-        Kind::ReasoningPreset,
-    ] {
-        wait_until(&mut visual, |visual| {
-            !library
-                .read_with(visual, |library, cx| library.global_preset_rows(kind, cx))
-                .is_empty()
-        });
+    let listed = library.read_with(&visual, |library, _| library.rail_labels());
+    for kind in ["Instruct presets", "Context presets", "Reasoning presets"] {
+        assert!(
+            listed
+                .iter()
+                .any(|label| label.starts_with(&format!("{kind}, "))
+                    && *label != format!("{kind}, 0")),
+            "{listed:?}"
+        );
     }
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");

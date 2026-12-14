@@ -320,11 +320,7 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
         click(&mut visual, speaker_mode_selector(ignoring));
         assert_eq!(mode(&view, &visual), ignoring);
         click_slider_end(&mut visual, 0);
-        assert_eq!(
-            readings(&view, &visual),
-            ["50% · 50% share"; 2],
-            "{ignoring:?}"
-        );
+        assert_eq!(readings(&view, &visual), ["50%"; 2], "{ignoring:?}");
     }
     // Coming back to the step starts on the preset select, whose next stop is now the chosen
     // mode, Directed, rather than a slider.

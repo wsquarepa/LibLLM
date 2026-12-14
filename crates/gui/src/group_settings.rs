@@ -240,7 +240,7 @@ impl GroupSettings {
     }
 
     /// What is read beside each member's slider, in cast order: its talkativeness, and what share
-    /// that is of the group's.
+    /// that is of the group's in a mode that goes by it.
     pub fn readings(&self) -> Vec<String> {
         let values: Vec<f32> = self
             .members
@@ -250,7 +250,14 @@ impl GroupSettings {
         values
             .iter()
             .zip(share_percentages(&values))
-            .map(|(value, share)| format!("{}% \u{b7} {share}% share", percent(*value)))
+            .map(|(value, share)| {
+                let value = percent(*value);
+                if self.mode.uses_talkativeness() {
+                    format!("{value}% \u{b7} {share}% share")
+                } else {
+                    format!("{value}%")
+                }
+            })
             .collect()
     }
 

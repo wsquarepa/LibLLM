@@ -12,7 +12,7 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
     attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, edit_selector, header_portrait_selector, mention_row_selector,
+    drawer_name_selector, drawer_row_selector, edit_selector, header_portrait_selector,
     message_selector, shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
@@ -229,8 +229,8 @@ async fn a_long_name_in_the_mention_drawer_ends_inside_its_row(cx: &mut TestAppC
 
     type_message(&mut visual, "@");
 
-    let [long_row, row] = [&*longest, "Sam"].map(mention_row_selector);
-    let [long, short] = [&long_row, &row].map(|row| leak(drawer_name_selector(row)));
+    let long_row = drawer_row_selector(&longest);
+    let [long, short] = [&*longest, "Sam"].map(|name| leak(drawer_name_selector(name)));
     let (long_row, long) = (
         bounds_of(&mut visual, leak(long_row)),
         bounds_of(&mut visual, long),

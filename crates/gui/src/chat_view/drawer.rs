@@ -1,0 +1,493 @@
+//! What the drawer over the composer lists for the text typed there, and what taking one of its
+//! rows does. It lists one of three things:
+//!
+//! - the commands, while a command name is being typed;
+//! - the Macros, while the name of one is being typed after `/macro ` or `/m `;
+//! - the characters, while a mention is being typed: an `@` at the start of a line or after
+//!   whitespace, then the start of a name, up to the caret.
+
+use std::ops::Range;
+
+use adamantine_core::character::CharacterId;
+use adamantine_core::commands::{self, Action, CommandInfo, MACRO};
+use adamantine_core::macros::Macro;
+use adamantine_core::text::folded_name;
+use gpui::SharedString;
+use gpui_kit_assets::IconName;
+
+use super::Answerer;
+use crate::slash_commands;
+
+/// The name of the row that stands in for the Macros when there are none.
+pub const NEW_MACRO_LABEL: &str = "New macro…";
+
+const NEW_MACRO_HINT: &str = "Write a reusable prompt in the Library";
+const COMMAND_DRAWER: &str = "Command drawer";
+const MENTION_SIGN: char = '@';
+/// What a cast member's row says choosing it does.
+const CHIP_DETAIL: &str = "Replies next";
+/// What the one character's row of a one-character chat says choosing it does.
+const NAME_DETAIL: &str = "Inserts the name";
+
+/// The stored Macros, sorted by name, or the line that says why there are none to list.
+pub(super) type MacroList = Result<Vec<Macro>, SharedString>;
+
+/// A character the drawer offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mention {
+    pub(super) name: String,
+    /// The cast member that choosing this inserts a mention chip for, in a group. `None` in a
+    /// one-character chat, where choosing it inserts the plain name.
+    pub(super) speaker: Option<CharacterId>,
+}
+
+/// What taking a row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Accept {
+    /// Submits this text as if it were typed.
+    Submit(String),
+    /// Puts this text in the composer, which may list what comes next.
+    Fill(String),
+    /// Puts the mention in place of what was typed for it, which is at `typed`.
+    Mention {
+        mention: Mention,
+        typed: Range<usize>,
+    },
+    /// Opens Library › Macros at a new draft.
+    NewMacro,
+}
+
+/// One row of the drawer.
+#[derive(Clone)]
+pub struct Row {
+    pub(super) icon: IconName,
+    pub name: String,
+    /// What the row is or does, drawn after its name.
+    pub detail: String,
+    /// The part of the app a command acts on.
+    pub(super) category: Option<&'static str>,
+    pub(super) tab: Accept,
+    /// What the key that sends does.
+    pub(super) enter: Accept,
+    pub(super) click: Accept,
+}
+
+impl Row {
+    /// The row as assistive technology hears it.
+    pub fn label(&self) -> String {
+        format!("{}, {}", self.name, self.detail)
+    }
+}
+
+/// The open drawer.
+pub struct Drawer {
+    /// What assistive technology calls the drawer.
+    pub(super) title: &'static str,
+    pub heading: &'static str,
+    /// The rows, of which there is at least one, or the line that says why there is none to list.
+    pub listed: Result<Vec<Row>, SharedString>,
+    /// The index of the highlighted row.
+    pub selected: usize,
+}
+
+impl Drawer {
+    /// A drawer with its first row highlighted, or `None` when `listed` holds no row.
+    fn open(
+        title: &'static str,
+        heading: &'static str,
+        listed: Result<Vec<Row>, SharedString>,
+    ) -> Option<Self> {
+        let empty = listed.as_ref().is_ok_and(Vec::is_empty);
+        (!empty).then_some(Self {
+            title,
+            heading,
+            listed,
+            selected: 0,
+        })
+    }
+
+    /// The rows in the order shown.
+    pub fn rows(&self) -> &[Row] {
+        self.listed.as_deref().unwrap_or_default()
+    }
+
+    /// The highlighted row, or `None` when the drawer only says why it lists nothing.
+    pub fn highlighted(&self) -> Option<&Row> {
+        self.rows().get(self.selected)
+    }
+
+    /// Moves the highlight by `delta` rows, wrapping around the ends.
+    pub(super) fn move_selection(&mut self, delta: isize) {
+        self.selected = wrapped_index(self.selected, delta, self.rows().len());
+    }
+}
+
+/// The index `delta` rows from `selected` in a list of `len` rows, wrapping around the ends. 0 in
+/// an empty list.
+fn wrapped_index(selected: usize, delta: isize, len: usize) -> usize {
+    let count = isize::try_from(len).unwrap_or(isize::MAX);
+    if count == 0 {
+        return 0;
+    }
+    let moved = (isize::try_from(selected).unwrap_or(0) + delta).rem_euclid(count);
+    usize::try_from(moved).unwrap_or(0)
+}
+
+/// What the drawer lists while the composer holds `text` with the caret at the byte `cursor`, in
+/// a session that `answerer` answers and where `@` offers `mentions`. `None` when nothing that it
+/// lists is being typed or nothing matches what is.
+pub(super) fn drawer_for(
+    text: &str,
+    cursor: usize,
+    answerer: Answerer,
+    macros: &MacroList,
+    mentions: &[Mention],
+) -> Option<Drawer> {
+    commands_for(text, answerer)
+        .or_else(|| macros_for(text, macros))
+        .or_else(|| mentions_for(text, cursor, mentions))
+}
+
+/// The commands that match the name in `text`: those with a name or alias that starts with it,
+/// then those whose description contains it, ignoring case.
+fn commands_for(text: &str, answerer: Answerer) -> Option<Drawer> {
+    let stem = text.strip_prefix('/')?;
+    if stem.starts_with('/') || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let rows = commands::matching_commands(stem)
+        .into_iter()
+        .filter(|command| answerer == Answerer::Cast || !slash_commands::group_only(command))
+        .map(|command| command_row(command, stem))
+        .collect();
+    Drawer::open(COMMAND_DRAWER, "Commands", Ok(rows))
+}
+
+/// The row of `command` while `stem` is typed after the slash. The key that sends runs a command
+/// whose name is typed in full.
+fn command_row(command: &CommandInfo, stem: &str) -> Row {
+    let listing = slash_commands::listing_of(command.action);
+    let run = if command.action == Action::Macro {
+        Accept::Fill(macro_invocation(""))
+    } else {
+        Accept::Submit(command.name.to_owned())
+    };
+    let fill = Accept::Fill(command.name.to_owned());
+    let named = std::iter::once(&command.name)
+        .chain(command.aliases)
+        .any(|name| name.strip_prefix('/') == Some(stem));
+    Row {
+        icon: listing.icon,
+        name: command.name.to_owned(),
+        detail: command.description.to_owned(),
+        category: Some(listing.category),
+        tab: fill.clone(),
+        enter: if named { run.clone() } else { fill },
+        click: run,
+    }
+}
+
+/// The text that runs the Macro called `name`, up to where its arguments go. With no name, up to
+/// where the name goes, which lists the Macros.
+pub(super) fn macro_invocation(name: &str) -> String {
+    let after_name = if name.is_empty() { "" } else { " " };
+    format!("{} {name}{after_name}", MACRO.name)
+}
+
+/// The partial Macro name in `text` when it is `/macro ` or one of its aliases followed by text
+/// with no whitespace in it, which may be empty. `None` for any other text.
+fn macro_name_prefix(text: &str) -> Option<&str> {
+    let partial = std::iter::once(MACRO.name)
+        .chain(MACRO.aliases.iter().copied())
+        .find_map(|name| text.strip_prefix(name)?.strip_prefix(' '))?;
+    (!partial.contains(char::is_whitespace)).then_some(partial)
+}
+
+/// The Macros whose names start with the partial name in `text`, ignoring case. With no Macros at
+/// all, the row that makes one.
+fn macros_for(text: &str, macros: &MacroList) -> Option<Drawer> {
+    let prefix = folded_name(macro_name_prefix(text)?);
+    let rows = macros.as_ref().map_err(SharedString::clone).map(|stored| {
+        if stored.is_empty() {
+            return vec![new_macro_row()];
+        }
+        stored
+            .iter()
+            .filter(|listed| folded_name(&listed.name).starts_with(&prefix))
+            .map(|listed| macro_row(listed, text, &prefix))
+            .collect()
+    });
+    Drawer::open(COMMAND_DRAWER, "Macros", rows)
+}
+
+/// The row of `listed` while the composer holds `text`, which names a Macro as far as `typed`, a
+/// folded name. The key that sends runs a Macro whose name is typed in full.
+fn macro_row(listed: &Macro, text: &str, typed: &str) -> Row {
+    let fill = Accept::Fill(macro_invocation(&listed.name));
+    Row {
+        icon: IconName::SquareTerminal,
+        name: listed.name.clone(),
+        detail: listed
+            .template
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        category: None,
+        tab: fill.clone(),
+        enter: if folded_name(&listed.name) == typed {
+            Accept::Submit(text.to_owned())
+        } else {
+            fill.clone()
+        },
+        click: fill,
+    }
+}
+
+fn new_macro_row() -> Row {
+    Row {
+        icon: IconName::Plus,
+        name: NEW_MACRO_LABEL.to_owned(),
+        detail: NEW_MACRO_HINT.to_owned(),
+        category: None,
+        tab: Accept::NewMacro,
+        enter: Accept::NewMacro,
+        click: Accept::NewMacro,
+    }
+}
+
+/// The byte range of the mention typed in `text` before `cursor`, a byte offset: from its `@`,
+/// which starts a line or follows whitespace, to the caret. `None` when the caret's line holds
+/// no such `@` before it.
+fn typed_mention(text: &str, cursor: usize) -> Option<Range<usize>> {
+    let before = text.get(..cursor)?;
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    let line = &before[line_start..];
+    let at = line.rfind(MENTION_SIGN)?;
+    let starts_a_word = line[..at]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace);
+    starts_a_word.then_some(line_start + at..cursor)
+}
+
+/// The characters of `offered` whose names start with what follows the `@` before `cursor`,
+/// ignoring case.
+fn mentions_for(text: &str, cursor: usize, offered: &[Mention]) -> Option<Drawer> {
+    let typed = typed_mention(text, cursor)?;
+    let prefix = folded_name(&text[typed.start + MENTION_SIGN.len_utf8()..typed.end]);
+    let rows = offered
+        .iter()
+        .filter(|mention| folded_name(&mention.name).starts_with(&prefix))
+        .map(|mention| mention_row(mention, &typed))
+        .collect();
+    Drawer::open("Mention drawer", "Characters", Ok(rows))
+}
+
+fn mention_row(mention: &Mention, typed: &Range<usize>) -> Row {
+    let insert = Accept::Mention {
+        mention: mention.clone(),
+        typed: typed.clone(),
+    };
+    Row {
+        icon: IconName::UserRound,
+        name: mention.name.clone(),
+        detail: match mention.speaker {
+            Some(_) => CHIP_DETAIL,
+            None => NAME_DETAIL,
+        }
+        .to_owned(),
+        category: None,
+        tab: insert.clone(),
+        enter: insert.clone(),
+        click: insert,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE_STORED: MacroList = Ok(Vec::new());
+
+    fn library(stored: &[(&str, &str)]) -> MacroList {
+        Ok(stored
+            .iter()
+            .map(|(name, template)| Macro {
+                name: (*name).to_owned(),
+                template: (*template).to_owned(),
+            })
+            .collect())
+    }
+
+    /// The names listed for `text` with the caret at its end, or `None` with the drawer closed.
+    fn listed(text: &str, macros: &MacroList) -> Option<Vec<String>> {
+        let drawer = drawer_for(text, text.len(), Answerer::Cast, macros, &[])?;
+        Some(drawer.rows().iter().map(|row| row.name.clone()).collect())
+    }
+
+    fn first_row(text: &str, macros: &MacroList) -> Row {
+        let drawer = drawer_for(text, text.len(), Answerer::Cast, macros, &[]);
+        drawer.expect("the drawer opens").rows()[0].clone()
+    }
+
+    #[test]
+    fn a_moved_selection_wraps_around_both_ends_and_an_empty_list_stays_at_zero() {
+        assert_eq!(wrapped_index(0, -1, 3), 2);
+        assert_eq!(wrapped_index(2, 1, 3), 0);
+        assert_eq!(wrapped_index(1, 1, 3), 2);
+        assert_eq!(wrapped_index(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn a_command_name_being_typed_lists_the_commands_that_match() {
+        for (text, expected) in [
+            ("/ret", &["/retry"][..]),
+            ("/cont", &["/continue"]),
+            ("/EMPTY", &["/clear"]),
+        ] {
+            assert_eq!(listed(text, &NONE_STORED).expect(text), expected, "{text}");
+        }
+        assert_eq!(
+            listed("/", &NONE_STORED).map(|rows| rows.len()),
+            Some(commands::COMMANDS.len())
+        );
+        for text in ["", "hello", "/zzz", "/clear now", "//clear"] {
+            assert_eq!(listed(text, &NONE_STORED), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_for_groups_is_listed_only_in_one() {
+        let solo = |text: &str| {
+            drawer_for(text, text.len(), Answerer::Solo, &NONE_STORED, &[])
+                .map(|drawer| drawer.rows().len())
+        };
+        assert_eq!(solo("/"), Some(commands::COMMANDS.len() - 1));
+        assert_eq!(solo("/nex"), None);
+        assert_eq!(listed("/nex", &NONE_STORED).expect("/next"), ["/next"]);
+    }
+
+    #[test]
+    fn the_key_that_sends_fills_a_partial_command_name_and_runs_a_full_one() {
+        let retry = first_row("/re", &NONE_STORED);
+        assert_eq!(retry.enter, Accept::Fill("/retry".to_owned()));
+        let full = first_row("/retry", &NONE_STORED);
+        assert_eq!(full.enter, Accept::Submit("/retry".to_owned()));
+        assert_eq!(retry.click, Accept::Submit("/retry".to_owned()));
+        assert_eq!(retry.tab, Accept::Fill("/retry".to_owned()));
+
+        for text in ["/m", "/macro"] {
+            let entry = first_row(text, &NONE_STORED);
+            assert_eq!(entry.enter, Accept::Fill("/macro ".to_owned()), "{text}");
+            assert_eq!(entry.click, Accept::Fill("/macro ".to_owned()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_macro_name_is_the_text_up_to_the_next_whitespace() {
+        for (text, prefix) in [
+            ("/macro ", Some("")),
+            ("/m ", Some("")),
+            ("/macro gr", Some("gr")),
+            ("/m GR", Some("GR")),
+            ("", None),
+            ("/macro", None),
+            ("/macro\tgr", None),
+            ("/macro greet ", None),
+            ("/macro  greet", None),
+            ("/mac gr", None),
+            ("//macro gr", None),
+            ("/clear gr", None),
+        ] {
+            assert_eq!(macro_name_prefix(text), prefix, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_macros_that_start_with_the_name_typed_are_listed_in_order_ignoring_case() {
+        let stored = library(&[
+            ("Greet", "Hello {{1}}\nsecond line"),
+            ("grumble", "Ugh"),
+            ("summary", "Sum"),
+        ]);
+        assert_eq!(
+            listed("/macro ", &stored).expect("all"),
+            ["Greet", "grumble", "summary"]
+        );
+        assert_eq!(listed("/m GR", &stored).expect("two"), ["Greet", "grumble"]);
+        assert_eq!(listed("/m x", &stored), None);
+        assert_eq!(first_row("/m GR", &stored).detail, "Hello {{1}}");
+    }
+
+    #[test]
+    fn a_macro_is_filled_for_its_arguments_and_run_once_its_name_is_typed_in_full() {
+        let stored = library(&[("Greet", "Hello"), ("greeting", "Hi")]);
+        let fill = Accept::Fill("/macro Greet ".to_owned());
+
+        let partial = first_row("/m gre", &stored);
+        assert_eq!((&partial.tab, &partial.enter), (&fill, &fill));
+
+        let full = first_row("/m GREET", &stored);
+        assert_eq!(full.enter, Accept::Submit("/m GREET".to_owned()));
+        assert_eq!((&full.tab, &full.click), (&fill, &fill));
+    }
+
+    #[test]
+    fn without_macros_a_new_one_is_offered_whatever_is_typed() {
+        for text in ["/macro ", "/m anything"] {
+            assert_eq!(listed(text, &NONE_STORED).expect(text), [NEW_MACRO_LABEL]);
+            assert_eq!(first_row(text, &NONE_STORED).enter, Accept::NewMacro);
+        }
+    }
+
+    #[test]
+    fn macros_that_could_not_be_read_leave_the_reason_and_no_row_to_take() {
+        let unread = Err("The disk is gone".into());
+        let drawer = drawer_for("/macro gr", 9, Answerer::Solo, &unread, &[]).expect("it says why");
+        assert!(matches!(&drawer.listed, Err(reason) if reason == "The disk is gone"));
+        assert!(drawer.highlighted().is_none());
+    }
+
+    const CAST: [&str; 3] = ["Ada Lovelace", "Bob Builder", "Alan Turing"];
+
+    fn mentioned(text: &str, cursor: usize) -> Option<Drawer> {
+        let offered = CAST.map(|name| Mention {
+            name: name.to_owned(),
+            speaker: None,
+        });
+        drawer_for(text, cursor, Answerer::Cast, &NONE_STORED, &offered)
+    }
+
+    #[test]
+    fn a_mention_starts_a_line_or_follows_whitespace_and_ends_at_the_caret() {
+        for (text, cursor, expected) in [
+            ("@", 1, &CAST[..]),
+            ("@a", 2, &["Ada Lovelace", "Alan Turing"]),
+            ("@ADA L", 6, &["Ada Lovelace"]),
+            ("Hello @b", 8, &["Bob Builder"]),
+            ("first line\n@b", 13, &["Bob Builder"]),
+            ("@bob and more", 2, &["Bob Builder"]),
+        ] {
+            let drawer = mentioned(text, cursor).expect(text);
+            let names: Vec<_> = drawer.rows().iter().map(|row| &*row.name).collect();
+            assert_eq!(names, expected, "{text:?}");
+        }
+        for (text, cursor) in [
+            ("mail me at someone@b", 20),
+            ("x @bob", 1),
+            ("@zed", 4),
+            ("@ada, how are you", 17),
+            ("hello", 5),
+        ] {
+            assert!(mentioned(text, cursor).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_mention_replaces_it_from_the_at_to_the_caret() {
+        let drawer = mentioned("Hi @Bo", 6).expect("Bob matches");
+        let row = drawer.highlighted().expect("a row is highlighted");
+        assert!(matches!(&row.enter, Accept::Mention { typed, .. } if *typed == (3..6)));
+    }
+}

@@ -5,9 +5,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MENTION_DRAWER_SELECTOR,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, DRAWER_SELECTOR,
     MESSAGE_LIST_SELECTOR, NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
-    mention_row_selector, speaker_choice_selector,
+    drawer_row_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -21,21 +21,14 @@ const DIRECTED_NEXT: &str = "In Directed mode nobody speaks until you choose: ty
 const NEXT_OUTSIDE_A_GROUP: &str = "/next works only in a group chat.";
 
 fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    chat_value(view, visual, |chat, _| chat.mention_drawer_names())
+    drawer_rows(view, visual, "Characters")
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn mention_chip(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, cx| chat.composer_mention(cx))
-}
-
-/// What assistive technology hears for each mention drawer row, and which row is selected.
-fn mention_options(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<(String, bool)> {
-    chat_value(view, visual, |chat, _| {
-        chat.mention_drawer_options()
-            .into_iter()
-            .map(|option| (option.label, option.selected))
-            .collect()
-    })
 }
 
 fn who_speaks_next_announcement(
@@ -265,7 +258,7 @@ async fn an_open_drawer_takes_the_banners_place_and_typing_a_message_hides_it(
     type_message(&mut visual, "@");
 
     assert_eq!(mentions_listed(&view, &visual), [ADA, BOB]);
-    let drawer = bounds_of(&mut visual, MENTION_DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, DRAWER_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     assert!(drawer.bottom() <= card.top(), "{drawer:?} {card:?}");
     assert_eq!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR), None);
@@ -334,7 +327,7 @@ async fn a_mention_with_text_posts_it_under_the_plain_name_and_that_muted_member
 
     type_message(&mut visual, "@b");
     assert_eq!(mentions_listed(&view, &visual), [BOB]);
-    assert!(rendered(&mut visual, leak(mention_row_selector(BOB))).is_some());
+    assert!(rendered(&mut visual, leak(drawer_row_selector(BOB))).is_some());
     press_enter(&mut visual);
     visual.run_until_parked();
 
@@ -405,7 +398,7 @@ async fn in_a_one_character_chat_choosing_the_mention_inserts_the_plain_name(
 
     type_message(&mut visual, "Hi @");
     assert_eq!(mentions_listed(&view, &visual), [ADA]);
-    assert!(rendered(&mut visual, MENTION_DRAWER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     press_enter(&mut visual);
     visual.run_until_parked();
 
@@ -612,9 +605,9 @@ async fn the_mention_drawer_announces_each_row_and_which_one_enter_takes(cx: &mu
             ("Bob Builder, Replies next".to_owned(), !selected_ada),
         ]
     };
-    assert_eq!(mention_options(&view, &visual), options(true));
+    assert_eq!(drawer_options(&view, &visual), options(true));
     press(&mut visual, "down");
-    assert_eq!(mention_options(&view, &visual), options(false));
+    assert_eq!(drawer_options(&view, &visual), options(false));
 }
 
 #[gpui::test]
@@ -628,7 +621,7 @@ async fn the_one_characters_mention_row_announces_that_it_inserts_the_name(
     type_message(&mut visual, "@");
 
     assert_eq!(
-        mention_options(&view, &visual),
+        drawer_options(&view, &visual),
         [("Ada Lovelace, Inserts the name".to_owned(), true)]
     );
 }
@@ -675,7 +668,7 @@ async fn up_and_down_wrap_through_the_mention_drawer_escape_closes_it_and_a_clic
         None,
     );
     let selected = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        mention_options(view, visual)
+        drawer_options(view, visual)
             .into_iter()
             .position(|(_, selected)| selected)
     };
@@ -692,13 +685,13 @@ async fn up_and_down_wrap_through_the_mention_drawer_escape_closes_it_and_a_clic
 
     press(&mut visual, "escape");
     assert!(mentions_listed(&view, &visual).is_empty());
-    assert_eq!(rendered(&mut visual, MENTION_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, DRAWER_SELECTOR), None);
     assert_eq!(composer_text(&view, &visual), "@");
     assert_eq!(mention_chip(&view, &visual), None);
 
     type_into_focus(&mut visual, "B");
     assert_eq!(mentions_listed(&view, &visual), [BOB]);
-    click(&mut visual, leak(mention_row_selector(BOB)));
+    click(&mut visual, leak(drawer_row_selector(BOB)));
     visual.run_until_parked();
 
     assert_eq!(mention_chip(&view, &visual).as_deref(), Some(BOB));

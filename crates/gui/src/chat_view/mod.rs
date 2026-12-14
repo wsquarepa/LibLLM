@@ -51,19 +51,18 @@ pub use self::attachment_viewer::{
 };
 pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
-use self::command_drawer::MacroListing;
-pub use self::command_drawer::{
-    COMMAND_DRAWER_HEADING_SELECTOR, COMMAND_DRAWER_SELECTOR, DrawerOption,
-    MACRO_LIST_FAILURE_SELECTOR, NEW_MACRO_ROW_SELECTOR, drawer_category_selector,
-    drawer_macro_row_selector, drawer_name_selector, drawer_row_selector,
-};
 use self::composer_edit::{COMMANDS_WHILE_EDITING, ComposerEdit};
 use self::condensing::ActiveCondensing;
+use self::drawer::MacroList;
+pub use self::drawer::{Drawer, NEW_MACRO_LABEL};
+pub use self::drawer_view::{
+    DRAWER_FAILURE_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, drawer_category_selector,
+    drawer_name_selector, drawer_row_selector,
+};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector};
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
-pub use self::mention_drawer::{MENTION_DRAWER_SELECTOR, mention_row_selector};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
 pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
@@ -80,12 +79,10 @@ pub use self::summary_row::{
 pub use self::template_banner::TemplateBannerAction;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
 use self::unsaved::{Progress, Unsaved};
-use crate::command_suggestions::{AcceptKey, Acceptance, Suggestions, macro_name_prefix};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
-use crate::mention_suggestions::MentionSuggestions;
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::sidebar::message_hits::UnopenedHit;
@@ -97,16 +94,17 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 mod attach;
 mod attachment_viewer;
 mod code_blocks;
-mod command_drawer;
 mod composer;
 mod composer_edit;
 mod condensing;
 mod dock;
+mod drawer;
+mod drawer_view;
 mod external_files;
 mod file_rows;
 mod held_row;
 mod in_flight;
-mod mention_drawer;
+mod mention_chip;
 mod message_actions;
 mod message_row;
 mod pending_attachments;
@@ -281,8 +279,6 @@ pub fn branch_indicator_selector(index: usize) -> String {
     format!("chat-message-{index}-branch")
 }
 
-/// What Ctrl/Cmd+K types into the empty composer to open the command drawer.
-const DRAWER_TRIGGER: &str = "/";
 /// Changes pause this long before the next prompt is counted, so a burst of keystrokes costs one
 /// count.
 pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -446,9 +442,6 @@ pub enum ChatViewEvent {
     Command(&'static CommandInfo),
     /// The composer submitted a Macro invocation for the owner to expand.
     RunMacro(String),
-    /// The command drawer entered Macro mode and needs the stored Macros. The owner reads them off the
-    /// foreground and gives them back to the view.
-    ListMacros,
     /// The command drawer's "New macro…" row was taken. The owner opens Library › Macros at a
     /// new draft.
     NewMacro,
@@ -864,13 +857,11 @@ pub struct ChatView {
     unavailable: Option<SharedString>,
     /// What the Server template banner offers, shown on whichever session is open.
     template_suggestion: Option<TemplateSuggestion>,
-    /// The commands matching the command name being typed, which the command drawer lists.
-    suggestions: Option<Suggestions>,
-    /// The Macros the command drawer lists while the composer holds a Macro name being typed.
-    macro_listing: MacroListing,
-    /// The characters matching the mention being typed, which the mention drawer lists.
-    mentions: Option<MentionSuggestions>,
-    /// Scrolls the command drawer's rows to keep the highlighted one in view.
+    /// What the drawer over the composer lists, while it is open.
+    drawer: Option<Drawer>,
+    /// The stored Macros, as the owner last gave them.
+    macros: MacroList,
+    /// Scrolls the drawer's rows to keep the highlighted one in view.
     drawer_scroll: ScrollHandle,
     /// Where the message list was painted, from the chat pane's top edge down, which bounds the
     /// height of what floats over it.
@@ -953,13 +944,10 @@ impl ChatView {
                     view.submit_composer(window, cx);
                 }
                 InputEvent::Change => view.draft_changed(cx),
-                InputEvent::Focus => {
-                    view.list_commands_for_draft(cx);
-                    view.list_mentions_for_draft(cx);
-                }
+                InputEvent::Focus => view.list_drawer(cx),
                 // Switching to another window reports a blur too, and the drawer is still wanted
                 // on the way back.
-                InputEvent::Blur if window.is_window_active() => view.close_command_list(cx),
+                InputEvent::Blur if window.is_window_active() => view.close_drawer(cx),
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {}
             },
         );
@@ -977,9 +965,8 @@ impl ChatView {
             connection: None,
             unavailable: None,
             template_suggestion: None,
-            suggestions: None,
-            macro_listing: MacroListing::default(),
-            mentions: None,
+            drawer: None,
+            macros: Err("The macros are still being read.".into()),
             drawer_scroll: ScrollHandle::new(),
             list_bounds: None,
             card_top: Rc::default(),
@@ -1447,7 +1434,11 @@ impl ChatView {
     /// handed on and refused by its own handler, which clears the composer as every command
     /// run does. During a Save everything stays as typed.
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
+        self.submit(self.composer.read(cx).value().to_string(), window, cx);
+    }
+
+    /// [`Self::submit_composer`] as if the composer held `text`.
+    fn submit(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if text.trim().is_empty() || self.waits_for_save(cx) {
             return;
         }
@@ -1457,20 +1448,22 @@ impl ChatView {
                 self.send_message(body.to_owned(), mention, window, cx);
             }
             Input::Command { .. } if self.composer_edit.is_some() => {
-                self.forget_command_listing();
+                self.close_drawer(cx);
                 self.show_note(COMMANDS_WHILE_EDITING, cx);
             }
-            Input::Command { command, args }
-                if command.action == Action::Macro && !args.is_empty() =>
-            {
-                cx.emit(ChatViewEvent::RunMacro(text));
+            Input::Command { command, args } if command.action == Action::Macro => {
+                if args.is_empty() {
+                    self.start_macro_entry(window, cx);
+                } else {
+                    cx.emit(ChatViewEvent::RunMacro(text));
+                }
             }
             Input::Command { command, args }
                 if slash_commands::group_only(command)
                     && !args.is_empty()
                     && self.answerer() == Answerer::Cast =>
             {
-                self.forget_command_listing();
+                self.close_drawer(cx);
                 self.show_note(steering::NEXT_TAKES_NO_NAME, cx);
             }
             Input::Command { command, .. } => {
@@ -1478,7 +1471,7 @@ impl ChatView {
                 cx.emit(ChatViewEvent::Command(command));
             }
             Input::Unknown { name } => {
-                self.forget_command_listing();
+                self.close_drawer(cx);
                 self.show_note(format!("Unknown command {name}"), cx);
             }
         }
@@ -1489,8 +1482,7 @@ impl ChatView {
         self.end_paste_offer(window, cx);
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        self.forget_command_listing();
-        self.mentions = None;
+        self.drawer = None;
         self.open.note = None;
         self.recount_prompt(cx);
         cx.notify();
@@ -1505,7 +1497,7 @@ impl ChatView {
     fn send_message(
         &mut self,
         text: String,
-        mention: Option<mention_drawer::DraftMention>,
+        mention: Option<mention_chip::DraftMention>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1541,7 +1533,7 @@ impl ChatView {
     /// What submitting the composer asks for when `text` is the message it holds, with the files
     /// read so far: the edit open in it, a turn of the member its `mention` names, which posts
     /// nothing when the mention is all the text there is, or a message for the chat to answer.
-    fn composed_ask(&self, text: String, mention: Option<&mention_drawer::DraftMention>) -> Ask {
+    fn composed_ask(&self, text: String, mention: Option<&mention_chip::DraftMention>) -> Ask {
         let speaker = mention.map(|mention| mention.speaker.clone());
         match self.composer_edit_node() {
             Some(node_id) => Ask::Edit {
@@ -1930,7 +1922,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.composer.read(cx).value().is_empty() {
-            let content = mention_drawer::with_chip(text, chip).unwrap_or_else(|error| {
+            let content = mention_chip::with_chip(text, chip).unwrap_or_else(|error| {
                 tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
                 self.show_note(
                     format!("The mention could not be restored: {}", error_chain(&error)),
@@ -2185,36 +2177,9 @@ impl ChatView {
         self.open.note = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
-        self.list_commands_for_draft(cx);
-        self.list_mentions_for_draft(cx);
+        self.list_drawer(cx);
         self.hide_who_speaks_next_for_typing(cx);
         self.recount_prompt(cx);
-    }
-
-    /// Opens the command drawer on the commands matching the composer's text, or on the Macros
-    /// when it holds a Macro name being typed, or closes it when it holds neither.
-    fn list_commands_for_draft(&mut self, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
-        self.suggestions = if macro_name_prefix(&text).is_some() {
-            self.macro_suggestions(&text, cx)
-        } else {
-            self.macro_listing = MacroListing::Idle;
-            let answerer = self.answerer();
-            Suggestions::for_text(&text).and_then(|suggestions| {
-                suggestions.keeping(|command| {
-                    answerer == Answerer::Cast || !slash_commands::group_only(command)
-                })
-            })
-        };
-        self.drawer_scroll.scroll_to_item(0);
-        cx.notify();
-    }
-
-    /// Closes the command and mention drawers and leaves the composer's text as it is.
-    fn close_command_list(&mut self, cx: &mut Context<Self>) {
-        if self.suggestions.take().is_some() | self.mentions.take().is_some() {
-            cx.notify();
-        }
     }
 
     /// Counts the prompt that sending what is composed would build, once changes have paused for
@@ -2313,34 +2278,6 @@ impl ChatView {
         }))
     }
 
-    /// Moves the selected suggestion; keeps the key for the composer when none are shown.
-    fn move_suggestion(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.move_mention(delta, cx) {
-            return;
-        }
-        if let Some(suggestions) = self.suggestions.as_mut() {
-            suggestions.move_selection(delta);
-            self.drawer_scroll
-                .scroll_to_item(suggestions.selected_index());
-            cx.stop_propagation();
-            cx.notify();
-        }
-    }
-
-    /// Takes the selected suggestion into the composer unless the text already names it. Returns
-    /// what was done, or `None` when no suggestions are shown.
-    fn accept_suggestion(
-        &mut self,
-        key: AcceptKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Acceptance> {
-        let text = self.composer.read(cx).value().to_string();
-        let acceptance = self.suggestions.as_ref()?.accept(&text, key);
-        self.apply_acceptance(&acceptance, window, cx);
-        Some(acceptance)
-    }
-
     /// Chooses whether reasoning the user has not opened or closed is expanded.
     pub(crate) fn set_show_thinking(&mut self, show_thinking: bool, cx: &mut Context<Self>) {
         self.show_thinking = show_thinking;
@@ -2361,20 +2298,14 @@ impl ChatView {
         });
     }
 
-    /// The key that sends chooses the highlighted mention, completes a partial command name,
-    /// and otherwise submits the composer.
+    /// The key that sends takes the highlighted row of the drawer, or submits the composer.
     fn enter_in_composer(&mut self, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         let sends = !enter.secondary && enter.shift != self.send_with_enter;
         if !sends {
             return;
         }
-        if self.take_selected_mention(window, cx)
-            || self.hold_submit_while_reading()
-            || !matches!(
-                self.accept_suggestion(AcceptKey::Submit, window, cx),
-                None | Some(Acceptance::Run)
-            )
-        {
+        if let Some(accept) = self.highlighted(|row| &row.enter) {
+            self.accept(accept, window, cx);
             cx.stop_propagation();
         } else if !self.send_with_enter {
             // Left to the text area, Shift+Enter would add a line before it was sent.
@@ -2383,31 +2314,10 @@ impl ChatView {
         }
     }
 
-    /// Does what the key that sends does once nothing holds it: takes the selected suggestion
-    /// unless the text already names it, and otherwise submits the composer.
-    fn submit_with_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
-            self.accept_suggestion(AcceptKey::Submit, window, cx),
-            None | Some(Acceptance::Run)
-        ) {
-            self.submit_composer(window, cx);
-        }
-    }
-
-    fn tab_in_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.take_selected_mention(window, cx)
-            || self
-                .accept_suggestion(AcceptKey::Fill, window, cx)
-                .is_some()
-        {
+    fn tab_in_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(accept) = self.highlighted(|row| &row.tab) {
+            self.accept(accept, window, cx);
             cx.stop_propagation();
-        }
-    }
-
-    fn close_suggestions(&mut self, cx: &mut Context<Self>) {
-        if self.suggestions.take().is_some() | self.mentions.take().is_some() {
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 

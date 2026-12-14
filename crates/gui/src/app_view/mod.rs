@@ -398,7 +398,6 @@ impl AppView {
                     view.template_banner_action(action, window, cx);
                 }
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, cx),
-                ChatViewEvent::ListMacros => view.list_macros_for_drawer(cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(cx),
                 ChatViewEvent::ReviewRoles => view.open_library(|_, _, _| {}, cx),
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),

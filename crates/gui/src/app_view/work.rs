@@ -78,7 +78,6 @@ pub(super) enum Read {
     /// The picture file chosen for this stored character or persona, which is stored next.
     CardPicture(PortraitId),
     MacroExpansion,
-    MacroDrawer,
     /// The personas Settings offers as the default.
     SettingsPersonas,
     DismissedTemplates,

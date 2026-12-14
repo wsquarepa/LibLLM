@@ -33,6 +33,7 @@ use adamantine_app::settings::{Environment, NumberSetting, SettingChange};
 use adamantine_app::update_check::UpdateCheck;
 use adamantine_backup::index::BackupType;
 use adamantine_core::character::CharacterId;
+use adamantine_core::commands;
 use adamantine_core::config::{
     AuthKind, BackupConfig, ComposerConfig, Config, SummarizationConfig, ThemeChoice,
 };
@@ -50,9 +51,9 @@ use adamantine_gui::app_view::{
     observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMMAND_DRAWER_SELECTOR, COMPOSER_SELECTOR, ChatView, ViewedAttachment,
-    author_selector, body_selector, header_portrait_selector, shown_actions_selector,
-    timestamp_selector,
+    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAWER_SELECTOR, NEW_MACRO_LABEL,
+    ViewedAttachment, author_selector, body_selector, header_portrait_selector,
+    shown_actions_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
@@ -1895,6 +1896,34 @@ pub(crate) fn open_chat_configured_with_rules(
     messages: &[(Role, &str)],
     rules: &[RegexRule],
 ) -> (Entity<AppView>, VisualTestContext, String) {
+    open_chat_prepared(cx, config, api_url, messages, |db| {
+        for rule in rules {
+            regex_rules::create(db, rule).expect("the rule is stored");
+        }
+    })
+}
+
+/// [`open_chat`] without messages, with `macros` (name, template) stored before the app opens.
+pub(crate) fn open_chat_with_macros(
+    cx: &mut TestAppContext,
+    api_url: &str,
+    macros: &[(&str, &str)],
+) -> (Entity<AppView>, VisualTestContext, String) {
+    open_chat_prepared(cx, Config::default(), api_url, &[], |db| {
+        for (name, template) in macros {
+            insert_macro(db, name, template);
+        }
+    })
+}
+
+/// [`open_chat_configured`] with what `prepare` stores before the app opens.
+fn open_chat_prepared(
+    cx: &mut TestAppContext,
+    config: Config,
+    api_url: &str,
+    messages: &[(Role, &str)],
+    prepare: impl FnOnce(&Database),
+) -> (Entity<AppView>, VisualTestContext, String) {
     let dir = adamantine_config::data_dir();
     let mut db = set_up_plaintext(&dir)
         .expect("plaintext database is created")
@@ -1909,9 +1938,7 @@ pub(crate) fn open_chat_configured_with_rules(
     db.insert_session(&id, &session, None)
         .expect("session is stored");
     sessions_store::rename_session(&db, &id, CHAT_NAME).expect("session is renamed");
-    for rule in rules {
-        regex_rules::create(&db, rule).expect("the rule is stored");
-    }
+    prepare(&db);
     drop(db);
     let startup = launch::acquire(&Target::explicit(&dir));
     let (view, visual) = open_chatting_configured(cx, config, api_url, startup);
@@ -2765,7 +2792,10 @@ pub(crate) fn highlighted_command(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
 ) -> Option<&'static str> {
-    chat_value(view, visual, |chat, _| chat.highlighted_command())
+    chat_value(view, visual, |chat, _| {
+        let row = chat.drawer()?.highlighted()?;
+        commands::find(&row.name).map(|command| command.name)
+    })
 }
 
 pub(crate) const SELECT_ALL_KEYS: &str = if cfg!(target_os = "macos") {
@@ -2787,8 +2817,7 @@ pub(crate) fn select_all_and_clear(visual: &mut VisualTestContext) {
     press(visual, "backspace");
 }
 
-/// Pastes `text` into the composer and presses Enter. Typing a leading slash a letter at a time
-/// would complete the command name on Enter rather than run it.
+/// Pastes `text` into the composer and presses Enter.
 pub(crate) fn submit(visual: &mut VisualTestContext, text: &str) {
     paste_into_composer(visual, text);
     press_enter(visual);
@@ -2850,22 +2879,58 @@ pub(crate) fn type_into_focus(visual: &mut VisualTestContext, text: &str) {
 }
 
 pub(crate) fn drawer_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    chat_value(view, visual, |chat, _| chat.command_drawer_open())
+    chat_value(view, visual, |chat, _| chat.drawer().is_some())
+}
+
+/// The rows of the open drawer as assistive technology hears them, and which one is highlighted.
+pub(crate) fn drawer_options(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+) -> Vec<(String, bool)> {
+    chat_value(view, visual, |chat, _| {
+        let drawer = chat.drawer().expect("the drawer is open");
+        let rows = drawer.rows().iter().enumerate();
+        rows.map(|(index, row)| (row.label(), index == drawer.selected))
+            .collect()
+    })
+}
+
+/// The rows the drawer lists under `heading`, as (name, detail), in the order shown. Empty while it
+/// is closed or lists something else.
+pub(crate) fn drawer_rows(
+    view: &Entity<AppView>,
+    visual: &VisualTestContext,
+    heading: &str,
+) -> Vec<(String, String)> {
+    chat_value(view, visual, |chat, _| {
+        let drawer = chat.drawer().filter(|drawer| drawer.heading == heading);
+        let rows = drawer.map(|drawer| drawer.rows()).unwrap_or_default();
+        rows.iter()
+            .map(|row| (row.name.clone(), row.detail.clone()))
+            .collect()
+    })
 }
 
 pub(crate) fn drawer_commands(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
 ) -> Vec<&'static str> {
-    chat_value(view, visual, |chat, _| chat.drawer_commands())
+    drawer_rows(view, visual, "Commands")
+        .iter()
+        .map(|(name, _)| commands::find(name).expect("a command is listed").name)
+        .collect()
 }
 
-/// The Macros the drawer lists as (name, first line of the template), in the order shown.
+/// The Macros the drawer lists as (name, first line of the template), in the order shown. Empty
+/// while it offers a new one.
 pub(crate) fn drawer_macros(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
 ) -> Vec<(String, String)> {
-    chat_value(view, visual, |chat, _| chat.drawer_macros())
+    drawer_rows(view, visual, "Macros")
+        .into_iter()
+        .filter(|(name, _)| name != NEW_MACRO_LABEL)
+        .collect()
 }
 
 pub(crate) fn open_drawer_with_keys(view: &Entity<AppView>, visual: &mut VisualTestContext) {
@@ -2878,7 +2943,7 @@ pub(crate) fn assert_drawer_stays_closed(view: &Entity<AppView>, visual: &mut Vi
     visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.run_until_parked();
     assert!(!drawer_open(view, visual));
-    assert_eq!(rendered(visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(visual, DRAWER_SELECTOR), None);
 }
 
 /// The Tab stops of a stored reply's action pill, Retry, Copy, Edit, Fork and Raw, which come
@@ -3161,13 +3226,18 @@ pub(crate) fn startup_after(prepare: impl FnOnce(&mut Database)) -> Startup {
     launch::acquire(&Target::explicit(&dir))
 }
 
+/// Stores a Macro where the running app does not look again: the composer's drawer lists only what
+/// was stored before the app opened or through it.
 pub(crate) fn store_macro(name: &str, template: &str) {
-    stored_database()
-        .insert_macro(&Macro {
-            name: name.to_owned(),
-            template: template.to_owned(),
-        })
-        .expect("the macro is stored");
+    insert_macro(&stored_database(), name, template);
+}
+
+fn insert_macro(db: &Database, name: &str, template: &str) {
+    db.insert_macro(&Macro {
+        name: name.to_owned(),
+        template: template.to_owned(),
+    })
+    .expect("the macro is stored");
 }
 
 pub(crate) fn stored_database() -> Database {

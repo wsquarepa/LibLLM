@@ -100,9 +100,8 @@ impl ChatView {
     /// Hides the banner once the user types a message. A command or a mention being typed opens
     /// a drawer in the banner's place instead, since a mention answers it.
     pub(super) fn hide_who_speaks_next_for_typing(&mut self, cx: &mut Context<Self>) {
-        let typing_a_message = self.suggestions.is_none()
-            && self.mentions.is_none()
-            && !self.composer.read(cx).value().trim().is_empty();
+        let typing_a_message =
+            self.drawer.is_none() && !self.composer.read(cx).value().trim().is_empty();
         if self.open.asking_who_speaks && typing_a_message {
             self.open.asking_who_speaks = false;
             cx.notify();

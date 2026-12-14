@@ -269,9 +269,9 @@ impl ChatView {
     /// The card with why nothing can be sent and the docked banner over it, and the context strip
     /// under it. The status line floats over the end of the message list, so that nothing moves
     /// when a reply starts, ends or fails. The failure line covers it, because an error can come
-    /// while a reply runs. An open command or mention drawer floats on the card's top edge, over
-    /// those lines and the docked banner; otherwise the "Who speaks next?" banner floats over the
-    /// messages above them. The note floats on top of either.
+    /// while a reply runs. The open drawer floats on the card's top edge, over those lines and the
+    /// docked banner; otherwise the "Who speaks next?" banner floats over the messages above them.
+    /// The note floats on top of either.
     pub(super) fn composer_area(
         &mut self,
         unavailable: Option<Div>,
@@ -294,21 +294,8 @@ impl ChatView {
             .map(|line| over_list(line, FAILURE_HEIGHT));
         let edit_line = self.composer_edit_line(cx);
         let note = self.open.note.clone().map(|note| note_element(note, cx));
-        let drawers: Vec<_> = self
-            .drawer_element(cx)
-            .into_iter()
-            .chain(self.mention_drawer_element(cx))
-            .collect();
-        let (over_messages, over_card) = if drawers.is_empty() {
-            let banner = self.who_speaks_next_banner(cx);
-            let shown = note.is_some() || banner.is_some();
-            let layer = floating_layer()
-                .mb(self.floating_line_height())
-                .children(note)
-                .children(banner);
-            (shown.then_some(layer), None)
-        } else {
-            // A drawer answers what the banner asks, so it takes the banner's place while open.
+        let (over_messages, over_card) = if let Some(drawer) = self.drawer_element(cx) {
+            // The drawer answers what the banner asks, so it takes the banner's place while open.
             // It reaches as far as the chat pane's top, as the card was last painted.
             let room = list.zip(self.card_top.get());
             let layer = floating_layer()
@@ -316,8 +303,16 @@ impl ChatView {
                     layer.max_h(card_top - list.top())
                 })
                 .children(note)
-                .children(drawers);
+                .child(drawer);
             (None, Some(layer))
+        } else {
+            let banner = self.who_speaks_next_banner(cx);
+            let shown = note.is_some() || banner.is_some();
+            let layer = floating_layer()
+                .mb(self.floating_line_height())
+                .children(note)
+                .children(banner);
+            (shown.then_some(layer), None)
         };
         let card_top = self.card_top.clone();
         v_flex()
@@ -418,19 +413,19 @@ impl ChatView {
                 }),
             )
             .capture_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                view.move_suggestion(-1, cx);
+                view.move_in_drawer(-1, cx);
             }))
             .capture_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                view.move_suggestion(1, cx);
+                view.move_in_drawer(1, cx);
             }))
             .capture_action(cx.listener(|view, enter: &Enter, window, cx| {
                 view.enter_in_composer(enter, window, cx);
             }))
             .capture_action(cx.listener(|view, _: &IndentInline, window, cx| {
-                view.tab_in_suggestions(window, cx);
+                view.tab_in_composer(window, cx);
             }))
             .capture_action(cx.listener(|view, _: &Escape, _, cx| {
-                view.close_suggestions(cx);
+                view.escape_drawer(cx);
             }))
             .child(
                 Textarea::new(&self.composer)

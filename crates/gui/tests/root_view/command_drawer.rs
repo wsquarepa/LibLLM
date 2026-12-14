@@ -4,11 +4,10 @@ use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
-    BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_DRAWER_HEADING_SELECTOR,
-    COMMAND_DRAWER_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR,
-    MACRO_LIST_FAILURE_SELECTOR, MESSAGE_LIST_SELECTOR, NEW_MACRO_ROW_SELECTOR,
-    REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, WRITING_STATUS_SELECTOR,
-    drawer_category_selector, drawer_macro_row_selector, drawer_row_selector,
+    BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    DOCKED_BANNER_SELECTOR, DRAWER_FAILURE_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR,
+    MESSAGE_LIST_SELECTOR, NEW_MACRO_LABEL, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
+    WRITING_STATUS_SELECTOR, drawer_category_selector, drawer_row_selector,
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -17,14 +16,17 @@ use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, Section};
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Background, Bounds, ClipboardItem, Entity, Hsla, InputEvent as _, KeyDownEvent, Keystroke,
-    Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
+    Background, Bounds, ClipboardItem, Entity, Hsla, Keystroke, Pixels, TestAppContext,
+    VisualTestContext, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
-use adamantine_gui::library::EDITOR_NAME_SELECTOR;
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::library::{
+    EDITOR_NAME_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, rail_selector,
+};
 
 /// Replaces the whole of the focused composer's text with `text`, as selecting it and typing does.
 fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {
@@ -32,19 +34,15 @@ fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {
     type_into_focus(visual, text);
 }
 
-/// Opens the drawer on the empty composer, types `query` after its slash, and presses Enter until
-/// the command has run: once to take the highlighted name into the composer, once to run it.
+/// Opens the drawer on the empty composer, types `query` after its slash, and runs the highlighted
+/// command with one Enter.
 fn run_from_drawer(view: &Entity<AppView>, visual: &mut VisualTestContext, query: &str) {
     open_drawer_with_keys(view, visual);
     type_into_focus(visual, query);
     press_enter(visual);
     visual.run_until_parked();
-    if composer_text(view, visual).starts_with('/') {
-        press_enter(visual);
-        visual.run_until_parked();
-    }
     assert!(!drawer_open(view, visual), "running closes the drawer");
-    assert_eq!(rendered(visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(visual, DRAWER_SELECTOR), None);
 }
 
 const DRAFT: &str = "a half-written reply";
@@ -54,12 +52,12 @@ async fn the_drawer_opens_on_top_of_the_composer_and_lists_every_command(cx: &mu
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     assert!(!drawer_open(&view, &visual));
-    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, DRAWER_SELECTOR), None);
 
     open_drawer_with_keys(&view, &mut visual);
 
     assert!(!dialog_open(&mut visual), "the drawer is not a dialog");
-    let drawer = rendered(&mut visual, COMMAND_DRAWER_SELECTOR).expect("the drawer renders");
+    let drawer = rendered(&mut visual, DRAWER_SELECTOR).expect("the drawer renders");
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).expect("the composer renders");
     let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
     assert!(drawer.bottom() <= composer.top(), "{drawer:?} {composer:?}");
@@ -296,7 +294,7 @@ async fn one_escape_closes_the_drawer_and_returns_to_the_composer(cx: &mut TestA
     visual.run_until_parked();
 
     assert!(!drawer_open(&view, &visual));
-    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, DRAWER_SELECTOR), None);
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(
         composer_text(&view, &visual),
@@ -367,7 +365,7 @@ async fn the_drawer_floats_over_the_status_line_without_moving_it(cx: &mut TestA
     let (view, mut visual, _id) = open_chat(cx, &stream.api_url, &[]);
 
     open_drawer_with_keys(&view, &mut visual);
-    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
     replace_composer_text(&mut visual, "Tell a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "A partial reply");
@@ -375,8 +373,8 @@ async fn the_drawer_floats_over_the_status_line_without_moving_it(cx: &mut TestA
     let card_before = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     open_drawer_with_keys(&view, &mut visual);
 
-    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
-    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, DRAWER_SELECTOR);
     assert!(
         drawer.top() <= status_before.top(),
         "the drawer covers the status line: {drawer:?} {status_before:?}"
@@ -419,7 +417,7 @@ async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     open_drawer_with_keys(&view, &mut visual);
 
-    let heading = bounds_of(&mut visual, COMMAND_DRAWER_HEADING_SELECTOR);
+    let heading = bounds_of(&mut visual, DRAWER_HEADING_SELECTOR);
     let first = leak(drawer_row_selector(drawer_commands(&view, &visual)[0]));
     assert!(heading.bottom() <= bounds_of(&mut visual, first).top());
 
@@ -450,18 +448,16 @@ async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_drawer_scrolls_to_keep_the_highlighted_row_in_view(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     let names: Vec<String> = (0..40).map(|number| format!("macro{number:02}")).collect();
-    for name in &names {
-        store_macro(name, "Hello");
-    }
+    let macros: Vec<_> = names.iter().map(|name| (&**name, "Hello")).collect();
+    let (view, mut visual, _id) = open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &macros);
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "macro ");
     settle_stored_work(&mut visual);
     let last = names.last().expect("macros are stored");
-    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, DRAWER_SELECTOR);
     assert!(
-        rendered(&mut visual, leak(drawer_macro_row_selector(last)))
+        rendered(&mut visual, leak(drawer_row_selector(last)))
             .is_none_or(|row| row.bottom() > drawer.bottom()),
         "the last row starts out of view"
     );
@@ -469,7 +465,7 @@ async fn the_drawer_scrolls_to_keep_the_highlighted_row_in_view(cx: &mut TestApp
     visual.simulate_keystrokes("up");
     visual.run_until_parked();
 
-    let row = bounds_of(&mut visual, leak(drawer_macro_row_selector(last)));
+    let row = bounds_of(&mut visual, leak(drawer_row_selector(last)));
     assert!(
         row.top() >= drawer.top() && row.bottom() <= drawer.bottom(),
         "{row:?} {drawer:?}"
@@ -515,9 +511,9 @@ async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAp
     visual.run_until_parked();
 
     let chat = bounds_of(&mut visual, CHAT_SELECTOR);
-    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, DRAWER_SELECTOR);
     assert!(drawer.top() >= chat.top(), "{drawer:?} {chat:?}");
-    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
 
     for command in solo_commands() {
         replace_composer_text(&mut visual, command.name);
@@ -681,8 +677,8 @@ async fn the_open_drawer_covers_the_banner_that_stays_in_the_flow(cx: &mut TestA
 
     assert_eq!(bounds_of(&mut visual, DOCKED_BANNER_SELECTOR), banner);
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
-    assert_docked_on_the_card(&mut visual, COMMAND_DRAWER_SELECTOR);
-    let drawer = bounds_of(&mut visual, COMMAND_DRAWER_SELECTOR);
+    assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
+    let drawer = bounds_of(&mut visual, DRAWER_SELECTOR);
     assert!(drawer.top() <= banner.top(), "{drawer:?} {banner:?}");
 
     visual.simulate_keystrokes("escape");
@@ -725,7 +721,7 @@ async fn a_slash_in_an_empty_composer_opens_the_drawer(cx: &mut TestAppContext) 
     type_message(&mut visual, "/");
 
     assert!(drawer_open(&view, &visual));
-    assert!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     assert_eq!(
         composer_text(&view, &visual),
         "/",
@@ -770,7 +766,7 @@ async fn typing_two_slashes_sends_a_message_that_starts_with_one(cx: &mut TestAp
 
     type_message(&mut visual, "//");
     assert!(!drawer_open(&view, &visual));
-    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, DRAWER_SELECTOR), None);
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(composer_text(&view, &visual), "//");
 
@@ -814,10 +810,15 @@ async fn after_macro_the_drawer_lists_the_macros_by_name_with_their_first_lines(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("summary", "Sum {{}}");
-    store_macro("Greet", "Hello {{1}}\nsecond line");
-    store_macro("grumble", "Ugh");
+    let (view, mut visual, _id) = open_chat_with_macros(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            ("summary", "Sum {{}}"),
+            ("Greet", "Hello {{1}}\nsecond line"),
+            ("grumble", "Ugh"),
+        ],
+    );
     focus_composer(&mut visual);
 
     type_into_focus(&mut visual, "/macro");
@@ -826,7 +827,6 @@ async fn after_macro_the_drawer_lists_the_macros_by_name_with_their_first_lines(
         "the command list is shown until the space"
     );
     type_into_focus(&mut visual, " ");
-    settle_stored_work(&mut visual);
 
     assert!(drawer_open(&view, &visual));
     assert!(drawer_commands(&view, &visual).is_empty());
@@ -838,14 +838,17 @@ async fn after_macro_the_drawer_lists_the_macros_by_name_with_their_first_lines(
             ("summary".to_owned(), "Sum {{}}".to_owned()),
         ]
     );
-    assert!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     for name in ["Greet", "grumble", "summary"] {
         assert!(
-            rendered(&mut visual, leak(drawer_macro_row_selector(name))).is_some(),
+            rendered(&mut visual, leak(drawer_row_selector(name))).is_some(),
             "{name}"
         );
     }
-    assert_eq!(rendered(&mut visual, NEW_MACRO_ROW_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL))),
+        None
+    );
 
     type_into_focus(&mut visual, "GR");
     assert_eq!(macro_list(&view, &visual), ["Greet", "grumble"]);
@@ -863,142 +866,121 @@ async fn after_macro_the_drawer_lists_the_macros_by_name_with_their_first_lines(
 #[gpui::test]
 async fn the_short_command_name_lists_the_macros_too(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("greet", "Hello");
-    store_macro("other", "Other");
+    let (view, mut visual, _id) = open_chat_with_macros(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[("greet", "Hello"), ("other", "Other")],
+    );
     focus_composer(&mut visual);
 
     type_into_focus(&mut visual, "/m g");
-    settle_stored_work(&mut visual);
 
     assert_eq!(macro_list(&view, &visual), ["greet"]);
-}
-
-#[gpui::test]
-async fn the_list_is_read_when_the_mode_is_entered_not_on_every_keystroke(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("first", "One");
-    focus_composer(&mut visual);
-    type_into_focus(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
-    assert_eq!(macro_list(&view, &visual), ["first"]);
-
-    store_macro("second", "Two");
-    type_into_focus(&mut visual, "s");
-    assert!(!drawer_open(&view, &visual), "the list read is reused");
-    press(&mut visual, "backspace");
-    assert_eq!(macro_list(&view, &visual), ["first"]);
-
-    replace_composer_text(&mut visual, "");
-    type_into_focus(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
-    assert_eq!(macro_list(&view, &visual), ["first", "second"]);
-}
-
-#[gpui::test]
-async fn a_read_that_fails_after_the_composer_left_macro_mode_shows_no_note(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens")
-        .execute_batch("ALTER TABLE macros RENAME TO macros_gone")
-        .expect("the macros can no longer be listed");
-    focus_composer(&mut visual);
-    visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
-    // Each update ends by handling the events it raised, so the first enters Macro mode and asks
-    // for the list. Nothing pumps the foreground executor until both have run, so the read can
-    // only answer after the second has left Macro mode.
-    visual.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse(PASTE_KEYS).expect("parses"), cx);
-    });
-    visual.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse(SELECT_ALL_KEYS).expect("parses"), cx);
-        window.dispatch_keystroke(Keystroke::parse("h").expect("parses"), cx);
-    });
-    settle_stored_work(&mut visual);
-
-    assert_eq!(composer_text(&view, &visual), "h");
-    assert!(!drawer_open(&view, &visual));
-    assert_eq!(
-        chat_note(&view, &visual),
-        None,
-        "the late failure is dropped"
-    );
-
-    replace_composer_text(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
-    assert!(
-        drawer_macro_failure(&view, &visual).is_some(),
-        "the same read fails in Macro mode"
-    );
 }
 
 /// Why the drawer says the Macros could not be listed, while it does.
 fn drawer_macro_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     chat_value(view, visual, |chat, _| {
-        chat.drawer_macro_failure().map(str::to_owned)
+        let listed = chat.drawer()?.listed.as_ref();
+        listed.err().map(ToString::to_string)
     })
 }
 
 #[gpui::test]
 async fn a_failed_macro_list_stays_in_the_drawer_while_the_name_is_typed(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let startup = startup_after(|_| ());
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute_batch("ALTER TABLE macros RENAME TO macros_gone")
         .expect("the macros can no longer be listed");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     focus_composer(&mut visual);
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
 
     type_into_focus(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
     let failure = drawer_macro_failure(&view, &visual).expect("the drawer says why");
     type_into_focus(&mut visual, "gr");
-    settle_stored_work(&mut visual);
 
     assert_eq!(drawer_macro_failure(&view, &visual), Some(failure));
-    assert!(rendered(&mut visual, MACRO_LIST_FAILURE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, DRAWER_FAILURE_SELECTOR).is_some());
+    assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
+    assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card);
     assert_eq!(chat_note(&view, &visual), None);
     replace_composer_text(&mut visual, "hello");
     assert_eq!(drawer_macro_failure(&view, &visual), None);
-    assert!(rendered(&mut visual, MACRO_LIST_FAILURE_SELECTOR).is_none());
+    assert!(rendered(&mut visual, DRAWER_FAILURE_SELECTOR).is_none());
 }
 
 #[gpui::test]
-async fn enter_on_a_partial_name_while_the_list_is_read_fills_it_once_read(
+async fn enter_right_after_a_partial_macro_name_fills_it_at_once(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat_with_macros(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[("name", "Hello {{1}}"), ("other", "Other")],
+    );
+    focus_composer(&mut visual);
+    visual.write_to_clipboard(ClipboardItem::new_string("/macro na".to_owned()));
+    // Nothing pumps the executors between the keys and the assertions, so no read could answer.
+    for key in [PASTE_KEYS, "enter"] {
+        visual.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).expect("parses"), cx);
+        });
+    }
+
+    assert_eq!(composer_text(&view, &visual), "/macro name ");
+    assert_eq!(chat_note(&view, &visual), None);
+    assert!(stored_messages(&id).is_empty());
+}
+
+/// The Macros the drawer lists once `/macro ` is typed into the emptied composer.
+fn next_drawer(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
+    select_all_and_clear(visual);
+    type_into_focus(visual, "/macro ");
+    macro_list(view, visual)
+}
+
+#[gpui::test]
+async fn the_next_drawer_lists_what_the_library_saved_deleted_and_imported(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("Greet", "Hello {{1}}");
-    focus_composer(&mut visual);
-    visual.write_to_clipboard(ClipboardItem::new_string("/macro gr".to_owned()));
-    // Each update ends by handling the events it raised, so the first enters Macro mode and asks
-    // for the list. Nothing pumps the foreground executor until both have run, so the read can
-    // only answer after Enter.
-    visual.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse(PASTE_KEYS).expect("parses"), cx);
-    });
-    visual.update(|window, cx| {
-        let enter = KeyDownEvent {
-            keystroke: Keystroke {
-                modifiers: Modifiers::none(),
-                key: "enter".to_owned(),
-                key_char: None,
-            },
-            is_held: false,
-            prefer_character_input: false,
-        };
-        window.dispatch_event(enter.to_platform_input(), cx);
-    });
-    settle_stored_work(&mut visual);
+    let (view, mut visual, _id) =
+        open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &[("first", "One")]);
+    allow_library_reads(&visual);
+    assert_eq!(next_drawer(&view, &mut visual), ["first"]);
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
 
-    assert_eq!(composer_text(&view, &visual), "/macro Greet ");
-    assert_eq!(chat_note(&view, &visual), None);
-    assert!(stored_messages(&id).is_empty());
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    type_into_focus(&mut visual, "second");
+    click(&mut visual, "macro-editor-template");
+    type_into_focus(&mut visual, "Two");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    assert_eq!(next_drawer(&view, &mut visual), ["first", "second"]);
+
+    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    click(&mut visual, "library-macro-row-first");
+    press(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    assert_eq!(next_drawer(&view, &mut visual), ["second"]);
+
+    let third = r#"{"kind": "macro", "name": "third", "template": "Three"}"#;
+    let (_files, paths) = files_to_import(&[("third.json", third)]);
+    let over = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, over, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    press(&mut visual, "escape");
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    assert_eq!(next_drawer(&view, &mut visual), ["second", "third"]);
 }
 
 #[gpui::test]
@@ -1006,13 +988,14 @@ async fn tab_or_enter_on_a_macro_fills_its_name_for_arguments_and_closes_the_dra
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("Greet", "Hello {{1}}");
-    store_macro("grumble", "Ugh");
+    let (view, mut visual, id) = open_chat_with_macros(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[("Greet", "Hello {{1}}"), ("grumble", "Ugh")],
+    );
     focus_composer(&mut visual);
 
     type_into_focus(&mut visual, "/macro gr");
-    settle_stored_work(&mut visual);
     press(&mut visual, "tab");
     assert_eq!(composer_text(&view, &visual), "/macro Greet ");
     assert!(!drawer_open(&view, &visual));
@@ -1021,7 +1004,6 @@ async fn tab_or_enter_on_a_macro_fills_its_name_for_arguments_and_closes_the_dra
     assert_eq!(composer_text(&view, &visual), "/macro Greet Ada");
 
     replace_composer_text(&mut visual, "/m GR");
-    settle_stored_work(&mut visual);
     press(&mut visual, "down");
     assert_eq!(macro_list(&view, &visual), ["Greet", "grumble"]);
     press_enter(&mut visual);
@@ -1034,13 +1016,12 @@ async fn tab_or_enter_on_a_macro_fills_its_name_for_arguments_and_closes_the_dra
 #[gpui::test]
 async fn clicking_a_macro_row_fills_its_name(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("greet", "Hello");
+    let (view, mut visual, _id) =
+        open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &[("greet", "Hello")]);
     focus_composer(&mut visual);
     type_into_focus(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
 
-    click(&mut visual, leak(drawer_macro_row_selector("greet")));
+    click(&mut visual, leak(drawer_row_selector("greet")));
 
     assert_eq!(composer_text(&view, &visual), "/macro greet ");
     assert!(!drawer_open(&view, &visual));
@@ -1049,8 +1030,8 @@ async fn clicking_a_macro_row_fills_its_name(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn running_bare_macro_fills_it_and_shows_the_list(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    store_macro("greet", "Hello");
+    let (view, mut visual, _id) =
+        open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &[("greet", "Hello")]);
 
     for typed in ["/macro", "/m", "/macro  "] {
         replace_composer_text(&mut visual, "");
@@ -1066,7 +1047,6 @@ async fn running_bare_macro_fills_it_and_shows_the_list(cx: &mut TestAppContext)
     press_enter(&mut visual);
     assert_eq!(composer_text(&view, &visual), "/macro", "Enter completes");
     press_enter(&mut visual);
-    settle_stored_work(&mut visual);
     assert_eq!(composer_text(&view, &visual), "/macro ", "Enter runs");
     assert_eq!(macro_list(&view, &visual), ["greet"]);
 
@@ -1085,13 +1065,15 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     allow_library_reads(&visual);
+    // Focus events, which open the drawer again, reach only an active window.
+    activate_window(&mut visual);
     focus_composer(&mut visual);
 
     type_into_focus(&mut visual, "/macro ");
     settle_stored_work(&mut visual);
     assert!(drawer_open(&view, &visual));
     assert!(drawer_macros(&view, &visual).is_empty());
-    assert!(rendered(&mut visual, NEW_MACRO_ROW_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL))).is_some());
 
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
@@ -1106,7 +1088,7 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(composer_text(&view, &visual), "/macro ");
     assert!(
-        rendered(&mut visual, NEW_MACRO_ROW_SELECTOR).is_some(),
+        rendered(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL))).is_some(),
         "the list is shown again"
     );
 
@@ -1125,7 +1107,10 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
         [("welcome".to_owned(), "Welcome {{}}!".to_owned())],
         "the list is read again after the Library"
     );
-    assert_eq!(rendered(&mut visual, NEW_MACRO_ROW_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL))),
+        None
+    );
 }
 
 #[gpui::test]
@@ -1137,7 +1122,7 @@ async fn clicking_new_macro_opens_the_library_at_a_new_draft(cx: &mut TestAppCon
     type_into_focus(&mut visual, "/m ");
     settle_stored_work(&mut visual);
 
-    click(&mut visual, NEW_MACRO_ROW_SELECTOR);
+    click(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL)));
 
     assert!(rendered(&mut visual, "macro-editor").is_some());
     assert!(!library_closed(&view, &visual));
@@ -1150,29 +1135,22 @@ async fn enter_on_a_macro_typed_in_full_runs_it_and_tab_fills_it(cx: &mut TestAp
     mount_replies(&runtime, &server, &["ok"]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
-    store_macro("Summary", "Summarise the chat");
+    let (view, mut visual, id) = open_chat_with_macros(
+        cx,
+        &format!("{}/v1", server.uri()),
+        &[("Summary", "Summarise the chat")],
+    );
     focus_composer(&mut visual);
 
     type_into_focus(&mut visual, "/macro SUMMARY");
-    settle_stored_work(&mut visual);
-    assert_eq!(
-        macro_list(&view, &visual),
-        ["Summary"],
-        "the list has loaded"
-    );
+    assert_eq!(macro_list(&view, &visual), ["Summary"]);
     press(&mut visual, "tab");
     assert_eq!(composer_text(&view, &visual), "/macro Summary ");
     assert!(stored_messages(&id).is_empty());
 
     replace_composer_text(&mut visual, "");
     type_into_focus(&mut visual, "/m SUMMARY");
-    settle_stored_work(&mut visual);
-    assert_eq!(
-        macro_list(&view, &visual),
-        ["Summary"],
-        "the list has loaded"
-    );
+    assert_eq!(macro_list(&view, &visual), ["Summary"]);
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
@@ -1182,54 +1160,23 @@ async fn enter_on_a_macro_typed_in_full_runs_it_and_tab_fills_it(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn the_library_closing_reads_the_macros_again_for_a_list_that_was_loaded(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
-    store_macro("first", "One");
-    focus_composer(&mut visual);
-    type_into_focus(&mut visual, "/macro ");
-    settle_stored_work(&mut visual);
-    assert_eq!(macro_list(&view, &visual), ["first"]);
-
-    click(&mut visual, LIBRARY_BUTTON_SELECTOR);
-    assert!(dialog_open(&mut visual));
-    store_macro("second", "Two");
-    press(&mut visual, "escape");
-    settle_stored_work(&mut visual);
-
-    assert!(library_closed(&view, &visual));
-    assert_eq!(macro_list(&view, &visual), ["first", "second"]);
-}
-
-#[gpui::test]
 async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_takes(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    let options = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        chat_value(view, visual, |chat, _| {
-            chat.command_drawer_options()
-                .into_iter()
-                .map(|option| (option.label, option.selected))
-                .collect::<Vec<_>>()
-        })
-    };
 
     type_message(&mut visual, "/c");
 
     let continue_row = "/continue, Continue the last assistant response".to_owned();
     let clear_row = "/clear, Start a new, empty session".to_owned();
     assert_eq!(
-        options(&view, &visual)[..2],
+        drawer_options(&view, &visual)[..2],
         [(continue_row.clone(), true), (clear_row.clone(), false)]
     );
     press(&mut visual, "down");
     assert_eq!(
-        options(&view, &visual)[..2],
+        drawer_options(&view, &visual)[..2],
         [(continue_row, false), (clear_row, true)]
     );
 }

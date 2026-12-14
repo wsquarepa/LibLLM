@@ -24,6 +24,7 @@ use super::work::in_window;
 use super::{AppView, OpenDirectory, feedback};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
+use crate::library::StoredList;
 use crate::tokio_bridge;
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
@@ -271,7 +272,7 @@ impl AppView {
         self.load_display(cx);
         self.connect_chat(cx);
         self.relist_sessions_after_loan(cx);
-        self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
+        self.read_library_lists([StoredList::Macros], cx);
         self.resume_template_decision(cx);
         if let Some(modal) = self.settings_modal().cloned() {
             self.publish_presets(&modal, window, cx);

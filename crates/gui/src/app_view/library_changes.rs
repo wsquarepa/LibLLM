@@ -389,18 +389,14 @@ fn failure_title(request: &LibraryRequest) -> &'static str {
 }
 
 impl AppView {
-    /// Reads again what the open Library and the open wizard offer, as an import changed it.
+    /// Reads again every list that an import may have changed, for whatever shows it.
     pub(super) fn relist_after_import(&mut self, cx: &mut Context<Self>) {
         self.recheck_new_chat_cards(cx);
-        if self.library().is_some() {
-            self.read_library_lists(StoredList::ALL, cx);
-        } else if self.new_chat_wizard().is_some() {
-            self.read_library_lists([StoredList::Cards, StoredList::SamplingPresets], cx);
-        }
+        self.read_library_lists(StoredList::ALL, cx);
     }
 
-    /// Reads `lists` off the foreground and shows them in the open Library.
-    fn read_library_lists(
+    /// Reads `lists` off the foreground and shows them (see [`Self::show_listing`]).
+    pub(super) fn read_library_lists(
         &mut self,
         lists: impl IntoIterator<Item = StoredList>,
         cx: &mut Context<Self>,
@@ -432,7 +428,8 @@ impl AppView {
         );
     }
 
-    /// Shows `listing` in the open Library and in the new-chat wizard.
+    /// Shows `listing` in the open Library and the new-chat wizard, and its Macros in the composer's
+    /// drawer.
     pub(super) fn show_listing(
         &mut self,
         listing: Listing,
@@ -440,6 +437,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.relist_new_chat(&listing, window, cx);
+        if let Listing::Macros(listed) = &listing {
+            self.chat
+                .update(cx, |chat, cx| chat.show_macros(listed, cx));
+        }
         if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| library.show(listing, window, cx));
         }

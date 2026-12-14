@@ -271,7 +271,6 @@ impl AppView {
                 self.work.forget_read(&Read::OpensNext);
                 library.update(cx, |library, cx| library.put_away(cx));
                 self.publish_prompt_chip(cx);
-                self.chat.update(cx, |chat, cx| chat.relist_macros(cx));
                 self.end_theme_preview(window, cx);
                 // The wizard it covered starts its step anew, as what had the focus there may be
                 // gone.

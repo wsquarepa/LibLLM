@@ -17,7 +17,6 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, OPEN_SETTINGS_KEYS,
     REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
-use adamantine_gui::chat_view::COMPOSER_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
 use adamantine_gui::launch::{self, Startup, Target};
@@ -525,33 +524,30 @@ async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
 }
 
 #[gpui::test]
-async fn a_list_still_being_read_when_the_database_is_lent_is_read_again(cx: &mut TestAppContext) {
+async fn the_drawer_lists_the_macros_of_the_restored_database(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = startup_after(prepare_database);
     store_macro("greet", "Hello {{1}}!");
     take_points(1);
     let point = indexed_points_newest_first().remove(0);
+    store_macro("grumble", "Ugh");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    Write::RegexRule.prepare(&view, &mut visual);
-    let (release, holder) = hold_write_lock();
-    Write::RegexRule.ask(&mut visual);
-    press_unsettled(&mut visual, "escape");
-    click_unsettled(&mut visual, COMPOSER_SELECTOR);
-    type_into_focus(&mut visual, "/macro gr");
+    paste_into_composer(&mut visual, "/macro gr");
+    assert_eq!(drawer_macros(&view, &visual).len(), 2);
 
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
     wait_until(&mut visual, |visual| {
         !input_blocked(&view, visual) && restore_result(&view, visual).is_some()
     });
     settle_stored_work(&mut visual);
 
-    let listed = drawer_macros(&view, &visual);
-    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        drawer_macros(&view, &visual),
+        [("greet".to_owned(), "Hello {{1}}!".to_owned())]
+    );
 }
 
 #[gpui::test]
@@ -721,26 +717,4 @@ async fn a_delete_that_fails_after_its_question_closed_says_so_in_a_toast(cx: &m
     });
 
     assert_toast_text(&shown, "Delete character");
-}
-
-#[gpui::test]
-async fn changing_the_draft_drops_an_enter_that_waits_for_the_macros(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, startup_after(prepare_database));
-    store_macro("greet", "Hello {{1}}!");
-    Write::RegexRule.prepare(&view, &mut visual);
-    let (release, holder) = hold_write_lock();
-    Write::RegexRule.ask(&mut visual);
-    press_unsettled(&mut visual, "escape");
-
-    click_unsettled(&mut visual, COMPOSER_SELECTOR);
-    type_into_focus(&mut visual, "/macro missing");
-    press_enter(&mut visual);
-    type_into_focus(&mut visual, "x");
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
-    settle_stored_work(&mut visual);
-
-    assert_eq!(composer_text(&view, &visual), "/macro missingx");
-    assert_eq!(chat_note(&view, &visual), None);
 }

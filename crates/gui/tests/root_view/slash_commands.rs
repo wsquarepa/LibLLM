@@ -7,7 +7,7 @@ use adamantine_core::config::Config;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::Role;
 use adamantine_gui::chat_view::{
-    COMMAND_DRAWER_SELECTOR, COMMAND_NOTE_SELECTOR, drawer_row_selector, edit_selector,
+    COMMAND_NOTE_SELECTOR, DRAWER_SELECTOR, drawer_row_selector, edit_selector,
 };
 use adamantine_gui::sidebar::row_selector;
 use gpui::{InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext};
@@ -150,10 +150,11 @@ async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut 
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
-
-    store_macro("broken", "Hello {{typo}}");
-    store_macro("empty", "{{1}}");
+    let (view, mut visual, id) = open_chat_with_macros(
+        cx,
+        &mock_backend_url(&server),
+        &[("broken", "Hello {{typo}}"), ("empty", "{{1}}")],
+    );
 
     for (invocation, note) in [
         ("/macro absent  hello", "Unknown macro \"absent\"."),
@@ -183,8 +184,8 @@ async fn changing_the_draft_drops_a_pending_macro_result(cx: &mut TestAppContext
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
-    store_macro("greet", "Hello {{1}}!");
+    let (view, mut visual, id) =
+        open_chat_with_macros(cx, &mock_backend_url(&server), &[("greet", "Hello {{1}}!")]);
 
     for invocation in ["/macro greet Ada", "/macro missing"] {
         select_all_and_clear(&mut visual);
@@ -346,7 +347,7 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     let mut expected = all.clone();
     expected.sort_unstable();
     assert_eq!(listed, expected);
-    assert!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     assert!(rendered(&mut visual, leak(drawer_row_selector("/retry"))).is_some());
 
     visual.simulate_input("cl");
@@ -357,7 +358,7 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
     visual.simulate_input("x");
     visual.run_until_parked();
     assert!(drawer_commands(&view, &visual).is_empty());
-    assert_eq!(rendered(&mut visual, COMMAND_DRAWER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, DRAWER_SELECTOR), None);
 }
 
 #[gpui::test]

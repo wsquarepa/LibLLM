@@ -457,6 +457,12 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual), "Settings closes");
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
+    paste_into_composer(&mut visual, "/macro ");
+    assert_eq!(
+        drawer_rows(&view, &visual, "Macros").len(),
+        1,
+        "the Macros are read with the new passkey, and there are none but the offer of one"
+    );
     close_app(window, view, visual, cx);
 
     let (view, mut visual) = relaunch(cx);

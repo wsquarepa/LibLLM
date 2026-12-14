@@ -1,11 +1,9 @@
-//! Macros for the composer: their expansion, the command drawer's list, and the Library opened at
-//! them.
+//! Macros for the composer: their expansion, and the Library opened at them.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use adamantine_app::macros;
-use adamantine_storage::db::Database;
 use gpui::{Context, Window};
 
 use super::work::Read;
@@ -53,20 +51,6 @@ impl AppView {
                         chat.complete_macro(&invocation, expansion, window, cx);
                     });
                 }
-            },
-            cx,
-        );
-    }
-
-    /// Reads the Macros the command drawer lists, off the foreground, and gives them to the
-    /// composer, which drops them when it has left Macro mode since asking.
-    pub(super) fn list_macros_for_drawer(&mut self, cx: &mut Context<Self>) {
-        self.read(
-            Read::MacroDrawer,
-            Database::list_macros,
-            |view, listed, window, cx| {
-                view.chat
-                    .update(cx, |chat, cx| chat.show_macro_list(listed, window, cx));
             },
             cx,
         );

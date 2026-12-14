@@ -1,6 +1,6 @@
 //! What rests on the composer card's top edge: the docked banner about the open session, which
-//! the command and mention drawers cover while they are open, and the layer that floats what is
-//! only shown for a moment over the messages instead of in the flow.
+//! the drawer covers while it is open, and the layer that floats what is only shown for a moment
+//! over the messages instead of in the flow.
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
@@ -96,8 +96,8 @@ pub(super) fn docked_surface() -> Div {
 impl ChatView {
     /// The banner that rests on the card about state that lasts for the session: the one about a
     /// deleted character first, then the one about a failed condensing, the one about the roles,
-    /// and the one about the Server template last. It stays in the flow while the command and
-    /// mention drawers float over it.
+    /// and the one about the Server template last. It stays in the flow while the drawer floats
+    /// over it.
     pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.deleted_character_banner(cx)
             .map(IntoElement::into_any_element)

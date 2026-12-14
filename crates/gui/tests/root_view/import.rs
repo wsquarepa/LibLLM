@@ -774,10 +774,14 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
             "dashed.json",
             r#"{"name": "ADA LOVELACE", "description": "d"}"#,
         ),
+        (
+            "greet.json",
+            r#"{"kind": "macro", "name": "greet", "template": "Hello"}"#,
+        ),
     ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
-    assert_eq!(ready_count(&view, &visual), 2);
+    assert_eq!(ready_count(&view, &visual), 3);
     store_grace_behind_the_import_view();
     // Another connection holds the write lock, so the commit waits on its first row.
     let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
@@ -798,7 +802,7 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
         .expect("the lock is released");
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
-    assert_toast_text(&feedback, "Imported 1 of 2");
+    assert_toast_text(&feedback, "Imported 2 of 3");
     assert_eq!(
         stored_character_names(),
         [
@@ -808,6 +812,12 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
             "Grace Hopper"
         ]
     );
+    settle_stored_work(&mut visual);
+    paste_into_composer(&mut visual, "/macro ");
+    assert_eq!(
+        drawer_macros(&view, &visual),
+        [("greet".to_owned(), "Hello".to_owned())]
+    );
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     let states: Vec<RowState> = import_rows(&view, &mut visual)
@@ -815,7 +825,10 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
         .map(|row| row.state)
         .collect();
     assert!(
-        matches!(states.as_slice(), [RowState::Failed(_), RowState::Imported]),
+        matches!(
+            states.as_slice(),
+            [RowState::Failed(_), RowState::Imported, RowState::Imported]
+        ),
         "{states:?}"
     );
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());

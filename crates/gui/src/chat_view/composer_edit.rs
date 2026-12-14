@@ -116,7 +116,7 @@ impl ChatView {
             // The column is clamped to the line's end, which puts the caret after the text.
             composer.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
         });
-        self.forget_command_listing();
+        self.drawer = None;
         self.open.note = None;
         window.focus(&self.composer_focus(cx), cx);
         self.recount_prompt(cx);
@@ -139,7 +139,7 @@ impl ChatView {
             composer.set_value(edit.set_aside_text, window, cx);
         });
         self.attachments = edit.set_aside_files;
-        self.forget_command_listing();
+        self.drawer = None;
         self.open.note = None;
         self.recount_prompt(cx);
         cx.notify();

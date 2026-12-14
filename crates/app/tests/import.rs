@@ -263,6 +263,7 @@ fn the_list_a_file_comes_from_decides_only_where_its_content_does_not() {
         ("dana.txt", b"text", SYSTEM_PROMPT, Some(SYSTEM_PROMPT)),
         ("dana.txt", b"text", CHARACTER_CARD, None),
         ("bare.json", bare, PERSONA, None),
+        ("bare.json", bare, WORLD_BOOK, None),
         (
             "export.json",
             MASTER_EXPORT_FIXTURE.as_bytes(),

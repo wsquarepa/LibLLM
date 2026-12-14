@@ -120,8 +120,8 @@ impl ImportSurface {
 pub enum ReadAs {
     /// Its content.
     Detected,
-    /// Its content, and for a file whose content no kind recognises this kind, if it reads the
-    /// file's extension: that of the list the file was opened from.
+    /// Its content, and for a file whose content no kind recognises this kind, if its parser may
+    /// read the file all the same: that of the list the file was opened from.
     DetectedOr(ImportKind),
     /// This kind, whatever the content: the user chose it for the file.
     Chosen(ImportKind),
@@ -837,6 +837,9 @@ fn candidates(
                 extension: extension.to_owned(),
             });
         }
+        // A World book's signature is the field its parser cannot do without, so a file that
+        // detection finds no book in is none.
+        ReadAs::DetectedOr(ImportKind::Object(ObjectKind::Worldbook)) => None,
         ReadAs::DetectedOr(kind) if kind.accepts(extension) => Some(Format::Kind(kind)),
         ReadAs::DetectedOr(_) | ReadAs::Detected => None,
     };

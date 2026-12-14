@@ -29,6 +29,8 @@ use crate::library::{
 use crate::portrait::PortraitId;
 use crate::settings_modal::Section;
 
+pub(super) const PICTURE_NOT_CHANGED: &str = "Could not change the picture";
+
 /// Why the name of a character or persona kept it from being stored, when `error` is about that.
 fn role_name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) -> Option<Refusal> {
     match error.downcast_ref::<RoleSaveError<Id>>()? {
@@ -669,7 +671,7 @@ impl AppView {
             Some(library) => library.update(cx, |library, cx| {
                 library.fail_picture_change(card, message, cx);
             }),
-            None => feedback::failure("Could not change the picture", message, window, cx),
+            None => feedback::failure(PICTURE_NOT_CHANGED, message, window, cx),
         }
     }
 

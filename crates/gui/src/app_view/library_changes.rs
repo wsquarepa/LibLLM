@@ -22,7 +22,7 @@ use gpui::{Context, Entity, Window};
 use uuid::Uuid;
 
 use super::export::report_export_failure;
-use super::library::refusal;
+use super::library::{PICTURE_NOT_CHANGED, refusal};
 use super::library_questions::{deletion_question, restoration_question};
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
@@ -84,17 +84,6 @@ struct Stored {
     settings: Option<Result<Config, ConfigError>>,
     /// The presets turns are built from again, after a change to one of them.
     presets: Option<Result<PresetLibrary, DbError>>,
-}
-
-impl From<anyhow::Result<Outcome>> for Stored {
-    fn from(outcome: anyhow::Result<Outcome>) -> Self {
-        Self {
-            outcome,
-            listing: None,
-            settings: None,
-            presets: None,
-        }
-    }
 }
 
 /// `list` as the database holds it. Why it could not be read is logged here.
@@ -394,7 +383,7 @@ fn failure_title(request: &LibraryRequest) -> &'static str {
         },
         LibraryRequest::Restore(..) => "Could not restore the preset",
         LibraryRequest::RestoreDeleted(_) => "Could not restore the built-in presets",
-        LibraryRequest::ChangePicture(..) => "Could not change the picture",
+        LibraryRequest::ChangePicture(..) => PICTURE_NOT_CHANGED,
         LibraryRequest::SetGlobal { global: true, .. } => {
             "Could not attach the World book to every session"
         }
@@ -574,7 +563,12 @@ impl AppView {
                         let show = Self::library_list_changed;
                         view.read_library_list(Read::LibraryList(list), list, show, cx);
                     }
-                    Stored::from(Err(error))
+                    Stored {
+                        outcome: Err(error),
+                        listing: None,
+                        settings: None,
+                        presets: None,
+                    }
                 });
                 view.library_changed(&library, &request, reported, stored, window, cx);
             },

@@ -23,7 +23,7 @@ use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::edit_group::Next;
 use crate::import_view::{CommitItem, ImportView, ImportViewEvent, ItemId};
-use crate::library::{Arrival, usage_label};
+use crate::library::{Arrival, Library, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
@@ -245,10 +245,7 @@ impl AppView {
             },
             cx,
         );
-        self.open_library(
-            move |library, window, cx| library.show_import(import, arrival, window, cx),
-            cx,
-        );
+        self.show_import(import, arrival, window, cx);
     }
 
     /// Asks before the item `id` of the Import view is set to Replace, naming the stored `kind`
@@ -436,19 +433,29 @@ impl AppView {
             .library()
             .is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
-            let reopen = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-                view.reopen_import(import.clone(), cx);
+            let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                view.show_import(import.clone(), Arrival::Outside, window, cx);
             };
             feedback::import_ended(aborted, imported, total, reopen, window, cx);
         }
     }
 
-    /// Opens the Library at the Import view of a finished commit.
-    fn reopen_import(&mut self, import: Entity<ImportView>, cx: &mut Context<Self>) {
-        self.open_library(
-            |library, window, cx| library.show_import(import, Arrival::Outside, window, cx),
-            cx,
-        );
+    /// Shows `import` in the Library: at once in an open one, where choosing another section would
+    /// drop an import that still waits, or else in one opened for it.
+    fn show_import(
+        &mut self,
+        import: Entity<ImportView>,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let show = move |library: &mut Library, window: &mut Window, cx: &mut Context<Library>| {
+            library.show_import(import, arrival, window, cx);
+        };
+        match self.library().cloned() {
+            Some(library) => library.update(cx, |library, cx| show(library, window, cx)),
+            None => self.open_library(show, cx),
+        }
     }
 }
 

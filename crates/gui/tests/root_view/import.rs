@@ -20,7 +20,7 @@ use adamantine_gui::import_view::{
     RowState, collision_option_selector, collision_select_selector, kind_option_selector,
     kind_select_selector,
 };
-use adamantine_gui::keyboard::NEW_ITEM_KEYS;
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
@@ -224,6 +224,29 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
         card_labels(&view, &visual),
         ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
     );
+}
+
+#[gpui::test]
+async fn files_dropped_on_the_library_show_at_once_whatever_is_being_stored(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
+    click(&mut visual, preset_row(creative));
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = in_the_library(&mut visual);
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+
+    drag_files_over(&mut visual, position, &paths);
+    visual.simulate_event(FileDropEvent::Submit { position });
+    visual.run_until_parked();
+    let shown = import_view(&view, &visual).is_some();
+    store_what_waits(held, &mut visual);
+
+    assert!(shown, "no section can be chosen that would drop the import");
 }
 
 #[gpui::test]

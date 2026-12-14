@@ -106,10 +106,10 @@ impl Library {
             .is_some_and(|open| open.view.read(cx).is_committing())
     }
 
-    /// Answers Escape in the Import view: whether the Library may close now. While the commit
-    /// runs it may, and the commit finishes on its own; otherwise the view is left as Back
-    /// leaves it.
-    pub(super) fn dismiss_import(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Answers Escape, or Done, in the Import view: whether the Library may close now. While the
+    /// commit runs it may, and the commit finishes on its own; otherwise the view is left as
+    /// Back leaves it.
+    pub(crate) fn dismiss_import(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(finished) = self.import.as_ref().map(OpenImport::finished) else {
             return true;
         };

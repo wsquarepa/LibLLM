@@ -1,4 +1,4 @@
-//! How the Import view draws its rows, the line under them and "Import N".
+//! How the Import view draws its rows, the line under them and the button beside it.
 
 use adamantine_app::import::CollisionChoice;
 use gpui::{AnyElement, Context, Div, Pixels, Role, SharedString, Window, div, prelude::*, px};
@@ -23,6 +23,8 @@ const SELECT_TEXT_INSET: Pixels = px(11.);
 const STATE_WIDTH: Pixels = px(72.);
 /// The least a row's text takes beside its controls, which go under it where this does not fit.
 const TEXT_MIN_WIDTH: Pixels = px(240.);
+/// Wide enough for "Import 99", so that the button keeps its place as Done.
+const BUTTON_MIN_WIDTH: Pixels = px(96.);
 
 /// The word beside a row's name. Why a row cannot be stored is told under the name.
 fn state_word(state: &RowState) -> Option<&'static str> {
@@ -208,7 +210,12 @@ impl ImportView {
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let count = self.ready_count();
+        let (label, pressable) = match self.phase {
+            Phase::Choosing | Phase::Committing => {
+                (format!("Import {}", self.ready_count()), self.can_commit())
+            }
+            Phase::Finished => ("Done".to_owned(), true),
+        };
         h_flex()
             .flex_shrink_0()
             .gap(ROW_GAP)
@@ -221,20 +228,22 @@ impl ImportView {
                     .text_color(cx.theme().muted_foreground)
                     .children(self.status()),
             )
-            .when(self.phase == Phase::Choosing, |footer| {
-                footer.child(
-                    div()
-                        .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
-                        .child(
-                            Button::new(IMPORT_COMMIT_SELECTOR)
-                                .primary()
-                                .h(CONTROL_SIZE)
-                                .label(format!("Import {count}"))
-                                .disabled(!self.can_commit())
-                                .on_click(cx.listener(|view, _, _, cx| view.request_commit(cx))),
-                        ),
-                )
-            })
+            .child(
+                div()
+                    .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
+                    .child(
+                        Button::new(IMPORT_COMMIT_SELECTOR)
+                            .track_focus(&self.button_focus)
+                            .primary()
+                            .h(CONTROL_SIZE)
+                            .min_w(BUTTON_MIN_WIDTH)
+                            .label(label)
+                            .disabled(!pressable)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.press_button(window, cx)),
+                            ),
+                    ),
+            )
     }
 }
 

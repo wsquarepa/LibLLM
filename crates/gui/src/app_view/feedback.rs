@@ -179,24 +179,21 @@ pub(super) fn success_with_details(
     );
 }
 
-/// The toast for a commit that ended after the Library closed: "Imported N of M", or why it was
-/// `aborted`, such as by a failed guarding backup, with Details, which runs `details` to show the
-/// result again. It stays unless every row was imported.
+/// The toast for a commit that `ended` after the Library closed: what it did, as an error when a
+/// row failed or the commit was aborted, such as by a failed guarding backup. Its Details runs
+/// `details` to show the result again. It stays unless every row was imported.
 pub(super) fn import_ended(
-    aborted: Option<SharedString>,
-    imported: usize,
-    total: usize,
+    ended: Result<String, String>,
     details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) {
-    let succeeded = aborted.is_none() && imported == total;
-    let message = aborted.unwrap_or_else(|| format!("Imported {imported} of {total}").into());
+    let (Ok(message) | Err(message)) = &ended;
+    let message = SharedString::from(message.clone());
     observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = if succeeded {
-        Notification::success(message)
-    } else {
-        Notification::error(message)
+    let notification = match ended {
+        Ok(_) => Notification::success(message),
+        Err(_) => Notification::error(message),
     };
     let notification = with_view_action(
         notification,

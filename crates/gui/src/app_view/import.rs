@@ -13,9 +13,7 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
-use gpui::{
-    AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, SharedString, Window,
-};
+use gpui::{AppContext as _, Context, Entity, ExternalPaths, PathPromptOptions, Window};
 use gpui_component::WindowExt as _;
 
 use super::work::Read;
@@ -226,6 +224,11 @@ impl AppView {
                 ImportViewEvent::ConfirmReplace { id, kind, name } => {
                     view.confirm_import_replace(import.clone(), *id, *kind, name.clone(), cx);
                 }
+                ImportViewEvent::Done => {
+                    if let Some(library) = view.library().cloned() {
+                        library.update(cx, |library, cx| library.dismiss_import(window, cx));
+                    }
+                }
             },
         )
         .detach();
@@ -400,7 +403,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let aborted = match &end {
-            CommitEnd::Aborted(reason) => Some(SharedString::from(format!("{reason:#}"))),
+            CommitEnd::Aborted(reason) => Some(format!("{reason:#}")),
             CommitEnd::Finished | CommitEnd::Stopped(_) => None,
         };
         if let CommitEnd::Aborted(reason) = &end
@@ -423,8 +426,12 @@ impl AppView {
                 import.finish_commit(Some(error), cx);
             }
         });
-        let (imported, _, total) = import.read(cx).commit_counts();
-        tracing::info!(imported, total, "app_view.import_commit");
+        let tally = import.read(cx).tally();
+        tracing::info!(
+            imported = tally.imported,
+            total = tally.total(),
+            "app_view.import_commit"
+        );
         self.reload_themes(cx);
         self.publish_roles(cx);
         self.publish_world_book_chip(cx);
@@ -435,10 +442,14 @@ impl AppView {
             .library()
             .is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
+            let ended = match aborted {
+                Some(reason) => Err(reason),
+                None => import.read(cx).result(),
+            };
             let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.show_import(import.clone(), Arrival::Outside, window, cx);
             };
-            feedback::import_ended(aborted, imported, total, reopen, window, cx);
+            feedback::import_ended(ended, reopen, window, cx);
         }
     }
 

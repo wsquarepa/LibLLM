@@ -243,39 +243,42 @@ template sends for sample arguments.
 ## Importing
 
 Drop character cards, World books, personas, system prompts, preset files, Macro files or theme
-files anywhere on the window outside the composer, and the Library opens at the **Import view**. A
-drop on the composer attaches the files instead. **Import…** on the Library's Characters,
-Personas, World books, System prompts, Macros, Themes, Instruct, Context and Reasoning lists opens
-the file dialog. Each file is imported as what it holds, whichever list it was picked from, so a
-World book picked in Characters is still a World book, and a SillyTavern master export of presets
-works anywhere. Only a file that does not say what it is, such as a `.txt`, takes the kind of the
-list: a persona in Personas, a system prompt in System prompts. The
-Sampling presets list has no Import…; drop a sampling preset file on the window.
+files anywhere on the window outside the composer, and the Library opens at the **Import
+view**. A drop on the composer attaches the files instead. **Import…** on the Library's Characters, Personas, World
+books, System prompts, Macros, Themes, Instruct, Context and Reasoning lists opens the file
+dialog. Each file is imported as what it holds, whichever list it was picked from, so a World
+book picked in Characters is still a World book, and a SillyTavern master export of presets
+works anywhere. Only a file that does not say what it is, such as a `.txt`, takes the kind of
+the list: a persona in Personas, a system prompt in System prompts. The Sampling presets list
+has no Import…; drop a sampling preset file on the window.
 
 The Import view shows one row per item: its kind, its name and a preview line, such as a card's
-greeting count, a World book's entry count and how many of the file's entries are left out because they are disabled or empty, "Instruct · 2 stop sequences" for a preset, or "Theme · Light" or "Theme · Dark". A preset file is recognised by its keys, and a SillyTavern master export of presets shows one row per preset it holds, its system prompt included. A theme file
-holding several themes shows one row per theme, and each is stored as a theme file of its own in
-the `themes/` folder. A theme that does not pass the checks of that folder, or an entry of the
-file that is not a theme at all, shows why on its row and is left out, while the other themes of
-the file still import. Themes are imported only here, never by `admc import`. A PNG is a
-character card. A JSON file is recognised by what it holds, so a file that only has a `name` is
-not taken for a card. A `.txt`
-file, or a file no kind recognises ("Not a recognised file; choose its kind"), offers a choice of
-the kinds that read its extension. A `.txt` item is named by its file name as written, without
-the extension and surrounding spaces. A file that is missing, is a folder, is too large or does
-not parse shows why on its row and is left out.
+greeting count, a World book's entry count and how many of the file's entries are left out
+because they are disabled or empty, "Instruct · 2 stop sequences" for a preset, or "Theme ·
+Light" or "Theme · Dark". A preset file is recognised by its keys, and a SillyTavern master
+export of presets shows one row per preset it holds, its system prompt included. A theme file
+holding several themes shows one row per theme, and each is stored as a theme file of its own
+in the `themes/` folder. A theme that does not pass the checks of that folder, or an entry of
+the file that is not a theme at all, shows why on its row and is left out, while the other
+themes of the file still import. Themes are imported only here, never by `admc import`. A PNG
+is a character card. A JSON file is recognised by what it holds, so a file that only has a
+`name` is not taken for a card. A `.txt` file, or a file no kind recognises ("Not a recognised
+file; choose its kind"), offers a choice of the kinds that read its extension. A `.txt` item is
+named by its file name as written, without the extension and surrounding spaces. A file that is
+missing, is a folder, is too large or does not parse shows why on its row and is left out.
 
 A name that is already taken, by a stored item or an earlier row, offers **Rename**, which is
 the default and adds " (2)", " (3)" and so on (a Macro, whose name cannot hold a space, gets
-"-2", "-3" instead), **Replace** or **Skip**. Replace asks first and
-says how many sessions use the item. A theme named after the built-in Light or Dark offers only
-Rename or Skip; replacing a custom theme keeps its name, so a theme in use shows its new colours
-at once. Replace is refused on its row, and nothing is written, when two theme files hold the
-name. **Import N** stores the rows, each on its own, and shows how each went. When any row
-replaces an item other than a theme, which backups do not cover, a backup point is taken first,
-and if that backup fails nothing is imported and the view says why. Closing the Library while
-the import runs leaves it running; a notification says how it ended and its **Details** reopens
-the result.
+"-2", "-3" instead), **Replace** or **Skip**. Replace asks first and says how many sessions use
+the item. A theme named after the built-in Light or Dark offers only Rename or Skip; replacing
+a custom theme keeps its name, so a theme in use shows its new colours at once. Replace is
+refused on its row, and nothing is written, when two theme files hold the name. **Import N**
+stores the rows, each on its own, and shows how each went, with how many were imported and how
+many failed. The button then reads **Done**, which Enter presses, and leaves the view. When any
+row replaces an item other than a theme, which backups do not cover, a backup point is taken
+first, and if that backup fails nothing is imported and the view says why. Closing the Library
+while the import runs leaves it running; a notification says how it ended and its **Details**
+reopens the result.
 
 ## Themes
 

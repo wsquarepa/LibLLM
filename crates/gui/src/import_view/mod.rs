@@ -182,6 +182,8 @@ pub(crate) enum ImportViewEvent {
         kind: ImportKind,
         name: String,
     },
+    /// The user is done with a finished import.
+    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +198,21 @@ enum Outcome {
     Importing,
     Imported,
     Failed(String),
+}
+
+/// How many rows of a commit that has begun stand where. A skipped row is none of them.
+#[derive(Default)]
+pub(crate) struct Tally {
+    importing: usize,
+    pub(crate) imported: usize,
+    /// The rows that were not stored, those that could not be read included.
+    failed: usize,
+}
+
+impl Tally {
+    pub(crate) fn total(&self) -> usize {
+        self.importing + self.imported + self.failed
+    }
 }
 
 /// An item that can be stored, with what the user decided for it.
@@ -319,13 +336,19 @@ pub struct ImportView {
     refusal: Option<SharedString>,
     data_operations: DataOperations,
     focus: FocusHandle,
+    /// The button under the rows: "Import N", which becomes Done where it stands.
+    button_focus: FocusHandle,
 }
 
 impl EventEmitter<ImportViewEvent> for ImportView {}
 
 impl Focusable for ImportView {
+    /// Done once the commit has finished, so that Enter leaves the view.
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        match self.phase {
+            Phase::Choosing | Phase::Committing => self.focus.clone(),
+            Phase::Finished => self.button_focus.clone(),
+        }
     }
 }
 
@@ -346,6 +369,7 @@ impl ImportView {
             refusal: None,
             data_operations,
             focus: cx.focus_handle(),
+            button_focus: cx.focus_handle(),
         };
         for path in paths {
             let kinds = import::kinds_reading_file(&path, ImportSurface::DesktopApp);
@@ -446,33 +470,43 @@ impl ImportView {
                 error_chain(error)
             ));
         }
-        let (imported, done, total) = self.commit_counts();
         match self.phase {
             Phase::Choosing => self.data_operations.running().map(DataOperation::wait_note),
-            Phase::Committing => Some(format!("Importing {} of {total}…", (done + 1).min(total))),
-            Phase::Finished => Some(format!("Imported {imported} of {total}")),
+            Phase::Committing => {
+                let tally = self.tally();
+                let total = tally.total();
+                let current = (tally.imported + tally.failed + 1).min(total);
+                Some(format!("Importing {current} of {total}…"))
+            }
+            Phase::Finished => Some(self.result().unwrap_or_else(|failed| failed)),
         }
     }
 
-    /// The rows the commit stored, the rows it has finished, and the rows it set out to store.
-    pub(crate) fn commit_counts(&self) -> (usize, usize, usize) {
-        let mut counts = (0, 0, 0);
-        for outcome in self
-            .rows
-            .iter()
-            .filter_map(|row| row.pending()?.outcome.as_ref())
-        {
-            match outcome {
-                Outcome::Importing => {}
-                Outcome::Imported => {
-                    counts.0 += 1;
-                    counts.1 += 1;
-                }
-                Outcome::Failed(_) => counts.1 += 1,
+    pub(crate) fn tally(&self) -> Tally {
+        let mut tally = Tally::default();
+        for row in &self.rows {
+            match &row.state {
+                State::Reading => {}
+                State::Unreadable(_) => tally.failed += 1,
+                State::Item(pending) => match pending.outcome {
+                    None => {}
+                    Some(Outcome::Importing) => tally.importing += 1,
+                    Some(Outcome::Imported) => tally.imported += 1,
+                    Some(Outcome::Failed(_)) => tally.failed += 1,
+                },
             }
-            counts.2 += 1;
         }
-        counts
+        tally
+    }
+
+    /// What the finished commit did, as an error when any row failed.
+    pub(crate) fn result(&self) -> Result<String, String> {
+        let tally = self.tally();
+        let imported = format!("Imported {} of {}", tally.imported, tally.total());
+        match tally.failed {
+            0 => Ok(imported),
+            failed => Err(format!("{imported}, {failed} failed")),
+        }
     }
 
     /// Whether every row is settled and at least one would be stored.
@@ -797,8 +831,13 @@ impl ImportView {
         cx.notify();
     }
 
-    fn request_commit(&mut self, cx: &mut Context<Self>) {
-        if self.can_commit() {
+    /// Answers the button under the rows, which keeps the focus however it was pressed, so that
+    /// Enter answers what it says next.
+    fn press_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.button_focus, cx);
+        if self.phase == Phase::Finished {
+            cx.emit(ImportViewEvent::Done);
+        } else if self.can_commit() {
             cx.emit(ImportViewEvent::Commit);
         }
     }

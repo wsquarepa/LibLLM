@@ -505,6 +505,45 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
 }
 
 #[gpui::test]
+async fn the_finished_page_counts_the_files_that_failed_and_enter_leaves_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) =
+        files_to_import(&[("grace.json", DROPPED_CARD), ("broken.json", "{not json")]);
+
+    import_through_the_dialog(&mut visual, &paths);
+    let rows = import_rows(&view, &mut visual);
+    assert!(
+        matches!(&rows[1].state, RowState::Unreadable(reason)
+            if reason.starts_with("file is not valid JSON")),
+        "the row says which file it is, so the reason does not repeat its path: {:?}",
+        rows[1].state
+    );
+    commit_import(&view, &mut visual);
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 2, 1 failed")
+    );
+    activate_focused(&mut visual);
+    assert!(import_view(&view, &visual).is_none());
+    assert!(!library_closed(&view, &visual), "Done returns to the list");
+
+    let library = in_the_library(&mut visual);
+    drop_files(&mut visual, library, &paths[1..]);
+    import_rows(&view, &mut visual);
+    assert_eq!(ready_count(&view, &visual), 0);
+    activate_focused(&mut visual);
+    assert!(
+        import_view(&view, &visual).is_some(),
+        "Enter leaves only a finished import"
+    );
+}
+
+#[gpui::test]
 async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
     cx: &mut TestAppContext,
 ) {
@@ -863,7 +902,7 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
     );
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("Imported 1 of 2")
+        Some("Imported 1 of 2, 1 failed")
     );
 }
 
@@ -949,7 +988,7 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
         .expect("the lock is released");
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
-    assert_toast_text(&feedback, "Imported 2 of 3");
+    assert_toast_text(&feedback, "Imported 2 of 3, 1 failed");
     assert_eq!(
         stored_character_names(),
         [
@@ -1937,7 +1976,7 @@ async fn a_theme_row_that_fails_validation_shows_why_and_is_not_written(cx: &mut
 
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("Imported 1 of 1")
+        Some("Imported 1 of 3, 2 failed")
     );
     assert_eq!(
         theme_files(),
@@ -1992,7 +2031,7 @@ async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_impor
 
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("Imported 1 of 1")
+        Some("Imported 1 of 3, 2 failed")
     );
     assert_eq!(
         theme_files(),
@@ -2061,7 +2100,7 @@ async fn an_entry_of_a_set_that_is_not_an_object_is_refused_on_its_own_row_namin
 
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("Imported 2 of 2")
+        Some("Imported 2 of 3, 1 failed")
     );
     assert_eq!(
         theme_files(),

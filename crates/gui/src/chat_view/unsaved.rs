@@ -138,7 +138,7 @@ impl ChatView {
     }
 
     /// Refuses a close of the window once for each thing that is not stored, then once for all the
-    /// messages that are not sent. Returns what it is refused for now.
+    /// messages that are not sent, and again when one of them changes. Returns what it is refused for now.
     pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<CloseRefusal> {
         let unsaved = self
             .all_unsaved(cx)
@@ -150,7 +150,8 @@ impl ChatView {
             return Some(CloseRefusal { title, report });
         }
         let unsent = self.messages_at_risk(cx);
-        if unsent.is_empty() || unsent == self.close_refused_for {
+        let already_refused = |message| self.close_refused_for.contains(message);
+        if unsent.iter().all(already_refused) {
             return None;
         }
         let report = unsent::how_to_keep(&unsent);

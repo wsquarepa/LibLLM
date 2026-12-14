@@ -78,6 +78,30 @@ async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_onc
 }
 
 #[gpui::test]
+async fn a_close_refused_for_two_unsent_messages_goes_on_from_either_session(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    for id in &ids {
+        click_row(&mut visual, id);
+        type_message(&mut visual, "Not sent");
+    }
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    press(&mut visual, "escape");
+
+    click_row(&mut visual, &ids[0]);
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
 async fn the_unsent_message_of_a_deleted_session_does_not_hold_the_window(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();

@@ -117,7 +117,8 @@ impl ChatView {
             return false;
         };
         self.end_paste_offer(window, cx);
-        self.bring_back(edit.set_aside, window, cx);
+        let Unsent { content, files } = edit.set_aside;
+        self.compose(content, files, window, cx);
         true
     }
 

@@ -9,7 +9,7 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
 use super::row_edit::RowEdit;
-use super::{ChatView, Failure, TurnState, unsent};
+use super::{ChatView, Failure, TurnState};
 use crate::app_view::feedback;
 
 /// Why the chat does not do what would take the place of the open edit.
@@ -24,13 +24,12 @@ pub(super) enum Progress {
     Stored,
 }
 
-const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
-    window again does not save it.";
-
-/// What the window stays open for, and how the user keeps it.
-pub(crate) struct CloseRefusal {
-    pub(crate) title: &'static str,
-    pub(crate) report: String,
+/// What the window stays open for.
+pub(crate) enum CloseRefusal {
+    Unsaved(Unsaved),
+    /// The messages not sent of these sessions, by id. `None` is the one typed with no session
+    /// open.
+    Unsent(Vec<Option<String>>),
 }
 
 /// Something that is not stored.
@@ -144,22 +143,17 @@ impl ChatView {
             .all_unsaved(cx)
             .find(|unsaved| !self.open.refused_close.contains(unsaved));
         if let Some(unsaved) = unsaved {
-            let title = unsaved.title();
-            self.open.refused_close.push(unsaved);
-            let report = HOW_TO_KEEP_UNSAVED.to_owned();
-            return Some(CloseRefusal { title, report });
+            self.open.refused_close.push(unsaved.clone());
+            return Some(CloseRefusal::Unsaved(unsaved));
         }
         let unsent = self.messages_at_risk(cx);
         let already_refused = |message| self.close_refused_for.contains(message);
         if unsent.iter().all(already_refused) {
             return None;
         }
-        let report = unsent::how_to_keep(&unsent);
+        let sessions = unsent.iter().map(|(session, ..)| session.clone()).collect();
         self.close_refused_for = unsent;
-        Some(CloseRefusal {
-            title: "A message is not sent",
-            report,
-        })
+        Some(CloseRefusal::Unsent(sessions))
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

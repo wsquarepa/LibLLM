@@ -53,12 +53,18 @@ async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_onc
     for elsewhere in [false, true] {
         let _data_dir = isolated_data_dir();
         let (startup, ids) = two_chats();
-        let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
         click_row(&mut visual, &ids[0]);
         type_message(&mut visual, "Not sent");
         if elsewhere {
             click_row(&mut visual, &ids[1]);
         }
+        let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+        sidebar.update_in(&mut visual, |sidebar, window, cx| {
+            sidebar.begin_rename(&ids[0], window, cx);
+        });
+        visual.simulate_input("Renamed");
+        press(&mut visual, "enter");
 
         assert!(!visual.simulate_close());
         wait_until(&mut visual, |visual| {
@@ -70,7 +76,10 @@ async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_onc
         assert_report_text(
             &feedback,
             "A message is not sent",
-            &["Other", "Closing the window again discards it."],
+            &[
+                "\u{201c}Renamed\u{201d}",
+                "Closing the window again discards it.",
+            ],
         );
         assert!(!visual.simulate_close(), "the window waits for the backup");
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));

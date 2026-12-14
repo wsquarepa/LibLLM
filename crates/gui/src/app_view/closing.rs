@@ -14,6 +14,9 @@ use super::{AppView, feedback};
 use crate::chat_view::CloseRefusal;
 use crate::library::editing::Leave;
 
+const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
+    window again does not save it.";
+
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
 /// without a backup waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,7 +206,35 @@ impl AppView {
     ) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         self.close_progress = CloseProgress::NotStarted;
-        self.stay_open(refusal.title, refusal.report.into(), window, cx);
+        let (title, report) = match refusal {
+            CloseRefusal::Unsaved(unsaved) => (unsaved.title(), HOW_TO_KEEP_UNSAVED.to_owned()),
+            CloseRefusal::Unsent(sessions) => {
+                let sessions: Vec<String> = sessions
+                    .iter()
+                    .map(|session| self.call_session(session.as_deref(), cx))
+                    .collect();
+                let report = format!(
+                    "It was left in {}. To keep it, send it there. Closing the window again \
+                     discards it.",
+                    sessions.join(" and in ")
+                );
+                ("A message is not sent", report)
+            }
+        };
+        self.stay_open(title, report.into(), window, cx);
+    }
+
+    /// What a report calls the session `id`, or the lack of one.
+    fn call_session(&self, id: Option<&str>, cx: &App) -> String {
+        let Some(id) = id else {
+            return "no session".to_owned();
+        };
+        let sidebar = self.sidebar.read(cx);
+        let listed = sidebar.sessions().iter().find(|session| session.id == id);
+        listed.map_or_else(
+            || "a session that is not listed".to_owned(),
+            |session| format!("\u{201c}{}\u{201d}", session.name),
+        )
     }
 
     /// Takes back a close that cannot go through, and reports why. Call it with no data operation

@@ -23,6 +23,7 @@ use crate::index::{
     save_index,
 };
 use crate::kill_point;
+use crate::restore::read_backup_file;
 
 pub const JOURNAL_FILENAME: &str = ".rekey.journal";
 /// The index from before the change. Older builds copied it aside, because they saved the new
@@ -221,7 +222,7 @@ fn adopt_headers(backups_dir: &Path, kek: &[u8; 32], current: &str) -> Result<()
         if !under_another || !backups_dir.join(&entry.filename).exists() {
             continue;
         }
-        let bytes = read_base(backups_dir, entry)?;
+        let bytes = read_backup_file(&backups_dir.join(&entry.filename))?;
         if let Some((wrapped, _)) = decode_base_blob(&bytes)
             && unwrap_dek(&wrapped, kek).is_ok()
         {
@@ -308,7 +309,7 @@ fn chain_dek(backups_dir: &Path, entry: &BackupEntry, kek: &[u8; 32]) -> Result<
         id: entry.id.clone(),
         source: Box::new(source),
     })?;
-    let bytes = read_base(backups_dir, entry)?;
+    let bytes = read_backup_file(&backups_dir.join(&entry.filename))?;
     if let Some((header, _)) = decode_base_blob(&bytes)
         && unwrap_dek(&header, kek).is_ok_and(|header_dek| header_dek != dek)
     {
@@ -321,7 +322,7 @@ fn chain_dek(backups_dir: &Path, entry: &BackupEntry, kek: &[u8; 32]) -> Result<
 
 /// Writes `wrapped` ahead of the payload of the base `entry`, unless its header already holds it.
 fn embed_wrap(backups_dir: &Path, entry: &BackupEntry, wrapped: &WrappedDek) -> Result<()> {
-    let bytes = read_base(backups_dir, entry)?;
+    let bytes = read_backup_file(&backups_dir.join(&entry.filename))?;
     let payload = match decode_base_blob(&bytes) {
         Some((header, _)) if header == *wrapped => return Ok(()),
         Some((_, payload)) => payload,
@@ -329,14 +330,9 @@ fn embed_wrap(backups_dir: &Path, entry: &BackupEntry, wrapped: &WrappedDek) -> 
     };
     let path = backups_dir.join(&entry.filename);
     write_atomic(&path, &encode_base_blob(wrapped, payload)?)
-        .map_err(BackupError::write("rewrite base backup", &path))?;
+        .map_err(BackupError::write("rewrite the backup file", &path))?;
     kill_point::reached("base header");
     Ok(())
-}
-
-fn read_base(backups_dir: &Path, entry: &BackupEntry) -> Result<Vec<u8>> {
-    let path = backups_dir.join(&entry.filename);
-    std::fs::read(&path).map_err(BackupError::io("read base backup", &path))
 }
 
 fn sync(backups_dir: &Path) -> Result<()> {
@@ -490,7 +486,7 @@ mod tests {
         assert!(
             with_sidecar.ends_with(&format!(
                 "abandon the change by hand: (1) rename '{}' over '{}' to restore the \
-                 pre-rekey index, (2) delete '{}' to remove the journal.",
+                 index from before the change, (2) delete '{}' to remove the journal.",
                 sidecar_path(&backups_dir).display(),
                 backups_dir.join("index.json").display(),
                 journal.display()

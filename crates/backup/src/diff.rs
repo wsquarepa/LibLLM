@@ -19,7 +19,9 @@ fn payload_error(action: &'static str) -> impl FnOnce(std::io::Error) -> BackupE
 /// Computes a bsdiff binary patch from `old` to `new`.
 pub fn compute_diff(old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
     let mut patch = Vec::new();
-    bsdiff::diff(old, new, &mut patch).map_err(payload_error("failed to compute binary diff"))?;
+    bsdiff::diff(old, new, &mut patch).map_err(payload_error(
+        "failed to find what changed since the full backup",
+    ))?;
     Ok(patch)
 }
 
@@ -27,15 +29,16 @@ pub fn compute_diff(old: &[u8], new: &[u8]) -> Result<Vec<u8>> {
 pub fn apply_patch(old: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     let mut cursor = std::io::Cursor::new(patch);
     let mut output = Vec::new();
-    bsdiff::patch(old, &mut cursor, &mut output)
-        .map_err(payload_error("failed to apply binary patch"))?;
+    bsdiff::patch(old, &mut cursor, &mut output).map_err(payload_error(
+        "failed to apply the changes to the full backup",
+    ))?;
     Ok(output)
 }
 
 /// Compresses data with zstd at the default backup compression level (3).
 pub fn compress(data: &[u8]) -> Result<Vec<u8>> {
     let compressed = zstd::encode_all(data, ZSTD_COMPRESSION_LEVEL)
-        .map_err(payload_error("failed to compress backup payload"))?;
+        .map_err(payload_error("failed to compress the backup"))?;
     Ok(compressed)
 }
 
@@ -49,12 +52,12 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
 
 fn decompress_with_cap(data: &[u8], cap: u64) -> Result<Vec<u8>> {
     let mut decoder = zstd::stream::Decoder::new(data)
-        .map_err(payload_error("failed to initialize zstd decoder"))?;
+        .map_err(payload_error("failed to start decompressing the backup"))?;
     let mut out = Vec::new();
     let read = (&mut decoder)
         .take(cap + 1)
         .read_to_end(&mut out)
-        .map_err(payload_error("failed to decompress backup payload"))?;
+        .map_err(payload_error("failed to decompress the backup"))?;
     if read as u64 > cap {
         return Err(BackupError::DecompressTooLarge { cap });
     }
@@ -113,6 +116,6 @@ mod tests {
 
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("exceeds"), "unexpected error: {msg}");
+        assert!(msg.contains("holds more than"), "unexpected error: {msg}");
     }
 }

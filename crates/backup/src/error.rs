@@ -97,26 +97,29 @@ pub enum BackupError {
     UnknownPoint { id: String },
 
     /// A diff entry is missing its `base_id` field.
-    #[error("diff entry {id} has no base_id")]
+    #[error("the backup index does not say which full backup {id} needs; rebuild the index")]
     DiffWithoutBase { id: String },
 
     /// The base a diff names is not in the index.
-    #[error("base_id {base_id} referenced by {id} not found in index")]
+    #[error(
+        "the full backup {base_id} that {id} needs is not in the backup index; rebuild the index"
+    )]
     BaseNotFound { id: String, base_id: String },
 
     /// The base a diff names is a diff.
     #[error(
-        "the backup index is corrupt: the diff {id} is based on {base_id}, which is a diff itself"
+        "the backup index is damaged: it says that {id} needs {base_id}, which is not a full \
+         backup; rebuild the index"
     )]
     DiffOnDiff { id: String, base_id: String },
 
     /// The index has no key for the chain of an encrypted base.
-    #[error("base {id} is encrypted but has no wrapped DEK")]
+    #[error("the backup index has no key for the full backup {id}; rebuild the index")]
     MissingWrappedDek { id: String },
 
     // ---- restore ----
     /// An encrypted entry in the chain has no passkey.
-    #[error("backup entry {id} is encrypted but no passkey was provided")]
+    #[error("backup {id} is encrypted, and no passkey was given")]
     EncryptedWithoutPasskey { id: String },
 
     /// There is an encrypted backup, but not the salt that every key is derived with.
@@ -145,7 +148,7 @@ pub enum BackupError {
 
     /// The archived passkey given is another one than the chain was made under.
     #[error(
-        "the archived passkey given is not the one backup {target_id} was made with: that one has \
+        "the passkey given is not the one backup {target_id} was made with: that one has \
          the fingerprint {needed}, and the one given has {given}. {PASSKEYS_TO_TRY}"
     )]
     WrongArchivedPasskey {
@@ -157,7 +160,7 @@ pub enum BackupError {
     /// The archived passkey given does not open a chain that records no passkey fingerprint, so
     /// nothing says whether the passkey is wrong or the stored key is damaged.
     #[error(
-        "the archived passkey given does not open backup {target_id}. The index does not say which \
+        "the passkey given does not open backup {target_id}. The index does not say which \
          passkey it was made with, so this can be a wrong passkey or a damaged backup file. \
          {PASSKEYS_TO_TRY}"
     )]
@@ -184,7 +187,10 @@ pub enum BackupError {
     },
 
     /// The chain replay succeeded but the plaintext hash did not match the recorded value.
-    #[error("hash mismatch after chain replay: expected {expected}, got {actual}")]
+    #[error(
+        "the backup does not hold what was backed up: its content has the hash {actual}, not \
+         {expected}; restore another backup point"
+    )]
     RestoreHashMismatch { expected: String, actual: String },
 
     /// The restored database is in place, but not known to survive a power cut yet.
@@ -203,23 +209,25 @@ pub enum BackupError {
     DatabaseTooLarge { bytes: i64, max_bytes: i64 },
 
     /// The decompressed payload exceeded the size cap.
-    #[error("decompressed backup payload exceeds {cap} byte cap")]
+    #[error("the backup holds more than {}, the most that can be restored", format_size(*cap))]
     DecompressTooLarge { cap: u64 },
 
     /// XChaCha20-Poly1305 encryption failed.
-    #[error("encryption failed: {0}")]
+    #[error("encryption failed")]
     Encrypt(chacha20poly1305::Error),
 
     /// XChaCha20-Poly1305 decryption failed (authentication error).
-    #[error("decryption failed: {0}")]
+    #[error("decryption failed")]
     Decrypt(chacha20poly1305::Error),
 
     /// The ciphertext blob is too short to contain a nonce and tag.
-    #[error("ciphertext too short: expected at least {expected} bytes, got {actual}")]
+    #[error(
+        "the encrypted data is cut short: {actual} bytes, where at least {expected} are needed"
+    )]
     CiphertextTooShort { expected: usize, actual: usize },
 
     /// An unwrapped DEK has the wrong byte length.
-    #[error("unwrapped DEK has wrong length: got {actual}, expected 32")]
+    #[error("the key of the backup has {actual} bytes, not 32")]
     UnwrappedDekWrongLength { actual: usize },
 
     /// A wrapped DEK exceeds the u16 length field used in the type-3 base header.
@@ -227,7 +235,7 @@ pub enum BackupError {
     WrappedDekTooLarge { len: usize },
 
     /// The key the index holds for the newest chain does not decrypt its base.
-    #[error("the newest base backup {id} cannot be read; rebuild the backup index, then try again")]
+    #[error("the newest full backup {id} cannot be read; rebuild the backup index, then try again")]
     NewestBaseUnreadable {
         id: String,
         #[source]
@@ -237,13 +245,13 @@ pub enum BackupError {
     // ---- rekey ----
     /// The header of an active base holds another key than the index.
     #[error(
-        "base {id}: the key in its header is not the one in the backup index; \
-         rebuild the backup index, then try again"
+        "the key in the file of the full backup {id} is not the one in the backup index; \
+         rebuild the index, then try again"
     )]
     RekeyHeaderMismatch { id: String },
 
     /// Unwrapping a DEK during rekey failed.
-    #[error("unwrap DEK of active chain {id}")]
+    #[error("the passkey does not open the key of the full backup {id}; rebuild the backup index")]
     RekeyUnwrapDek {
         id: String,
         #[source]
@@ -275,8 +283,8 @@ pub enum BackupError {
 
     /// No KEK was supplied but a rekey journal was found.
     #[error(
-        "rekey journal found but no KEK supplied; \
-         run with the passkey active at rekey time"
+        "a passkey change was interrupted, and no passkey was given; \
+         give the one that opens the database"
     )]
     RekeyJournalNoKek,
 
@@ -307,8 +315,8 @@ pub enum BackupError {
 
     /// Migration of encrypted index was attempted without a KEK.
     #[error(
-        "cannot migrate encrypted backup index without a KEK: \
-         re-run with a passkey set (ADAMANTINE_PASSKEY or --passkey)"
+        "the backup index is from an older version, and the passkey is needed to update it: \
+         give it with --passkey or ADAMANTINE_PASSKEY"
     )]
     MigrationEncryptedNoKek,
 
@@ -392,7 +400,7 @@ impl RekeyJournalUnresolvable {
         let journal = self.journal.display();
         match &self.sidecar {
             Some(sidecar) => format!(
-                "(1) rename '{}' over '{}' to restore the pre-rekey index, \
+                "(1) rename '{}' over '{}' to restore the index from before the change, \
                  (2) delete '{journal}' to remove the journal.",
                 sidecar.display(),
                 self.index.display()

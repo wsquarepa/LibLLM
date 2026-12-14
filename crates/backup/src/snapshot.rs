@@ -373,6 +373,8 @@ impl Skipped {
     }
 }
 
+const UNREADABLE: &str = "it cannot be read";
+
 /// Maps the error of a step to the reason to skip the file: what failed, then the error.
 fn because<E: std::error::Error + 'static>(failed: &'static str) -> impl FnOnce(E) -> Skipped {
     move |error| Skipped::Unusable(format!("{failed}: {}", error_chain(&error)))
@@ -466,15 +468,14 @@ impl Rebuild<'_> {
             (false, _) => Ok(None),
             (true, Some(kek)) => Ok(Some(kek)),
             (true, None) => Err(Skipped::Unusable(
-                "encrypted backup requires a passkey to rebuild DEK".to_owned(),
+                "it is encrypted, and no passkey was given".to_owned(),
             )),
         }
     }
 
     fn base(&self, file: &BackupFile, stored: &[u8]) -> std::result::Result<BackupEntry, Skipped> {
-        let unpack = |compressed: &[u8]| {
-            crate::diff::decompress(compressed).map_err(because("decompression failed"))
-        };
+        let unpack =
+            |compressed: &[u8]| crate::diff::decompress(compressed).map_err(because(UNREADABLE));
         let old_entry = self.old_index.find_entry(&file.id);
         let Some(kek) = self.kek()? else {
             // A file without a header only looks damaged, but the old index may know it.
@@ -494,7 +495,8 @@ impl Rebuild<'_> {
             let Ok(compressed) = decrypt_payload(stored, kek) else {
                 let wrapped = in_old_index.ok_or_else(|| {
                     Skipped::Unusable(
-                        "DEK unavailable (no header; index lost); cannot rebuild".to_owned(),
+                        "it does not open with this passkey, and the old index has no key for it"
+                            .to_owned(),
                     )
                 })?;
                 // A key for another passkey cannot be tried here. One for this passkey must open
@@ -531,7 +533,7 @@ impl Rebuild<'_> {
                 ..self.entry(file, stored, None)
             });
         };
-        let compressed = decrypt_payload(payload, &dek).map_err(because("decryption failed"))?;
+        let compressed = decrypt_payload(payload, &dek).map_err(because(UNREADABLE))?;
         Ok(BackupEntry {
             wrapped_dek: Some(header),
             kek_fingerprint: current,
@@ -548,8 +550,8 @@ impl Rebuild<'_> {
         wrapped: &WrappedDek,
         payload: &[u8],
     ) -> std::result::Result<BackupEntry, Skipped> {
-        let with_header =
-            encode_base_blob(wrapped, payload).map_err(because("failed to encode base header"))?;
+        let with_header = encode_base_blob(wrapped, payload)
+            .map_err(because("failed to put its key in the file"))?;
         let entry = self.base(file, &with_header)?;
         self.rewrite(file, &with_header)?;
         Ok(entry)
@@ -573,14 +575,14 @@ impl Rebuild<'_> {
             None => stored.clone(),
             Some(kek) => {
                 let dek = unwrap_chain_dek(base, kek)
-                    .map_err(because("chain DEK unavailable for rekey"))?;
+                    .map_err(because("the key of its full backup cannot be read"))?;
                 match decrypt_payload(&stored, &dek) {
                     Ok(compressed) => compressed,
                     Err(_) => {
                         // 2.0 encrypted it with the backup key itself. A restore opens the whole
                         // chain with one key.
                         let compressed =
-                            decrypt_payload(&stored, kek).map_err(because("decryption failed"))?;
+                            decrypt_payload(&stored, kek).map_err(because(UNREADABLE))?;
                         stored = encrypt_payload(&compressed, &dek)
                             .map_err(because("re-encryption failed"))?;
                         self.rewrite(file, &stored)?;
@@ -590,11 +592,10 @@ impl Rebuild<'_> {
             }
         };
         let base_plaintext = crate::restore::replay(self.backups_dir, Point::of_base(base), kek)
-            .map_err(because("chain replay failed"))?;
-        let patch =
-            crate::diff::decompress(&compressed).map_err(because("diff decompression failed"))?;
-        let plaintext = crate::diff::apply_patch(&base_plaintext, &patch)
-            .map_err(because("patch apply failed"))?;
+            .map_err(because("its full backup cannot be read"))?;
+        let patch = crate::diff::decompress(&compressed).map_err(because(UNREADABLE))?;
+        let plaintext =
+            crate::diff::apply_patch(&base_plaintext, &patch).map_err(because(UNREADABLE))?;
         Ok(BackupEntry {
             base_id: Some(base.id.clone()),
             ..self.entry(file, &stored, Some(&plaintext))
@@ -613,7 +614,7 @@ impl Rebuild<'_> {
         let newest_base = files[..position].iter().rev().find(|file| file.is_base());
         let Some(id) = named_base.or(newest_base.map(|file| file.id.as_str())) else {
             return Err(Skipped::Unusable(
-                "no base entry in rebuilt index yet".to_owned(),
+                "it needs a full backup, and there is none before it".to_owned(),
             ));
         };
         self.index
@@ -623,9 +624,9 @@ impl Rebuild<'_> {
             .ok_or_else(|| {
                 Skipped::Unusable(
                     if files.iter().any(|file| file.is_base() && file.id == id) {
-                        format!("its base {id} could not be used")
+                        format!("its full backup {id} could not be used")
                     } else {
-                        format!("its base {id} is missing")
+                        format!("its full backup {id} is missing")
                     },
                 )
             })
@@ -1413,7 +1414,7 @@ mod tests {
         assert_eq!(
             warnings,
             [format!(
-                "skipping {}: its base {} is missing",
+                "skipping {}: its full backup {} is missing",
                 orphan.filename, deleted_base.id
             )]
         );
@@ -1542,7 +1543,7 @@ mod tests {
             (
                 "20260101T000000Z-diff.bak",
                 |keys| under(&keys.chain, &patch()),
-                Skipped("no base entry in rebuilt index yet"),
+                Skipped("it needs a full backup, and there is none before it"),
             ),
             (
                 "20260102T000000Z-base.bak",
@@ -1568,18 +1569,18 @@ mod tests {
                 "20260104T000000Z-base.bak",
                 |keys| under(&keys.current, b"not compressed"),
                 Skipped(
-                    "decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                    "it cannot be read: failed to decompress the backup: Unknown frame descriptor",
                 ),
             ),
             (
                 "20260105T000000Z-base.bak",
                 |keys| under(&keys.chain, &packed(ONE)),
-                Skipped("DEK unavailable (no header; index lost); cannot rebuild"),
+                Skipped("it does not open with this passkey, and the old index has no key for it"),
             ),
             (
                 "20260105T000001Z-diff.bak",
                 |keys| under(&keys.chain, &patch()),
-                Skipped("its base 20260105T000000Z could not be used"),
+                Skipped("its full backup 20260105T000000Z could not be used"),
             ),
             (
                 "20260106T000000Z-base.bak",
@@ -1588,18 +1589,18 @@ mod tests {
                     *file.last_mut().unwrap() ^= 1;
                     file
                 },
-                Skipped("decryption failed: decryption failed: aead::Error"),
+                Skipped("it cannot be read: decryption failed"),
             ),
             (
                 "20260106T000001Z-diff-20260106T000000Z.bak",
                 |keys| under(&keys.chain, &patch()),
-                Skipped("its base 20260106T000000Z could not be used"),
+                Skipped("its full backup 20260106T000000Z could not be used"),
             ),
             (
                 "20260107T000000Z-base.bak",
                 |keys| base_under(&keys.current, &keys.chain, b"not compressed"),
                 Skipped(
-                    "decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                    "it cannot be read: failed to decompress the backup: Unknown frame descriptor",
                 ),
             ),
             (
@@ -1615,31 +1616,33 @@ mod tests {
             (
                 "20260108T000002Z-diff-20260108T000000Z.bak",
                 |_| vec![0; 128],
-                Skipped("decryption failed: decryption failed: aead::Error"),
+                Skipped("it cannot be read: decryption failed"),
             ),
             (
                 "20260108T000003Z-diff-20260108T000000Z.bak",
                 |_| vec![0; 3],
                 Skipped(
-                    "decryption failed: ciphertext too short: expected at least 40 bytes, got 3",
+                    "it cannot be read: the encrypted data is cut short: 3 bytes, where at least 40 are needed",
                 ),
             ),
             (
                 "20260108T000004Z-diff-20260108T000000Z.bak",
                 |keys| under(&keys.chain, b"not compressed"),
                 Skipped(
-                    "diff decompression failed: failed to decompress backup payload: Unknown frame descriptor",
+                    "it cannot be read: failed to decompress the backup: Unknown frame descriptor",
                 ),
             ),
             (
                 "20260108T000005Z-diff-20260108T000000Z.bak",
                 |keys| under(&keys.chain, &packed(b"not a patch")),
-                Skipped("patch apply failed: failed to apply binary patch: unexpected end of file"),
+                Skipped(
+                    "it cannot be read: failed to apply the changes to the full backup: unexpected end of file",
+                ),
             ),
             (
                 "20260108T000006Z-diff-gone\u{9b}31m.bak",
                 |keys| under(&keys.chain, &patch()),
-                Skipped("its base gone31m is missing"),
+                Skipped("its full backup gone31m is missing"),
             ),
             (
                 "20260108T000007Z-diff-20260103T000000Z.bak",
@@ -1722,7 +1725,7 @@ mod tests {
         assert!(index.entries.is_empty());
         assert_eq!(
             warnings[2],
-            "skipping 20260102T000000Z-base.bak: encrypted backup requires a passkey to rebuild DEK"
+            "skipping 20260102T000000Z-base.bak: it is encrypted, and no passkey was given"
         );
         assert_eq!(warnings.len(), skipped.len() + points.len());
     }
@@ -1742,7 +1745,7 @@ mod tests {
             panic!("one line: {warnings:?}");
         };
         assert!(
-            warning.starts_with("skipping 19700101T000000.001Z-base.bak: decompression failed: "),
+            warning.starts_with("skipping 19700101T000000.001Z-base.bak: it cannot be read: "),
             "{warning}"
         );
     }

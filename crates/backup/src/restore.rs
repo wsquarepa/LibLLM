@@ -41,8 +41,7 @@ pub(crate) fn replay(
     }
 
     let base_path = backups_dir.join(&point.base.filename);
-    let base_file = std::fs::read(&base_path)
-        .map_err(BackupError::io("failed to read base backup:", &base_path))?;
+    let base_file = read_backup_file(&base_path)?;
     let (base_plaintext, chain_dek) = match backup_key {
         Some(kek) if point.base.encrypted => {
             let (compressed, dek) = open_base(point, &base_file, &base_path, kek)?;
@@ -55,13 +54,16 @@ pub(crate) fn replay(
         return Ok(base_plaintext);
     };
     let diff_path = backups_dir.join(&diff.filename);
-    let diff_file = std::fs::read(&diff_path)
-        .map_err(BackupError::io("failed to read diff backup:", &diff_path))?;
+    let diff_file = read_backup_file(&diff_path)?;
     let patch = match &chain_dek {
         Some(dek) => decompress(&decrypt_file(&diff_file, dek, &diff_path)?)?,
         None => decompress(&diff_file)?,
     };
     apply_patch(&base_plaintext, &patch)
+}
+
+pub(crate) fn read_backup_file(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(BackupError::io("failed to read the backup file", path))
 }
 
 /// What the encrypted base file `file` of `point`, read from `path`, holds, still compressed, and
@@ -226,7 +228,7 @@ fn build_replacement(
         Some(keys) => open_in_memory(plaintext)
             .and_then(|source| encrypt_into(&path, &source, keys.db_key()))
             .map_err(|source| BackupError::Sqlite {
-                action: "failed to export plaintext database as encrypted",
+                action: "failed to encrypt the restored database",
                 source,
             })?,
     }
@@ -341,9 +343,10 @@ fn remove_database_sidecars(db_path: &Path) -> Result<()> {
             Ok(()) => kill_point::reached("live sidecar removed"),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => {
-                return Err(BackupError::io("failed to remove database sidecar", &path)(
-                    source,
-                ));
+                return Err(BackupError::io(
+                    "failed to remove a file of the old database,",
+                    &path,
+                )(source));
             }
         }
     }
@@ -542,7 +545,9 @@ fn locked_chain_error(point: Point<'_>, key: &[u8; 32], source: BackupError) -> 
     }
 }
 
-fn archived_chain_error(target_id: &str, fingerprint: &FingerprintField) -> BackupError {
+/// The refusal to open `target_id`, whose chain was made under the earlier passkey `fingerprint`
+/// names, without that passkey.
+pub(crate) fn archived_chain_error(target_id: &str, fingerprint: &FingerprintField) -> BackupError {
     match fingerprint {
         FingerprintField::Known(fp) => BackupError::ArchivedChainKnown {
             target_id: target_id.to_owned(),
@@ -909,10 +914,7 @@ mod tests {
 
         let error = point.restore(Some(&keys)).unwrap_err();
 
-        assert_eq!(
-            error.to_string(),
-            "failed to export plaintext database as encrypted"
-        );
+        assert_eq!(error.to_string(), "failed to encrypt the restored database");
         assert_eq!(live_rows(dir.path(), Some(&keys)).unwrap(), ["initial"]);
     }
 

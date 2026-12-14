@@ -13,6 +13,7 @@ use adamantine_core::text::error_chain;
 use crate::crypto::require_salt;
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, FingerprintField, Point, chain_key};
+use crate::restore::archived_chain_error;
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
@@ -25,11 +26,11 @@ pub struct VerifyResult {
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
     /// The point's file is not in the backups directory.
-    #[error("missing backup file: {filename} (id: {id})")]
+    #[error("the file {filename} of backup {id} is missing")]
     MissingFile { id: String, filename: String },
 
     /// The point's file could not be read to hash it.
-    #[error("failed to hash file {filename} (id: {id})")]
+    #[error("the file {filename} of backup {id} could not be read")]
     HashFile {
         id: String,
         filename: String,
@@ -38,7 +39,7 @@ pub enum VerifyError {
     },
 
     /// The point's file does not hash to the hash the index recorded for it.
-    #[error("hash mismatch for {filename} (id: {id}): expected {expected}, got {actual}")]
+    #[error("the file {filename} of backup {id} is damaged: its hash is {actual}, not {expected}")]
     FileHashMismatch {
         id: String,
         filename: String,
@@ -47,7 +48,7 @@ pub enum VerifyError {
     },
 
     /// The chain up to the point could not be replayed.
-    #[error("chain replay failed for id {id}")]
+    #[error("backup {id} cannot be restored")]
     Replay {
         id: String,
         #[source]
@@ -60,7 +61,8 @@ pub enum VerifyError {
 
     /// The replayed chain does not hash to the content hash recorded for the point.
     #[error(
-        "plaintext hash mismatch after chain replay for id {id}: expected {expected}, got {actual}"
+        "backup {id} does not hold what was backed up: its content has the hash {actual}, not \
+         {expected}"
     )]
     PlaintextHashMismatch {
         id: String,
@@ -223,7 +225,10 @@ pub fn verify_chain_with_index(
                         errors.push(error_chain(&problem));
                     }
                 }
-                Err(made_with) => errors.push(needs_archived_passkey(point.base, made_with)),
+                Err(made_with) => {
+                    let refusal = archived_chain_error(&point.base.id, made_with);
+                    errors.push(error_chain(&refusal));
+                }
             }
         }
     }
@@ -232,21 +237,6 @@ pub fn verify_chain_with_index(
         checked_count,
         errors,
     })
-}
-
-fn needs_archived_passkey(base: &BackupEntry, made_with: &FingerprintField) -> String {
-    match made_with {
-        FingerprintField::Known(fingerprint) => format!(
-            "backup {} was made under an earlier passkey, with the fingerprint {fingerprint}; \
-             give that passkey with --archived-passkey",
-            base.id
-        ),
-        FingerprintField::Unknown => format!(
-            "backup {} was made under an earlier passkey, and the index does not say which; \
-             give that passkey with --archived-passkey",
-            base.id
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -347,7 +337,7 @@ mod tests {
         assert_eq!(
             result.errors,
             [format!(
-                "base_id gone referenced by {id} not found in index"
+                "the full backup gone that {id} needs is not in the backup index; rebuild the index"
             )]
         );
     }

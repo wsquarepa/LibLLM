@@ -350,9 +350,8 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
     let stderr = String::from_utf8_lossy(&wrong.stderr);
     assert_eq!(wrong.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains(&format!(
-            "the archived passkey given does not open backup {point}"
-        )) && stderr.contains("the new passkey of a change that was interrupted")
+        stderr.contains(&format!("the passkey given does not open backup {point}"))
+            && stderr.contains("the new passkey of a change that was interrupted")
             && !stderr.contains("aead"),
         "{stderr}"
     );
@@ -361,7 +360,7 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
     assert_eq!(checked.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.starts_with(&format!(
-            "error: the archived passkey given does not open backup {point}"
+            "error: the passkey given does not open backup {point}"
         )) && !stderr.contains("aead"),
         "{stderr}"
     );

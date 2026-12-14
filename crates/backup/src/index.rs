@@ -808,8 +808,8 @@ mod tests {
         assert_eq!(ids("diff").unwrap(), ["base", "diff"]);
         assert_eq!(
             ids("diff-on-diff").unwrap_err().to_string(),
-            "the backup index is corrupt: the diff diff-on-diff is based on diff, which is a diff \
-             itself"
+            "the backup index is damaged: it says that diff-on-diff needs diff, which is not a \
+             full backup; rebuild the index"
         );
         assert!(matches!(
             ids("orphan"),

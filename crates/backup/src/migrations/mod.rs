@@ -304,9 +304,9 @@ mod tests {
             assert_eq!(
                 error_chain(&error),
                 format!(
-                    "v{version} -> v{next} migration failed: cannot migrate encrypted backup \
-                     index without a KEK: re-run with a passkey set (ADAMANTINE_PASSKEY or \
-                     --passkey)"
+                    "v{version} -> v{next} migration failed: the backup index is from an older version, \
+                     and the passkey is needed to update it: give it with --passkey or \
+                     ADAMANTINE_PASSKEY"
                 )
             );
             assert_eq!(index.version, version);
@@ -345,7 +345,7 @@ mod tests {
         index.entries[3].wrapped_dek = None;
         let error = run_migrations(&mut index, &backups_dir, Some(kek)).unwrap_err();
         assert!(
-            error_chain(&error).contains("has no wrapped DEK"),
+            error_chain(&error).contains("has no key for the full backup"),
             "{error:?}"
         );
     }

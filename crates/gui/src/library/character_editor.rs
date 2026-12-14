@@ -24,10 +24,11 @@ use super::draft_identity::{
 };
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
+    long_text,
 };
 use super::{Draft, Kind, LibraryEvent, LibraryRequest};
 use crate::dialog_controls::icon_button;
-use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
+use crate::long_text::{LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const CHARACTER_EDITOR_SELECTOR: &str = "character-editor";
@@ -215,19 +216,16 @@ impl GreetingRow {
         window: &mut Window,
         cx: &mut Context<CharacterEditor>,
     ) -> Self {
-        let text = cx.new(|cx| {
-            LongTextField::new(
-                text,
-                greeting_field_label(position),
-                greeting_text_selectors(position),
-                None,
-                window,
-                cx,
-            )
-        });
+        let (text, changes) = long_text(
+            text,
+            greeting_field_label(position),
+            greeting_text_selectors(position),
+            window,
+            cx,
+        );
         Self {
             focus: cx.focus_handle(),
-            _changes: cx.subscribe(&text, CharacterEditor::long_text_event),
+            _changes: changes,
             text,
         }
     }
@@ -276,17 +274,17 @@ impl CharacterEditor {
             window,
             cx,
         );
+        let mut subscriptions = Vec::new();
         let fields = CharacterField::ALL.map(|field| {
-            cx.new(|cx| {
-                LongTextField::new(
-                    field.of(&card),
-                    field.label(),
-                    field.selectors(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
+            let (text, changes) = long_text(
+                field.of(&card),
+                field.label(),
+                field.selectors(),
+                window,
+                cx,
+            );
+            subscriptions.push(changes);
+            text
         });
         let note = card.author_note.as_ref();
         let depth = cx.new(|cx| {
@@ -295,18 +293,12 @@ impl CharacterEditor {
             input.set_value(shown.to_string(), window, cx);
             input
         });
-        let mut subscriptions =
-            vec![
-                cx.subscribe(&depth, |editor: &mut Self, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        editor.changed(cx);
-                    }
-                }),
-            ];
-        subscriptions.extend(
-            fields
-                .iter()
-                .map(|field| cx.subscribe(field, Self::long_text_event)),
+        subscriptions.push(
+            cx.subscribe(&depth, |editor: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    editor.changed(cx);
+                }
+            }),
         );
         let greetings = card
             .alternate_greetings
@@ -468,19 +460,6 @@ impl CharacterEditor {
         cx.notify();
     }
 
-    fn long_text_event(
-        &mut self,
-        _: Entity<LongTextField>,
-        event: &LongTextEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            LongTextEvent::Changed => self.changed(cx),
-            LongTextEvent::Resized => cx.notify(),
-            LongTextEvent::Blurred => {}
-        }
-    }
-
     /// Names every greeting row's field after its position, once a row moved.
     fn renumber_greetings(&self, cx: &mut Context<Self>) {
         for (position, row) in self.greetings.iter().enumerate() {
@@ -525,12 +504,6 @@ impl CharacterEditor {
         self.greetings.insert(to, row);
         self.renumber_greetings(cx);
         self.changed(cx);
-    }
-
-    /// Clears the refusal of the last save, as the draft it was about changed.
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        self.head.clear();
-        cx.notify();
     }
 
     fn toggle_pin(&mut self, cx: &mut Context<Self>) {

@@ -12,7 +12,6 @@ use gpui::{
     Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::Button;
-use gpui_component::input::InputEvent;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
@@ -275,7 +274,7 @@ pub struct ThemeEditor {
     /// One per mode of [`MODES`], in order.
     mode_focus: [FocusHandle; MODES.len()],
     colours: Entity<ThemeColours>,
-    _subscriptions: Vec<Subscription>,
+    _colour_changes: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for ThemeEditor {}
@@ -283,22 +282,12 @@ impl EventEmitter<EditorEvent> for ThemeEditor {}
 impl ThemeEditor {
     pub(super) fn new(start: ThemeStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let head = DraftHead::new(&start.name, NEW_THEME_TITLE, "Theme name", window, cx);
-        let mut subscriptions = vec![cx.subscribe(
-            head.input(),
-            |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.check_name(cx);
-                }
-            },
-        )];
         let colours = cx.new(|cx| ThemeColours::new(&start.theme, &BASE_COLOURS, window, cx));
-        subscriptions.push(cx.subscribe(
-            &colours,
-            |editor: &mut Self, _, _: &ColourChanged, cx| {
-                editor.check_name(cx);
+        let colour_changes =
+            cx.subscribe(&colours, |editor: &mut Self, _, _: &ColourChanged, cx| {
+                editor.changed(cx);
                 editor.preview(cx);
-            },
-        ));
+            });
         Self {
             mode: start.mode,
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -308,7 +297,7 @@ impl ThemeEditor {
             accepted: None,
             head,
             colours,
-            _subscriptions: subscriptions,
+            _colour_changes: colour_changes,
         }
     }
 
@@ -445,16 +434,6 @@ impl ThemeEditor {
             .map(|taken| format!("A theme called {taken:?} already exists"))
     }
 
-    /// Says at once whether another theme has the name typed, in place of why the last save was
-    /// refused, as the draft that was about changed.
-    fn check_name(&mut self, cx: &mut Context<Self>) {
-        self.head.clear();
-        if let Some(clash) = self.name_clash(cx) {
-            self.head.refuse(Refusal::Name(BadName::Taken, clash));
-        }
-        cx.notify();
-    }
-
     /// Asks for the draft to be shown on the window, while every colour can be read.
     fn preview(&mut self, cx: &mut Context<Self>) {
         if self.colours.read(cx).is_valid(cx) {
@@ -466,7 +445,7 @@ impl ThemeEditor {
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
-            self.check_name(cx);
+            self.changed(cx);
             self.preview(cx);
         }
     }
@@ -525,7 +504,7 @@ impl ThemeEditor {
                         editor
                             .colours
                             .update(cx, |colours, cx| colours.reset(window, cx));
-                        editor.check_name(cx);
+                        editor.changed(cx);
                         editor.preview(cx);
                     });
                 }
@@ -606,6 +585,16 @@ impl LibraryEditor for ThemeEditor {
 
     fn head_mut(&mut self) -> &mut DraftHead {
         &mut self.head
+    }
+
+    /// Says at once whether another theme has the name typed, in place of why the last save was
+    /// refused, as the draft that was about changed.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.head.clear();
+        if let Some(clash) = self.name_clash(cx) {
+            self.head.refuse(Refusal::Name(BadName::Taken, clash));
+        }
+        cx.notify();
     }
 
     fn is_dirty(&self, cx: &App) -> bool {

@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use adamantine_core::persona::{PersonaFile, PersonaId};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Subscription, Window,
-    prelude::*,
+    App, Context, Entity, EventEmitter, Image, SharedString, Subscription, Window, prelude::*,
 };
 use gpui_component::v_flex;
 
 use super::draft_identity::{
     DraftPicture, IdentitySelectors, RoleSave, RoleStart, identity_header,
 };
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
+use super::editor::{
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer, long_text,
+};
 use super::{Draft, Kind, LibraryEvent, LibraryRequest};
-use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
+use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";
 /// The editor's Change picture…, which changes the draft's picture.
@@ -45,7 +46,7 @@ pub struct PersonaEditor {
     picture: DraftPicture,
     head: DraftHead,
     description: Entity<LongTextField>,
-    _description_events: Subscription,
+    _description_changes: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for PersonaEditor {}
@@ -63,35 +64,20 @@ impl PersonaEditor {
             picture,
         } = draft;
         let head = DraftHead::new(&persona.name, NEW_PERSONA_TITLE, "Persona name", window, cx);
-        let description = cx.new(|cx| {
-            LongTextField::new(
-                &persona.persona,
-                "Description",
-                DESCRIPTION_SELECTORS,
-                None,
-                window,
-                cx,
-            )
-        });
-        let description_events =
-            cx.subscribe(
-                &description,
-                |editor: &mut Self, _, event, cx| match event {
-                    LongTextEvent::Changed => {
-                        editor.head.clear();
-                        cx.notify();
-                    }
-                    LongTextEvent::Resized => cx.notify(),
-                    LongTextEvent::Blurred => {}
-                },
-            );
+        let (description, description_changes) = long_text(
+            &persona.persona,
+            "Description",
+            DESCRIPTION_SELECTORS,
+            window,
+            cx,
+        );
         Self {
             id,
             original: persona,
             picture: DraftPicture::new(picture),
             head,
             description,
-            _description_events: description_events,
+            _description_changes: description_changes,
         }
     }
 

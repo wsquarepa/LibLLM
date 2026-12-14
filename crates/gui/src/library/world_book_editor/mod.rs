@@ -468,8 +468,7 @@ impl WorldBookEditor {
             }
             Err(_) => *entry.unparsed.slot(field) = Some(text),
         }
-        self.head.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Copies the key chips into the selected entry.

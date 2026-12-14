@@ -3,7 +3,7 @@
 
 use adamantine_core::preset::{Diagnostic, NamedPreset as _, ReasoningPreset};
 use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::v_flex;
 
 use super::editor::{
@@ -21,7 +21,7 @@ pub struct ReasoningEditor {
     form: PresetForm<ReasoningPreset>,
     prefix: Entity<TextareaState>,
     suffix: Entity<TextareaState>,
-    _subscriptions: [Subscription; 3],
+    _changes: [Subscription; 2],
 }
 
 impl EventEmitter<EditorEvent> for ReasoningEditor {}
@@ -33,26 +33,13 @@ impl ReasoningEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let prefix = text_input(&original.preset.prefix, window, cx);
-        let suffix = text_input(&original.preset.suffix, window, cx);
-        let form = PresetForm::new(original, window, cx);
-        let subscriptions = [
-            cx.subscribe(form.head.input(), Self::draft_changed),
-            cx.subscribe(&prefix, Self::draft_changed),
-            cx.subscribe(&suffix, Self::draft_changed),
-        ];
+        let (prefix, prefix_changes) = text_input(&original.preset.prefix, window, cx);
+        let (suffix, suffix_changes) = text_input(&original.preset.suffix, window, cx);
         Self {
-            form,
+            form: PresetForm::new(original, window, cx),
             prefix,
             suffix,
-            _subscriptions: subscriptions,
-        }
-    }
-
-    fn draft_changed<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
-        if matches!(event, InputEvent::Change) {
-            let preset = self.preset(cx);
-            self.form.draft_changed(preset, cx);
+            _changes: [prefix_changes, suffix_changes],
         }
     }
 
@@ -109,6 +96,11 @@ impl LibraryEditor for ReasoningEditor {
 
     fn head_mut(&mut self) -> &mut DraftHead {
         &mut self.form.head
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let preset = self.preset(cx);
+        self.form.draft_changed(preset, cx);
     }
 
     fn is_dirty(&self, cx: &App) -> bool {

@@ -268,8 +268,7 @@ impl RegexEditor {
     /// describes.
     fn change_option(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
         change(self);
-        self.head.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     fn field(

@@ -3,7 +3,7 @@
 
 use adamantine_app::preset_store::GlobalPreset;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
-use gpui_component::input::TextareaState;
+use gpui_component::input::{InputEvent, TextareaState};
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorId, LibraryEditor};
@@ -107,16 +107,21 @@ impl<T: GlobalPreset + Into<AnyPreset>> PresetForm<T> {
     }
 }
 
-/// A text field of a preset editor, holding `value`.
-pub(super) fn text_input<E: 'static>(
+/// A text field of the preset editor `E`, holding `value`, and what tells the editor of its changes.
+pub(super) fn text_input<E: LibraryEditor>(
     value: &str,
     window: &mut Window,
     cx: &mut Context<E>,
-) -> Entity<TextareaState> {
+) -> (Entity<TextareaState>, Subscription) {
     let (min, max) = FIELD_LINES;
     let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(min, max));
     input.update(cx, |input, cx| {
         input.set_value(value.to_owned(), window, cx);
     });
-    input
+    let changes = cx.subscribe(&input, |editor: &mut E, _, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+            editor.changed(cx);
+        }
+    });
+    (input, changes)
 }

@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
@@ -213,10 +213,10 @@ impl InstructEditor {
     ) -> Self {
         let form = PresetForm::new(original, window, cx);
         let preset = form.original().clone();
-        let mut subscriptions = vec![cx.subscribe(form.head.input(), Self::changed_on_input)];
+        let mut subscriptions = Vec::new();
         let fields = InstructField::ALL.map(|field| {
-            let input = text_input(field.value(&preset), window, cx);
-            subscriptions.push(cx.subscribe(&input, Self::changed_on_input));
+            let (input, changes) = text_input(field.value(&preset), window, cx);
+            subscriptions.push(changes);
             input
         });
         let stop_list = cx.new(|_| OrderedList::default());
@@ -224,8 +224,7 @@ impl InstructEditor {
             cx.subscribe(&stop_list, |editor, _, &RowMoved(from, to), cx| {
                 let row = editor.stops.remove(from);
                 editor.stops.insert(to, row);
-                editor.draft_changed(cx);
-                cx.notify();
+                editor.changed(cx);
             }),
         );
         let mut editor = Self {
@@ -245,17 +244,11 @@ impl InstructEditor {
         editor
     }
 
-    fn changed_on_input<E>(&mut self, _: Entity<E>, event: &InputEvent, cx: &mut Context<Self>) {
-        if matches!(event, InputEvent::Change) {
-            self.draft_changed(cx);
-        }
-    }
-
     fn push_stop(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = text_input(&value, window, cx);
+        let (input, changes) = text_input(&value, window, cx);
         self.stops.push(StopRow {
             focus: cx.focus_handle().tab_stop(true),
-            _changes: cx.subscribe(&input, Self::changed_on_input),
+            _changes: changes,
             input,
         });
     }
@@ -293,11 +286,6 @@ impl InstructEditor {
         preset
     }
 
-    fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        let preset = self.preset(cx);
-        self.form.draft_changed(preset, cx);
-    }
-
     fn add_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.push_stop(String::new(), window, cx);
         if let Some(row) = self.stops.last() {
@@ -321,8 +309,7 @@ impl InstructEditor {
             .map_or_else(|| self.add_stop_focus.clone(), |row| row.focus.clone());
         window.focus(&next, cx);
         self.stop_list.update(cx, |list, cx| list.clear_status(cx));
-        self.draft_changed(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn group(&self, title: &'static str, fields: &[InstructField]) -> impl IntoElement + use<> {
@@ -433,8 +420,7 @@ impl InstructEditor {
                     .checked(checked)
                     .on_click(cx.listener(move |editor, checked: &bool, _, cx| {
                         set(editor, *checked);
-                        editor.draft_changed(cx);
-                        cx.notify();
+                        editor.changed(cx);
                     })),
             )
         };
@@ -466,6 +452,11 @@ impl LibraryEditor for InstructEditor {
 
     fn head_mut(&mut self) -> &mut DraftHead {
         &mut self.form.head
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let preset = self.preset(cx);
+        self.form.draft_changed(preset, cx);
     }
 
     fn is_dirty(&self, cx: &App) -> bool {

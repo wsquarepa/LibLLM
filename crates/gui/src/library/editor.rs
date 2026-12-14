@@ -16,6 +16,7 @@ use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{Kind, LibraryEvent};
 use crate::feedback_line::{Tone, beside, summed_up_line};
+use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
 pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
@@ -121,8 +122,7 @@ impl DraftHead {
             title: title.to_owned().into(),
             _name_changes: cx.subscribe(&input, |editor, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    editor.head_mut().clear();
-                    cx.notify();
+                    editor.changed(cx);
                 }
             }),
             name: input,
@@ -232,6 +232,12 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
 
     fn head_mut(&mut self) -> &mut DraftHead;
 
+    /// Follows a change of the draft: what the last save was refused for no longer describes it.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.head_mut().clear();
+        cx.notify();
+    }
+
     /// Whether the form holds something that only a save stores: it differs from the draft it
     /// opened on or was last stored as, or waits for a picture being chosen.
     fn is_dirty(&self, cx: &App) -> bool;
@@ -261,6 +267,24 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
     fn collapse(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         false
     }
+}
+
+/// The long-text field called `label` of the form `E`, holding `value`, and what tells the form of
+/// its changes.
+pub(super) fn long_text<E: LibraryEditor>(
+    value: &str,
+    label: impl Into<SharedString>,
+    selectors: LongTextSelectors,
+    window: &mut Window,
+    cx: &mut Context<E>,
+) -> (Entity<LongTextField>, Subscription) {
+    let field = cx.new(|cx| LongTextField::new(value, label, selectors, None, window, cx));
+    let changes = cx.subscribe(&field, |editor: &mut E, _, event, cx| match event {
+        LongTextEvent::Changed => editor.changed(cx),
+        LongTextEvent::Resized => cx.notify(),
+        LongTextEvent::Blurred => {}
+    });
+    (field, changes)
 }
 
 /// An open editor of any kind.

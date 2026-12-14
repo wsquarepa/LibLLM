@@ -3,20 +3,17 @@
 //! does not.
 
 use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
-use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, div,
-    prelude::*,
-};
-use gpui_component::input::InputEvent;
+use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
 use gpui_component::v_flex;
 
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
+    long_text,
 };
 use super::preset_form::{GlobalDraft, PresetForm};
 use super::turn_prompt_preview::beside_preview;
 use super::{Draft, Kind, LibraryEvent};
-use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
+use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
 pub const CONTEXT_EDITOR_STORY_SELECTOR: &str = "context-editor-story-string";
@@ -29,7 +26,7 @@ const STORY_SELECTORS: LongTextSelectors = LongTextSelectors::new(
 pub struct ContextEditor {
     form: PresetForm<ContextPreset>,
     story: Entity<LongTextField>,
-    _subscriptions: [Subscription; 2],
+    _story_changes: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for ContextEditor {}
@@ -41,42 +38,13 @@ impl ContextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let story = cx.new(|cx| {
-            LongTextField::new(
-                &original.preset.story_string,
-                "Story string",
-                STORY_SELECTORS,
-                None,
-                window,
-                cx,
-            )
-        });
-        let form = PresetForm::new(original, window, cx);
-        let name_changed = cx.subscribe(
-            form.head.input(),
-            |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.draft_changed(cx);
-                }
-            },
-        );
-        let story_changed =
-            cx.subscribe(&story, |editor: &mut Self, _, event: &LongTextEvent, cx| {
-                if matches!(event, LongTextEvent::Changed) {
-                    editor.draft_changed(cx);
-                }
-                cx.notify();
-            });
+        let story = &original.preset.story_string;
+        let (story, story_changes) = long_text(story, "Story string", STORY_SELECTORS, window, cx);
         Self {
-            form,
+            form: PresetForm::new(original, window, cx),
             story,
-            _subscriptions: [name_changed, story_changed],
+            _story_changes: story_changes,
         }
-    }
-
-    fn draft_changed(&mut self, cx: &mut Context<Self>) {
-        let preset = self.preset(cx);
-        self.form.draft_changed(preset, cx);
     }
 
     /// What the three kinds of preset editor share: the head of the form and the preview.
@@ -114,6 +82,11 @@ impl LibraryEditor for ContextEditor {
 
     fn head_mut(&mut self) -> &mut DraftHead {
         &mut self.form.head
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let preset = self.preset(cx);
+        self.form.draft_changed(preset, cx);
     }
 
     fn is_dirty(&self, cx: &App) -> bool {

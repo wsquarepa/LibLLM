@@ -2,8 +2,7 @@
 
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window,
-    div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window, div, prelude::*,
 };
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, v_flex};
@@ -11,10 +10,11 @@ use uuid::Uuid;
 
 use super::editor::{
     DraftHead, EDITOR_ERROR_SELECTOR, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
+    long_text,
 };
 use super::{Draft, Kind, LibraryEvent, LibraryRequest, usage_label};
 use crate::feedback_line::{Tone, feedback_line};
-use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
+use crate::long_text::{LongTextField, LongTextSelectors};
 
 const EDITOR: &str = "system-prompt-editor";
 const USAGE: &str = "system-prompt-editor-usage";
@@ -62,7 +62,7 @@ pub(crate) struct SystemPromptEditor {
     body: Entity<LongTextField>,
     builtin: bool,
     usage: Option<usize>,
-    _body_events: Subscription,
+    _body_changes: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for SystemPromptEditor {}
@@ -78,23 +78,14 @@ impl SystemPromptEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let head = DraftHead::new(&draft.name, "New system prompt", "", window, cx);
-        let body = cx
-            .new(|cx| LongTextField::new(&draft.content, "Body", BODY_SELECTORS, None, window, cx));
-        let body_events = cx.subscribe(&body, |editor: &mut Self, _, event, cx| match event {
-            LongTextEvent::Changed => {
-                editor.head.clear();
-                cx.notify();
-            }
-            LongTextEvent::Resized => cx.notify(),
-            LongTextEvent::Blurred => {}
-        });
+        let (body, body_changes) = long_text(&draft.content, "Body", BODY_SELECTORS, window, cx);
         Self {
             original: draft,
             head,
             body,
             builtin,
             usage,
-            _body_events: body_events,
+            _body_changes: body_changes,
         }
     }
 }

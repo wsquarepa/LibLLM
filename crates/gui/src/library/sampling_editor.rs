@@ -165,8 +165,7 @@ impl SamplingEditor {
         self.row(parameter)
             .number
             .update(cx, |number, cx| number.set_value(text, window, cx));
-        self.head.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Moves the slider to a typed number. Text that is not a number leaves it where it is.
@@ -178,8 +177,7 @@ impl SamplingEditor {
                 .slider
                 .update(cx, |slider, cx| slider.set_value(position, window, cx));
         }
-        self.head.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Puts the built-in parameters in the form and leaves the name.
@@ -194,8 +192,7 @@ impl SamplingEditor {
                 slider.set_value(parameter.slider_position(&defaults), window, cx);
             });
         }
-        self.head.clear();
-        cx.notify();
+        self.changed(cx);
     }
 
     fn parameter_row(&self, row: &ParameterRow) -> impl IntoElement {

@@ -159,7 +159,8 @@ pub(super) struct BuiltTheme {
 /// array. Its `highlight` block is merged key by key, down to each field of a syntax entry, over
 /// the toolkit default highlight style for its mode, so a partial block overrides only the keys
 /// it names. A `null` block, or a `null` at any key inside it, counts as absent. Colours it omits
-/// stay unset, so the toolkit derives them.
+/// stay unset, so the toolkit derives them, and `legible_text` corrects a text colour it derives
+/// unreadably.
 ///
 /// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, [`ThemeError::Colour`] when a
 /// colour the toolkit knows does not fit the toolkit's grammar for its key, or an app colour the

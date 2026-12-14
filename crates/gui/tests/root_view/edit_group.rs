@@ -150,7 +150,7 @@ async fn the_cast_chip_names_the_group_and_its_menu_marks_who_speaks(cx: &mut Te
         "Ada has the lowest action value"
     );
     assert!(rendered(&mut visual, leak(cast_next_likely_selector(bob.uuid()))).is_none());
-    assert!(rendered(&mut visual, "Speaker mode: Action value").is_some());
+    assert!(rendered(&mut visual, "Speaker mode: By talkativeness").is_some());
     assert!(rendered(&mut visual, CAST_EDIT_GROUP_SELECTOR).is_some());
     assert!(rendered(&mut visual, leak(cast_speaking_selector(ada.uuid()))).is_none());
 

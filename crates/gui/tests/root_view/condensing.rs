@@ -714,7 +714,7 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(
         &feedback,
-        "Couldn't condense the conversation",
+        "The conversation could not be condensed",
         &["summarizer down"],
     );
     visual.simulate_keystrokes("escape");

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
@@ -396,7 +397,11 @@ impl AppView {
         };
         let about = About {
             version: self.update_check.version.clone(),
-            channel: self.update_check.channel.clone(),
+            channel: match self.update_check.channel.as_str() {
+                DEV_CHANNEL => "None (local build)",
+                channel => channel,
+            }
+            .to_owned(),
         };
         let settings = self.settings.clone();
         let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);

@@ -86,9 +86,9 @@ pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 const UNREADABLE_NAME: &str = "Unreadable";
 const DELETED_CHARACTER: &str = "Deleted";
 /// Why the Character chip opens no menu while the chat's character exists.
-const CHARACTER_LOCKED: &str = "A chat keeps the character it was created with";
+const CHARACTER_LOCKED: &str = "A session keeps the character it was created with";
 /// Why the Persona chip opens no menu.
-const PERSONA_LOCKED: &str = "A chat keeps the persona it was created with";
+const PERSONA_LOCKED: &str = "A session keeps the persona it was created with";
 const NO_CHARACTER: &str = "No character";
 const NO_PERSONA: &str = "No persona";
 const NO_OPEN_CHAT: &str = "No session is open";
@@ -1467,7 +1467,7 @@ mod tests {
             "CHARACTER",
             "CAST",
             "SAMPLING PRESET",
-            "WORLD BOOKS IN THIS CHAT",
+            "WORLD BOOKS IN THIS SESSION",
             "PROMPT",
             CHECKED_CHOICE_SELECTOR,
         ];
@@ -1489,7 +1489,7 @@ mod tests {
         });
         let below = [
             CHARACTER_NEW_SELECTOR,
-            "Speaker mode: Action value",
+            "Speaker mode: By talkativeness",
             CAST_EDIT_GROUP_SELECTOR,
             SAMPLING_NEW_SELECTOR,
             WORLD_BOOK_NEW_SELECTOR,

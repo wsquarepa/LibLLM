@@ -103,8 +103,7 @@ pub enum OneShotError {
     CharacterDeleted(DeletedCast),
     /// The run's `-c` or `-p` names a role other than the one the continued session has.
     #[error(
-        "session {id} keeps its {role}, {kept}: a chat's character and persona are chosen when it \
-         is created, so {requested} cannot replace it; leave out -c/--character and \
+        "session {id} keeps its {role}, {kept}: its character and persona are chosen when it is created, so {requested} cannot replace it; leave out -c/--character and \
          -p/--persona, name the same one, or start a new session"
     )]
     RoleLocked {
@@ -118,7 +117,7 @@ pub enum OneShotError {
     /// A speaker was named for a chat that is not a group.
     #[error(
         "only a group chat has a cast to choose a speaker from, so {name:?} cannot be asked to \
-         reply in a chat with one character or none"
+         reply in a session with one character or none"
     )]
     SpeakerOutsideGroup { name: String },
     /// A speaker was named whom the group's cast does not hold.

@@ -662,10 +662,7 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
         settings_error(&view, &visual).as_deref(),
-        Some(
-            "The restore did not run: Wait for the index rebuild to finish before starting \
-             another data operation."
-        )
+        Some("The restore did not run: Wait for the index rebuild to finish, then try again.")
     );
     assert_eq!(safety_copies(), 0);
     drop(rebuilding);
@@ -824,7 +821,7 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
         })
         .expect("nothing else runs")
     };
-    let refused = "Wait for the index rebuild to finish before starting another data operation.";
+    let refused = "Wait for the index rebuild to finish, then try again.";
 
     click(&mut visual, leak(restore_selector(&point)));
     let rebuilding = begin_rebuild(&visual);

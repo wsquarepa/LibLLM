@@ -410,7 +410,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
         for (chip, heading) in [
             (CHARACTER_CHIP_SELECTOR, "CHARACTER"),
             (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
-            (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS CHAT"),
+            (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS SESSION"),
         ] {
             let trigger = rendered(&mut visual, chip).expect("the chip renders");
             click(&mut visual, chip);

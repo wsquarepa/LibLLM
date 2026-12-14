@@ -17,7 +17,7 @@ use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
 /// The title of the docked banner, and of its report, about a condensing that failed.
-pub(super) const CONDENSE_FAILED_TITLE: &str = "Couldn't condense the conversation";
+pub(super) const CONDENSE_FAILED_TITLE: &str = "The conversation could not be condensed";
 
 /// Condensing under way on its own. Dropping it, as showing another session does, cancels it.
 pub(super) struct ActiveCondensing {
@@ -125,8 +125,10 @@ impl ChatView {
                 tracing::warn!(?wanted, error = %error_chain(&error), "chat.condense");
                 match wanted {
                     Wanted::Again(node_id) => {
-                        let failure =
-                            format!("Couldn't regenerate the summary. {}", user_text(&error));
+                        let failure = format!(
+                            "The summary could not be regenerated. {}",
+                            user_text(&error)
+                        );
                         self.look_mut(node_id).summary_failure = Some(failure.into());
                     }
                     // A prompt the server could not count asked for no summary, so the banner

@@ -237,7 +237,7 @@ impl ChatView {
             TurnEnd::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),
             TurnEnd::Refused(error) => self.request_refused(error_chain(&error), window, cx),
             TurnEnd::Unreadable(error) => {
-                let message = format!("The chat could not be read: {}", error_chain(&error));
+                let message = format!("The session could not be read: {}", error_chain(&error));
                 self.generation_failed(message, cx);
             }
             TurnEnd::StorageFailed { message, reply, .. } => {
@@ -291,7 +291,10 @@ impl ChatView {
     /// else takes.
     pub(super) fn report_unsaved_reply(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reply) = self.open.turn.unsaved_reply() {
-            let report = format!("The chat went on before it was saved.\n\n{}", reply.text());
+            let report = format!(
+                "The session went on before it was saved.\n\n{}",
+                reply.text()
+            );
             feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
     }

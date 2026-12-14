@@ -465,7 +465,7 @@ impl DeletedCast {
             1 => ("character", "was"),
             _ => ("characters", "were"),
         };
-        format!("this chat's {noun} {} {verb} deleted", quoted.join(", "))
+        format!("this session's {noun} {} {verb} deleted", quoted.join(", "))
     }
 }
 
@@ -541,7 +541,7 @@ pub struct PersonaUsage {
     pub name: String,
     /// How many chats use it.
     pub chats: usize,
-    /// Whether `config.toml` names it the default persona for new chats.
+    /// Whether `config.toml` names it the default persona for new sessions.
     pub is_default: bool,
 }
 
@@ -565,14 +565,14 @@ pub enum PersonaDeleteError {
     /// the default persona.
     #[error(
         "the persona was deleted, but config.toml could not be read to see whether it names it \
-         the default persona for new chats; if it does, choose another Default persona in \
+         the default persona for new sessions; if it does, choose another Default persona in \
          Settings › General, or remove default_persona from config.toml"
     )]
     DefaultUnknown(#[source] ConfigError),
     /// The persona is deleted, but `config.toml` still names it the default persona.
     #[error(
         "the persona was deleted, but config.toml could not be updated and still names it the \
-         default persona for new chats; choose another Default persona in Settings › General, \
+         default persona for new sessions; choose another Default persona in Settings › General, \
          or remove default_persona from config.toml"
     )]
     DefaultNotCleared(#[source] ConfigError),
@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
                 names: vec!["Ada".to_owned(), "Bob".to_owned()]
             }
             .to_string(),
-            "this chat's characters \"Ada\", \"Bob\" were deleted; choose another character to \
+            "this session's characters \"Ada\", \"Bob\" were deleted; choose another character to \
              continue it"
         );
 
@@ -1675,7 +1675,7 @@ pub(crate) mod tests {
         assert_eq!(
             error.to_string(),
             "the persona was deleted, but config.toml could not be read to see whether it names \
-             it the default persona for new chats; if it does, choose another Default persona in \
+             it the default persona for new sessions; if it does, choose another Default persona in \
              Settings › General, or remove default_persona from config.toml"
         );
         assert!(list_personas(&db).expect("listed").is_empty());
@@ -1710,7 +1710,7 @@ pub(crate) mod tests {
         assert_eq!(
             error.to_string(),
             "the persona was deleted, but config.toml could not be updated and still names it \
-             the default persona for new chats; choose another Default persona in Settings › \
+             the default persona for new sessions; choose another Default persona in Settings › \
              General, or remove default_persona from config.toml"
         );
         assert_eq!(

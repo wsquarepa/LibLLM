@@ -26,7 +26,7 @@ pub const TURN_PROMPT_PREVIEW_SELECTOR: &str = "turn-prompt-preview";
 pub const TURN_PROMPT_PREVIEW_SOURCE_SELECTOR: &str = "turn-prompt-preview-source";
 pub const TURN_PROMPT_PREVIEW_TOKENS_SELECTOR: &str = "turn-prompt-preview-tokens";
 
-const CURRENT_CHAT_LABEL: &str = "Current chat";
+const CURRENT_CHAT_LABEL: &str = "Current session";
 const SAMPLE_LABEL: &str = "Sample conversation";
 const WAITING: &str = "Rendering\u{2026}";
 /// How tall the prompt grows in a page that scrolls on its own.

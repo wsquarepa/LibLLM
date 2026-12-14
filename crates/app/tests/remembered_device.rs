@@ -522,7 +522,7 @@ fn each_failed_os_check_is_reported_as_its_own_error() {
     );
     assert_eq!(
         error.to_string(),
-        "Remembered device not used: OS re-authentication was cancelled"
+        "Remembered device not used: OS sign-in was cancelled"
     );
 
     let denied = ScriptedAuthenticator::failing(OsReauthError::Denied);
@@ -533,7 +533,7 @@ fn each_failed_os_check_is_reported_as_its_own_error() {
     );
     assert_eq!(
         error.to_string(),
-        "Remembered device not used: OS re-authentication was denied"
+        "Remembered device not used: OS sign-in was denied"
     );
 
     let unavailable = ScriptedAuthenticator::failing(OsReauthError::Unavailable {
@@ -546,7 +546,7 @@ fn each_failed_os_check_is_reported_as_its_own_error() {
     );
     assert_eq!(
         error.to_string(),
-        "Remembered device not used: OS re-authentication is unavailable: no polkit agent"
+        "Remembered device not used: OS sign-in is unavailable: no polkit agent"
     );
 
     for authenticator in [cancelled, denied, unavailable] {

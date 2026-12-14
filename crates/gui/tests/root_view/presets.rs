@@ -2270,8 +2270,7 @@ async fn deleting_an_instruct_preset_asks_first_and_then_removes_its_row(cx: &mu
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete preset",
-            body: "Delete the instruct preset \u{201c}Alpaca\u{201d}? This cannot be undone."
-                .into(),
+            body: "Delete the instruct preset \"Alpaca\"? This cannot be undone.".into(),
         })
     );
     assert!(

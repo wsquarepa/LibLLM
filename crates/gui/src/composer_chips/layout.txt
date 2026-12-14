@@ -50,7 +50,7 @@ cast-member-#1 | 532,492 310x48 | 62,92 310x48
 cast-next-likely-#1 | 742,506 92x19.5 | 272,106 92x19.5
 cast-member-#2 | 532,542 310x48 | 62,142 310x48
 cast-member-#3 | 532,592 310x48 | 62,192 310x48
-Speaker mode: Action value | 540,653 294x19.5 | 70,253 294x19.5
+Speaker mode: By talkativeness | 540,653 294x19.5 | 70,253 294x19.5
 cast-edit-group | 532,682.5 310x35 | 62,282.5 310x35
 ListBoxOption "Ada Lovelace, talkativeness 50%, next likely"
 ListBoxOption "Bob Builder, talkativeness 100%"
@@ -63,7 +63,7 @@ cast-member-#1 | 532,492 310x48 | 62,92 310x48
 cast-member-#2 | 532,542 310x48 | 62,142 310x48
 cast-member-#3 | 532,592 310x48 | 62,192 310x48
 cast-speaking-#3 | 764,606 70x19.5 | 294,206 70x19.5
-Speaker mode: Action value | 540,653 294x19.5 | 70,253 294x19.5
+Speaker mode: By talkativeness | 540,653 294x19.5 | 70,253 294x19.5
 cast-edit-group | 532,682.5 310x35 | 62,282.5 310x35
 ListBoxOption "Ada Lovelace, talkativeness 50%"
 ListBoxOption "Bob Builder, talkativeness 100%"
@@ -125,7 +125,7 @@ ListBoxOption "G"
 Button "New preset…"
 # world books
 chip-menu | 772,396 320x327 | 149,8 320x315
-WORLD BOOKS IN THIS CHAT | 777,401 310x27 | 154,13 310x27
+WORLD BOOKS IN THIS SESSION | 777,401 310x27 | 154,13 310x27
 chip-menu-checked-choice | 785,573 14x14 | 162,185 14x14
 world-book-option-#1 | 777,456 310x48 | 154,68 310x48
 world-book-edit-#1 | 1053,467 26x26 | 430,79 26x26

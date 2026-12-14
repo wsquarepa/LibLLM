@@ -67,7 +67,7 @@ impl Sidebar {
                                 .id(SETTINGS_SPINNER_SELECTOR)
                                 .debug_selector(|| SETTINGS_SPINNER_SELECTOR.to_owned())
                                 .role(Role::Status)
-                                .aria_label("A data operation is running")
+                                .aria_label("Working on your data")
                                 .child(Spinner::new().small()),
                         )
                     }),

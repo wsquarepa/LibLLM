@@ -65,7 +65,7 @@ fn entry_count(book: &SessionBook) -> SharedString {
 /// the section of the `active` entries when there are any.
 pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
     Menu {
-        heading: "WORLD BOOKS IN THIS CHAT",
+        heading: "WORLD BOOKS IN THIS SESSION",
         filter: Some("Filter World books"),
         multi_select: true,
         rows: books.iter().map(row).collect(),

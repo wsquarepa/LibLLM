@@ -17,7 +17,7 @@ pub(super) const SUMMARIZING: &str = "Summarizing\u{2026}";
 pub(super) const SUMMARIZE_NOW: &str = "Summarize now";
 pub(super) const REGENERATE: &str = "Regenerate";
 const FAILED_PREFIX: &str = "Summary failed: ";
-const UNREADABLE_PREFIX: &str = "Couldn't read the summary: ";
+const UNREADABLE_PREFIX: &str = "The summary could not be read: ";
 
 /// How a failed summary reads, whether it is the file's state or the last attempt's.
 pub(super) fn failure_text(reason: &str) -> String {

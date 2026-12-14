@@ -185,7 +185,7 @@ pub fn damage_advice(
     })?;
     let restore = match way_back(path) {
         Ok(way_back) => format!(
-            "A restore replaces your current chats with those of the backup. To do that, close \
+            "A restore replaces your current sessions with those of the backup. To do that, close \
              {app}, then: {}.",
             way_back?
         ),
@@ -197,8 +197,8 @@ pub fn damage_advice(
 const CHECK_THE_PASSKEY: &str = "Check Caps Lock and the keyboard layout, and whether the passkey \
     was changed. If you are sure it is right, the database or its .salt file may be damaged. ";
 
-const PUT_THE_SALT_BACK: &str = "If the chats were encrypted, put the .salt file back first: no \
-    backup opens without it. If they were not, the database is damaged. ";
+const PUT_THE_SALT_BACK: &str = "If your data was encrypted, put the .salt file back first: no \
+    backup opens without it. If it was not, the database is damaged. ";
 
 fn error_causes<'a>(
     error: &'a (dyn std::error::Error + 'static),

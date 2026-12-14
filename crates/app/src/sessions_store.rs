@@ -60,15 +60,15 @@ pub enum SessionStoreError {
     #[error("persona not found: {id}")]
     PersonaNotFound { id: PersonaId },
     #[error(
-        "the {role} of session {id} is chosen when the chat is created and still exists, so it \
-         cannot be changed; start a new chat to use another {role}"
+        "the {role} of session {id} is chosen when the session is created and still exists, so it \
+         cannot be changed; start a new session to use another {role}"
     )]
     RoleLocked { id: String, role: ChatRole },
     #[error("session {id} is not a group chat, so it has no cast to edit")]
     NotAGroup { id: String },
     #[error(transparent)]
     Cast(#[from] CastError),
-    #[error("session storage failed")]
+    #[error("the session's data could not be read or saved")]
     Storage(#[source] DbError),
 }
 

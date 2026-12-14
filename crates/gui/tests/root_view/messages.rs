@@ -337,7 +337,7 @@ async fn a_fork_that_cannot_be_stored_is_reported_under_the_messages(cx: &mut Te
 
     let error = chat_error(&view, &visual).expect("the failure is shown");
     assert!(
-        error.starts_with("The chat could not be forked: "),
+        error.starts_with("The session could not be forked: "),
         "{error}"
     );
     assert!(error.contains("injected fork failure"), "{error}");

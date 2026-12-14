@@ -153,7 +153,7 @@ impl Step {
         match self {
             Self::Character => "Choose characters",
             Self::Persona => "Choose a persona",
-            Self::Finalize => "Finalize",
+            Self::Finalize => "Choose settings",
         }
     }
 

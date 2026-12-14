@@ -735,7 +735,7 @@ impl AppView {
             Listing::RegexRules(Err(error)) if self.library().is_none() => {
                 feedback::failure(
                     "Could not read the regex rules",
-                    format!("The chat still shows the rules as they were: {error:#}"),
+                    format!("The session still shows the rules as they were: {error:#}"),
                     window,
                     cx,
                 );

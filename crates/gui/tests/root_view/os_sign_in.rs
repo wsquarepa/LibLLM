@@ -205,10 +205,7 @@ async fn an_unavailable_os_sign_in_shows_a_sticky_toast_after_unlocking_that_ope
     advance_feedback_clock(&visual, Duration::from_secs(60));
 
     assert_eq!(toast_count(&mut visual), 1, "the toast stays");
-    assert_toast_text(
-        &feedback,
-        "OS re-authentication unavailable: no polkit agent",
-    );
+    assert_toast_text(&feedback, "OS sign-in unavailable: no polkit agent");
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
 }
@@ -330,10 +327,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
     assert_eq!(cancelled.checks(), 1);
     let shown = row(&view, &visual);
     assert_eq!(shown.gate, Gate::Ungated, "the switch stays off");
-    assert_eq!(
-        shown.problem.as_deref(),
-        Some("OS re-authentication was cancelled")
-    );
+    assert_eq!(shown.problem.as_deref(), Some("OS sign-in was cancelled"));
     assert!(rendered(&mut visual, leak(settings_status_selector(Row::OsSignIn))).is_some());
     assert_eq!(stored_gate(&store), Some(Gate::Ungated));
     assert_eq!(
@@ -507,10 +501,7 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_after_remembering_again
 
     assert_eq!(stored_gate(&store), Some(Gate::Gated));
     assert_eq!(toast_count(&mut visual), 1, "the toast stays");
-    assert_toast_text(
-        &feedback,
-        "OS re-authentication unavailable: no polkit agent",
-    );
+    assert_toast_text(&feedback, "OS sign-in unavailable: no polkit agent");
 }
 
 #[gpui::test]
@@ -576,7 +567,7 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_when_remembering_again_
     assert_eq!(
         shown.last(),
         Some(&FeedbackText::Toast(
-            "OS re-authentication unavailable: no polkit agent".into()
+            "OS sign-in unavailable: no polkit agent".into()
         ))
     );
     drop(shown);

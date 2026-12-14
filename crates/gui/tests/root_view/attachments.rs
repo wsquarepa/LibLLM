@@ -1830,7 +1830,7 @@ async fn a_viewer_that_cannot_read_the_settings_says_so_and_offers_no_summary_ac
     wait_until(&mut visual, |visual| {
         summary_shown(&view, visual)
             .0
-            .is_some_and(|text| text.starts_with("Couldn't read the summary: "))
+            .is_some_and(|text| text.starts_with("The summary could not be read: "))
     });
 
     let (shown, action) = summary_shown(&view, &visual);

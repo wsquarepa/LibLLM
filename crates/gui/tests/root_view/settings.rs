@@ -1,7 +1,6 @@
 //! The Settings dialog: its sections and search, general settings, the connection and
 //! authentication.
 
-use adamantine_app::data_dir::DEV_CHANNEL;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::{
@@ -668,15 +667,14 @@ async fn the_send_with_enter_switch_starts_on_saves_and_changes_what_the_compose
 }
 
 #[gpui::test]
-async fn about_shows_the_version_and_update_channel_of_this_build(cx: &mut TestAppContext) {
+async fn about_shows_the_version_and_that_a_local_build_has_no_channel(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::About);
 
     let about = settings_modal(&view, &visual).read_with(&visual, |s, _| s.about().clone());
-
     assert_eq!(about.version, "4.0.0");
-    assert_eq!(about.channel, DEV_CHANNEL);
+    assert_eq!(about.channel, "None (local build)");
 }
 
 #[gpui::test]
@@ -2437,10 +2435,7 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
 
     assert_eq!(
         settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Instruct, cx)),
-        Some(
-            "The chosen preset no longer exists; using \u{201c}Mistral V3-Tekken\u{201d}"
-                .to_owned()
-        )
+        Some("The chosen preset no longer exists; using \"Mistral V3-Tekken\"".to_owned())
     );
     assert!(
         rendered(

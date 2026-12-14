@@ -499,17 +499,17 @@ mod tests {
         let cases = [
             (
                 OsReauthError::Cancelled,
-                "Warning: Remembered device not used: OS re-authentication was cancelled",
+                "Warning: Remembered device not used: OS sign-in was cancelled",
             ),
             (
                 OsReauthError::Denied,
-                "Warning: Remembered device not used: OS re-authentication was denied",
+                "Warning: Remembered device not used: OS sign-in was denied",
             ),
             (
                 OsReauthError::Unavailable {
                     reason: "no polkit authentication agent answered".to_owned(),
                 },
-                "Warning: Remembered device not used: OS re-authentication is unavailable: \
+                "Warning: Remembered device not used: OS sign-in is unavailable: \
                  no polkit authentication agent answered",
             ),
         ];
@@ -557,7 +557,7 @@ mod tests {
             };
             assert_eq!(
                 warning,
-                "Warning: Remembered device not used: OS re-authentication is unavailable: \
+                "Warning: Remembered device not used: OS sign-in is unavailable: \
                  stdin is not a terminal"
             );
         }

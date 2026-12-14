@@ -186,7 +186,7 @@ fn remembered_device_problem(errors: &[AutomaticUnlockError]) -> Option<Remember
         ) => None,
         AutomaticUnlockError::Remembered(RememberedDeviceError::ReauthUnavailable { reason }) => {
             Some(RememberedProblem::OsCheckUnavailable(format!(
-                "OS re-authentication unavailable: {reason}"
+                "OS sign-in unavailable: {reason}"
             )))
         }
         AutomaticUnlockError::Remembered(error) => {

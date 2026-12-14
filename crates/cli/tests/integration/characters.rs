@@ -141,7 +141,7 @@ fn continuing_a_chat_whose_character_was_deleted_is_refused_naming_it() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "this chat's character \"Ada\" was deleted; pass another card with -c/--character \
+            "this session's character \"Ada\" was deleted; pass another card with -c/--character \
              and -p/--persona to continue it as a new session"
         ),
         "stderr: {stderr}"

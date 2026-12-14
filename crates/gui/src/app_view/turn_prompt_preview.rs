@@ -10,7 +10,7 @@ use crate::chat_view::COUNT_DEBOUNCE;
 use crate::library::turn_prompt_preview::{Pace, PreviewOutcome, PreviewSourceKind, PreviewWanted};
 use crate::tokio_bridge;
 
-const NO_CONNECTION: &str = "No preview while the chat has no connection.";
+const NO_CONNECTION: &str = "No preview while the app is not connected to a server.";
 
 /// What a preview takes from the chat on the foreground before it renders off it.
 struct PreviewStart<R> {

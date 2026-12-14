@@ -150,9 +150,9 @@ fn sampling_preset_question(name: &str, sessions: usize) -> String {
 /// `fallback` takes the place of the preset that Settings uses.
 fn global_preset_question(kind: PresetKind, name: &str, fallback: Option<&str>) -> String {
     let fallback = fallback.map_or_else(String::new, |fallback| {
-        format!(" It is the default in Settings; the default becomes \u{201c}{fallback}\u{201d}.")
+        format!(" It is the default in Settings; the default becomes \"{fallback}\".")
     });
-    format!("Delete the {kind} preset \u{201c}{name}\u{201d}?{fallback} This cannot be undone.")
+    format!("Delete the {kind} preset \"{name}\"?{fallback} This cannot be undone.")
 }
 
 fn system_prompt_question(name: &str, sessions: usize) -> String {
@@ -161,17 +161,17 @@ fn system_prompt_question(name: &str, sessions: usize) -> String {
         1 => "; it moves to Assistant or Roleplay",
         _ => "; they move to Assistant or Roleplay",
     };
-    format!("Delete “{name}”? {}{moved}", usage_label(sessions))
+    format!("Delete \"{name}\"? {}{moved}", usage_label(sessions))
 }
 
 fn restored_preset_question(kind: PresetKind, name: &str, bundled: &str) -> String {
     let bundled_name = if name == bundled {
         "name".to_owned()
     } else {
-        format!("name, \u{201c}{bundled}\u{201d},")
+        format!("name, \"{bundled}\",")
     };
     format!(
-        "Reset the {kind} preset \u{201c}{name}\u{201d} to its bundled {bundled_name} and \
+        "Reset the {kind} preset \"{name}\" to its bundled {bundled_name} and \
          content? Your changes to it are lost. This cannot be undone."
     )
 }
@@ -275,33 +275,33 @@ mod tests {
             ),
             (
                 global_preset_question(instruct, "Mine", None),
-                "Delete the instruct preset “Mine”? This cannot be undone.",
+                "Delete the instruct preset \"Mine\"? This cannot be undone.",
             ),
             (
                 global_preset_question(instruct, "Mine", Some("ChatML")),
-                "Delete the instruct preset “Mine”? It is the default in Settings; the default \
-                 becomes “ChatML”. This cannot be undone.",
+                "Delete the instruct preset \"Mine\"? It is the default in Settings; the default \
+                 becomes \"ChatML\". This cannot be undone.",
             ),
             (
                 system_prompt_question("Muse", 0),
-                "Delete “Muse”? Used by no sessions",
+                "Delete \"Muse\"? Used by no sessions",
             ),
             (
                 system_prompt_question("Muse", 1),
-                "Delete “Muse”? Used by 1 session; it moves to Assistant or Roleplay",
+                "Delete \"Muse\"? Used by 1 session; it moves to Assistant or Roleplay",
             ),
             (
                 system_prompt_question("Muse", 2),
-                "Delete “Muse”? Used by 2 sessions; they move to Assistant or Roleplay",
+                "Delete \"Muse\"? Used by 2 sessions; they move to Assistant or Roleplay",
             ),
             (
                 restored_preset_question(instruct, "ChatML", "ChatML"),
-                "Reset the instruct preset “ChatML” to its bundled name and content? Your \
+                "Reset the instruct preset \"ChatML\" to its bundled name and content? Your \
                  changes to it are lost. This cannot be undone.",
             ),
             (
                 restored_preset_question(instruct, "Mine", "ChatML"),
-                "Reset the instruct preset “Mine” to its bundled name, “ChatML”, and content? \
+                "Reset the instruct preset \"Mine\" to its bundled name, \"ChatML\", and content? \
                  Your changes to it are lost. This cannot be undone.",
             ),
         ] {

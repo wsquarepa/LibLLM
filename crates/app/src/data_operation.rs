@@ -61,7 +61,7 @@ impl DataOperation {
 
 /// Why [`DataOperations::begin`] refused: another operation runs, or waits to run next.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-#[error("Wait for {running} to finish before starting another data operation.")]
+#[error("Wait for {running} to finish, then try again.")]
 pub struct DataOperationBusy {
     pub running: DataOperation,
 }
@@ -343,7 +343,7 @@ mod tests {
 
         assert_eq!(
             busy.to_string(),
-            "Wait for the import to finish before starting another data operation."
+            "Wait for the import to finish, then try again."
         );
     }
 }

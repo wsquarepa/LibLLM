@@ -283,8 +283,8 @@ fn assert_chip_is_read_only(
     assert_eq!(open_menu(view, visual), None, "{kind:?}");
 }
 
-const CHARACTER_LOCKED_NOTE: &str = "A chat keeps the character it was created with";
-const PERSONA_LOCKED_NOTE: &str = "A chat keeps the persona it was created with";
+const CHARACTER_LOCKED_NOTE: &str = "A session keeps the character it was created with";
+const PERSONA_LOCKED_NOTE: &str = "A session keeps the persona it was created with";
 
 #[gpui::test]
 async fn the_character_and_persona_chips_show_the_chats_choice_and_open_no_menu(

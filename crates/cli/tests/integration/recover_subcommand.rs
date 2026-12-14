@@ -1582,7 +1582,7 @@ fn a_restored_older_backup_opens_with_each_chats_characters() {
                 "orphan",
                 Some("Gone"),
                 Some(
-                    "this chat's character \"Gone\" was deleted; choose another character to continue it",
+                    "this session's character \"Gone\" was deleted; choose another character to continue it",
                 ),
             ),
             ("last member", Some("Ada"), None),

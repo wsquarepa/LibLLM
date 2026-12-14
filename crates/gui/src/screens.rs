@@ -42,8 +42,8 @@ pub const REMEMBER_NOTE: &str = if cfg!(target_os = "linux") {
 pub const WRONG_PASSKEY_MESSAGE: &str = "Wrong passkey";
 /// What the Unlock button says while an earlier attempt, given up on, still has the database.
 pub const FINISHING_EARLIER_ATTEMPT: &str = "Finishing the earlier attempt…";
-const UNLOCKING: &str = "Unlocking...";
-pub const PLAINTEXT_WARNING: &str = "Anyone with access to this device can read your chats.";
+const UNLOCKING: &str = "Unlocking…";
+pub const PLAINTEXT_WARNING: &str = "Anyone with access to this device can read your sessions.";
 
 const FORM_WIDTH: gpui::Pixels = px(380.);
 
@@ -501,8 +501,13 @@ impl Render for FirstRunScreen {
                     .w(px(420.))
                     .max_w_full()
                     .gap_1p5()
-                    .child(div().text_xl().font_semibold().child("Encrypt your chats"))
-                    .child("A lost passkey can’t be recovered.")
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_semibold()
+                            .child("Encrypt your sessions"),
+                    )
+                    .child("A lost passkey cannot be recovered.")
                     .child(Input::new(&self.passkey).aria_label("Passkey"))
                     .child(Input::new(&self.confirmation).aria_label("Confirm passkey"))
                     .children(self.can_remember.then(|| {

@@ -230,7 +230,7 @@ pub enum ChatError {
     SessionNotFound { id: String },
     #[error("nothing to retry: the session's last message is not from the user")]
     NothingToRetry,
-    #[error("There is no assistant reply to continue.")]
+    #[error("There is no reply to continue.")]
     NothingToContinue,
     #[error("message {id} does not exist in the session")]
     NodeNotFound { id: NodeId },
@@ -267,12 +267,12 @@ pub enum ChatError {
     /// hold.
     #[error("character {speaker} is not in this group's cast")]
     SpeakerNotInCast { speaker: CharacterId },
-    #[error("chat storage failed")]
+    #[error("the session's data could not be read or saved")]
     Storage(#[source] DbError),
     #[error("the settings could not be read")]
     Config(#[source] ConfigError),
     /// The task reading the chat panicked or was cancelled.
-    #[error("reading the chat did not finish")]
+    #[error("reading the session did not finish")]
     Interrupted(#[source] tokio::task::JoinError),
 }
 
@@ -1487,7 +1487,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             refused.to_string(),
-            "this chat's character \"Ada Lovelace\" was deleted; choose another character to \
+            "this session's character \"Ada Lovelace\" was deleted; choose another character to \
              continue it"
         );
         assert!(

@@ -194,7 +194,7 @@ impl ChatView {
             Err(error) => {
                 let reason = error_chain(error.as_ref());
                 Err(Unlisted::Failed(
-                    format!("Couldn't list the macros: {reason}").into(),
+                    format!("The macros could not be listed: {reason}").into(),
                 ))
             }
         };

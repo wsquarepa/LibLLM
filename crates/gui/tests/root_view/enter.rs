@@ -22,7 +22,7 @@ const EMPTY: &str = "Type a message to send it.";
 const REPLYING: &str = "Wait for the reply, or press Esc to stop it.";
 const STORING: &str = "Wait for the reply to be saved.";
 const MOVING_BRANCH: &str = "Wait for the other branch to open.";
-const OPENING: &str = "Wait for the chat to open.";
+const OPENING: &str = "Wait for the session to open.";
 const EDIT_OPEN: &str = "Save or cancel the open edit first.";
 
 /// Runs one task at a time until Send is refused for `reason`.
@@ -64,7 +64,7 @@ async fn enter_says_what_a_chat_that_cannot_ask_for_a_reply_lacks(cx: &mut TestA
         assert_refused(
             &view,
             &mut visual,
-            "Choose a character: this chat's was deleted.",
+            "Choose a character: this session's was deleted.",
         );
     }
 
@@ -83,7 +83,7 @@ async fn enter_says_why_a_command_has_nothing_to_act_on(cx: &mut TestAppContext)
     focus_composer(&mut visual);
     for (typed, reason) in [
         ("/retry", "There is no reply to retry."),
-        ("/continue", "There is no assistant reply to continue."),
+        ("/continue", "There is no reply to continue."),
         ("/next", "/next works only in a group chat."),
         ("/next Bob", "/next works only in a group chat."),
         ("/frobnicate now", "Unknown command /frobnicate"),

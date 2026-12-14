@@ -30,7 +30,7 @@ use super::user_consent;
 use super::{Availability, OsAuthenticator, OsReauthError, PromptOwner};
 
 /// What the prompt says the check is for.
-const MESSAGE: &str = "Use the remembered key to open your chats";
+const MESSAGE: &str = "Use the remembered key to open your sessions";
 
 /// Why Windows Hello could not be asked. Its message, with its sources, is the reason the check
 /// is unavailable.

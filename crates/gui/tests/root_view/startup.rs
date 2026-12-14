@@ -923,7 +923,7 @@ async fn a_damaged_database_names_the_way_back_where_there_are_backups(cx: &mut 
             "{error}"
         );
         assert!(
-            details.contains("A restore replaces your current chats"),
+            details.contains("A restore replaces your current sessions"),
             "{error}"
         );
         assert!(details.contains("recover restore <id>"), "{error}");

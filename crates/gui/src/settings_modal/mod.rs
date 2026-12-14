@@ -177,7 +177,7 @@ pub fn preset_unresolved_selector(kind: PresetKind) -> String {
 /// The warning under a default preset whose configured preset is not stored, naming `used`, the
 /// kind's default in use in its place.
 fn unresolved_warning(used: &str) -> String {
-    format!("The chosen preset no longer exists; using \u{201c}{used}\u{201d}")
+    format!("The chosen preset no longer exists; using \"{used}\"")
 }
 
 /// Names a preset's option in an open select.
@@ -340,7 +340,7 @@ impl ConnectionTest {
     pub fn message(&self) -> Option<String> {
         match self {
             ConnectionTest::Idle => None,
-            ConnectionTest::Running => Some("Testing the connection...".to_owned()),
+            ConnectionTest::Running => Some("Testing the connection…".to_owned()),
             ConnectionTest::Done(ConnectionReport::Reachable { model }) => {
                 Some(format!("Connected. Model: {model}"))
             }

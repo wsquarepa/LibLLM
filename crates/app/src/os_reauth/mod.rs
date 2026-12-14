@@ -35,11 +35,11 @@ use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 /// The message of [`OsReauthError::Cancelled`], which errors that wrap an outcome repeat.
-pub(crate) const CANCELLED: &str = "OS re-authentication was cancelled";
+pub(crate) const CANCELLED: &str = "OS sign-in was cancelled";
 /// The message of [`OsReauthError::Denied`].
-pub(crate) const DENIED: &str = "OS re-authentication was denied";
+pub(crate) const DENIED: &str = "OS sign-in was denied";
 /// The message of [`OsReauthError::Unavailable`], before its reason.
-pub(crate) const UNAVAILABLE: &str = "OS re-authentication is unavailable";
+pub(crate) const UNAVAILABLE: &str = "OS sign-in is unavailable";
 
 /// Why the check did not let the user through. The message is shown to the user.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -137,7 +137,7 @@ pub fn for_this_platform(
     Arc::new(authenticator)
 }
 
-const UNSUPPORTED_REASON: &str = "this build has no OS re-authentication for this platform";
+const UNSUPPORTED_REASON: &str = "this build has no OS sign-in for this platform";
 
 /// The authenticator of a build with no check for its platform: always unavailable, so a gated
 /// entry falls through to the next key source.

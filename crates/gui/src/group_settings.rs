@@ -76,7 +76,7 @@ pub fn speaker_mode_selector(mode: ChatMode) -> &'static str {
 
 pub(crate) fn mode_label(mode: ChatMode) -> &'static str {
     match mode {
-        ChatMode::ActionValue => "Action value",
+        ChatMode::ActionValue => "By talkativeness",
         ChatMode::WeightedRandom => "Weighted random",
         ChatMode::RoundRobin => "Round robin",
         ChatMode::Directed => "Directed",

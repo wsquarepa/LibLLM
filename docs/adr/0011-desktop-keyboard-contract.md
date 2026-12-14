@@ -12,7 +12,7 @@ Every surface follows one key contract so users never relearn navigation per dia
 | `Space` | Toggle, or select a row in a multi-select list. |
 | `Ctrl/Cmd+S` | Save the open draft. |
 | `Esc` | Close one layer: popup, then dialog, then the unsaved-changes guard, then the modal. Stops generation in the chat. |
-| `F2`, `Delete`, `Ctrl/Cmd+N`, `Ctrl/Cmd+D` | Rename, delete (confirmed), create, duplicate in the focused list. |
+| `F2`, `Delete`, `Ctrl/Cmd+N`, `Ctrl/Cmd+D` | Rename (or edit, for the Library kinds whose editor holds the name), delete (confirmed), create, duplicate in the focused list. |
 | `Alt+Up` / `Alt+Down` | Reorder the focused row of an ordered list, announcing the new position. |
 | `Shift+F10`, Menu key | Open the focused row's or message's context menu. |
 | `Ctrl/Cmd+F` | Focus the nearest filter: the open modal's, otherwise the sidebar search. |

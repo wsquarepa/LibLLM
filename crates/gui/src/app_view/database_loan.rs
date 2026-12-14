@@ -1,5 +1,5 @@
-//! Lending the open database and key set to a worker that replaces the database file: a restore,
-//! and a database replace.
+//! Handing the open database and key set to a worker: a restore or a database replace, which are
+//! lent it to replace the file, and a passkey change, which re-keys it in place.
 //!
 //! While the database is lent the window takes no input: a dialog that cannot be dismissed
 //! covers it and names the work. The worker closes the connection before the work runs, so no
@@ -11,9 +11,8 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{self, DataDirError, OpeningReport};
-use adamantine_app::data_operation::{DataOperationBusy, DataOperationGuard};
-use adamantine_app::file_summarizer::SummariesInFlight;
+use adamantine_app::data_dir;
+use adamantine_app::data_operation::{DataOperation, DataOperationBusy, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
@@ -21,11 +20,12 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 use thiserror::Error;
 
-use super::presets::{StoredLibrary, read_library};
+use super::unlock::{OpenedDatabase, fatal_failure};
+use super::work::in_window;
 use super::{AppView, OpenDirectory, feedback};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
-use crate::tokio_bridge::{self, TokioBridgeError};
+use crate::tokio_bridge;
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
 
@@ -35,20 +35,6 @@ const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
 #[derive(Debug, Error)]
 #[error("no database is open")]
 pub(super) struct NothingToLend;
-
-/// The database open again with its chat library, and what opening it left for the user to hear.
-struct Reopened {
-    open: OpenDirectory,
-    library: StoredLibrary,
-    report: OpeningReport,
-}
-
-/// What the worker hands back: the keys it was lent, the database reopened after the work with
-/// its preset library, and the work's outcome.
-struct Returned<T> {
-    reopened: Result<Reopened, DataDirError>,
-    outcome: T,
-}
 
 impl AppView {
     /// Whether the window takes no input because the database is lent to a worker.
@@ -71,6 +57,23 @@ impl AppView {
         self.data_operations
             .running()
             .map(|running| DataOperationBusy { running }.to_string())
+    }
+
+    /// Begins `operation`, for [`Self::lend_database`], or says why the database cannot be lent
+    /// now, as [`Self::loan_refusal`] does.
+    pub(super) fn begin_loan(
+        &self,
+        operation: DataOperation,
+        streaming: &str,
+        cx: &Context<Self>,
+    ) -> Result<DataOperationGuard, String> {
+        match self.loan_refusal(streaming, cx) {
+            Some(note) => Err(note),
+            None => self
+                .data_operations
+                .begin(operation)
+                .map_err(|busy| busy.to_string()),
+        }
     }
 
     /// Says why an operation that lends the database did not start or failed: in Settings
@@ -113,7 +116,9 @@ impl AppView {
         self.block_input(progress, window, cx);
         self.work.forget_stored_reads();
         self.after_writes(
-            move |view, window, cx| view.lend_now(operation, work, finished, window, cx),
+            move |view, window, cx| {
+                view.lend_now(operation, progress, work, finished, window, cx);
+            },
             cx,
         );
     }
@@ -121,63 +126,105 @@ impl AppView {
     fn lend_now<T: Send + 'static>(
         &mut self,
         operation: DataOperationGuard,
+        progress: &'static str,
         work: impl FnOnce(&Path, Option<&KeySet>) -> T + Send + 'static,
         finished: impl FnOnce(&mut Self, Result<T, NothingToLend>, &mut Window, &mut Context<Self>)
         + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(OpenDirectory {
-            directory,
-            database,
-            keys,
-            file_summaries: _,
-        }) = self.session.open.take()
-        else {
+        let Some(open) = self.session.open.take() else {
             drop(operation);
             self.unblock_input(window, cx);
             finished(self, Err(NothingToLend), window, cx);
             self.release_held_close(window, cx);
             return;
         };
-        // The writes waited for may have asked for reads of their own.
-        self.work.forget_stored_reads();
-        // Takes the chat's connection away while the database is gone.
-        self.connect_chat(cx);
-        let worker = tokio_bridge::spawn_blocking(cx, move || {
-            drop(database);
-            let path = directory.path();
-            let outcome = work(path, keys.as_ref());
-            let reopened =
-                data_dir::open_database(path, keys.as_ref().map(KeySet::db_key)).map(|opened| {
-                    let library = read_library(&opened.database);
-                    Reopened {
-                        open: OpenDirectory {
-                            directory,
-                            database: opened.database,
-                            keys,
-                            file_summaries: SummariesInFlight::default(),
-                        },
-                        library,
-                        report: opened.report,
-                    }
-                });
-            Returned { reopened, outcome }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let returned = worker.await;
-            this.update_in(cx, |view, window, cx| {
-                let outcome = view.take_back_database(returned, window, cx);
-                // The database and keys are back on the session in this same update, so
-                // nothing can start in between.
-                drop(operation);
-                view.redraw_settings(cx);
-                if let Some(outcome) = outcome {
+        self.hand_over_database(
+            open,
+            operation,
+            progress,
+            move |open| {
+                let OpenDirectory {
+                    directory,
+                    database,
+                    keys,
+                    file_summaries: _,
+                } = open;
+                drop(database);
+                let path = directory.path();
+                let outcome = work(path, keys.as_ref());
+                match data_dir::open_database(path, keys.as_ref().map(KeySet::db_key)) {
+                    Ok(opened) => Ok((OpenedDatabase::read(directory, opened, keys), outcome)),
+                    Err(error) => Err(fatal_failure(path, &error)),
+                }
+            },
+            move |view, returned, window, cx| match returned {
+                Ok((opened, outcome)) => {
+                    view.take_in(opened);
+                    view.reload_after_loan(window, cx);
                     finished(view, Ok(outcome), window, cx);
                 }
+                Err(error) => view.lose_database(
+                    format!("The database could not be opened again: {error}"),
+                    window,
+                    cx,
+                ),
+            },
+            cx,
+        );
+    }
+
+    /// Hands `open`, which was taken off the session, to `work` on a worker thread, as the data
+    /// operation `operation` holds. `work` starts once the chat, which says `reason` meanwhile,
+    /// no longer reads the database. `done` gets what it returned once the operation has ended, in
+    /// the same update, so that nothing can start before it has put the database and its keys back.
+    ///
+    /// A worker that panics takes the database with it: the error screen says so and `done` does
+    /// not run.
+    pub(super) fn hand_over_database<T: Send + 'static>(
+        &mut self,
+        open: OpenDirectory,
+        operation: DataOperationGuard,
+        reason: &'static str,
+        work: impl FnOnce(OpenDirectory) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        // The writes waited for may have asked for reads of their own.
+        self.work.forget_stored_reads();
+        // Disconnected first, so that nothing the chat begins from here on is left out.
+        let in_flight = self.chat.update(cx, |chat, cx| {
+            chat.disconnect(reason.to_owned(), cx);
+            chat.take_in_flight()
+        });
+        // The writer lock outlives a worker that panics until the error screen says so.
+        let lock = open.directory.clone();
+        let worker = tokio_bridge::spawn_blocking(cx, move || {
+            in_flight.wait();
+            work(open)
+        });
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let returned = worker.await;
+            in_window(&this, window, cx, |view, window, cx| {
+                let lent_to = operation.operation();
+                drop(operation);
+                view.unblock_input(window, cx);
+                view.redraw_settings(cx);
+                match returned {
+                    Ok(returned) => done(view, returned, window, cx),
+                    Err(error) => {
+                        let failure = format!(
+                            "The database was not handed back by {lent_to} ({}). Restart the app.",
+                            error_chain(&error)
+                        );
+                        view.lose_database(failure, window, cx);
+                    }
+                }
+                drop(lock);
                 view.release_held_close(window, cx);
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -211,49 +258,15 @@ impl AppView {
         }
     }
 
-    /// Puts what the worker returned back on the session and lets the window take input again.
-    /// Gives the work's outcome once the database is open again, and `None` after showing the
-    /// error screen when it is not.
-    fn take_back_database<T>(
-        &mut self,
-        returned: Result<Returned<T>, TokioBridgeError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<T> {
-        self.unblock_input(window, cx);
-        let failure = match returned {
-            Ok(Returned {
-                reopened:
-                    Ok(Reopened {
-                        open,
-                        library,
-                        report,
-                    }),
-                outcome,
-            }) => {
-                self.session.open = Some(open);
-                self.session.library = Some(library);
-                self.opening_reports.push(report);
-                self.reload_after_loan(window, cx);
-                return Some(outcome);
-            }
-            Ok(Returned {
-                reopened: Err(error),
-                ..
-            }) => format!(
-                "The database could not be opened again: {}",
-                error_chain(&error)
-            ),
-            Err(error) => format!(
-                "The database was not handed back ({}). Restart the app.",
-                error_chain(&error)
-            ),
-        };
+    /// Shows the error screen, which says `failure`, once the database did not come back. Nothing
+    /// that needs it goes on, and another launch can take the directory.
+    fn lose_database(&mut self, failure: String, window: &mut Window, cx: &mut Context<Self>) {
         tracing::error!(error = %failure, "app_view.database_loan");
         self.hourly_backup = None;
+        self.focus_availability = None;
+        self.focus_requests = None;
         self.close_every_dialog(window, cx);
         self.show_failure(Failure::fatal(failure), window, cx);
-        None
     }
 
     /// Shows the database that is back on the session: its presets and reasoning display, the

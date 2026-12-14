@@ -100,7 +100,7 @@ impl DataOperations {
         });
         match refused {
             Some(running) => Err(DataOperationBusy { running }),
-            None => Ok(self.guard()),
+            None => Ok(self.guard(operation)),
         }
     }
 
@@ -124,7 +124,7 @@ impl DataOperations {
                 taken
             });
             if taken {
-                return self.guard();
+                return self.guard(operation);
             }
             // `self` holds the sender, so the channel cannot close while this waits.
             let _open = released.changed().await;
@@ -136,9 +136,10 @@ impl DataOperations {
         self.slot.borrow().running
     }
 
-    fn guard(&self) -> DataOperationGuard {
+    fn guard(&self, operation: DataOperation) -> DataOperationGuard {
         DataOperationGuard {
             slot: self.slot.clone(),
+            operation,
         }
     }
 }
@@ -190,6 +191,13 @@ impl Drop for WaitingPlace {
 #[must_use = "the operation ends as soon as the guard is dropped"]
 pub struct DataOperationGuard {
     slot: watch::Sender<Slot>,
+    operation: DataOperation,
+}
+
+impl DataOperationGuard {
+    pub fn operation(&self) -> DataOperation {
+        self.operation
+    }
 }
 
 impl Drop for DataOperationGuard {

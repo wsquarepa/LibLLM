@@ -1,15 +1,13 @@
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::passkey_change::{self, PasskeyChange, PasskeyChangeError};
+use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChangeError};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::work::Read;
-use super::{AppView, OpenDirectory, feedback};
-use crate::launch::Failure;
+use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
-use crate::tokio_bridge::{self, TokioBridgeError};
 
 pub(super) const NOT_ENCRYPTED_NOTE: &str =
     "This data directory is not encrypted, so there is no passkey to change.";
@@ -17,10 +15,6 @@ const PASSKEY_WHILE_GENERATING_NOTE: &str =
     "Wait for the reply to finish before changing the passkey.";
 /// Why the chat cannot send or count while a passkey change has the database.
 const CHANGING_PASSKEY_REASON: &str = "The passkey is being changed.";
-
-/// What the worker thread of a passkey change hands back: the database and keys it was lent and
-/// how the change went.
-type PasskeyOutcome = (OpenDirectory, Result<PasskeyChange, PasskeyChangeError>);
 
 impl AppView {
     /// The change-passkey form, while Settings shows it.
@@ -135,7 +129,7 @@ impl AppView {
             }
         };
         let keys = self.keys().cloned();
-        let Some((keys, mut open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
+        let Some((keys, open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
         else {
             form.update(cx, |form, cx| {
                 form.fail("An encrypted data directory must be open.", window, cx);
@@ -144,127 +138,81 @@ impl AppView {
         };
         let (current_passkey, new_passkey) =
             form.update(cx, |form, cx| form.take_entries(window, cx));
-        self.work.forget_stored_reads();
-        // Takes the chat's connection away while the database is gone, so that no count holds a
-        // connection across the re-key. `finish_passkey_change` connects it again.
-        self.chat.update(cx, |chat, cx| {
-            chat.disconnect(CHANGING_PASSKEY_REASON.to_owned(), cx);
-        });
-        // A count already reading the database, or a turn no longer shown that is being stored,
-        // still has it open under the old key.
-        let in_flight = self.chat.update(cx, |chat, _| chat.take_in_flight());
         let store = self
             .process
             .credential_store
             .as_ref()
             .filter(|_| self.saved(cx).unlock.remember_device)
             .cloned();
-        let directory_lock = open.directory.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || {
-            in_flight.wait();
-            let path = open.directory.path();
-            let outcome = passkey_change::verify_current_passkey(path, &keys, current_passkey)
-                .and_then(|()| {
-                    passkey_change::change_passkey(
-                        path,
-                        &mut open.database,
-                        &keys,
-                        new_passkey,
-                        &backup,
-                        store.as_deref(),
-                    )
-                });
-            (open, outcome)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let joined = work.await;
-            this.update_in(cx, |view, window, cx| {
-                // The database and keys go back to the session in the same turn, so nothing can
-                // start in between.
-                drop(operation);
-                view.finish_passkey_change(joined, window, cx);
-                drop(directory_lock);
-            })
-            .ok();
-        })
-        .detach();
+        self.hand_over_database(
+            open,
+            operation,
+            CHANGING_PASSKEY_REASON,
+            move |mut open| {
+                let path = open.directory.path();
+                let changed = passkey_change::verify_current_passkey(path, &keys, current_passkey)
+                    .and_then(|()| {
+                        passkey_change::change_passkey(
+                            path,
+                            &mut open.database,
+                            &keys,
+                            new_passkey,
+                            &backup,
+                            store.as_deref(),
+                        )
+                    })
+                    .map(|change| {
+                        open.keys = Some(change.keys);
+                        change.cleanup_failures
+                    });
+                (open, changed)
+            },
+            |view, (open, changed), window, cx| {
+                view.session.open = Some(open);
+                view.reload_after_loan(window, cx);
+                view.finish_passkey_change(changed, window, cx);
+            },
+            cx,
+        );
     }
 
     fn finish_passkey_change(
         &mut self,
-        joined: Result<PasskeyOutcome, TokioBridgeError>,
+        changed: Result<Vec<CleanupFailure>, PasskeyChangeError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (mut open, outcome) = match joined {
-            Ok(returned) => returned,
+        let cleanup_failures = match changed {
+            Ok(cleanup_failures) => cleanup_failures,
             Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.passkey_change");
-                self.hourly_backup = None;
-                self.focus_availability = None;
-                self.focus_requests = None;
-                self.close_every_dialog(window, cx);
-                self.show_failure(
-                    Failure::fatal(format!(
-                        "The passkey change worker failed ({}). Restart the app.",
-                        error_chain(&error)
-                    )),
-                    window,
-                    cx,
-                );
+                tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
+                if let Some(form) = self.passkey_dialog(cx).cloned() {
+                    form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
+                }
                 return;
             }
         };
-        match outcome {
-            Ok(PasskeyChange {
-                keys,
-                cleanup_failures,
-            }) => {
-                open.keys = Some(keys);
-                self.session.open = Some(open);
-                self.reload_after_loan(window, cx);
-                let problems = cleanup_failures
-                    .iter()
-                    .map(|failure| error_chain(failure))
-                    .collect();
-                if self.saved(cx).unlock.remember_device {
-                    self.record_remembered(
-                        false,
-                        |view, recorded, window, cx| {
-                            let mut problems: Vec<String> = problems;
-                            if let Err(error) = recorded {
-                                problems.push(format!(
-                                    "The remembered device could not be switched off in \
-                                     config.toml: {}",
-                                    error_chain(error.as_ref())
-                                ));
-                            }
-                            view.passkey_changed(&problems, window, cx);
-                        },
-                        cx,
-                    );
-                } else {
-                    self.passkey_changed(&problems, window, cx);
+        let mut problems: Vec<String> = cleanup_failures
+            .iter()
+            .map(|failure| error_chain(failure))
+            .collect();
+        if !self.saved(cx).unlock.remember_device {
+            self.passkey_changed(&problems, window, cx);
+            return;
+        }
+        self.record_remembered(
+            false,
+            move |view, recorded, window, cx| {
+                if let Err(error) = recorded {
+                    problems.push(format!(
+                        "The remembered device could not be switched off in config.toml: {}",
+                        error_chain(error.as_ref())
+                    ));
                 }
-            }
-            Err(error) => {
-                self.session.open = Some(open);
-                self.reload_after_loan(window, cx);
-                tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
-                self.fail_passkey_dialog(error_chain(&error), window, cx);
-            }
-        }
-    }
-
-    fn fail_passkey_dialog(
-        &mut self,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(form) = self.passkey_dialog(cx).cloned() {
-            form.update(cx, |form, cx| form.fail(message, window, cx));
-        }
+                view.passkey_changed(&problems, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Leaves the form and says that the passkey is changed, and which `problems` its cleanup had.

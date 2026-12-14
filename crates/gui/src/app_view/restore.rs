@@ -91,18 +91,6 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 }
 
 impl AppView {
-    /// Begins the restore data operation, or says why a restore cannot start now, as
-    /// [`Self::loan_refusal`] gives it.
-    fn begin_restore(&self, cx: &Context<Self>) -> Result<DataOperationGuard, String> {
-        match self.loan_refusal(STREAMING_NOTE, cx) {
-            Some(note) => Err(note),
-            None => self
-                .data_operations
-                .begin(DataOperation::Restore)
-                .map_err(|busy| busy.to_string()),
-        }
-    }
-
     /// Says why a restore did not start or failed, under `title`.
     fn report_restore_problem(
         &self,
@@ -162,7 +150,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let operation = match self.begin_restore(cx) {
+        let operation = match self.begin_loan(DataOperation::Restore, STREAMING_NOTE, cx) {
             Ok(operation) => operation,
             Err(note) => {
                 question.refuse(note, window, cx);
@@ -279,7 +267,7 @@ impl AppView {
         let Some(PendingDiscard { point_id, archived }) = self.pending_discard.take() else {
             return;
         };
-        let operation = match self.begin_restore(cx) {
+        let operation = match self.begin_loan(DataOperation::Restore, STREAMING_NOTE, cx) {
             Ok(operation) => operation,
             Err(note) => {
                 self.report_restore_problem(NOT_RUN, note, window, cx);

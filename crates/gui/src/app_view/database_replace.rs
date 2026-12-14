@@ -167,14 +167,10 @@ impl AppView {
     }
 
     fn replace_once_stored(&mut self, copy: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
-            self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
-            return;
-        }
-        let operation = match self.data_operations.begin(DataOperation::DatabaseReplace) {
+        let operation = match self.begin_loan(DataOperation::DatabaseReplace, STREAMING_NOTE, cx) {
             Ok(operation) => operation,
-            Err(busy) => {
-                self.report_loan_problem(PROBLEM_TITLE, busy.to_string(), window, cx);
+            Err(note) => {
+                self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
                 return;
             }
         };

@@ -229,7 +229,7 @@ async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_l
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             matches!(view.screen(), Screen::Error(screen)
-                if screen.read(cx).message().contains("The passkey change worker failed"))
+                if screen.read(cx).message().contains("not handed back by the passkey change"))
         })
     });
     assert!(!dialog_open(&mut visual));

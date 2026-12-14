@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags, Row, config::DbConfig, types::Type};
 use uuid::Uuid;
 
 use crate::error::{DbError, Result, query_error};
-use adamantine_core::crypto::DerivedKey;
+use adamantine_core::crypto::{DerivedKey, chmod_0600, with_suffix};
 use adamantine_core::text::error_chain;
 
 mod characters;
@@ -166,35 +166,22 @@ fn connect(path: &Path, key: Option<&DerivedKey>) -> Result<(Connection, i64)> {
 /// Gives the database file at `path`, open as `conn`, WAL journaling, and it and its write-ahead
 /// log owner-only permissions.
 fn protect_file(conn: &Connection, path: &Path) -> Result<()> {
-    adamantine_core::crypto::chmod_0600(path).map_err(|source| DbError::Io {
-        context: format!("failed to restrict permissions: {}", path.display()),
-        source,
-    })?;
+    let restrict = |path: &Path| {
+        chmod_0600(path).map_err(|source| DbError::Io {
+            context: format!("failed to restrict permissions: {}", path.display()),
+            source,
+        })
+    };
+    restrict(path)?;
 
     conn.execute_batch("PRAGMA journal_mode = WAL;")
         .map_err(query_error("failed to enable WAL mode"))?;
 
-    let path_wal = {
-        let mut s = path.as_os_str().to_owned();
-        s.push("-wal");
-        std::path::PathBuf::from(s)
-    };
-    let path_shm = {
-        let mut s = path.as_os_str().to_owned();
-        s.push("-shm");
-        std::path::PathBuf::from(s)
-    };
-    if path_wal.exists() {
-        adamantine_core::crypto::chmod_0600(&path_wal).map_err(|source| DbError::Io {
-            context: format!("failed to restrict permissions: {}", path_wal.display()),
-            source,
-        })?;
-    }
-    if path_shm.exists() {
-        adamantine_core::crypto::chmod_0600(&path_shm).map_err(|source| DbError::Io {
-            context: format!("failed to restrict permissions: {}", path_shm.display()),
-            source,
-        })?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = with_suffix(path, suffix);
+        if sidecar.exists() {
+            restrict(&sidecar)?;
+        }
     }
     Ok(())
 }

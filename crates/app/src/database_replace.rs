@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use adamantine_backup::BackupError;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
-use adamantine_core::crypto::{DerivedKey, KeySet};
+use adamantine_core::crypto::{DerivedKey, KeySet, with_suffix};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::CURRENT_VERSION;
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 use crate::backup_points::IndexUnavailable;
-use crate::data_dir::{DATABASE_FILE, holds_database, sidecar_paths, with_suffix};
+use crate::data_dir::{DATABASE_FILE, holds_database, sidecar_paths};
 
 const REPLACEMENT_SUFFIX: &str = ".import.tmp";
 

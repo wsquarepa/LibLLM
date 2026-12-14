@@ -1,13 +1,12 @@
 //! Export database: a decrypted SQLite copy of the whole database, read in one transaction.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::{Connection, InterruptHandle};
 use zeroize::Zeroizing;
 
-use adamantine_core::crypto::{DerivedKey, chmod_0600};
+use adamantine_core::crypto::{DerivedKey, chmod_0600, with_suffix};
 use adamantine_core::text::error_chain;
 
 use super::migrations::schema_version_in;
@@ -167,12 +166,6 @@ pub fn refuse_source_as_destination(source: &Path, destination: &Path) -> Result
     Ok(())
 }
 
-fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
-    let mut file = OsString::from(base.as_os_str());
-    file.push(suffix);
-    PathBuf::from(file)
-}
-
 /// Whether a `destination` that does not exist is where SQLite would create a WAL file of the
 /// database at `base`: the same directory, by identity, and exactly that file name. SQLite
 /// discards a WAL or shared-memory file whose header it does not recognise, so a copy renamed
@@ -193,9 +186,7 @@ fn is_absent_wal_slot(base: &Path, destination: &Path) -> bool {
 }
 
 fn temp_path(destination: &Path) -> PathBuf {
-    let mut path = OsString::from(destination.as_os_str());
-    path.push(".tmp");
-    PathBuf::from(path)
+    with_suffix(destination, ".tmp")
 }
 
 fn remove_stale(temp: &Path) -> Result<()> {

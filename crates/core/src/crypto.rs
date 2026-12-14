@@ -445,6 +445,14 @@ fn temp_write_path(path: &Path) -> Result<PathBuf, CryptoError> {
     Ok(parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4())))
 }
 
+/// `path` with `suffix` appended to its last component verbatim: `data.db` and `-wal` make
+/// `data.db-wal`.
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Makes every file created, renamed or removed in `dir` so far survive a power cut, so that no
 /// later change can reach the disk without them.
 ///

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use adamantine_core::crypto::{DerivedKey, KeySet, sync_dir};
+use adamantine_core::crypto::{DerivedKey, KeySet, sync_dir, with_suffix};
 use adamantine_core::text::error_chain;
 use chrono::{DateTime, Utc};
 use rusqlite::{ErrorCode, OpenFlags};
@@ -277,7 +277,7 @@ fn open_in_memory(plaintext: &[u8]) -> rusqlite::Result<rusqlite::Connection> {
 /// committed change. A database that does not open with `keys` keeps its WAL's changes only in
 /// the safety copy: nothing could read them in place.
 fn fold_live_wal(db_path: &Path, keys: Option<&KeySet>) -> Result<()> {
-    if !path_with_suffix(db_path, "-wal").exists() {
+    if !with_suffix(db_path, "-wal").exists() {
         return Ok(());
     }
     match checkpoint(db_path, keys) {
@@ -338,7 +338,7 @@ pub fn restore_to_point(
 
 fn remove_database_sidecars(db_path: &Path) -> Result<()> {
     for suffix in ["-wal", "-shm"] {
-        let path = path_with_suffix(db_path, suffix);
+        let path = with_suffix(db_path, suffix);
         match std::fs::remove_file(&path) {
             Ok(()) => kill_point::reached("live sidecar removed"),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
@@ -351,12 +351,6 @@ fn remove_database_sidecars(db_path: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 const SAFETY_COPY_PREFIX: &str = "pre-restore-";
@@ -395,7 +389,7 @@ fn replace_safety_copy(pre_restore_dir: &Path, db_path: &Path, time: DateTime<Ut
     if staged_wal.is_some() {
         kill_point::reached("safety wal staged");
     }
-    let safety_wal = path_with_suffix(&safety_path, "-wal");
+    let safety_wal = with_suffix(&safety_path, "-wal");
     match std::fs::remove_file(&safety_wal) {
         Ok(()) => kill_point::reached("orphaned safety wal removed"),
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
@@ -478,7 +472,7 @@ fn reserve_safety_name(
         };
         number += 1;
         let database = directory.join(format!("{stem}.db"));
-        let wal = path_with_suffix(&database, "-wal");
+        let wal = with_suffix(&database, "-wal");
         let filename_prefix = format!("{stem}.");
         // An orphaned regular WAL can be cleared as part of publishing this copy.
         if earlier.iter().any(|entry| {
@@ -490,7 +484,7 @@ fn reserve_safety_name(
         }) {
             continue;
         }
-        let staged = path_with_suffix(&database, ".tmp");
+        let staged = with_suffix(&database, ".tmp");
         match tempfile::Builder::new()
             .prefix(&stem)
             .suffix(".db.tmp")
@@ -507,9 +501,9 @@ fn reserve_safety_name(
 /// Copies the WAL of `db_path`, when it has one, flushed to disk, to a staging path beside
 /// `safety_path`, and returns the staging path with the `-wal` path it is to be renamed to.
 fn stage_pre_restore_wal(db_path: &Path, safety_path: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
-    let wal_path = path_with_suffix(db_path, "-wal");
-    let safety_wal_path = path_with_suffix(safety_path, "-wal");
-    let tmp_path = path_with_suffix(&safety_wal_path, ".tmp");
+    let wal_path = with_suffix(db_path, "-wal");
+    let safety_wal_path = with_suffix(safety_path, "-wal");
+    let tmp_path = with_suffix(&safety_wal_path, ".tmp");
     let copied = std::fs::copy(&wal_path, &tmp_path)
         .and_then(|_| File::options().write(true).open(&tmp_path)?.sync_all());
     match copied {
@@ -675,10 +669,11 @@ mod tests {
             .iter()
             .find(|path| path.extension().is_some_and(|ext| ext == "db"))
             .unwrap();
-        let mut safety_wal_name = safety_path.as_os_str().to_owned();
-        safety_wal_name.push("-wal");
         assert_eq!(std::fs::read(safety_path).unwrap(), main_bytes);
-        assert_eq!(std::fs::read(&safety_wal_name).unwrap(), wal_bytes);
+        assert_eq!(
+            std::fs::read(with_suffix(safety_path, "-wal")).unwrap(),
+            wal_bytes
+        );
         let safety = rusqlite::Connection::open(safety_path).unwrap();
         if let Some(key) = &key {
             safety.execute_batch(&key.key_pragma()).unwrap();
@@ -727,7 +722,7 @@ mod tests {
         assert_eq!(safety.len(), 1);
         assert_eq!(std::fs::read(&safety[0]).unwrap(), corrupt_bytes);
         assert_eq!(
-            std::fs::read(path_with_suffix(&safety[0], "-wal")).unwrap(),
+            std::fs::read(with_suffix(&safety[0], "-wal")).unwrap(),
             b"no WAL either"
         );
         let restored = rusqlite::Connection::open(&db_path).unwrap();
@@ -1056,20 +1051,20 @@ mod tests {
 
         add_row(&db_path, "before first restore");
         let first_bytes = std::fs::read(&db_path).unwrap();
-        std::fs::write(path_with_suffix(&db_path, "-wal"), b"first WAL").unwrap();
+        std::fs::write(with_suffix(&db_path, "-wal"), b"first WAL").unwrap();
         replay_point(dir.path(), point, None, None)
             .unwrap()
             .restore_at(None, time)
             .unwrap();
         assert_eq!(std::fs::read(&first).unwrap(), first_bytes);
         assert_eq!(
-            std::fs::read(path_with_suffix(&first, "-wal")).unwrap(),
+            std::fs::read(with_suffix(&first, "-wal")).unwrap(),
             b"first WAL"
         );
 
         add_row(&db_path, "before second restore");
         let second_bytes = std::fs::read(&db_path).unwrap();
-        std::fs::write(path_with_suffix(&second, "-wal"), b"orphaned WAL").unwrap();
+        std::fs::write(with_suffix(&second, "-wal"), b"orphaned WAL").unwrap();
         replay_point(dir.path(), point, None, None)
             .unwrap()
             .restore_at(None, time)

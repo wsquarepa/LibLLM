@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use adamantine_app::data_dir::with_suffix;
 use adamantine_app::update_check::{
     Asset, CommitComparison, DEFAULT_API_BASE, Release, compare_commit, fetch_release_by_tag,
     fetch_releases, parse_release_hash, parse_version_tag, stable_releases,
 };
+use adamantine_core::crypto::with_suffix;
 use adamantine_core::text::error_chain;
 
 use super::asset::{download_asset, release_asset, write_executable};

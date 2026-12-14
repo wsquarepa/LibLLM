@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::index::backup_file_ids;
 use adamantine_config::ConfigError;
-use adamantine_core::crypto::{self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set};
+use adamantine_core::crypto::{
+    self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set, with_suffix,
+};
 use adamantine_core::identity::migrated_id;
 use adamantine_core::persona::{PERSONA_KIND, PersonaId};
 use adamantine_core::preset::{
@@ -890,14 +892,6 @@ fn remove_empty_preset_folders(presets_dir: &Path) {
 /// The WAL and SHM files of the `SQLite` database at `database`.
 pub(crate) fn sidecar_paths(database: &Path) -> [PathBuf; 2] {
     SQLITE_SIDECAR_SUFFIXES.map(|suffix| with_suffix(database, suffix))
-}
-
-/// `path` with `suffix` appended to its last component verbatim: `data.db` and `-wal` make
-/// `data.db-wal`.
-pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 /// Removes the salt and database files of a set-up that failed. Only called on a directory that

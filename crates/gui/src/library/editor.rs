@@ -5,11 +5,12 @@ use adamantine_core::macros::MacroNameError;
 use adamantine_core::preset::{Diagnostic, Severity};
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, Point, Render, Role, ScrollHandle, SharedString,
-    Subscription, Window, div, prelude::*,
+    FocusHandle, Focusable as _, FontWeight, Pixels, Point, Render, Role, ScrollHandle,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::detail::marked;
@@ -223,6 +224,10 @@ impl DraftHead {
     }
 }
 
+/// The most an editor's notice takes from the body, which is the theme file's with its reason and
+/// buttons. A longer one scrolls.
+const NOTICE_MAX_HEIGHT: Pixels = px(120.);
+
 /// What an editor shows under the Library's header.
 pub(super) struct EditorPage {
     pub(super) selector: &'static str,
@@ -277,7 +282,16 @@ impl EditorPage {
             .debug_selector(move || selector.to_owned())
             .size_full()
             .child(body)
-            .children(notice.map(|notice| div().flex_shrink_0().px(PADDING).pb(GAP).child(notice)))
+            .children(notice.map(|notice| {
+                div()
+                    .flex_shrink_0()
+                    .h_auto()
+                    .max_h(NOTICE_MAX_HEIGHT)
+                    .px(PADDING)
+                    .pb(GAP)
+                    .child(notice)
+                    .overflow_y_scrollbar()
+            }))
             .child(footer_bar(leading, refused, [cancel, save], cx))
     }
 }
@@ -460,8 +474,9 @@ pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option
                 .gap_2()
                 .text_sm()
                 .text_color(colour)
+                .items_start()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .child(diagnostic.message.clone())
+                .child(div().flex_1().min_w_0().child(diagnostic.message.clone()))
         });
     Some(v_flex().gap_1().children(lines).into_any_element())
 }

@@ -1658,6 +1658,36 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
 }
 
 #[gpui::test]
+async fn many_long_diagnostics_wrap_and_scroll_over_a_footer_that_stays(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_library_on(cx, Kind::ContextPreset);
+    let default = object_selector(Kind::ContextPreset, DEFAULT_CONTEXT_PRESET_ID);
+    click(&mut visual, leak(default));
+    click(&mut visual, action(Kind::ContextPreset, Act::Edit));
+    visual.simulate_resize(size(px(480.), px(360.)));
+    visual.run_until_parked();
+    let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+
+    click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, &"{{#if ocean}}{{/if}}".repeat(13));
+
+    assert_eq!(context_diagnostics(&view, &visual).len(), 13);
+    assert_eq!(bounds_of(&mut visual, EDITOR_SAVE_SELECTOR), save);
+    let [first, last] = [0, 12].map(|position| leak(editor_diagnostic_selector(position)));
+    let line = bounds_of(&mut visual, first);
+    assert!(line.size.height > px(30.), "{line:?}");
+    visual.simulate_event(ScrollEvent {
+        position: line.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    let end = bounds_of(&mut visual, last);
+    assert!(end.bottom() < save.top(), "{end:?} above {save:?}");
+}
+
+#[gpui::test]
 async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_recognised(
     cx: &mut TestAppContext,
 ) {

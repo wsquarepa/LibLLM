@@ -273,6 +273,11 @@ pub(crate) trait CardGridHost: Render {
         self.stored_cards().unwrap_or_default()
     }
 
+    /// Where the object is among the listed cards, which may have changed since they were drawn.
+    fn listed_position(&self, id: &Self::Id) -> Option<usize> {
+        self.card_grid().position_of(self.all_cards(), id)
+    }
+
     /// The entry of the card at the cursor.
     fn cursor_card(&self) -> Option<&LibraryEntry<Self::Id>> {
         let grid = self.card_grid();
@@ -479,6 +484,7 @@ fn card<H: CardGridHost>(
     let selector = host.card_element_selector(cards, &entry.id);
     let portrait = entry.id.clone().into();
     let picture = portrait.and_then(|id| grid.picture(&id).cloned());
+    let (clicked, pressed) = (entry.id.clone(), entry.id.clone());
     Some(
         portrait_card(&entry.name, picture, host.card_width(state), state, cx)
             .id(SharedString::from(selector.clone()))
@@ -487,7 +493,9 @@ fn card<H: CardGridHost>(
             .aria_label(host.card_label(entry))
             .aria_selected(mark.unwrap_or(at_cursor))
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                host.open_card(position, layout, window, cx);
+                if let Some(position) = host.listed_position(&clicked) {
+                    host.open_card(position, layout, window, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -495,7 +503,9 @@ fn card<H: CardGridHost>(
                     // A press inside the grid would otherwise take focus back from the menu.
                     window.prevent_default();
                     cx.stop_propagation();
-                    host.show_card_menu(position, event.position, window, cx);
+                    if let Some(position) = host.listed_position(&pressed) {
+                        host.show_card_menu(position, event.position, window, cx);
+                    }
                 }),
             ),
     )

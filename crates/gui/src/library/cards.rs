@@ -118,7 +118,7 @@ impl Library {
 
     /// Moves the cursor onto the card of `target`, when the filter lists it.
     pub(crate) fn select_card(&mut self, target: &PortraitId, cx: &mut Context<Self>) {
-        if let Some(position) = self.grid.position_of(self.all_cards(), target) {
+        if let Some(position) = self.listed_position(target) {
             self.set_cursor(Some(position), cx);
         }
     }

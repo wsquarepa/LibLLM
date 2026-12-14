@@ -183,8 +183,10 @@ impl Library {
 mod tests {
     use std::path::PathBuf;
 
+    use adamantine_app::characters::{LibraryEntries, LibraryEntry};
     use adamantine_app::data_operation::DataOperations;
     use adamantine_app::settings::Environment;
+    use adamantine_core::character::CharacterId;
     use adamantine_core::config::Config;
     use adamantine_core::regex_rules::{RegexRule, StoredRegexRule};
     use gpui::{
@@ -307,5 +309,45 @@ mod tests {
 
         let selected = library.read_with(visual, |library, _| library.selected_row());
         assert_eq!(selected, Some(c.id));
+    }
+
+    fn cards(characters: &[&LibraryEntry<CharacterId>]) -> Listing {
+        Listing::Cards(Ok(LibraryEntries {
+            characters: characters.iter().copied().cloned().collect(),
+            personas: Vec::new(),
+        }))
+    }
+
+    /// Clicks with `button` on the second of three cards as it is no longer listed, and checks that
+    /// this neither selects another nor shows its details or its menu.
+    fn assert_a_click_on_a_deleted_card_is_lost(cx: &mut TestAppContext, button: MouseButton) {
+        let [a, b, c] = &["a", "b", "c"].map(|name| LibraryEntry {
+            id: CharacterId::from_uuid(Uuid::new_v4()),
+            name: name.to_owned(),
+            chat_count: 0,
+            about: None,
+            first_message: None,
+            picture_key: None,
+        });
+        let (library, visual) = library_of(cx, NARROW, Kind::Character, cards(&[a, b, c]));
+        let card = object_selector(Kind::Character, b.id.uuid());
+
+        click_as_listed(&library, visual, cards(&[a, c]), button, card);
+
+        library.read_with(visual, |library, cx| {
+            assert_eq!(library.selected_portrait(), Some(&a.id.clone().into()));
+            assert!(!library.browser.menu.read(cx).is_open());
+        });
+        assert_eq!(visual.debug_bounds(DETAIL_SELECTOR), None);
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_card_just_deleted_opens_no_other(cx: &mut TestAppContext) {
+        assert_a_click_on_a_deleted_card_is_lost(cx, MouseButton::Left);
+    }
+
+    #[gpui::test]
+    fn the_menu_of_a_card_just_deleted_opens_for_no_other(cx: &mut TestAppContext) {
+        assert_a_click_on_a_deleted_card_is_lost(cx, MouseButton::Right);
     }
 }

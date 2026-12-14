@@ -32,9 +32,9 @@ enum Unlock {
     Passkey(Zeroizing<String>),
     /// A first run, which sets the directory up with this passkey.
     NewPasskey(Zeroizing<String>),
-    Plaintext,
-    /// A first run, which sets the directory up without encryption.
-    NewPlaintext,
+    /// Without encryption: [`data_dir::open_plaintext`], or [`data_dir::set_up_plaintext`] on a
+    /// first run.
+    Plaintext(fn(&Path) -> Result<MainDatabase, DataDirError>),
 }
 
 /// An attempt to open the directory, which lasts as long as [`AppView`] holds it. Its worker only
@@ -46,10 +46,7 @@ pub(super) struct Attempt {
 
 /// The directory as a worker opens its database, with the turn to do so: an attempt given up on
 /// may still be importing what the next one would import, and report, as well.
-struct Held {
-    directory: Arc<OpenedDataDir>,
-    _turn: OwnedMutexGuard<()>,
-}
+type Held = (Arc<OpenedDataDir>, OwnedMutexGuard<()>);
 
 /// The open database with what is read from it off the foreground, and what opening it left for
 /// the user to hear.
@@ -87,20 +84,9 @@ struct Unlocked {
     remembered_problem: Option<RememberedProblem>,
 }
 
-/// Why an attempt did not open the directory, as its screen says it.
-struct UnlockFailure {
-    message: String,
-    remembered_problem: Option<RememberedProblem>,
-}
-
-impl From<String> for UnlockFailure {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            remembered_problem: None,
-        }
-    }
-}
+/// Why an attempt did not open the directory, as its screen says it, and why a remembered device
+/// was not used.
+type UnlockFailure = (String, Option<RememberedProblem>);
 
 impl Unlock {
     /// Opens the directory `path` on a worker thread. `hold` gives the directory for as long as
@@ -111,16 +97,16 @@ impl Unlock {
         config_path: &Path,
         hold: impl Fn() -> Option<Held>,
     ) -> Result<Unlocked, UnlockFailure> {
-        let held = || hold().ok_or_else(|| "The attempt was given up on.".to_owned());
-        let refused = |error: UnlockError| unlock_failure(path, &error);
-        let not_set_up = |error: DataDirError| error_chain(&error);
+        let held = || hold().ok_or_else(|| ("The attempt was given up on.".to_owned(), None));
+        let refused = |error: UnlockError| (unlock_failure(path, &error), None);
+        let failed = |error: DataDirError| (fatal_failure(path, &error), None);
         let mut remembered_problem = None;
-        let (held, opened, keys) = match self {
+        let ((directory, _turn), opened, keys) = match self {
             Self::Sources(sources) => {
                 let unlocked = passkey_sources::unlock_automatically(path, &sources, hold)
-                    .map_err(|failure| UnlockFailure {
-                        message: failure.to_string(),
-                        remembered_problem: remembered_device_problem(failure.errors()),
+                    .map_err(|failure| {
+                        let problem = remembered_device_problem(failure.errors());
+                        (failure.to_string(), problem)
                     })?;
                 remembered_problem = remembered_device_problem(&unlocked.skipped);
                 (unlocked.held, unlocked.database, Some(unlocked.keys))
@@ -133,23 +119,13 @@ impl Unlock {
             }
             Self::NewPasskey(passkey) => {
                 let held = held()?;
-                let (opened, keys) = data_dir::set_up_passkey(path, passkey).map_err(not_set_up)?;
+                let (opened, keys) = data_dir::set_up_passkey(path, passkey).map_err(failed)?;
                 (held, opened, Some(keys))
             }
-            Self::Plaintext => {
-                let held = held()?;
-                let opened =
-                    data_dir::open_plaintext(path).map_err(|error| fatal_failure(path, &error))?;
-                (held, opened, None)
-            }
-            Self::NewPlaintext => {
-                let held = held()?;
-                let opened = data_dir::set_up_plaintext(path).map_err(not_set_up)?;
-                (held, opened, None)
-            }
+            Self::Plaintext(open) => (held()?, open(path).map_err(failed)?, None),
         };
         Ok(Unlocked {
-            opened: OpenedDatabase::read(held.directory, opened, keys),
+            opened: OpenedDatabase::read(directory, opened, keys),
             settings: adamantine_config::load_at(config_path),
             remembered_problem,
         })
@@ -305,7 +281,7 @@ impl AppView {
             }
             DataDirState::Plaintext => {
                 self.screen = Screen::Opening;
-                self.open_directory(Unlock::Plaintext, window, cx);
+                self.open_directory(Unlock::Plaintext(data_dir::open_plaintext), window, cx);
             }
         }
         cx.notify();
@@ -333,17 +309,16 @@ impl AppView {
             let turns = self.opening_turns.clone();
             let hold = move || {
                 let turn = turns.clone().blocking_lock_owned();
-                under_way.upgrade().map(|attempt| Held {
-                    directory: attempt.directory.clone(),
-                    _turn: turn,
-                })
+                under_way
+                    .upgrade()
+                    .map(|attempt| (attempt.directory.clone(), turn))
             };
             move || how.run(&path, &config_path, hold)
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match work.await {
                 Ok(outcome) => outcome,
-                Err(error) => Err(error_chain(&error).into()),
+                Err(error) => Err((error_chain(&error), None)),
             };
             this.update_in(cx, |view, window, cx| {
                 if under_way.strong_count() == 0 {
@@ -373,14 +348,10 @@ impl AppView {
 
     fn unlock_failed(
         &mut self,
-        failure: UnlockFailure,
+        (message, remembered_problem): UnlockFailure,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let UnlockFailure {
-            message,
-            remembered_problem,
-        } = failure;
         if remembered_problem.is_some() {
             self.remembered_device_problem = remembered_problem;
         }
@@ -581,7 +552,7 @@ impl AppView {
             ScreenEvent::SetPasskey => self.submit_new_passkey(screen, window, cx),
             ScreenEvent::UsePlaintext => {
                 screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
-                self.open_directory(Unlock::NewPlaintext, window, cx);
+                self.open_directory(Unlock::Plaintext(data_dir::set_up_plaintext), window, cx);
             }
             ScreenEvent::Unlock | ScreenEvent::TypePasskey | ScreenEvent::Retry => {}
         }

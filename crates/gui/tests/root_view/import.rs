@@ -2414,6 +2414,43 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
 }
 
 #[gpui::test]
+async fn only_an_import_that_stored_a_preset_builds_the_chat_from_the_presets_again(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let config = Config {
+        instruct_preset: Some("Nowhere".to_owned()),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    allow_library_reads(&visual);
+
+    for (name, contents, times) in [
+        ("grace.json", DROPPED_CARD, 0),
+        ("i.json", INSTRUCT_FILE, 1),
+    ] {
+        let (_files, paths) = files_to_import(&[(name, contents)]);
+        let position = somewhere_in_the_window(&mut visual);
+        drop_files(&mut visual, position, &paths);
+        import_rows(&view, &mut visual);
+        // The choice in config.toml is reported each time the presets are taken into use.
+        let (logged, _guard) = capture_log_messages();
+        commit_import(&view, &mut visual);
+        let logged = logged.lock().expect("the log is read");
+        let taken = logged
+            .iter()
+            .filter(|message| message.contains("app_view.preset_choice_unresolved"))
+            .count();
+        assert_eq!(taken, times, "{name}: {logged:?}");
+        drop(logged);
+        keys(&mut visual, "escape");
+        keys(&mut visual, "escape");
+    }
+}
+
+#[gpui::test]
 async fn import_on_a_preset_list_detects_the_kind_and_expands_a_master_export(
     cx: &mut TestAppContext,
 ) {

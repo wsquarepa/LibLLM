@@ -499,6 +499,14 @@ impl ImportView {
         tally
     }
 
+    /// Whether the commit stored an instruct, context or reasoning preset.
+    pub(crate) fn stored_a_preset(&self) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(row.kind, Some(ImportKind::Object(ObjectKind::Preset(_))))
+                && row.state.row_state() == RowState::Imported
+        })
+    }
+
     /// What the finished commit did, as an error when any row failed.
     pub(crate) fn result(&self) -> Result<String, String> {
         let tally = self.tally();

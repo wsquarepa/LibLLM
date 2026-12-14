@@ -446,7 +446,9 @@ impl AppView {
         self.reload_themes(cx);
         // This lists again what the composer's chips offer, too.
         self.relist_sessions(cx);
-        self.reread_presets(cx);
+        if import.read(cx).stored_a_preset() {
+            self.reread_presets(cx);
+        }
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         self.relist_after_import(cx);

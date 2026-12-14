@@ -63,6 +63,22 @@ fn library_with_first_message(first_message: &str) -> Startup {
     launch::acquire(&Target::explicit(&dir))
 }
 
+#[gpui::test]
+async fn the_header_of_a_block_without_a_language_reads_code(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let first_message = "```\nplain\n```\n\n```Code\nnamed\n```";
+    let startup = library_with_first_message(first_message);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    let headers: Vec<_> = (0..first_message.len())
+        .filter_map(|start| rendered(&mut visual, leak(code_block_header_selector(start))))
+        .map(|header| header.size)
+        .collect();
+
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[0], headers[1], "both read Code");
+}
+
 fn code_copy_shown(visual: &mut VisualTestContext) -> bool {
     rendered(visual, SHOWN_CODE_COPY_SELECTOR).is_some()
 }

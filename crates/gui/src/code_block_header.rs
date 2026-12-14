@@ -1,5 +1,5 @@
-//! The header over each code block of read-only Markdown: the language on its fence and its Copy
-//! button.
+//! The header over each code block of read-only Markdown: the language on its fence, or "Code",
+//! and its Copy button.
 
 use std::sync::Arc;
 
@@ -27,12 +27,14 @@ const CODE_BLOCK_HEADER_HEIGHT: Rems = rems(1.25);
 const CODE_BLOCK_HEADER_CLEARANCE: Rems = rems(0.375);
 const CODE_BLOCK_HEADER_GAP: Pixels = px(8.);
 const COPY_LABEL: &str = "Copy";
+/// What the header names a block whose fence names no language.
+const NO_LANGUAGE: &str = "Code";
 
 /// Runs when a code block's Copy is pressed, with where the block starts in the rendered
 /// markdown and its code.
 pub(crate) type CopyCodeFn = dyn Fn(usize, SharedString, &mut Window, &mut App) + Send + Sync;
 
-/// The header over each code block: the language on its fence, then its Copy button. A Copy
+/// The header over each code block: the language on its fence, or "Code", then its Copy button. A Copy
 /// shows while its block is hovered or has focus inside it, and whenever the owner shows them
 /// all. What a copy does is the owner's.
 pub(crate) struct CodeBlockHeader {
@@ -86,7 +88,7 @@ impl CodeBlockHeader {
             .text_size(SECONDARY_SIZE)
             .text_color(theme.muted_foreground)
             .child(block_hover(pointer))
-            .children(lang)
+            .child(lang.unwrap_or_else(|| NO_LANGUAGE.into()))
             .child(
                 div()
                     .map(|button| {

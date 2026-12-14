@@ -24,7 +24,8 @@ use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape, section_la
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, search_field};
 use crate::library::{
     CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
-    PictureRequest, card_label, matching_positions, render_card_grid, written,
+    PictureRequest, card_label, matching_positions, picture_request, render_card_grid,
+    request_pictures, written,
 };
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
@@ -404,6 +405,9 @@ impl CardGridHost for CardPicker {
 
 impl Render for CardPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The panel can show a card that the grid does not draw.
+        let described = self.described.as_ref().and_then(picture_request);
+        request_pictures(self, described.into_iter().collect(), cx);
         let content = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width - DIALOG_BORDER * 2.;
         // The grid's focus ring reserves space on each side, which a negative margin gives back
         // so that the cards line up with the filter.

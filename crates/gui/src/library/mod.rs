@@ -91,7 +91,7 @@ pub use self::editor::{
 };
 pub(crate) use self::grid::{
     CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, name_matches,
-    render_card_grid,
+    picture_request, render_card_grid, request_pictures,
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};

@@ -2,7 +2,6 @@
 //! and the new-chat wizard both show their cards through it, as a [`CardGridHost`].
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -269,27 +268,29 @@ fn move_cursor<H: CardGridHost>(
     cx.notify();
 }
 
-/// Asks once for the pictures of the cards at `positions`.
-fn request_pictures<H: CardGridHost>(host: &mut H, positions: Range<usize>, cx: &mut Context<H>) {
-    let grid = host.card_grid();
-    let entries = host.all_cards();
-    let requests: Vec<PictureRequest> = positions
-        .filter_map(|position| grid.entry(entries, position))
-        .filter_map(|entry| {
-            Some(PictureRequest {
-                key: entry.picture_key.clone()?,
-                target: entry.id.clone().into()?,
-            })
-        })
-        .filter(|request| !grid.pictures.contains_key(&request.target))
-        .collect();
+/// What to read for the picture of `card`, unless it has none.
+pub(crate) fn picture_request<Id: Clone + Into<Option<PortraitId>>>(
+    card: &LibraryEntry<Id>,
+) -> Option<PictureRequest> {
+    Some(PictureRequest {
+        key: card.picture_key.clone()?,
+        target: card.id.clone().into()?,
+    })
+}
+
+/// Asks for the pictures of `requests` that were not asked for before.
+pub(crate) fn request_pictures<H: CardGridHost>(
+    host: &mut H,
+    mut requests: Vec<PictureRequest>,
+    cx: &mut Context<H>,
+) {
+    let pictures = &mut host.card_grid_mut().pictures;
+    requests.retain(|request| !pictures.contains_key(&request.target));
     if requests.is_empty() {
         return;
     }
     for request in &requests {
-        host.card_grid_mut()
-            .pictures
-            .insert(request.target.clone(), None);
+        pictures.insert(request.target.clone(), None);
     }
     host.load_card_pictures(requests, cx);
 }
@@ -369,11 +370,11 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
             Rc::new(vec![size(width, row_height); rows]),
             move |host: &mut H, visible, _, cx| {
                 let count = host.card_grid().filtered.len();
-                request_pictures(
-                    host,
-                    visible.start * columns..(visible.end * columns).min(count),
-                    cx,
-                );
+                let (grid, entries) = (host.card_grid(), host.all_cards());
+                let drawn = (visible.start * columns..(visible.end * columns).min(count))
+                    .filter_map(|position| picture_request(grid.entry(entries, position)?))
+                    .collect();
+                request_pictures(host, drawn, cx);
                 visible
                     .map(|row| {
                         let start = row * columns;

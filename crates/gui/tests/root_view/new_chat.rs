@@ -602,6 +602,41 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn the_persona_step_shows_the_picture_of_a_default_persona_below_the_drawn_rows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app_with(cx, || {
+        let db = stored_database();
+        for number in 0..60 {
+            import_persona(&db, &format!("Extra {number}"), "A crowd.");
+        }
+        import_persona(&db, "Zoe", "The last of all.");
+        let zoe = persona_id("Zoe");
+        db.set_persona_picture(&zoe, ADA_PICTURE)
+            .expect("the picture is stored");
+        Some(zoe)
+    });
+    open_wizard(&view, &mut visual);
+
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    let card = leak(new_chat_persona(Some("Zoe")));
+    assert_eq!(
+        rendered(&mut visual, card),
+        None,
+        "the card is scrolled out"
+    );
+    let zoe = PortraitId::Persona(persona_id("Zoe"));
+    wait_until(&mut visual, |visual| {
+        wizard_value(&view, visual, |wizard, cx| {
+            wizard.picture(&zoe, cx).is_some()
+        })
+    });
+}
+
+#[gpui::test]
 async fn the_wizard_draws_characters_as_cards_and_badges_the_picked_one(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);

@@ -162,14 +162,8 @@ pub async fn check_and_run_migration(
         .await
         .context("failed to run migration utility")?;
 
-    if was_downloaded {
-        let removed = std::fs::remove_file(&migrate_path).is_ok();
-        tracing::debug!(
-            phase = "cleanup",
-            was_downloaded = true,
-            removed = removed,
-            "legacy.migration"
-        );
+    if was_downloaded && let Err(error) = std::fs::remove_file(&migrate_path) {
+        tracing::warn!(phase = "cleanup", result = "error", path = %migrate_path.display(), error = %error, "legacy.migration");
     }
 
     let exit_code = status

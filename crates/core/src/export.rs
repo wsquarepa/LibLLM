@@ -827,7 +827,7 @@ fn jsonl_line(name: &str, role: Role, mes: &str, send_date: &str, condensed: boo
     if condensed {
         entry["condensed"] = true.into();
     }
-    serde_json::to_string(&entry).unwrap_or_default()
+    entry.to_string()
 }
 
 /// The SillyTavern chat-log lines of `description`: a header naming the persona and character
@@ -847,7 +847,7 @@ pub fn render_jsonl(description: &ExportDescription) -> String {
         "character_name": meta.character_label(),
         "create_date": session::now_compact(),
     });
-    lines.push(serde_json::to_string(&header).unwrap_or_default());
+    lines.push(header.to_string());
 
     for (idx, msg) in messages.iter().enumerate() {
         let faint = idx < *condensed;

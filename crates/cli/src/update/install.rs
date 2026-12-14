@@ -51,7 +51,7 @@ fn replace_binary(exe_path: &Path, bytes: &[u8]) -> Result<()> {
     write_executable(&tmp_path, bytes, "temporary file")?;
 
     if old_path.exists() {
-        let _ = std::fs::remove_file(&old_path);
+        remove_old_binary(&old_path);
     }
     std::fs::rename(exe_path, &old_path).context("failed to move current binary aside")?;
     if let Err(e) = std::fs::rename(&tmp_path, exe_path) {
@@ -67,12 +67,20 @@ fn replace_binary(exe_path: &Path, bytes: &[u8]) -> Result<()> {
             )),
         };
     }
-    let _ = std::fs::remove_file(&old_path);
+    remove_old_binary(&old_path);
 
     let install_elapsed = install_start.elapsed().as_secs_f64() * 1000.0;
     tracing::info!(phase = "install", result = "ok", exe_path = %exe_path.display(), elapsed_ms = install_elapsed, "update.install");
 
     Ok(())
+}
+
+/// Removes the binary an update replaced. One that stays does no harm: the next update removes or
+/// replaces it.
+fn remove_old_binary(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        tracing::warn!(phase = "cleanup", result = "error", path = %path.display(), error = %error, "update.install");
+    }
 }
 
 /// Installs `release`, or only prints `already_running` when that is `Some`. `installed` begins

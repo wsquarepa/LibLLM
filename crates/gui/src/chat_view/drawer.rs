@@ -177,12 +177,16 @@ pub(super) fn drawer_for(
         .or_else(|| mentions_for(text, cursor, mentions))
 }
 
-/// Every command, listed over a message in the composer. Tab takes a row as the key that sends does,
-/// as filling a command in would replace the message.
+/// The commands that run without the composer, listed over a message in it: all but `/macro`, whose
+/// name and arguments are typed there. Tab takes a row as the key that sends does, as filling a
+/// command in would replace the message.
 pub(super) fn commands_over_draft(answerer: Answerer) -> Option<Drawer> {
     let mut drawer = commands_for("/", answerer)?;
-    for row in drawer.listed.iter_mut().flatten() {
-        row.tab = row.enter.clone();
+    if let Ok(rows) = &mut drawer.listed {
+        rows.retain(|row| row.name != MACRO.name);
+        for row in rows {
+            row.tab = row.enter.clone();
+        }
     }
     Some(Drawer {
         beneath: Beneath::Draft,

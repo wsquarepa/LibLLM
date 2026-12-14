@@ -47,7 +47,6 @@ pub(super) enum Blocked {
     NotConnected(Option<SharedString>),
     CharacterDeleted,
     Replying,
-    Reloading,
     SavingReply,
     SavingEdit,
     MovingBranch,
@@ -58,12 +57,9 @@ pub(super) enum Blocked {
     NothingToRetry,
     NothingToContinue,
     NextOutsideGroup,
-    NextTakesNoName,
-    /// Directed mode never chooses a speaker.
-    NextInDirected,
+    /// `/next` takes no name, and Directed mode never chooses a speaker.
+    MentionToChoose,
     CommandWhileEditing,
-    /// A Macro is filled in and run in the composer, where a message is being written.
-    MacroOverDraft,
     UnknownCommand(String),
 }
 
@@ -83,7 +79,6 @@ impl Blocked {
             Self::NotConnected(_) => NOT_CONNECTED,
             Self::CharacterDeleted => "Choose a character: this chat's was deleted.",
             Self::Replying => "Wait for the reply, or press Esc to stop it.",
-            Self::Reloading => "Wait for the reply to be stored.",
             Self::SavingReply => "Wait for the reply to be saved.",
             Self::SavingEdit => "Wait for the edit to be saved.",
             Self::MovingBranch => "Wait for the other branch to open.",
@@ -94,10 +89,8 @@ impl Blocked {
             Self::NothingToRetry => "There is no reply to retry.",
             Self::NothingToContinue => "There is no assistant reply to continue.",
             Self::NextOutsideGroup => "/next works only in a group chat.",
-            Self::NextTakesNoName => "/next takes no name. Type @ and a name instead.",
-            Self::NextInDirected => "Type @ and a name to choose who speaks.",
+            Self::MentionToChoose => "Type @ and a name to choose who speaks.",
             Self::CommandWhileEditing => "Finish or cancel the edit to run a command.",
-            Self::MacroOverDraft => "Send or clear the text to run a macro.",
             Self::UnknownCommand(_) => return self.reason(),
         }
         .into()
@@ -147,27 +140,25 @@ impl ChatView {
             Input::Command { command, args } => (command, args),
         };
         let (does, blocked) = match command.action {
-            Action::Macro if args.is_empty() => (
-                Does::Fill(format!("{} ", command.name)),
-                self.is_over_draft().then_some(Blocked::MacroOverDraft),
-            ),
+            Action::Macro if args.is_empty() => (Does::Fill(format!("{} ", command.name)), None),
             Action::Macro => (
                 Does::RunMacro(text.to_owned()),
                 self.holds_message(text, cx),
             ),
             Action::NewChat => (Does::NewChat, self.saving()),
-            Action::Retry => {
-                let held = self.holds_request(cx);
-                (Does::Retry, held.or_else(|| self.nothing_to_retry()))
-            }
-            Action::Continue => {
-                let held = self.holds_request(cx);
-                (Does::Continue, held.or_else(|| self.nothing_to_continue()))
-            }
-            Action::Next => {
-                let held = self.holds_request(cx);
-                (Does::NextRound, held.or_else(|| self.no_next_round(args)))
-            }
+            Action::Retry => (
+                Does::Retry,
+                self.holds_request(cx).or_else(|| self.nothing_to_retry()),
+            ),
+            Action::Continue => (
+                Does::Continue,
+                self.holds_request(cx)
+                    .or_else(|| self.nothing_to_continue()),
+            ),
+            Action::Next => (
+                Does::NextRound,
+                self.holds_request(cx).or_else(|| self.no_next_round(args)),
+            ),
         };
         blocked.map_or(Ok(does), Err)
     }
@@ -184,7 +175,7 @@ impl ChatView {
         } else if let Some(blocked) = self.moving_branch().or_else(|| self.saving()) {
             Some(blocked)
         } else if matches!(self.open.turn, TurnState::Reloading { .. }) {
-            Some(Blocked::Reloading)
+            Some(Blocked::SavingReply)
         } else if self.open.session.is_none() && self.opening {
             Some(Blocked::OpeningSession)
         } else if self.attachments.is_reading() {
@@ -226,7 +217,7 @@ impl ChatView {
     fn nothing_to_continue(&self) -> Option<Blocked> {
         match self.open.turn {
             TurnState::Running(_) => Some(Blocked::Replying),
-            TurnState::Reloading { .. } => Some(Blocked::Reloading),
+            TurnState::Reloading { .. } => Some(Blocked::SavingReply),
             TurnState::Idle | TurnState::Unsaved { .. } => {
                 let last = self.messages().last().map(|message| message.role);
                 (last != Some(Role::Assistant)).then_some(Blocked::NothingToContinue)
@@ -237,9 +228,9 @@ impl ChatView {
     fn no_next_round(&self, name: &str) -> Option<Blocked> {
         match self.speaker_mode() {
             None => Some(Blocked::NextOutsideGroup),
-            Some(_) if !name.is_empty() => Some(Blocked::NextTakesNoName),
-            Some(ChatMode::Directed) => Some(Blocked::NextInDirected),
-            Some(ChatMode::ActionValue | ChatMode::RoundRobin | ChatMode::WeightedRandom) => None,
+            Some(mode) => {
+                (mode == ChatMode::Directed || !name.is_empty()).then_some(Blocked::MentionToChoose)
+            }
         }
     }
 
@@ -408,10 +399,7 @@ impl ChatView {
             member.map_or("", |(_, name)| *name)
         };
         match (&mention, &group.next_likely) {
-            (Some(mention), _) if mention.posts => {
-                format!("to send \u{b7} next: {}", name(&mention.speaker))
-            }
-            (Some(mention), _) => format!("for a reply by {}", name(&mention.speaker)),
+            (Some(mention), _) => format!("to send \u{b7} next: {}", name(&mention.speaker)),
             (None, Some(likely)) => format!("to send \u{b7} likely next: {}", name(likely)),
             (None, None) => "to send, then choose who speaks".to_owned(),
         }

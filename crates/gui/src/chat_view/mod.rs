@@ -943,7 +943,6 @@ impl ChatView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, COMPOSER_MAX_ROWS)
-                .submit_on_enter(true)
                 .placeholder(composer::placeholder_for(None))
         });
         let subscription = cx.subscribe_in(
@@ -2229,9 +2228,7 @@ impl ChatView {
     /// Chooses whether Enter or Shift+Enter sends the composer's text.
     pub(crate) fn set_send_with_enter(&mut self, send_with_enter: bool, cx: &mut Context<Self>) {
         self.send_with_enter = send_with_enter;
-        self.composer.update(cx, |composer, cx| {
-            composer.set_submit_on_enter(send_with_enter, cx);
-        });
+        cx.notify();
     }
 
     /// Enter does what [`Self::enter_does`] says, unless it is the one that adds a line, which is

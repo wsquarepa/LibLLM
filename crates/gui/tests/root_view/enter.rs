@@ -20,7 +20,7 @@ use crate::support::*;
 const NOWHERE: &str = "http://127.0.0.1:9/v1";
 const EMPTY: &str = "Type a message to send it.";
 const REPLYING: &str = "Wait for the reply, or press Esc to stop it.";
-const RELOADING: &str = "Wait for the reply to be stored.";
+const STORING: &str = "Wait for the reply to be saved.";
 const MOVING_BRANCH: &str = "Wait for the other branch to open.";
 const OPENING: &str = "Wait for the chat to open.";
 const EDIT_OPEN: &str = "Save or cancel the open edit first.";
@@ -101,7 +101,7 @@ async fn enter_says_why_next_names_no_speaker_in_a_group(cx: &mut TestAppContext
         (
             ChatMode::ActionValue,
             "/next Bob",
-            "/next takes no name. Type @ and a name instead.",
+            "Type @ and a name to choose who speaks.",
         ),
         (
             ChatMode::Directed,
@@ -194,12 +194,12 @@ async fn while_a_reply_streams_and_is_stored_enter_keeps_the_text_and_says_what_
 
     type_anew(&mut visual, "And then?");
     stream.release();
-    step_until_refused(&view, &mut visual, RELOADING);
-    assert_eq!(send_hint(&view, &visual), RELOADING);
+    step_until_refused(&view, &mut visual, STORING);
+    assert_eq!(send_hint(&view, &visual), STORING);
     visual.update(|window, cx| {
         window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("enter parses"), cx);
     });
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(RELOADING));
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(STORING));
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(composer_text(&view, &visual), "And then?");
@@ -339,24 +339,14 @@ async fn the_shortcut_lists_the_commands_over_a_message_and_keeps_it(cx: &mut Te
     assert_eq!(composer_text(&view, &visual), DRAFT);
 
     press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
-    for _ in 0..solo_commands().len() {
-        if highlighted_command(&view, &visual) == Some("/macro") {
-            break;
-        }
-        press(&mut visual, "down");
-    }
-    let refusal = "Send or clear the text to run a macro.";
-    assert_refused(&view, &mut visual, refusal);
-    press(&mut visual, "tab");
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(refusal));
-    assert_eq!(composer_text(&view, &visual), DRAFT);
-
-    press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
-    while highlighted_command(&view, &visual) != Some("/retry") {
-        press(&mut visual, "down");
-    }
+    assert_eq!(
+        drawer_commands(&view, &visual),
+        ["/continue", "/clear", "/retry"],
+        "a Macro is typed in the composer"
+    );
+    press(&mut visual, "up");
     assert_eq!(send_hint(&view, &visual), "Enter to retry the reply");
-    press(&mut visual, "enter");
+    press(&mut visual, "tab");
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(shown_texts(&view, &visual), ["Hello", "Hi again"]);
@@ -390,11 +380,6 @@ async fn a_new_group_names_who_likely_replies_next(cx: &mut TestAppContext) {
         assert_eq!(send_hint(&view, &visual), hint);
         if typed == "@bob" {
             press_enter(&mut visual);
-            assert_eq!(
-                send_hint(&view, &visual),
-                "Enter for a reply by Bob Builder"
-            );
-            type_text(&mut visual, "hi");
             assert_eq!(
                 send_hint(&view, &visual),
                 "Enter to send \u{b7} next: Bob Builder"

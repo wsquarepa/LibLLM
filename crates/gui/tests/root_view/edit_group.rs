@@ -320,6 +320,35 @@ async fn remove_is_disabled_at_two_members(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn two_members_sharing_a_name_are_refused_before_save(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, [_, _, cyd]) =
+        open_group_and_cyd(cx, "http://127.0.0.1:9/v1", GroupSetup::default());
+    rename_to_a_taken_name(CYD, "ada lovelace");
+    open_edit_group(&view, &mut visual);
+    let refusal = |visual: &VisualTestContext| {
+        dialog_value(&view, visual, |dialog, _| dialog.error()).map(|reason| reason.to_string())
+    };
+    assert_eq!(refusal(&visual), None);
+
+    click(&mut visual, leak(edit_group_add_selector(cyd.uuid())));
+
+    assert_eq!(
+        refusal(&visual).as_deref(),
+        Some(
+            "two members of the group are named \"ada lovelace\"; \
+             choose characters with distinct names"
+        )
+    );
+    assert!(rendered(&mut visual, EDIT_GROUP_ERROR_SELECTOR).is_some());
+    click(&mut visual, EDIT_GROUP_SAVE_SELECTOR);
+    assert!(dialog(&view, &visual).is_some(), "Save is off");
+
+    click(&mut visual, leak(edit_group_remove_selector(cyd.uuid())));
+    assert_eq!(refusal(&visual), None);
+}
+
+#[gpui::test]
 async fn cancel_restores_the_values_the_dialog_opened_with(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, [ada, bob, cyd]) =

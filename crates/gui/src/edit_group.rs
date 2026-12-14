@@ -234,9 +234,9 @@ impl EditGroupDialog {
         &self.settings
     }
 
-    /// Why the last Save failed.
+    /// Why the last Save failed, or else why the members cannot make a group.
     pub fn error(&self) -> Option<SharedString> {
-        self.failure.clone()
+        self.failure.clone().or_else(|| self.members.problem())
     }
 
     /// Says why what Save asked for could not be stored, and takes input again.
@@ -513,7 +513,7 @@ impl EditGroupDialog {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))));
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
-            .disabled(saving)
+            .disabled(saving || self.members.problem().is_some())
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)));
         h_flex()
             .debug_selector(|| EDIT_GROUP_FOOTER_SELECTOR.to_owned())

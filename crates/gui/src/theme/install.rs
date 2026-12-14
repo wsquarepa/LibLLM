@@ -10,7 +10,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Hsla, SharedString};
+use gpui::{App, Hsla};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{
     Theme, ThemeColor, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeToken, try_parse_background,
@@ -159,8 +159,8 @@ pub(super) struct BuiltTheme {
 /// array. Its `highlight` block is merged key by key, down to each field of a syntax entry, over
 /// the toolkit default highlight style for its mode, so a partial block overrides only the keys
 /// it names. A `null` block, or a `null` at any key inside it, counts as absent. Colours it omits
-/// stay unset, so the toolkit derives them, and `legible_text` corrects a text colour it derives
-/// unreadably.
+/// stay unset, so the toolkit derives them, and [`legible_primary_foreground`] corrects the primary
+/// button's text when it derives it unreadably.
 ///
 /// Returns [`ThemeError::MissingMode`] when `theme` has no `mode`, [`ThemeError::Colour`] when a
 /// colour the toolkit knows does not fit the toolkit's grammar for its key, or an app colour the
@@ -202,7 +202,7 @@ fn build_resolved(
     resolved.insert(HIGHLIGHT_KEY.to_owned(), highlight);
     match serde_json::from_value::<ThemeConfig>(Value::Object(resolved.clone())) {
         Ok(mut config) => {
-            legible_text(&mut config);
+            legible_primary_foreground(&mut config);
             Ok(BuiltTheme {
                 config: Rc::new(config),
                 app,
@@ -212,68 +212,36 @@ fn build_resolved(
     }
 }
 
-/// A text colour of the toolkit and the colour it is mainly drawn over, by the name both have in
-/// [`ThemeConfigColors`] and [`ThemeColor`].
-struct TextOver {
-    unset: fn(&mut ThemeConfigColors) -> &mut Option<SharedString>,
-    text: fn(&ThemeColor) -> Hsla,
-    over: fn(&ThemeColor) -> Hsla,
-}
-
-macro_rules! text_over {
-    ($text:ident over $over:ident) => {
-        TextOver {
-            unset: |colors| &mut colors.$text,
-            text: |colors| colors.$text,
-            over: |colors| colors.$over,
-        }
+/// Gives `primary.foreground`, when `config` leaves it unset and the toolkit's default falls
+/// short of WCAG AA text contrast, the black or the white that reads best on the primary button,
+/// normal, hovered and pressed, as drawn over the background. The toolkit derives it from the
+/// theme's `foreground` but takes `primary` from its own default, which does not follow the
+/// theme, so a theme that sets few colours can draw black on black. The colours derived from it
+/// follow. A colour the theme sets is never changed.
+fn legible_primary_foreground(config: &mut ThemeConfig) {
+    if config.colors.primary_foreground.is_some() {
+        return;
+    }
+    let derived = derived_colours(config);
+    let fills = [
+        derived.primary,
+        derived.primary_hover,
+        derived.primary_active,
+    ]
+    .map(|fill| derived.background.blend(fill));
+    let worst = |text: Hsla| {
+        fills
+            .iter()
+            .map(|fill| contrast_ratio(text.into(), (*fill).into()))
+            .fold(f64::INFINITY, f64::min)
     };
-}
-
-/// The text colours a theme may leave unset, with the colour each is drawn over. A colour comes
-/// after the ones it derives from: the toolkit derives `muted_foreground`, `accent_foreground`
-/// and the rest from `foreground`, and `success_foreground` and its kin from `primary_foreground`.
-const TEXT_OVER: [TextOver; 15] = [
-    text_over!(foreground over background),
-    text_over!(muted_foreground over background),
-    text_over!(primary_foreground over primary),
-    text_over!(secondary_foreground over secondary),
-    text_over!(accent_foreground over accent),
-    text_over!(danger_foreground over danger),
-    text_over!(success_foreground over success),
-    text_over!(info_foreground over info),
-    text_over!(warning_foreground over warning),
-    text_over!(popover_foreground over popover),
-    text_over!(sidebar_foreground over sidebar),
-    text_over!(sidebar_accent_foreground over sidebar_accent),
-    text_over!(sidebar_primary_foreground over sidebar_primary),
-    text_over!(tab_foreground over tab),
-    text_over!(tab_active_foreground over tab_active),
-];
-
-/// Gives each text colour of [`TEXT_OVER`] that `config` leaves unset, and whose toolkit default
-/// falls short of WCAG AA text contrast over what it is drawn on, the black or the white that
-/// reads best there. The toolkit derives a text colour from the theme's `foreground`, whatever
-/// the colour under it, so a theme that sets only some colours, or none, can draw black on
-/// black. A colour the theme sets is never changed. Text drawn over a second surface, such as
-/// `foreground` over `muted`, is not measured there.
-fn legible_text(config: &mut ThemeConfig) {
-    for entry in &TEXT_OVER {
-        if (entry.unset)(&mut config.colors).is_some() {
-            continue;
-        }
-        let derived = derived_colours(config);
-        let (text, over) = ((entry.text)(&derived), (entry.over)(&derived));
-        if contrast_ratio(text.into(), over.into()) < WCAG_AA_TEXT_CONTRAST {
-            let legible = if contrast_ratio(gpui::white().into(), over.into())
-                > contrast_ratio(gpui::black().into(), over.into())
-            {
-                "#ffffff"
-            } else {
-                "#000000"
-            };
-            *(entry.unset)(&mut config.colors) = Some(legible.into());
-        }
+    if worst(derived.primary_foreground) < WCAG_AA_TEXT_CONTRAST {
+        let legible = if worst(gpui::white()) > worst(gpui::black()) {
+            "#ffffff"
+        } else {
+            "#000000"
+        };
+        config.colors.primary_foreground = Some(legible.into());
     }
 }
 
@@ -495,56 +463,73 @@ pub(super) fn merge(base: &mut Value, overrides: Value) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_component::Theme;
+    use gpui::Hsla;
+    use gpui_component::{Theme, ThemeColor, ThemeConfig};
     use serde_json::{Value, json};
 
     use super::super::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
-    use super::{BuiltTheme, TEXT_OVER, build};
+    use super::{BuiltTheme, build};
 
-    fn built(theme: Value) -> BuiltTheme {
+    fn theme_object(theme: &Value) -> serde_json::Map<String, Value> {
         let Value::Object(theme) = theme else {
             panic!("a theme is an object");
         };
-        build(&theme).expect("the theme builds")
+        theme.clone()
     }
 
-    fn unreadable(theme: &BuiltTheme) -> Vec<String> {
+    fn built(theme: &Value) -> BuiltTheme {
+        build(&theme_object(theme)).expect("the theme builds")
+    }
+
+    fn colours_of(config: &ThemeConfig) -> ThemeColor {
         let mut scratch = Theme::default();
-        scratch.apply_config(&theme.config);
-        TEXT_OVER
-            .iter()
-            .filter_map(|entry| {
-                let text = (entry.text)(&scratch.colors);
-                let over = (entry.over)(&scratch.colors);
-                let ratio = contrast_ratio(text.into(), over.into());
-                (ratio < WCAG_AA_TEXT_CONTRAST)
-                    .then(|| format!("{text:?} over {over:?}: {ratio:.2}"))
-            })
-            .collect()
+        scratch.apply_config(&std::rc::Rc::new(config.clone()));
+        scratch.colors
+    }
+
+    /// The colour as drawn: over the window's background when it is translucent.
+    fn drawn(colours: &ThemeColor, colour: Hsla) -> Hsla {
+        colours.background.blend(colour)
+    }
+
+    /// The primary button's text and the colours it is drawn over, normal, hovered and pressed.
+    fn primary_button_ratios(colours: &ThemeColor) -> [f64; 3] {
+        [
+            colours.primary,
+            colours.primary_hover,
+            colours.primary_active,
+        ]
+        .map(|fill| {
+            contrast_ratio(
+                colours.primary_foreground.into(),
+                drawn(colours, fill).into(),
+            )
+        })
     }
 
     #[test]
-    fn a_theme_that_sets_few_colours_reads_in_both_modes() {
-        for (mode, text, surface) in [
-            ("light", "#111111", "#222222"),
-            ("dark", "#eeeeee", "#dddddd"),
+    fn the_primary_button_of_a_theme_that_sets_few_colours_reads_in_both_modes() {
+        for (mode, background, foreground) in [
+            ("light", "#fdf6e3", "#333333"),
+            ("dark", "#101010", "#eeeeee"),
         ] {
             let themes = [
                 json!({"mode": mode}),
-                json!({"mode": mode, "colors": {"background": "#101010"}}),
-                json!({"mode": mode, "colors": {"background": "#f4f4f4", "primary.background": "#222222"}}),
-                json!({"mode": mode, "colors": {"primary.background": surface, "foreground": text}}),
+                json!({"mode": mode, "colors": {"background": background, "foreground": foreground}}),
             ];
             for theme in themes {
-                let failures = unreadable(&built(theme.clone()));
-                assert!(failures.is_empty(), "{theme} has {failures:#?}");
+                let ratios = primary_button_ratios(&colours_of(&built(&theme).config));
+                assert!(
+                    ratios.iter().all(|ratio| *ratio >= WCAG_AA_TEXT_CONTRAST),
+                    "{theme}: normal, hovered and pressed read {ratios:?}"
+                );
             }
         }
     }
 
     #[test]
     fn a_colour_the_theme_sets_is_never_changed() {
-        let theme = built(json!({
+        let theme = built(&json!({
             "mode": "light",
             "colors": {"primary.foreground": "#222222", "primary.background": "#171717"},
         }));
@@ -552,5 +537,34 @@ mod tests {
             theme.config.colors.primary_foreground.as_deref(),
             Some("#222222")
         );
+    }
+
+    #[test]
+    fn a_theme_that_sets_one_colour_keeps_every_other_colour_as_the_toolkit_derives_it() {
+        let themes = [
+            json!({"mode": "light", "colors": {"accent.background": "#0000001a"}}),
+            json!({"mode": "light", "colors": {"secondary.background": "#333333"}}),
+            json!({"mode": "light", "colors": {"tab.background": "#00000000"}}),
+        ];
+        let colours = |config: &ThemeConfig| {
+            let Value::Object(colours) =
+                serde_json::to_value(&config.colors).expect("the colours serialize")
+            else {
+                panic!("colours are an object");
+            };
+            colours
+        };
+        for theme in themes {
+            let corrected = colours(&built(&theme).config);
+            let derived = colours(
+                &serde_json::from_value::<ThemeConfig>(theme.clone())
+                    .expect("the toolkit reads the theme"),
+            );
+            let changed: Vec<_> = corrected
+                .iter()
+                .filter(|(key, colour)| derived[*key] != **colour && *key != "primary.foreground")
+                .collect();
+            assert!(changed.is_empty(), "{theme} changed {changed:?}");
+        }
     }
 }

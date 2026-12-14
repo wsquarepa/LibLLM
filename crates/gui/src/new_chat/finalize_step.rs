@@ -168,19 +168,13 @@ impl FinalizeStep {
             .collect();
         self.select
             .update(cx, |select, cx| select.set_items(options, window, cx));
-        show_choice(&self.select, &PresetOption::Preset(self.chosen), window, cx);
+        self.choose(self.chosen, window, cx);
     }
 
-    /// Lists `presets` again with `id`, a preset just saved, as the chosen one.
-    pub(super) fn choose_saved(
-        &mut self,
-        presets: &[SamplingPreset],
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    /// Shows the preset `id` as the chosen one.
+    pub(super) fn choose(&mut self, id: Uuid, window: &mut Window, cx: &mut App) {
         self.chosen = id;
-        self.load(presets, window, cx);
+        show_choice(&self.select, &PresetOption::Preset(id), window, cx);
     }
 
     fn focus(&self, cx: &App) -> FocusHandle {

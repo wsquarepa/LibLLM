@@ -1412,7 +1412,7 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Rc::new(|_, _, _| panic!("nothing is saved")),
+                Rc::new(|_, _, _, _| panic!("nothing is saved")),
                 window,
                 cx,
             );
@@ -1442,7 +1442,7 @@ async fn a_stored_system_prompt_editor_asked_from_outside_is_shown_only_with_the
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Stored(ROLEPLAY_SYSTEM_PROMPT_ID),
-                Rc::new(|_, _, _| panic!("nothing is saved")),
+                Rc::new(|_, _, _, _| panic!("nothing is saved")),
                 window,
                 cx,
             );
@@ -1494,7 +1494,7 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
             view.update(cx, |view, cx| {
                 view.open_system_prompt_editor(
                     SystemPromptEditorStart::Stored(Uuid::new_v4()),
-                    Rc::new(|_, _, _| panic!("nothing is saved")),
+                    Rc::new(|_, _, _, _| panic!("nothing is saved")),
                     window,
                     cx,
                 );
@@ -1528,15 +1528,11 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     visual.run_until_parked();
     let saved = Rc::new(Cell::new(None));
     let result = saved.clone();
-    let caller = view.clone();
     visual.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.open_system_prompt_editor(
                 SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Rc::new(move |id, _, cx| {
-                    assert!(caller.read(cx).library().is_none());
-                    result.set(Some(id));
-                }),
+                Rc::new(move |_, id, _, _| result.set(Some(id))),
                 window,
                 cx,
             );

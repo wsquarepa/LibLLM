@@ -86,6 +86,7 @@ pub use self::context_editor::{
 };
 pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
 pub(crate) use self::draft_identity::{RoleSave, RoleStart};
+pub use self::editing::OnSaved;
 use self::editing::OpenEditor;
 pub(crate) use self::editing::{Arrival, DRAFT_NOT_SAVED, EditorRefused, EditorStart, Leave};
 pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
@@ -153,7 +154,7 @@ pub use self::sampling_editor::{
     EDITOR_RESET_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
 pub(crate) use self::system_prompt_editor::SystemPromptDraft;
-pub use self::system_prompt_editor::{SystemPromptEditorStart, SystemPromptSaved};
+pub use self::system_prompt_editor::SystemPromptEditorStart;
 use self::system_prompts::SystemPromptList;
 pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
 pub use self::theme_detail::{THEME_DUPLICATE_SELECTOR, THEME_EDIT_SELECTOR};
@@ -782,7 +783,7 @@ impl Library {
         match self.kind {
             Kind::Character => self.new_character(Arrival::List, window, cx),
             Kind::Persona => self.new_persona(window, cx),
-            Kind::WorldBook => self.new_world_book(window, cx),
+            Kind::WorldBook => self.new_world_book(Arrival::List, window, cx),
             Kind::SamplingPreset => self.new_preset(window, cx),
             Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
             Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),

@@ -126,14 +126,14 @@ impl AppView {
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
                 let stored = EditorStart::Stored(preset);
-                self.open_library_editing(LibraryStart::Preset(stored), window, cx);
+                self.open_library_editing(LibraryStart::Preset(stored, None), window, cx);
             }
             ChipEvent::DuplicateSamplingPreset(preset) => {
                 self.open_library_editing(LibraryStart::PresetCopy(preset), window, cx);
             }
             ChipEvent::NewSamplingPreset => {
                 let blank = EditorStart::Unsaved(PresetDraft::default());
-                self.open_library_editing(LibraryStart::Preset(blank), window, cx);
+                self.open_library_editing(LibraryStart::Preset(blank, None), window, cx);
             }
             ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
             ChipEvent::EditSystemPrompt(prompt) => {

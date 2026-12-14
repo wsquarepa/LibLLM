@@ -13,8 +13,14 @@ impl Library {
         cx.emit(LibraryEvent::EditWorldBook(id));
     }
 
-    /// Opens an editor on an unsaved empty book, which only a save stores.
-    pub(super) fn new_world_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens an editor on an unsaved empty book, which only a save stores. Finishing it leads
+    /// where `arrival` says.
+    pub(crate) fn new_world_book(
+        &mut self,
+        arrival: Arrival,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = WorldBookDraft::blank(
             self.world_books
                 .rows
@@ -22,7 +28,7 @@ impl Library {
                 .iter()
                 .map(|book| book.name.as_str()),
         );
-        self.open_world_book_editor(draft, Arrival::List, None, window, cx);
+        self.open_world_book_editor(draft, arrival, None, window, cx);
     }
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,

@@ -23,8 +23,8 @@ use super::work::{Read, in_window};
 use super::{AppView, feedback};
 use crate::library::{
     Arrival, BadName, CardGridHost, CardSource, EditorRefused, EditorStart, Kind, Library,
-    LibraryEvent, LibraryRequest, PictureRequest, PresetDraft, Refusal, StoredList,
-    SystemPromptEditorStart, SystemPromptSaved, ThemeEditorStart, WorldBookDraft, with_preset_kind,
+    LibraryEvent, LibraryRequest, OnSaved, PictureRequest, PresetDraft, Refusal, StoredList,
+    SystemPromptEditorStart, ThemeEditorStart, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
 use crate::settings_modal::Section;
@@ -73,7 +73,7 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
 /// The editor that the Library opens at for a user who asked for it from outside. Finishing it
 /// leads out of the Library, or back to Settings for what only Settings asks for.
 pub(super) enum LibraryStart {
-    Preset(EditorStart),
+    Preset(EditorStart, Option<OnSaved>),
     /// The editor of a copy of a sampling preset, which only a save stores.
     PresetCopy(Uuid),
     /// The editor of an instruct, context or reasoning preset.
@@ -83,7 +83,7 @@ pub(super) enum LibraryStart {
         arrival: Arrival,
     },
     /// The editor of a system prompt: see [`AppView::open_system_prompt_editor`].
-    Prompt(SystemPromptEditorStart, SystemPromptSaved),
+    Prompt(SystemPromptEditorStart, OnSaved),
     /// The theme editor, from Settings.
     Theme(ThemeEditorStart),
     Card(PortraitId, Arrival),
@@ -251,7 +251,7 @@ impl AppView {
     pub fn open_system_prompt_editor(
         &mut self,
         start: SystemPromptEditorStart,
-        on_saved: SystemPromptSaved,
+        on_saved: OnSaved,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -275,18 +275,22 @@ impl AppView {
             return;
         };
         let reads_first = match start {
-            LibraryStart::Preset(start @ EditorStart::Unsaved(_)) => {
+            LibraryStart::Preset(start @ EditorStart::Unsaved(_), on_saved) => {
                 library.update(cx, |library, cx| {
-                    let opened = library.edit_preset_from_outside(start, window, cx);
+                    let opened = library
+                        .edit_preset_from_outside(start, window, cx)
+                        .map(|()| library.tell_when_saved(on_saved));
                     say_if_refused(opened, &PRESET_EDITOR, window, cx);
                 });
                 false
             }
-            LibraryStart::Preset(stored @ EditorStart::Stored(_)) => {
+            LibraryStart::Preset(stored @ EditorStart::Stored(_), on_saved) => {
                 let list = StoredList::SamplingPresets;
                 let open =
                     move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        let opened = library.edit_preset_from_outside(stored, window, cx);
+                        let opened = library
+                            .edit_preset_from_outside(stored, window, cx)
+                            .map(|()| library.tell_when_saved(on_saved));
                         say_if_refused(opened, &PRESET_EDITOR, window, cx);
                     };
                 self.open_from_list(&library, list, open, cx);
@@ -324,8 +328,9 @@ impl AppView {
             }
             LibraryStart::Prompt(start @ SystemPromptEditorStart::New, on_saved) => {
                 library.update(cx, |library, cx| {
-                    let opened =
-                        library.edit_system_prompt_from_outside(start, on_saved, window, cx);
+                    let opened = library
+                        .edit_system_prompt_from_outside(start, window, cx)
+                        .map(|()| library.tell_when_saved(Some(on_saved)));
                     say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
                 });
                 false
@@ -333,8 +338,9 @@ impl AppView {
             LibraryStart::Prompt(stored, on_saved) => {
                 let open =
                     move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        let opened =
-                            library.edit_system_prompt_from_outside(stored, on_saved, window, cx);
+                        let opened = library
+                            .edit_system_prompt_from_outside(stored, window, cx)
+                            .map(|()| library.tell_when_saved(Some(on_saved)));
                         say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
                     };
                 self.open_from_list(&library, StoredList::SystemPrompts, open, cx);

@@ -1,17 +1,15 @@
-//! The work behind the Sampling preset chip, and the preset the new-chat wizard chooses.
+//! The work behind the Sampling preset chip.
 
-use adamantine_core::sampling::SamplingPreset;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
-use gpui::{Context, Window};
+use gpui::Context;
 use uuid::Uuid;
 
 use super::AppView;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::SamplingChoices;
-use crate::library::EditorId;
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {
@@ -71,27 +69,5 @@ impl AppView {
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
-    }
-
-    /// Chooses the preset `id`, just stored from `editor`, in the wizard whose "+ New preset" opened
-    /// that editor, which offers `presets`.
-    pub(super) fn choose_in_wizard(
-        &mut self,
-        editor: EditorId,
-        presets: &[SamplingPreset],
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((_, wizard)) = self
-            .preset_for_wizard
-            .take_if(|(opened, _)| *opened == editor)
-        {
-            wizard
-                .update(cx, |wizard, cx| {
-                    wizard.preset_saved(presets, id, window, cx)
-                })
-                .ok();
-        }
     }
 }

@@ -14,8 +14,6 @@ pub(crate) struct WorldBookDraft {
     pub(crate) id: Option<Uuid>,
     pub(crate) name: String,
     pub(crate) entries: Vec<Entry>,
-    /// The session the book is attached to as it is first stored.
-    pub(crate) attach_to: Option<String>,
 }
 
 impl WorldBookDraft {
@@ -24,7 +22,6 @@ impl WorldBookDraft {
             id: Some(id),
             name: book.name,
             entries: book.entries,
-            attach_to: None,
         }
     }
 
@@ -41,7 +38,6 @@ impl WorldBookDraft {
             id: None,
             name,
             entries: Vec::new(),
-            attach_to: None,
         }
     }
 

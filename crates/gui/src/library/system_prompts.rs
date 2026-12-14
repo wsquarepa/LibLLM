@@ -100,7 +100,7 @@ impl SystemPromptList {
 fn open_listed(start: SystemPromptEditorStart, cx: &mut Context<Library>) {
     open_once_stored(cx, move |library, window, cx| {
         library
-            .open_system_prompt_draft(start, Arrival::List, None, window, cx)
+            .open_system_prompt_draft(start, Arrival::List, window, cx)
             .ok();
     });
 }
@@ -155,14 +155,8 @@ impl Library {
     }
 
     pub(super) fn new_system_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_system_prompt_draft(
-            SystemPromptEditorStart::New,
-            Arrival::List,
-            None,
-            window,
-            cx,
-        )
-        .ok();
+        self.open_system_prompt_draft(SystemPromptEditorStart::New, Arrival::List, window, cx)
+            .ok();
     }
 
     fn edit_system_prompt(&mut self, id: Uuid, _: &mut Window, cx: &mut Context<Self>) {

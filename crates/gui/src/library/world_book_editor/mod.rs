@@ -352,7 +352,6 @@ impl WorldBookEditor {
             id: self.original.id,
             name: self.head.name(cx),
             entries: self.entries(),
-            attach_to: self.original.attach_to.clone(),
         })
     }
 

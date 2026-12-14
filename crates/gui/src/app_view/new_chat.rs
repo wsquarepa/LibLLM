@@ -1,6 +1,7 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use adamantine_app::characters;
 use adamantine_app::group_cast::validate_cast;
@@ -18,7 +19,7 @@ use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{EditorStart, Listing, PresetDraft};
+use crate::library::{EditorStart, Listing, OnSaved, PresetDraft};
 use crate::new_chat::{ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, WizardEvent};
 
 const NOT_STARTED: &str = "Could not start a new session";
@@ -167,12 +168,15 @@ impl AppView {
                     view.open_library_editing(LibraryStart::NewCharacter, window, cx);
                 }
                 WizardEvent::NewSamplingPreset => {
+                    let wizard = wizard.downgrade();
+                    let on_saved: OnSaved = Rc::new(move |_, preset, window, cx| {
+                        wizard
+                            .update(cx, |wizard, cx| wizard.choose_preset(preset, window, cx))
+                            .ok();
+                    });
                     let blank = EditorStart::Unsaved(PresetDraft::default());
-                    view.open_library_editing(LibraryStart::Preset(blank), window, cx);
-                    view.preset_for_wizard = view
-                        .library()
-                        .and_then(|library| library.read(cx).editor_id())
-                        .map(|editor| (editor, wizard.downgrade()));
+                    let start = LibraryStart::Preset(blank, Some(on_saved));
+                    view.open_library_editing(start, window, cx);
                 }
             },
         );

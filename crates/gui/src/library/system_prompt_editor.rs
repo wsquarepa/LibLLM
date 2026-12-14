@@ -1,7 +1,5 @@
 //! The in-place system prompt draft.
 
-use std::rc::Rc;
-
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window,
@@ -30,9 +28,6 @@ pub enum SystemPromptEditorStart {
     Stored(Uuid),
     Duplicate(Uuid),
 }
-
-/// The in-place editor calls this each time it has stored the prompt.
-pub type SystemPromptSaved = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
 
 /// What a save stores. `id` is `None` for a prompt that does not exist yet.
 #[derive(Clone, Default, PartialEq)]
@@ -67,8 +62,6 @@ pub(crate) struct SystemPromptEditor {
     body: Entity<LongTextField>,
     builtin: bool,
     usage: Option<usize>,
-    /// Called each time the draft is stored.
-    pub(super) on_saved: Option<SystemPromptSaved>,
     _body_events: Subscription,
 }
 
@@ -81,7 +74,6 @@ impl SystemPromptEditor {
             builtin,
             usage,
         }: EditorDraft,
-        on_saved: Option<SystemPromptSaved>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -102,7 +94,6 @@ impl SystemPromptEditor {
             body,
             builtin,
             usage,
-            on_saved,
             _body_events: body_events,
         }
     }

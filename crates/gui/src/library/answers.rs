@@ -94,15 +94,7 @@ impl Library {
                 self.saved::<ReasoningEditor>(editor, stored, select, window, cx);
             }
             Draft::SystemPrompt(stored) => {
-                let on_saved = self
-                    .editor::<SystemPromptEditor>()
-                    .filter(|_| self.holds_editor(editor))
-                    .and_then(|form| form.read(cx).on_saved.clone())
-                    .zip(stored.id);
                 self.saved::<SystemPromptEditor>(editor, stored, select, window, cx);
-                if let Some((on_saved, id)) = on_saved {
-                    window.defer(cx, move |window, cx| on_saved(id, window, cx));
-                }
             }
             Draft::RegexRule(stored) => {
                 self.saved::<RegexEditor>(editor, stored, select, window, cx);

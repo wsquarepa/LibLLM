@@ -155,7 +155,7 @@ pub(crate) enum WizardEvent {
     CheckCast(Vec<CharacterId>),
     /// Answered by closing the wizard, or by [`NewChatWizard::fail`].
     Create(ChosenChat),
-    /// Answered by [`NewChatWizard::preset_saved`] once the editor saves a new preset.
+    /// Answered by [`NewChatWizard::choose_preset`] once the editor saves a new preset.
     NewSamplingPreset,
 }
 
@@ -269,15 +269,9 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    /// Lists `presets`, which the preset just saved under `id` is among, and chooses it.
-    pub(crate) fn preset_saved(
-        &mut self,
-        presets: &[SamplingPreset],
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finalize.choose_saved(presets, id, window, cx);
+    /// Chooses the preset `id`, which the editor just saved.
+    pub(crate) fn choose_preset(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.finalize.choose(id, window, cx);
         cx.notify();
     }
 

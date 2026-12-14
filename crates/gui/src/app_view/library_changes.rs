@@ -45,8 +45,6 @@ enum Outcome {
         draft: Box<Draft>,
         /// The picture stored with a character or persona.
         picture: Option<StoredPicture>,
-        /// Why a World book was not attached to the session it was made for.
-        unattached: Option<DbError>,
     },
     Renamed(RowItem, String),
     /// The copy.
@@ -232,7 +230,6 @@ fn delete(db: &mut Database, config_path: &Path, item: &ItemId) -> anyhow::Resul
 
 fn save(db: &mut Database, editor: EditorId, draft: Draft) -> anyhow::Result<Outcome> {
     let mut stored_picture = None;
-    let mut unattached = None;
     let draft = match draft {
         Draft::Character(draft) => {
             let (draft, picture) = save_role(db, draft)?;
@@ -246,13 +243,8 @@ fn save(db: &mut Database, editor: EditorId, draft: Draft) -> anyhow::Result<Out
         }
         Draft::WorldBook(draft) => {
             let id = worldbooks::save(db, draft.id, &draft.book())?;
-            unattached = draft
-                .attach_to
-                .as_deref()
-                .and_then(|session| worldbooks::set_attached(db, session, id, true).err());
             Draft::WorldBook(WorldBookDraft {
                 id: Some(id),
-                attach_to: None,
                 ..draft
             })
         }
@@ -301,7 +293,6 @@ fn save(db: &mut Database, editor: EditorId, draft: Draft) -> anyhow::Result<Out
         editor,
         draft: Box::new(draft),
         picture: stored_picture,
-        unattached,
     })
 }
 
@@ -593,14 +584,6 @@ impl AppView {
         if let Some(settings) = settings {
             self.settings_read(settings, window, cx);
         }
-        if let (
-            Ok(Outcome::Saved { editor, draft, .. }),
-            Some(Listing::SamplingPresets(Ok(presets))),
-        ) = (&outcome, &listing)
-            && let Draft::SamplingPreset(PresetDraft { id: Some(id), .. }) = draft.as_ref()
-        {
-            self.choose_in_wizard(*editor, presets, *id, window, cx);
-        }
         if let Some(listing) = listing
             && !(request.relists() == Relists::ShownAtOnce && self.shows_library_ahead())
         {
@@ -641,13 +624,14 @@ impl AppView {
                 editor,
                 draft,
                 picture,
-                unattached,
             } => {
-                if let Some(error) = unattached {
-                    Self::report_unattached_world_book(&error, window, cx);
-                }
-                if let (Some(ItemId::Card(card)), Some(picture)) = (draft.item(), picture) {
+                let item = draft.item();
+                let stored = item.as_ref().and_then(ItemId::uuid);
+                if let (Some(ItemId::Card(card)), Some(picture)) = (item, picture) {
                     self.show_stored_picture(card, picture, cx);
+                }
+                if let (Some(on_saved), Some(id)) = (library.read(cx).on_saved(editor), stored) {
+                    on_saved(self, id, window, cx);
                 }
                 library.update(cx, |library, cx| {
                     library.draft_saved(editor, *draft, window, cx)

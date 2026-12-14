@@ -1,6 +1,8 @@
 //! The work behind the World books chip: what it offers the open session, attaching and
 //! detaching a book, and the Library editor that Edit and "+ New World book…" open.
 
+use std::rc::Rc;
+
 use adamantine_app::worldbooks;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
@@ -9,7 +11,7 @@ use uuid::Uuid;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, WorldBookDraft};
+use crate::library::{Arrival, OnSaved, WorldBookDraft};
 
 impl AppView {
     /// Gives the World books chip the stored books and what the open session attaches, read off
@@ -67,7 +69,7 @@ impl AppView {
         );
     }
 
-    /// Opens the Library at the editor of a new book, which saving also attaches to the open
+    /// Opens the Library at the editor of a new book, which each save also attaches to the open
     /// session.
     pub(super) fn new_world_book_from_chip(
         &mut self,
@@ -86,27 +88,33 @@ impl AppView {
         let Some(library) = self.open_library(window, cx) else {
             return;
         };
-        let draft = WorldBookDraft {
-            attach_to: Some(session_id.to_owned()),
-            ..WorldBookDraft::blank(names.iter().map(String::as_str))
-        };
+        let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
+        let session_id = session_id.to_owned();
+        let on_saved: OnSaved = Rc::new(move |view, book, _, cx| {
+            let session_id = session_id.clone();
+            view.write_sessions(
+                "attach_new_world_book",
+                SessionWrite::AttachWorldBook {
+                    session: session_id.clone(),
+                    book,
+                    attached: true,
+                },
+                move |db| worldbooks::set_attached(db, &session_id, book, true),
+                |view, (), _, cx| view.publish_world_book_chip(cx),
+                |_, message, window, cx| {
+                    feedback::failure(
+                        "The World book was saved but not attached to this session",
+                        message,
+                        window,
+                        cx,
+                    );
+                },
+                cx,
+            );
+        });
         library.update(cx, |library, cx| {
             library.open_world_book_editor(draft, Arrival::Outside, None, window, cx);
+            library.tell_when_saved(Some(on_saved));
         });
-    }
-
-    /// Tells the user that a book was stored but not attached to the session it was made for.
-    pub(super) fn report_unattached_world_book(
-        error: &adamantine_storage::DbError,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        tracing::warn!(error = %error_chain(error), "app_view.world_book_attach");
-        feedback::failure(
-            "The World book was saved but not attached to this session",
-            format!("{error:#}"),
-            window,
-            cx,
-        );
     }
 }

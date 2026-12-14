@@ -110,19 +110,15 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let link = !matches!(start, SystemPromptEditorStart::Stored(_));
-        let this = cx.weak_entity();
         let session_id = session_id.to_owned();
         self.open_system_prompt_editor(
             start,
-            Rc::new(move |prompt, _, cx| {
-                this.update(cx, |view, cx| {
-                    if link {
-                        view.set_session_system_prompt(&session_id, prompt, cx);
-                    } else {
-                        view.publish_prompt_chip(cx);
-                    }
-                })
-                .ok();
+            Rc::new(move |view, prompt, _, cx| {
+                if link {
+                    view.set_session_system_prompt(&session_id, prompt, cx);
+                } else {
+                    view.publish_prompt_chip(cx);
+                }
             }),
             window,
             cx,

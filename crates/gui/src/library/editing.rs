@@ -16,9 +16,9 @@ use super::global_preset_list::{GlobalDraft, LibraryPreset};
 use super::regex_editor::{RegexDraft, RegexEditor};
 use super::row_list::{Row, RowList};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
-use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart, SystemPromptSaved};
+use super::system_prompt_editor::{SystemPromptEditor, SystemPromptEditorStart};
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
-use crate::app_view::feedback;
+use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
@@ -75,6 +75,10 @@ impl Arrival {
     }
 }
 
+/// Tells whoever opened an editor from outside the Library the UUID its draft is stored under,
+/// each time it is stored.
+pub type OnSaved = Rc<dyn Fn(&mut AppView, Uuid, &mut Window, &mut Context<AppView>)>;
+
 /// What an editor asked for from outside the Library starts on.
 pub(crate) enum EditorStart {
     Stored(Uuid),
@@ -115,6 +119,7 @@ enum Progress {
 pub(super) struct OpenEditor {
     form: Box<dyn EditorForm>,
     arrival: Arrival,
+    on_saved: Option<OnSaved>,
     progress: Progress,
     _subscription: Subscription,
 }
@@ -311,7 +316,6 @@ impl Library {
     pub(crate) fn edit_system_prompt_from_outside(
         &mut self,
         start: SystemPromptEditorStart,
-        on_saved: SystemPromptSaved,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditorRefused> {
@@ -319,14 +323,13 @@ impl Library {
             return Err(EditorRefused::Busy);
         }
         self.switch_kind(Kind::SystemPrompt, window, cx);
-        self.open_system_prompt_draft(start, Arrival::Outside, Some(on_saved), window, cx)
+        self.open_system_prompt_draft(start, Arrival::Outside, window, cx)
     }
 
     pub(super) fn open_system_prompt_draft(
         &mut self,
         start: SystemPromptEditorStart,
         arrival: Arrival,
-        on_saved: Option<SystemPromptSaved>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), EditorRefused> {
@@ -343,7 +346,7 @@ impl Library {
             .editor_draft(start)
             .ok_or(EditorRefused::NotStored)?;
         self.open_editor(arrival, window, cx, |window, cx| {
-            SystemPromptEditor::new(draft, on_saved, window, cx)
+            SystemPromptEditor::new(draft, window, cx)
         });
         Ok(())
     }
@@ -370,6 +373,7 @@ impl Library {
         self.editor = Some(OpenEditor {
             form: Box::new(form),
             arrival,
+            on_saved: None,
             progress: Progress::Editing,
             _subscription: subscription,
         });
@@ -402,6 +406,19 @@ impl Library {
                 cx.emit(LibraryEvent::TurnPromptPreview(wanted.clone()));
             }
         }
+    }
+
+    /// Makes the editor just opened tell `on_saved` what it stores.
+    pub(crate) fn tell_when_saved(&mut self, on_saved: Option<OnSaved>) {
+        if let Some(editor) = &mut self.editor {
+            editor.on_saved = on_saved;
+        }
+    }
+
+    /// What `editor` tells that it was stored, while it is open.
+    pub(crate) fn on_saved(&self, editor: EditorId) -> Option<OnSaved> {
+        let open = self.editor.as_ref()?;
+        open.on_saved.clone().filter(|_| open.form.id() == editor)
     }
 
     /// Whether an editor or the Import view is open, which a request from outside the Library to

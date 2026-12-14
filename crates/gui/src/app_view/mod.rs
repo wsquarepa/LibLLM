@@ -99,8 +99,7 @@ use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::{EditorId, TurnPromptPreviewPane};
-use crate::new_chat::NewChatWizard;
+use crate::library::TurnPromptPreviewPane;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
@@ -233,9 +232,6 @@ pub struct AppView {
     remembered_device_problem: Option<unlock::RememberedProblem>,
     /// What opening the database left for the user to hear and they have not been told yet.
     opening_reports: Vec<OpeningReport>,
-    /// The preset editor that a wizard's "+ New preset" opened, and that wizard, which chooses
-    /// the preset the editor creates.
-    preset_for_wizard: Option<(EditorId, WeakEntity<NewChatWizard>)>,
     /// Reads or changes what the open Settings' OS sign-in row shows. Replacing it drops what
     /// the one before would still have shown.
     os_sign_in_work: Option<Task<()>>,
@@ -436,7 +432,6 @@ impl AppView {
             modals: Vec::new(),
             remembered_device_problem: None,
             opening_reports: Vec::new(),
-            preset_for_wizard: None,
             os_sign_in_work: None,
             os_sign_in: OsSignIn::default(),
             attempt: None,

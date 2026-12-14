@@ -13,7 +13,6 @@ use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
 use super::backend::ModelStatus;
-use super::library::LibraryStart;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
@@ -279,19 +278,13 @@ impl AppView {
                 let Some(preset) = suggested_preset(&suggestion) else {
                     return;
                 };
-                let start = LibraryStart::GlobalPreset {
-                    kind: PresetKind::Instruct,
-                    id: preset,
-                    arrival: Arrival::Outside,
-                };
-                self.open_library_editing(start, window, cx);
+                self.edit_global_preset(PresetKind::Instruct, preset, Arrival::Outside, cx);
             }
             TemplateBannerAction::OpenInstructPresets => {
-                if let Some(library) = self.open_library(window, cx) {
-                    library.update(cx, |library, cx| {
-                        library.switch_kind(Kind::InstructPreset, window, cx);
-                    });
-                }
+                self.open_library(
+                    |library, window, cx| library.switch_kind(Kind::InstructPreset, window, cx),
+                    cx,
+                );
             }
             TemplateBannerAction::Dismiss => self.dismiss_template(suggestion, cx),
         }

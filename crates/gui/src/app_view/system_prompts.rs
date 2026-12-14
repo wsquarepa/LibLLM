@@ -6,13 +6,14 @@ use std::rc::Rc;
 use adamantine_app::session_prompt;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Window};
+use gpui::Context;
 use uuid::Uuid;
 
 use super::AppView;
+use super::library::SYSTEM_PROMPT_EDITOR;
 use super::sessions::SessionWrite;
 use super::work::Read;
-use crate::library::SystemPromptEditorStart;
+use crate::library::{OnSaved, SystemPromptEditorStart};
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the
@@ -99,18 +100,34 @@ impl AppView {
         );
     }
 
+    /// Opens the Library at a system prompt editor, which tells `on_saved` what it stores.
+    pub fn open_system_prompt_editor(
+        &mut self,
+        start: SystemPromptEditorStart,
+        on_saved: OnSaved,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_library_editor(
+            &SYSTEM_PROMPT_EDITOR,
+            move |library, window, cx| {
+                library.edit_system_prompt_from_outside(start, window, cx)?;
+                library.tell_when_saved(Some(on_saved));
+                Ok(())
+            },
+            cx,
+        );
+    }
+
     /// Opens the Library at a system prompt editor for the session `session_id`. A new prompt
     /// the editor saves, from New or Duplicate, becomes the session's, and the chip shows what
     /// was saved either way.
     pub(super) fn edit_session_prompt(
         &mut self,
-        session_id: &str,
+        session_id: String,
         start: SystemPromptEditorStart,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let link = !matches!(start, SystemPromptEditorStart::Stored(_));
-        let session_id = session_id.to_owned();
         self.open_system_prompt_editor(
             start,
             Rc::new(move |view, prompt, _, cx| {
@@ -120,7 +137,6 @@ impl AppView {
                     view.publish_prompt_chip(cx);
                 }
             }),
-            window,
             cx,
         );
     }

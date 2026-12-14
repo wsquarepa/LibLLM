@@ -202,10 +202,10 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
-        let Some(library) = self.open_library(window, cx) else {
-            return;
-        };
-        if library.read(cx).import_committing(cx) {
+        if self
+            .library()
+            .is_some_and(|library| library.read(cx).import_committing(cx))
+        {
             tracing::info!(result = "ignored", "app_view.import");
             return;
         }
@@ -245,9 +245,10 @@ impl AppView {
             },
             cx,
         );
-        library.update(cx, |library, cx| {
-            library.show_import(import, arrival, window, cx);
-        });
+        self.open_library(
+            move |library, window, cx| library.show_import(import, arrival, window, cx),
+            cx,
+        );
     }
 
     /// Asks before the item `id` of the Import view is set to Replace, naming the stored `kind`
@@ -439,25 +440,19 @@ impl AppView {
         }
         let shown = library.is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
-            let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                view.reopen_import(import.clone(), window, cx);
+            let reopen = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                view.reopen_import(import.clone(), cx);
             };
             feedback::import_ended(aborted, imported, total, reopen, window, cx);
         }
     }
 
     /// Opens the Library at the Import view of a finished commit.
-    fn reopen_import(
-        &mut self,
-        import: Entity<ImportView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(library) = self.open_library(window, cx) {
-            library.update(cx, |library, cx| {
-                library.show_import(import, Arrival::Outside, window, cx)
-            });
-        }
+    fn reopen_import(&mut self, import: Entity<ImportView>, cx: &mut Context<Self>) {
+        self.open_library(
+            |library, window, cx| library.show_import(import, Arrival::Outside, window, cx),
+            cx,
+        );
     }
 }
 

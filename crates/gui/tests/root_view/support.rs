@@ -3280,7 +3280,7 @@ pub(crate) fn watch_library(
             let (view, recorded) = (view.clone(), recorded.clone());
             cx.observe(&cx.entity(), move |library, _, cx| {
                 if view
-                    .read_with(&*cx, |view, _| view.library_shown())
+                    .read_with(&*cx, |view, _| view.library().is_some())
                     .is_ok_and(|shown| shown)
                 {
                     recorded

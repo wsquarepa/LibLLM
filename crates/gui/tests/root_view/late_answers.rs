@@ -74,10 +74,16 @@ fn show_section(visual: &mut VisualTestContext, kind: Kind) {
     click(visual, leak(rail_selector(kind)));
 }
 
-/// Reopens the Library at `kind`, leaving its reads to wait for the writes under way.
-fn reopen_library(visual: &mut VisualTestContext, kind: Kind) {
+/// Asks for the Library while the write that `held` holds up is under way, and shows `kind` in it
+/// once that is stored.
+fn reopen_library(
+    visual: &mut VisualTestContext,
+    kind: Kind,
+    held: (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>),
+) {
     click_unsettled(visual, LIBRARY_BUTTON_SELECTOR);
-    click_unsettled(visual, leak(rail_selector(kind)));
+    store_what_waits(held, visual);
+    show_section(visual, kind);
 }
 
 #[gpui::test]
@@ -103,8 +109,7 @@ async fn a_library_reopened_before_a_preset_is_duplicated_lists_the_presets(
     press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
 
     press_unsettled(&mut visual, "escape");
-    reopen_library(&mut visual, kind);
-    store_what_waits(held, &mut visual);
+    reopen_library(&mut visual, kind, held);
 
     assert_eq!(rows(&view, &visual), before + 1);
 }
@@ -130,8 +135,7 @@ async fn a_library_reopened_before_a_system_prompt_is_deleted_lists_the_prompts(
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     press_unsettled(&mut visual, "escape");
-    reopen_library(&mut visual, Kind::SystemPrompt);
-    store_what_waits(held, &mut visual);
+    reopen_library(&mut visual, Kind::SystemPrompt, held);
 
     assert_eq!(rendered(&mut visual, row(PROMPT_ID)), None);
     assert!(rendered(&mut visual, row(kept)).is_some());
@@ -159,8 +163,7 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
 
     click_unsettled(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     press_unsettled(&mut visual, "escape");
-    reopen_library(&mut visual, Kind::Macro);
-    store_what_waits(held, &mut visual);
+    reopen_library(&mut visual, Kind::Macro, held);
 
     assert_eq!(rendered(&mut visual, MACRO_ROW), None);
     assert!(rendered(&mut visual, "library-macro-row-part").is_some());
@@ -443,7 +446,9 @@ async fn a_question_that_waited_does_not_open_over_an_editor_opened_meanwhile(
 }
 
 #[gpui::test]
-async fn an_editor_that_cannot_open_leaves_no_hidden_library_behind(cx: &mut TestAppContext) {
+async fn an_editor_that_cannot_open_opens_no_library_nor_the_editor_asked_for_before(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
     let book = stored_database()
@@ -462,14 +467,12 @@ async fn an_editor_that_cannot_open_leaves_no_hidden_library_behind(cx: &mut Tes
     click_unsettled(&mut visual, leak(world_book_option_selector(book)));
 
     click_unsettled(&mut visual, leak(world_book_edit_selector(book)));
-    assert!(!view.read_with(&visual, |view, _| view.library_shown()));
     click_unsettled(&mut visual, SAMPLING_CHIP_SELECTOR);
     click_unsettled(&mut visual, leak(sampling_duplicate_selector(creative)));
     store_what_waits(held, &mut visual);
 
     assert_toast_text(&shown, "Could not duplicate the preset");
-    press_library_button(&mut visual);
-    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(library_closed(&view, &visual));
 }
 
 #[gpui::test]

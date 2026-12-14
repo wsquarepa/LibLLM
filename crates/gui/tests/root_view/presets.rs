@@ -1081,7 +1081,7 @@ async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_withou
     });
     let frames = states.seen();
 
-    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
     assert!(
         frames
             .iter()

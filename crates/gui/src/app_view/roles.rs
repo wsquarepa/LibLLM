@@ -15,11 +15,10 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, Image, Window};
 
 use super::AppView;
-use super::library::LibraryStart;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
-use crate::library::{Arrival, EditorStart, PresetDraft, SystemPromptEditorStart};
+use crate::library::{Arrival, CardSource, EditorStart, PresetDraft, SystemPromptEditorStart};
 use crate::portrait::PortraitId;
 
 /// A stored picture read off the foreground: what it is shown for (a character, a persona, or a
@@ -125,58 +124,42 @@ impl AppView {
             ChipEvent::Character(character) => self.replace_deleted_character(&id, character, cx),
             ChipEvent::SamplingPreset(preset) => self.set_session_sampling(&id, preset, cx),
             ChipEvent::EditSamplingPreset(preset) => {
-                let stored = EditorStart::Stored(preset);
-                self.open_library_editing(LibraryStart::Preset(stored, None), window, cx);
+                self.open_preset_editor(EditorStart::Stored(preset), None, cx);
             }
             ChipEvent::DuplicateSamplingPreset(preset) => {
-                self.open_library_editing(LibraryStart::PresetCopy(preset), window, cx);
+                self.open_preset_copy(preset, cx);
             }
             ChipEvent::NewSamplingPreset => {
-                let blank = EditorStart::Unsaved(PresetDraft::default());
-                self.open_library_editing(LibraryStart::Preset(blank, None), window, cx);
+                self.open_preset_editor(EditorStart::Unsaved(PresetDraft::default()), None, cx);
             }
             ChipEvent::SystemPrompt(prompt) => self.set_session_system_prompt(&id, prompt, cx),
             ChipEvent::EditSystemPrompt(prompt) => {
                 let start = SystemPromptEditorStart::Stored(prompt);
-                self.edit_session_prompt(&id, start, window, cx);
+                self.edit_session_prompt(id, start, cx);
             }
             ChipEvent::DuplicateSystemPrompt(prompt) => {
                 let start = SystemPromptEditorStart::Duplicate(prompt);
-                self.edit_session_prompt(&id, start, window, cx);
+                self.edit_session_prompt(id, start, cx);
             }
             ChipEvent::NewSystemPrompt => {
-                self.edit_session_prompt(&id, SystemPromptEditorStart::New, window, cx);
+                self.edit_session_prompt(id, SystemPromptEditorStart::New, cx);
             }
             ChipEvent::AuthorNote { note, .. } => self.set_session_author_note(id, note, cx),
             ChipEvent::EditStoredCharacter(character) => {
-                self.open_library_editing(
-                    LibraryStart::Card(character.into(), Arrival::Outside),
-                    window,
-                    cx,
-                );
+                self.open_card(CardSource::Stored(character.into()), Arrival::Outside, cx);
             }
-            ChipEvent::NewCharacter => {
-                self.open_library_editing(LibraryStart::NewCharacter, window, cx);
-            }
+            ChipEvent::NewCharacter => self.open_new_character(cx),
             ChipEvent::EditGroup => self.open_edit_group(&id, window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }
             ChipEvent::EditWorldBook(book) => {
-                let start = LibraryStart::WorldBook {
-                    id: book,
-                    entry: None,
-                };
-                self.open_library_editing(start, window, cx);
+                self.edit_world_book(book, None, Arrival::Outside, cx);
             }
             ChipEvent::OpenActiveEntry { book, entry } => {
-                let start = LibraryStart::WorldBook {
-                    id: book,
-                    entry: Some(entry),
-                };
-                self.open_library_editing(start, window, cx);
+                self.edit_world_book(book, Some(entry), Arrival::Outside, cx);
             }
-            ChipEvent::NewWorldBook => self.new_world_book_from_chip(&id, window, cx),
+            ChipEvent::NewWorldBook => self.new_world_book_from_chip(id, cx),
         }
     }
 

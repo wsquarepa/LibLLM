@@ -35,6 +35,7 @@ use adamantine_gui::library::{
     SystemPromptEditorStart, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, Focusable as _, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
@@ -128,6 +129,24 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
     assert!(visual.update(|window, _| composer.is_focused(window)));
+}
+
+#[gpui::test]
+async fn the_first_frame_of_the_library_lists_everything(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    settle_stored_work(&mut visual);
+
+    click_without_running_tasks(&mut visual, LIBRARY_BUTTON_SELECTOR);
+    step_until_dialog(&mut visual);
+
+    let labels = rail_labels(&view, &visual);
+    assert!(
+        labels.iter().all(|label| label.contains(", ")),
+        "every kind is counted: {labels:?}"
+    );
 }
 
 #[gpui::test]
@@ -1408,15 +1427,12 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_EDITOR).is_some());
 
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_system_prompt_editor(
-                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Rc::new(|_, _, _, _| panic!("nothing is saved")),
-                window,
-                cx,
-            );
-        });
+    view.update(&mut visual, |view, cx| {
+        view.open_system_prompt_editor(
+            SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+            Rc::new(|_, _, _, _| panic!("nothing is saved")),
+            cx,
+        );
     });
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
@@ -1438,31 +1454,25 @@ async fn a_stored_system_prompt_editor_asked_from_outside_is_shown_only_with_the
     visual.run_until_parked();
     visual.executor().forbid_parking();
 
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_system_prompt_editor(
-                SystemPromptEditorStart::Stored(ROLEPLAY_SYSTEM_PROMPT_ID),
-                Rc::new(|_, _, _, _| panic!("nothing is saved")),
-                window,
-                cx,
-            );
-        });
+    view.update(&mut visual, |view, cx| {
+        view.open_system_prompt_editor(
+            SystemPromptEditorStart::Stored(ROLEPLAY_SYSTEM_PROMPT_ID),
+            Rc::new(|_, _, _, _| panic!("nothing is saved")),
+            cx,
+        );
     });
     // Each step is one task of the executor, so every state a frame could be drawn from is seen.
     let mut steps_while_waiting = 0;
     for _ in 0..WAIT_STEPS {
-        let (shown, section) = view.read_with(&visual, |view, cx| {
-            (
-                view.library_shown(),
-                view.library()
-                    .map(|library| library.read(cx).breadcrumb(cx).is_some()),
-            )
+        let at_editor = view.read_with(&visual, |view, cx| {
+            let library = view.library()?.read(cx);
+            Some(library.breadcrumb(cx).is_some())
         });
         assert!(
-            !shown || section == Some(true),
+            at_editor != Some(false),
             "the Library was shown without its editor"
         );
-        if shown {
+        if at_editor.is_some() {
             break;
         }
         steps_while_waiting += 1;
@@ -1490,15 +1500,12 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
     visual.run_until_parked();
     let shown = capture_feedback(cx);
     let open_stale = |visual: &mut VisualTestContext| {
-        visual.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.open_system_prompt_editor(
-                    SystemPromptEditorStart::Stored(Uuid::new_v4()),
-                    Rc::new(|_, _, _, _| panic!("nothing is saved")),
-                    window,
-                    cx,
-                );
-            });
+        view.update(visual, |view, cx| {
+            view.open_system_prompt_editor(
+                SystemPromptEditorStart::Stored(Uuid::new_v4()),
+                Rc::new(|_, _, _, _| panic!("nothing is saved")),
+                cx,
+            );
         });
     };
 
@@ -1528,15 +1535,12 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
     visual.run_until_parked();
     let saved = Rc::new(Cell::new(None));
     let result = saved.clone();
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_system_prompt_editor(
-                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Rc::new(move |_, id, _, _| result.set(Some(id))),
-                window,
-                cx,
-            );
-        });
+    view.update(&mut visual, |view, cx| {
+        view.open_system_prompt_editor(
+            SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+            Rc::new(move |_, id, _, _| result.set(Some(id))),
+            cx,
+        );
     });
     wait_until(&mut visual, |visual| {
         rendered(visual, PROMPT_EDITOR).is_some()

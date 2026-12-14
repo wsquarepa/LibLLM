@@ -65,17 +65,6 @@ impl Modal {
     }
 }
 
-/// Where an open modal is shown.
-enum Place {
-    /// Nowhere yet, because what it starts on is still being read. Showing it earlier would paint
-    /// something else for the time the read takes.
-    Awaited {
-        /// What gets the focus back when the modal closes.
-        returns_focus: FocusHandle,
-    },
-    Dialog(DialogId),
-}
-
 /// A modal that opens whatever else is open. The others open only over the main screen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Newcomer {
@@ -85,7 +74,7 @@ pub(super) enum Newcomer {
 
 pub(super) struct OpenModal {
     modal: Modal,
-    place: Place,
+    dialog: DialogId,
     _events: Subscription,
 }
 
@@ -95,18 +84,6 @@ impl AppView {
         self.modals.iter().find_map(|open| match &open.modal {
             Modal::Library(view) => Some(view),
             _ => None,
-        })
-    }
-
-    /// Whether the Library has its dialog, which a start that reads first opens only once it has
-    /// the editor to show.
-    #[doc(hidden)]
-    pub fn library_shown(&self) -> bool {
-        self.modals.iter().any(|open| {
-            matches!(
-                (&open.modal, &open.place),
-                (Modal::Library(_), Place::Dialog(_))
-            )
         })
     }
 
@@ -134,43 +111,25 @@ impl AppView {
         })
     }
 
-    /// Takes `modal` into the slot, to be shown by [`Self::show_modal`]. It gives the focus to
-    /// `returns_focus` once it closes, and `events` ends with it.
-    pub(super) fn hold_modal(
+    /// Opens `modal` in a dialog. It gives the focus to `returns_focus` once it closes, and
+    /// `events` ends with it.
+    pub(super) fn open_modal(
         &mut self,
         modal: Modal,
-        returns_focus: FocusHandle,
+        returns_focus: &FocusHandle,
         events: Subscription,
-    ) {
-        self.modals.push(OpenModal {
-            modal,
-            place: Place::Awaited { returns_focus },
-            _events: events,
-        });
-    }
-
-    /// Shows the modal whose view is `id` in a dialog, and returns whether it was still waiting
-    /// for one.
-    pub(super) fn show_modal(
-        &mut self,
-        id: EntityId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(open) = self.modals.iter_mut().find(|open| open.modal.id() == id) else {
-            return false;
-        };
-        let Place::Awaited { returns_focus } = &open.place else {
-            return false;
-        };
+    ) {
         // The dialog hands the focus back to whatever holds it as it opens.
         window.focus(returns_focus, cx);
-        let modal = open.modal.clone();
+        let id = modal.id();
+        let shown = modal.clone();
         let this = cx.weak_entity();
         let dialog = window.open_dialog(cx, move |dialog, window, cx| {
-            let leaving = modal.clone();
+            let leaving = shown.clone();
             let closed = this.clone();
-            modal
+            shown
                 .frame(dialog, window, cx)
                 .on_cancel(move |_, window, cx| leaving.dismissed(window, cx))
                 .on_close(move |_, window, cx| {
@@ -179,8 +138,11 @@ impl AppView {
                         .ok();
                 })
         });
-        open.place = Place::Dialog(dialog);
-        true
+        self.modals.push(OpenModal {
+            modal,
+            dialog,
+            _events: events,
+        });
     }
 
     /// Closes the modal whose view is `id`, and not a dialog opened over it since, which the
@@ -195,9 +157,7 @@ impl AppView {
             return false;
         };
         let open = self.modals.remove(position);
-        if let Place::Dialog(dialog) = open.place {
-            window.close_dialog_by_id(dialog, cx);
-        }
+        window.close_dialog_by_id(open.dialog, cx);
         self.modal_closed(&open.modal, window, cx);
         true
     }
@@ -214,6 +174,7 @@ impl AppView {
         }
         self.work.forget_read(&Read::NewChat);
         self.work.forget_read(&Read::EditGroup);
+        self.work.forget_read(&Read::OpensNext);
         self.keep_old_index(window, cx);
         self.pending_discard = None;
     }

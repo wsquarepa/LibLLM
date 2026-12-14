@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use adamantine_app::worldbooks;
 use adamantine_core::text::error_chain;
-use gpui::{Context, Window};
+use gpui::Context;
 use uuid::Uuid;
 
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, OnSaved, WorldBookDraft};
+use crate::library::{Arrival, OnSaved};
 
 impl AppView {
     /// Gives the World books chip the stored books and what the open session attaches, read off
@@ -69,27 +69,9 @@ impl AppView {
         );
     }
 
-    /// Opens the Library at the editor of a new book, which each save also attaches to the open
-    /// session.
-    pub(super) fn new_world_book_from_chip(
-        &mut self,
-        session_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let names: Vec<String> = self
-            .composer_chips(cx)
-            .read(cx)
-            .world_books()
-            .unwrap_or_default()
-            .iter()
-            .map(|book| book.name.clone())
-            .collect();
-        let Some(library) = self.open_library(window, cx) else {
-            return;
-        };
-        let draft = WorldBookDraft::blank(names.iter().map(String::as_str));
-        let session_id = session_id.to_owned();
+    /// Opens the Library at the editor of a new book, which each save also attaches to the session
+    /// `session_id`.
+    pub(super) fn new_world_book_from_chip(&mut self, session_id: String, cx: &mut Context<Self>) {
         let on_saved: OnSaved = Rc::new(move |view, book, _, cx| {
             let session_id = session_id.clone();
             view.write_sessions(
@@ -112,9 +94,12 @@ impl AppView {
                 cx,
             );
         });
-        library.update(cx, |library, cx| {
-            library.open_world_book_editor(draft, Arrival::Outside, None, window, cx);
-            library.tell_when_saved(Some(on_saved));
-        });
+        self.open_library(
+            |library, window, cx| {
+                library.new_world_book(Arrival::Outside, window, cx);
+                library.tell_when_saved(Some(on_saved));
+            },
+            cx,
+        );
     }
 }

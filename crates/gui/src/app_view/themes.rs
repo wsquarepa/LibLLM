@@ -17,14 +17,14 @@ use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
 
 use super::export::report_export_failure;
-use super::library::LibraryStart;
 use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest, ThemeEditor,
-    ThemeEditorStart, ThemeRequest,
+    Arrival, EditorId, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
+    ThemeEditor, ThemeEditorStart, ThemeRequest,
 };
+use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
 
 const THEME_EXPORT_FAILED: &str = "Could not export the theme";
@@ -84,17 +84,20 @@ enum ThemeChangeError {
 }
 
 impl AppView {
-    pub(super) fn open_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(library) = self.open_library(window, cx)
-            && !library.update(cx, |library, cx| library.browse_themes(window, cx))
-        {
-            feedback::failure(
-                "Could not open Themes",
-                "The Library has an editor or an import open. Close it to open Themes.",
-                window,
-                cx,
-            );
-        }
+    pub(super) fn open_themes(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_library(
+            |library, window, cx| {
+                if !library.browse_themes(window, cx) {
+                    feedback::failure(
+                        "Could not open Themes",
+                        "The Library has an editor or an import open. Close it to open Themes.",
+                        window,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
     }
 
     /// Reads the themes folder again off the foreground and shows it each time `changes`
@@ -315,7 +318,13 @@ impl AppView {
             Some(name) => ThemeEditorStart::Edit(name),
             None => ThemeEditorStart::Duplicate(theme::built_in_name_for(&choice, window, cx)),
         };
-        self.open_library_editing(LibraryStart::Theme(start), window, cx);
+        let arrival = Arrival::Settings(Section::Appearance);
+        self.open_library(
+            move |library, window, cx| {
+                library.edit_theme_from_outside(start, arrival, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Stores `draft`, a new theme or an edit of a stored one, off the foreground, and shows the

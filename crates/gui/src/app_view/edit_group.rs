@@ -110,8 +110,8 @@ impl AppView {
                 }
             },
         );
-        self.hold_modal(Modal::EditGroup(dialog.clone()), returns_focus, events);
-        self.show_modal(dialog.entity_id(), window, cx);
+        let modal = Modal::EditGroup(dialog.clone());
+        self.open_modal(modal, &returns_focus, events, window, cx);
         window.focus(&dialog.read(cx).initial_focus(cx), cx);
     }
 

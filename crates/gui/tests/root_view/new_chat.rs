@@ -395,7 +395,7 @@ async fn new_preset_in_the_wizard_opens_the_library_at_its_editor_without_showin
     });
     let frames = states.seen();
 
-    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
     assert!(
         frames
             .iter()

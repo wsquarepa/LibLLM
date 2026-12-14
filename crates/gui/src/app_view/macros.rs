@@ -8,9 +8,9 @@ use adamantine_app::macros;
 use adamantine_storage::db::Database;
 use gpui::{Context, Window};
 
-use super::library::LibraryStart;
 use super::work::Read;
 use super::{AppView, Screen};
+use crate::library::Arrival;
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.
@@ -23,10 +23,8 @@ pub struct MacroLookupHold {
 }
 
 impl AppView {
-    pub(super) fn open_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(library) = self.open_library(window, cx) {
-            library.update(cx, |library, cx| library.browse_macros(window, cx));
-        }
+    pub(super) fn open_macros(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_library(|library, window, cx| library.browse_macros(window, cx), cx);
     }
 
     /// Expands a named invocation and gives its outcome back to the composer that submitted it.
@@ -75,8 +73,11 @@ impl AppView {
     }
 
     /// Opens Library › Macros at a new draft, which Save and Cancel leave for the composer.
-    pub(super) fn open_new_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_library_editing(LibraryStart::NewMacro, window, cx);
+    pub(super) fn open_new_macro(&mut self, cx: &mut Context<Self>) {
+        self.open_library(
+            |library, window, cx| library.new_macro(Arrival::Outside, window, cx),
+            cx,
+        );
     }
 
     /// Holds the lookups of Macro submissions made from now until the returned hold is dropped, so

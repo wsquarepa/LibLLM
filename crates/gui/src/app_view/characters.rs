@@ -32,11 +32,10 @@ fn read_card(db: &Database, source: &CardSource) -> Result<CardStart, SessionSto
 }
 
 impl AppView {
-    /// Reads `source` with its picture and opens the editor on it, leaving for where `arrival`
-    /// says.
+    /// Opens the Library at the editor of `source`, read with its picture, leaving for where
+    /// `arrival` says.
     pub(super) fn open_card(
         &mut self,
-        library: &Entity<Library>,
         source: CardSource,
         arrival: Arrival,
         cx: &mut Context<Self>,
@@ -47,11 +46,18 @@ impl AppView {
             CardSource::CopyOf(PortraitId::Character(_)) => "Could not duplicate the character",
             CardSource::CopyOf(PortraitId::Persona(_)) => "Could not duplicate the persona",
         };
-        self.read_then_open(
-            library,
+        self.open_library_on(
             failed,
             move |db| read_card(db, &source),
             move |library, start, window, cx| library.open_card(start, arrival, window, cx),
+            cx,
+        );
+    }
+
+    /// Opens the Library at the editor of a new character.
+    pub(super) fn open_new_character(&mut self, cx: &mut Context<Self>) {
+        self.open_library(
+            |library, window, cx| library.new_character(Arrival::Outside, window, cx),
             cx,
         );
     }

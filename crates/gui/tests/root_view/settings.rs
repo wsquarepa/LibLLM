@@ -2168,7 +2168,7 @@ async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without
     });
     let frames = states.seen();
 
-    assert!(view.read_with(&visual, |view, _| view.library_shown()));
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
     assert!(
         frames
             .iter()

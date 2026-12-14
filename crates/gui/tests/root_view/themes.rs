@@ -1259,15 +1259,12 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
     } = open_with_theme_files(cx, config, &[]);
 
     allow_library_reads(&visual);
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_system_prompt_editor(
-                SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
-                Rc::new(|_, _, _, _| panic!("the draft was not saved")),
-                window,
-                cx,
-            );
-        });
+    view.update(&mut visual, |view, cx| {
+        view.open_system_prompt_editor(
+            SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
+            Rc::new(|_, _, _, _| panic!("the draft was not saved")),
+            cx,
+        );
     });
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()

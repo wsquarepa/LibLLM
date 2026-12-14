@@ -396,21 +396,20 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         for list in lists {
-            self.read_library_list(Read::LibraryList(list), list, Self::show_listing, cx);
+            self.read_library_list(list, Self::show_listing, cx);
         }
     }
 
-    /// Reads `list` under `key` and gives `show` what it read.
-    pub(super) fn read_library_list(
+    /// Reads `list` and gives `show` what it read.
+    fn read_library_list(
         &mut self,
-        key: Read,
         list: StoredList,
         show: impl FnOnce(&mut Self, Listing, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let config_path = self.config_path(cx);
         self.read(
-            key,
+            Read::LibraryList(list),
             move |db| Ok::<_, DbError>(read_list(db, &config_path, list)),
             move |view, listing, window, cx| {
                 let listing = listing.unwrap_or_else(|error| {
@@ -548,9 +547,7 @@ impl AppView {
             move |view, stored, window, cx| {
                 let stored = stored.unwrap_or_else(|error| {
                     if request.relists() == Relists::ShownAtOnce {
-                        let list = request.list();
-                        let show = Self::library_list_changed;
-                        view.read_library_list(Read::LibraryList(list), list, show, cx);
+                        view.read_library_list(request.list(), Self::library_list_changed, cx);
                     }
                     Stored {
                         outcome: Err(error),

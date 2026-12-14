@@ -70,9 +70,9 @@ pub(super) enum Read {
     UnreadableCards,
     /// What Edit group… opens with.
     EditGroup,
-    /// What the Library lists, and for the characters and personas the wizard too.
+    /// A list of the open Library again, and for the characters and personas the wizard's too.
     LibraryList(StoredList),
-    /// The editor or question of the Library that opens next: the last one asked for.
+    /// The Library, or the editor or question in it, that opens next: the last one asked for.
     OpensNext,
     /// The pictures a view shows its cards with.
     Pictures(EntityId, Vec<PictureRequest>),

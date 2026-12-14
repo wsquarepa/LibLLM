@@ -280,7 +280,7 @@ async fn the_library_takes_the_place_of_settings_and_of_edit_group(cx: &mut Test
     let open = |view: &Entity<AppView>, visual: &VisualTestContext| {
         view.read_with(visual, |view, _| {
             (
-                view.library_shown(),
+                view.library().is_some(),
                 view.settings_modal().is_some(),
                 view.edit_group_dialog().is_some(),
             )

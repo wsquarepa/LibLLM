@@ -1,5 +1,6 @@
-//! The work behind the Sampling preset chip.
+//! The work behind the Sampling preset chip, and the Library editors of sampling presets.
 
+use adamantine_app::sampling_presets;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use adamantine_storage::error::DbError;
@@ -7,9 +8,11 @@ use gpui::Context;
 use uuid::Uuid;
 
 use super::AppView;
+use super::library::{PRESET_EDITOR, say_if_refused};
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::SamplingChoices;
+use crate::library::{EditorStart, OnSaved, PresetDraft};
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {
@@ -67,6 +70,44 @@ impl AppView {
             move |db| db.set_session_sampling_preset(&session_id, preset_id),
             |view, (), _, cx| view.refresh_open_session(cx),
             |view, message, _, cx| view.report_chip_failure(message, cx),
+            cx,
+        );
+    }
+
+    /// Opens the Library at the editor of a copy of the sampling preset `id`, which only a save
+    /// stores.
+    pub(super) fn open_preset_copy(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.open_library_on(
+            "Could not duplicate the preset",
+            move |db| sampling_presets::copy_of(db, id),
+            |library, (name, params), window, cx| {
+                let copy = PresetDraft {
+                    id: None,
+                    name,
+                    params,
+                };
+                let opened =
+                    library.edit_preset_from_outside(EditorStart::Unsaved(copy), window, cx);
+                say_if_refused(opened, &PRESET_EDITOR, window, cx);
+            },
+            cx,
+        );
+    }
+
+    /// Opens the Library at the sampling preset editor, which tells `on_saved` what it stores.
+    pub(super) fn open_preset_editor(
+        &mut self,
+        start: EditorStart,
+        on_saved: Option<OnSaved>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_library_editor(
+            &PRESET_EDITOR,
+            |library, window, cx| {
+                library.edit_preset_from_outside(start, window, cx)?;
+                library.tell_when_saved(on_saved);
+                Ok(())
+            },
             cx,
         );
     }

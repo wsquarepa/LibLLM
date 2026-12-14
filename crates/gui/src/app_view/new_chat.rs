@@ -13,7 +13,6 @@ use adamantine_storage::db::Database;
 use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
-use super::library::LibraryStart;
 use super::modals::Modal;
 use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
@@ -164,9 +163,7 @@ impl AppView {
                     });
                 }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
-                WizardEvent::CreateCharacter => {
-                    view.open_library_editing(LibraryStart::NewCharacter, window, cx);
-                }
+                WizardEvent::CreateCharacter => view.open_new_character(cx),
                 WizardEvent::NewSamplingPreset => {
                     let wizard = wizard.downgrade();
                     let on_saved: OnSaved = Rc::new(move |_, preset, window, cx| {
@@ -175,13 +172,12 @@ impl AppView {
                             .ok();
                     });
                     let blank = EditorStart::Unsaved(PresetDraft::default());
-                    let start = LibraryStart::Preset(blank, Some(on_saved));
-                    view.open_library_editing(start, window, cx);
+                    view.open_preset_editor(blank, Some(on_saved), cx);
                 }
             },
         );
-        self.hold_modal(Modal::NewChat(wizard.clone()), returns_focus, events);
-        self.show_modal(wizard.entity_id(), window, cx);
+        let modal = Modal::NewChat(wizard.clone());
+        self.open_modal(modal, &returns_focus, events, window, cx);
         window.focus(&wizard.read(cx).step_focus(cx), cx);
     }
 

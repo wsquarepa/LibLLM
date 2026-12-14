@@ -6,21 +6,19 @@ use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, ThemeChoice, WindowConfig};
-use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
 use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
-use super::library::LibraryStart;
 use super::modals::{Modal, Newcomer};
 use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::edit_group::Next;
-use crate::library::{Arrival, Leave};
+use crate::library::{Arrival, CardSource, Leave};
 use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 
@@ -210,18 +208,6 @@ impl AppView {
             },
             cx,
         );
-    }
-
-    /// Opens the editor of the default persona `id` in place of Settings, which finishing the
-    /// editor opens again.
-    fn edit_persona_from_settings(
-        &mut self,
-        id: PersonaId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let start = LibraryStart::Card(id.into(), Arrival::Settings(Section::General));
-        self.open_library_editing(start, window, cx);
     }
 
     pub(super) fn publish_presets(
@@ -420,8 +406,8 @@ impl AppView {
                 app.settings_event(event.clone(), window, cx);
             },
         );
-        self.hold_modal(Modal::Settings(modal.clone()), returns_focus, events);
-        self.show_modal(modal.entity_id(), window, cx);
+        let shown = Modal::Settings(modal.clone());
+        self.open_modal(shown, &returns_focus, events, window, cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);
@@ -445,7 +431,10 @@ impl AppView {
         match event {
             SettingsEvent::Change(change) => self.change_setting(change, window, cx),
             SettingsEvent::EditTheme => self.edit_theme_from_settings(window, cx),
-            SettingsEvent::EditPersona(id) => self.edit_persona_from_settings(id, window, cx),
+            SettingsEvent::EditPersona(id) => {
+                let arrival = Arrival::Settings(Section::General);
+                self.open_card(CardSource::Stored(id.into()), arrival, cx);
+            }
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
             SettingsEvent::TestConnection => {
                 self.commit_typed_inputs(Self::probe_connection, window, cx);

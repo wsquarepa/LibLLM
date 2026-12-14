@@ -7,10 +7,8 @@ use std::sync::Arc;
 
 use adamantine_app::characters::{self, PictureError, RoleId, RoleSaveError};
 use adamantine_app::preset_store::PresetSaveError;
-use adamantine_app::sampling_presets;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
-use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, StoredPicture};
@@ -18,16 +16,15 @@ use anyhow::Context as _;
 use gpui::{App, Context, Entity, Image, PathPromptOptions, Window, prelude::*};
 use uuid::Uuid;
 
+use super::library_changes::read_list;
 use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
 use super::{AppView, feedback};
 use crate::library::{
-    Arrival, BadName, CardGridHost, CardSource, EditorRefused, EditorStart, Kind, Library,
-    LibraryEvent, LibraryRequest, OnSaved, PictureRequest, PresetDraft, Refusal, StoredList,
-    SystemPromptEditorStart, ThemeEditorStart, WorldBookDraft, with_preset_kind,
+    Arrival, BadName, CardGridHost, EditorRefused, Kind, Library, LibraryEvent, LibraryRequest,
+    PictureRequest, Refusal, StoredList, WorldBookDraft,
 };
 use crate::portrait::PortraitId;
-use crate::settings_modal::Section;
 
 pub(super) const PICTURE_NOT_CHANGED: &str = "Could not change the picture";
 
@@ -70,32 +67,6 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     }
 }
 
-/// The editor that the Library opens at for a user who asked for it from outside. Finishing it
-/// leads out of the Library, or back to Settings for what only Settings asks for.
-pub(super) enum LibraryStart {
-    Preset(EditorStart, Option<OnSaved>),
-    /// The editor of a copy of a sampling preset, which only a save stores.
-    PresetCopy(Uuid),
-    /// The editor of an instruct, context or reasoning preset.
-    GlobalPreset {
-        kind: PresetKind,
-        id: Uuid,
-        arrival: Arrival,
-    },
-    /// The editor of a system prompt: see [`AppView::open_system_prompt_editor`].
-    Prompt(SystemPromptEditorStart, OnSaved),
-    /// The theme editor, from Settings.
-    Theme(ThemeEditorStart),
-    Card(PortraitId, Arrival),
-    NewCharacter,
-    NewMacro,
-    /// The editor of a stored World book at the entry in position `entry` of its list.
-    WorldBook {
-        id: Uuid,
-        entry: Option<usize>,
-    },
-}
-
 /// What is said of an editor asked for from outside the Library that did not open.
 pub(super) struct EditorWords {
     pub(super) not_opened: &'static str,
@@ -109,14 +80,14 @@ pub(super) const PRESET_EDITOR: EditorWords = EditorWords {
     not_stored: "The preset no longer exists",
 };
 
-const SYSTEM_PROMPT_EDITOR: EditorWords = EditorWords {
+pub(super) const SYSTEM_PROMPT_EDITOR: EditorWords = EditorWords {
     not_opened: "Could not open the system prompt editor",
     not_listed: "The system prompts could not be listed.",
     not_stored: "The system prompt no longer exists",
 };
 
 /// Says why the editor did not open, when it was refused.
-fn say_if_refused(
+pub(super) fn say_if_refused(
     opened: Result<(), EditorRefused>,
     words: &EditorWords,
     window: &mut Window,
@@ -221,190 +192,112 @@ impl AppView {
         self.library() == Some(library)
     }
 
-    /// The open Library, opened first at its default section when it is closed. `None` when it
-    /// cannot be opened now.
+    /// Opens the Library, unless it is open, and runs `then` on it: [`Self::open_library_on`] for
+    /// what needs no read of its own.
     pub(super) fn open_library(
         &mut self,
-        window: &mut Window,
+        then: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<Library>> {
-        if let Some(library) = self.library() {
-            return Some(library.clone());
+    ) {
+        self.open_library_on(
+            "Could not open the Library",
+            |_| Ok::<_, DbError>(()),
+            move |library, (), window, cx| then(library, window, cx),
+            cx,
+        );
+    }
+
+    /// Opens the Library, unless it is open, and gives `then` what `read` finds. What the Library
+    /// lists is read on the same connection, and the dialog opens in the update that shows all of
+    /// it, so its first frame is final. A Library that is open lists every change already, once
+    /// those asked for before are stored, which this waits for.
+    ///
+    /// Only the last one asked for opens, and none after the user went to another modal or another
+    /// section meanwhile. When the database cannot be opened or `read` fails, a toast titled
+    /// `failed` says why and nothing opens; a list that cannot be read says so in its own section.
+    pub(super) fn open_library_on<T, E>(
+        &mut self,
+        failed: &'static str,
+        read: impl FnOnce(&Database) -> Result<T, E> + Send + 'static,
+        then: impl FnOnce(&mut Library, T, &mut Window, &mut Context<Library>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: From<DbError> + Into<anyhow::Error> + 'static,
+    {
+        if self.session.open.is_none() {
+            return;
         }
-        let library = self.hold_library(window, cx)?;
-        self.reveal_library(&library, window, cx);
-        Some(library)
+        let lists: &[StoredList] = match self.library() {
+            Some(_) => &[],
+            None => &StoredList::ALL,
+        };
+        let config_path = self.config_path(cx);
+        self.read(
+            Read::OpensNext,
+            move |db| {
+                let start = read(db)?;
+                let listings: Vec<_> = lists
+                    .iter()
+                    .map(|list| read_list(db, &config_path, *list))
+                    .collect();
+                Ok::<_, E>((start, listings))
+            },
+            move |view, read, window, cx| {
+                let (start, listings) = match read {
+                    Ok(read) => read,
+                    Err(error) => {
+                        tracing::warn!(failed, error = %error_chain(error.as_ref()), "app_view.open_library");
+                        feedback::failure(failed, format!("{error:#}"), window, cx);
+                        return;
+                    }
+                };
+                let open = view.library().cloned();
+                let Some(library) = open.or_else(|| view.show_library(window, cx)) else {
+                    return;
+                };
+                for listing in listings {
+                    view.show_listing(listing, window, cx);
+                }
+                library.update(cx, |library, cx| then(library, start, window, cx));
+            },
+            cx,
+        );
+    }
+
+    /// Opens the Library at the editor that `open` opens in it, or says with `words` why that did
+    /// not open.
+    pub(super) fn open_library_editor(
+        &mut self,
+        words: &'static EditorWords,
+        open: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) -> Result<(), EditorRefused>
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_library(
+            move |library, window, cx| {
+                let opened = open(library, window, cx);
+                say_if_refused(opened, words, window, cx);
+            },
+            cx,
+        );
     }
 
     /// Opens the Library on its Regex rules.
-    pub(super) fn open_regex_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(library) = self.open_library(window, cx) {
-            library.update(cx, |library, cx| {
-                library.switch_kind(Kind::RegexRule, window, cx)
-            });
-        }
+    pub(super) fn open_regex_rules(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_library(
+            |library, window, cx| library.switch_kind(Kind::RegexRule, window, cx),
+            cx,
+        );
     }
 
-    /// Opens the Library at a system prompt editor. Every save passes the stored UUID to
-    /// `on_saved`, with the editor still open when the form changed meanwhile. Cancelling drops the
-    /// callback.
-    pub fn open_system_prompt_editor(
-        &mut self,
-        start: SystemPromptEditorStart,
-        on_saved: OnSaved,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_library_editing(LibraryStart::Prompt(start, on_saved), window, cx);
-    }
-
-    /// Opens the editor `start` asks for in the open Library, when that is free to, or in one
-    /// opened for it. The first frame of a Library opened for it is always final: one whose editor
-    /// needs a read (a stored object, or a listing) has no dialog until the read has opened the
-    /// editor, so no other section is painted meanwhile. Why not open at the section with a
-    /// loading line: the editor would then replace that line a frame or two later, which is the
-    /// flash again.
-    pub(super) fn open_library_editing(
-        &mut self,
-        start: LibraryStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let open = self.library().cloned();
-        let Some(library) = open.or_else(|| self.hold_library(window, cx)) else {
-            return;
-        };
-        let reads_first = match start {
-            LibraryStart::Preset(start @ EditorStart::Unsaved(_), on_saved) => {
-                library.update(cx, |library, cx| {
-                    let opened = library
-                        .edit_preset_from_outside(start, window, cx)
-                        .map(|()| library.tell_when_saved(on_saved));
-                    say_if_refused(opened, &PRESET_EDITOR, window, cx);
-                });
-                false
-            }
-            LibraryStart::Preset(stored @ EditorStart::Stored(_), on_saved) => {
-                let list = StoredList::SamplingPresets;
-                let open =
-                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        let opened = library
-                            .edit_preset_from_outside(stored, window, cx)
-                            .map(|()| library.tell_when_saved(on_saved));
-                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
-                    };
-                self.open_from_list(&library, list, open, cx);
-                true
-            }
-            LibraryStart::PresetCopy(id) => {
-                self.read_then_open(
-                    &library,
-                    "Could not duplicate the preset",
-                    move |db| sampling_presets::copy_of(db, id),
-                    |library, (name, params), window, cx| {
-                        let copy = PresetDraft {
-                            id: None,
-                            name,
-                            params,
-                        };
-                        let start = EditorStart::Unsaved(copy);
-                        let opened = library.edit_preset_from_outside(start, window, cx);
-                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
-                    },
-                    cx,
-                );
-                true
-            }
-            LibraryStart::GlobalPreset { kind, id, arrival } => {
-                let open =
-                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        let opened = with_preset_kind!(kind, T => {
-                            library.edit_global_from_outside::<T>(id, arrival, window, cx)
-                        });
-                        say_if_refused(opened, &PRESET_EDITOR, window, cx);
-                    };
-                self.open_from_list(&library, StoredList::GlobalPresets(kind), open, cx);
-                true
-            }
-            LibraryStart::Prompt(start @ SystemPromptEditorStart::New, on_saved) => {
-                library.update(cx, |library, cx| {
-                    let opened = library
-                        .edit_system_prompt_from_outside(start, window, cx)
-                        .map(|()| library.tell_when_saved(Some(on_saved)));
-                    say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
-                });
-                false
-            }
-            LibraryStart::Prompt(stored, on_saved) => {
-                let open =
-                    move |library: &mut Library, window: &mut Window, cx: &mut Context<_>| {
-                        let opened = library
-                            .edit_system_prompt_from_outside(stored, window, cx)
-                            .map(|()| library.tell_when_saved(Some(on_saved)));
-                        say_if_refused(opened, &SYSTEM_PROMPT_EDITOR, window, cx);
-                    };
-                self.open_from_list(&library, StoredList::SystemPrompts, open, cx);
-                true
-            }
-            LibraryStart::Theme(start) => {
-                let arrival = Arrival::Settings(Section::Appearance);
-                library.update(cx, |library, cx| {
-                    library.edit_theme_from_outside(start, arrival, window, cx);
-                });
-                false
-            }
-            LibraryStart::Card(card, arrival) => {
-                self.open_card(&library, CardSource::Stored(card), arrival, cx);
-                true
-            }
-            LibraryStart::NewCharacter => {
-                library.update(cx, |library, cx| {
-                    library.new_character(Arrival::Outside, window, cx);
-                });
-                false
-            }
-            LibraryStart::NewMacro => {
-                library.update(cx, |library, cx| {
-                    library.new_macro(Arrival::Outside, window, cx);
-                });
-                false
-            }
-            LibraryStart::WorldBook { id, entry } => {
-                self.edit_world_book(&library, id, entry, Arrival::Outside, cx);
-                true
-            }
-        };
-        if !reads_first {
-            self.reveal_library(&library, window, cx);
-        }
-    }
-
-    /// Lists `list` again in `library`, then opens there the editor `open` fills from its rows.
-    fn open_from_list(
-        &mut self,
-        library: &Entity<Library>,
-        list: StoredList,
-        open: impl FnOnce(&mut Library, &mut Window, &mut Context<Library>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let library = library.clone();
-        let show = move |view: &mut Self, listing, window: &mut Window, cx: &mut Context<Self>| {
-            view.show_listing(listing, window, cx);
-            library.update(cx, |library, cx| open(library, window, cx));
-            view.reveal_library(&library, window, cx);
-        };
-        self.read_library_list(Read::OpensNext, list, show, cx);
-    }
-
-    /// Takes a new Library into the slot, over the new-chat wizard or in place of any other modal,
-    /// and lists in it what is stored. [`Self::reveal_library`] shows it. `None` when it cannot
-    /// open now: see [`Self::make_way`].
-    fn hold_library(
+    /// Opens the Library, over the new-chat wizard or in place of any other modal, with the focus
+    /// in its filter. `None` when it cannot open now: see [`Self::make_way`].
+    fn show_library(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Library>> {
-        self.session.open.as_ref()?;
         let returns_focus = self.make_way(Newcomer::Library, window, cx)?;
         let operations = self.data_operations.clone();
         let settings = self.settings.clone();
@@ -414,16 +307,11 @@ impl AppView {
             window,
             |view, library, event: &LibraryEvent, window, cx| match event {
                 LibraryEvent::OnceStored(open) => {
-                    let library = library.downgrade();
                     let open = Rc::clone(open);
-                    view.read_files(
-                        Read::OpensNext,
-                        || anyhow::Ok(()),
-                        move |_, _, window, cx| {
-                            library
-                                .update(cx, |library, cx| library.open_stored(&*open, window, cx))
-                                .ok();
-                        },
+                    view.open_library_on(
+                        "Could not open the editor",
+                        |_| Ok::<_, DbError>(()),
+                        move |library, (), window, cx| library.open_stored(&*open, window, cx),
                         cx,
                     );
                 }
@@ -440,10 +328,10 @@ impl AppView {
                     view.choose_draft_picture(library, *requester, cx);
                 }
                 LibraryEvent::OpenCard(source) => {
-                    view.open_card(library, source.clone(), Arrival::List, cx);
+                    view.open_card(source.clone(), Arrival::List, cx);
                 }
                 LibraryEvent::EditWorldBook(id) => {
-                    view.edit_world_book(library, *id, None, Arrival::List, cx);
+                    view.edit_world_book(*id, None, Arrival::List, cx);
                 }
                 LibraryEvent::Change(request) => view.change_library(library, request.clone(), cx),
                 LibraryEvent::Export(request) => view.export_from_library(request.clone(), cx),
@@ -469,63 +357,11 @@ impl AppView {
                 }
             },
         );
-        self.hold_modal(Modal::Library(library.clone()), returns_focus, events);
-        self.read_library_lists(StoredList::ALL, cx);
+        let modal = Modal::Library(library.clone());
+        self.open_modal(modal, &returns_focus, events, window, cx);
+        window.focus(&library.read(cx).filter_focus(cx), cx);
         self.show_library_themes(&library, cx);
         Some(library)
-    }
-
-    /// Shows the Library if it has no dialog yet. The focus goes to the editor the start opened,
-    /// or else to the filter.
-    pub(super) fn reveal_library(
-        &mut self,
-        library: &Entity<Library>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let focused = window.focused(cx);
-        if !self.show_modal(library.entity_id(), window, cx) {
-            return;
-        }
-        match focused.filter(|_| library.read(cx).holds_editor_or_import()) {
-            Some(editing) => window.focus(&editing, cx),
-            None => window.focus(&library.read(cx).filter_focus(cx), cx),
-        }
-    }
-
-    /// Reads what an editor starts on, opens it in `library` with `open` and shows that Library.
-    /// When it cannot be read, a toast titled `failed` says why, and a Library that was only held
-    /// for the editor is dropped: [`Self::open_library`] would give it to every later start.
-    pub(super) fn read_then_open<T, E>(
-        &mut self,
-        library: &Entity<Library>,
-        failed: &'static str,
-        read: impl FnOnce(&Database) -> Result<T, E> + Send + 'static,
-        open: impl FnOnce(&mut Library, T, &mut Window, &mut Context<Library>) + 'static,
-        cx: &mut Context<Self>,
-    ) where
-        T: Send + 'static,
-        E: From<DbError> + Into<anyhow::Error> + 'static,
-    {
-        let library = library.clone();
-        self.read(
-            Read::OpensNext,
-            read,
-            move |view, start, window, cx| match start {
-                Ok(start) => {
-                    library.update(cx, |library, cx| open(library, start, window, cx));
-                    view.reveal_library(&library, window, cx);
-                }
-                Err(error) => {
-                    tracing::warn!(failed, error = %error_chain(error.as_ref()), "app_view.open_library_editor");
-                    feedback::failure(failed, format!("{error:#}"), window, cx);
-                    if !view.library_shown() {
-                        view.close_modal(library.entity_id(), window, cx);
-                    }
-                }
-            },
-            cx,
-        );
     }
 
     /// Shows the requested pictures that another view already holds, and reads the others off
@@ -681,18 +517,17 @@ impl AppView {
         }
     }
 
-    /// Reads the book and opens the editor on it at the entry in position `entry` of its list
-    /// (its first when that is past its end, or not given), leaving for where `arrival` says.
-    fn edit_world_book(
+    /// Opens the Library at the editor of the World book `id` at the entry in position `entry` of
+    /// its list (its first when that is past its end, or not given), leaving for where `arrival`
+    /// says.
+    pub(super) fn edit_world_book(
         &mut self,
-        library: &Entity<Library>,
         id: Uuid,
         entry: Option<usize>,
         arrival: Arrival,
         cx: &mut Context<Self>,
     ) {
-        self.read_then_open(
-            library,
+        self.open_library_on(
             "Could not open the World book",
             move |db| db.get_worldbook(id),
             move |library, book, window, cx| {

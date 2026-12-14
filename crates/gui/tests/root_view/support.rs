@@ -714,21 +714,30 @@ pub(crate) fn double_click(visual: &mut VisualTestContext, selector: &'static st
         .unwrap_or_else(|| panic!("{selector} is not rendered"))
         .center();
     for click_count in [1, 2] {
-        visual.simulate_event(MouseDownEvent {
-            position,
-            modifiers: Modifiers::none(),
-            button: MouseButton::Left,
-            click_count,
-            first_mouse: false,
-        });
-        visual.simulate_event(MouseUpEvent {
-            position,
-            modifiers: Modifiers::none(),
-            button: MouseButton::Left,
-            click_count,
-        });
+        click_at(visual, position, click_count);
     }
     settle_stored_work(visual);
+}
+
+/// Clicks `position` as the `click_count`th click of a quick series.
+pub(crate) fn click_at(
+    visual: &mut VisualTestContext,
+    position: gpui::Point<Pixels>,
+    click_count: usize,
+) {
+    visual.simulate_event(MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count,
+        first_mouse: false,
+    });
+    visual.simulate_event(MouseUpEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count,
+    });
 }
 
 pub(crate) fn open_id(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {

@@ -446,6 +446,29 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
 }
 
 #[gpui::test]
+async fn the_second_click_of_a_double_click_on_import_does_not_leave_the_result(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    import_through_the_dialog(&mut visual, &paths);
+    import_rows(&view, &mut visual);
+    let button = bounds_of(&mut visual, IMPORT_COMMIT_SELECTOR).center();
+    commit_import(&view, &mut visual);
+
+    click_at(&mut visual, button, 2);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 1 of 1")
+    );
+
+    click_at(&mut visual, button, 1);
+    assert!(import_view(&view, &visual).is_none());
+}
+
+#[gpui::test]
 async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
     cx: &mut TestAppContext,
 ) {

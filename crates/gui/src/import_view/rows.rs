@@ -1,7 +1,9 @@
 //! How the Import view draws its rows, the line under them and the button beside it.
 
 use adamantine_app::import::CollisionChoice;
-use gpui::{AnyElement, Context, Div, Pixels, Role, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, Pixels, Role, SharedString, Window, div, prelude::*, px,
+};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
@@ -239,9 +241,12 @@ impl ImportView {
                             .min_w(BUTTON_MIN_WIDTH)
                             .label(label)
                             .disabled(!pressable)
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.press_button(window, cx)),
-                            ),
+                            // The second click of a double click on "Import N" can land on Done.
+                            .on_click(cx.listener(|view, click: &ClickEvent, window, cx| {
+                                if click.click_count() <= 1 {
+                                    view.press_button(window, cx);
+                                }
+                            })),
                     ),
             )
     }

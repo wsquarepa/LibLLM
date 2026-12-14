@@ -71,17 +71,15 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if item.kind() != self.browser.kind {
-            return;
-        }
+        let row = item.row();
         if let ItemId::Card(card) = item {
             self.select_card(card, cx);
-            return;
+        } else if self.browser.get(&row).is_some() {
+            self.keeping_rule_focus(window, cx, |library, cx| {
+                library.browser.select_id(&row, cx)
+            });
+            cx.notify();
         }
-        self.keeping_rule_focus(window, cx, |library, cx| {
-            library.browser.select_id(&item.row(), cx);
-        });
-        cx.notify();
     }
 
     /// Says why the last change asked of the list of `kind`, or of its selected row, did nothing,
@@ -151,19 +149,15 @@ impl Library {
         }
     }
 
-    /// Puts the focus where the cursor is after `item` was deleted, while its list is on show. The
-    /// question that had it gives it back to the cards or the Macros, which neither an emptied list
-    /// nor the details view draws. The details of the other kinds go on with the next object, if
-    /// the list shows one.
+    /// Puts the focus where the cursor is after `item` was deleted. The question that had it gives
+    /// it back to the cards or the Macros, which neither an emptied list nor the details view
+    /// draws. The details of the other kinds go on with the next object, if the list shows one.
     pub(crate) fn deleted(&mut self, item: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
-        if item.kind() != self.browser.kind {
-            return;
-        }
         match item {
             ItemId::Card(_) => self.close_detail_view(window, cx),
             ItemId::Macro(_) => self.return_to_rows(window, cx),
             ItemId::Row(_) | ItemId::SystemPrompt(_) | ItemId::RegexRule(_) => {
-                if self.browser.selected().is_none() {
+                if !self.has_selection() {
                     self.focus_filter(window, cx);
                 }
             }

@@ -76,15 +76,6 @@ impl ListedTheme {
         }
     }
 
-    pub(super) fn selector(&self) -> String {
-        match self {
-            Self::Valid { preview, .. } => format!("library-theme-row-{}", preview.name),
-            Self::Invalid { error, .. } => {
-                format!("library-theme-invalid-{}", file_name(error))
-            }
-        }
-    }
-
     /// The theme's preview, when it is valid.
     pub(super) fn preview(&self) -> Option<&LoadedTheme> {
         match self {
@@ -166,7 +157,7 @@ impl ListedTheme {
                 let name = &preview.name;
                 let mode = mode_label(preview.mode);
                 let in_use = in_use.then(|| format!("library-theme-in-use-{name}"));
-                let selector = self.selector();
+                let selector = theme_selector(name);
                 let swatches = h_flex().flex_wrap().gap_2().children(
                     COLOUR_LABELS
                         .into_iter()
@@ -246,11 +237,14 @@ pub(super) fn swatch(
         .bg(colour.background)
 }
 
-fn file_name(error: &InvalidTheme) -> String {
-    error
-        .path()
-        .file_name()
-        .unwrap_or(error.path().as_os_str())
+/// Names the row of the valid theme called `name` so headless tests can find it.
+pub(super) fn theme_selector(name: &str) -> String {
+    format!("library-theme-row-{name}")
+}
+
+pub(super) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
 }
@@ -284,7 +278,7 @@ impl Library {
                 ListedTheme::Invalid {
                     name: error
                         .name()
-                        .map_or_else(|| file_name(&error), str::to_owned),
+                        .map_or_else(|| file_name(error.path()), str::to_owned),
                     in_use: error.name().is_some_and(|name| {
                         configured(name)
                             && !built_ins

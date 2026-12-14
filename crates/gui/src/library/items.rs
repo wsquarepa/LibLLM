@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::actions::{Act, Action};
 use super::regex_list::ListedRule;
-use super::theme_list::{ListedTheme, ThemeRequest};
+use super::theme_list::{ListedTheme, ThemeRequest, file_name, theme_selector};
 use super::{
     AnyPreset, Arrival, ExportRequest, ItemId, Kind, Library, LibraryEvent, LibraryRequest,
     RowItem, SystemPromptEditorStart, object_selector,
@@ -133,16 +133,15 @@ impl Item {
         }
     }
 
-    /// Names the object's row so headless tests can find it.
-    pub(super) fn selector(&self) -> String {
-        match self {
-            Self::WorldBook(book) => object_selector(Kind::WorldBook, book.id),
-            Self::SamplingPreset(preset) => object_selector(Kind::SamplingPreset, preset.id),
-            Self::GlobalPreset(entry) => object_selector(entry.preset.kind().into(), entry.id),
-            Self::SystemPrompt(entry) => object_selector(Kind::SystemPrompt, entry.prompt.id),
-            Self::RegexRule(listed) => object_selector(Kind::RegexRule, listed.stored.id),
-            Self::Macro(listed) => format!("library-macro-row-{}", listed.stored.name),
-            Self::Theme(theme) => theme.selector(),
+    /// Names the row of an object of `kind` so headless tests can find it.
+    pub(super) fn selector(&self, kind: Kind) -> String {
+        match self.id() {
+            RowId::Object(id) => object_selector(kind, id),
+            RowId::Macro(_) => format!("library-macro-row-{}", self.name()),
+            RowId::Theme(name) => theme_selector(&name),
+            RowId::InvalidThemeFile(path) => {
+                format!("library-theme-invalid-{}", file_name(&path))
+            }
         }
     }
 
@@ -158,17 +157,9 @@ impl Item {
         }
     }
 
-    /// Whether the row marks the object as one that cannot work as written.
-    pub(super) fn is_invalid(&self) -> bool {
-        match self {
-            Self::RegexRule(listed) => !listed.valid,
-            Self::Macro(listed) => listed.error.is_some(),
-            Self::Theme(theme) => theme.preview().is_none(),
-            Self::WorldBook(_)
-            | Self::SamplingPreset(_)
-            | Self::GlobalPreset(_)
-            | Self::SystemPrompt(_) => false,
-        }
+    /// Whether it is a macro whose template cannot expand, which its row and label say.
+    pub(super) fn is_invalid_macro(&self) -> bool {
+        matches!(self, Self::Macro(listed) if listed.error.is_some())
     }
 
     /// The markdown the details show, when the object holds any.
@@ -365,7 +356,7 @@ impl Library {
             Item::Theme(theme) => theme.label(),
             Item::SamplingPreset(_) | Item::SystemPrompt(_) => item.name().to_owned(),
             Item::WorldBook(_) | Item::GlobalPreset(_) | Item::Macro(_) => {
-                let invalid = item.is_invalid().then(|| "Invalid".to_owned());
+                let invalid = item.is_invalid_macro().then(|| "Invalid".to_owned());
                 let mut parts = vec![item.name().to_owned()];
                 parts.extend(self.row_summary(item, cx));
                 parts.extend(invalid);

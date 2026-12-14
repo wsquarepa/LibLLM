@@ -180,7 +180,7 @@ impl Library {
     /// The list box option of the object at `position`.
     fn row(&self, position: usize, layout: Layout, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let item = self.browser.at(position)?;
-        let selector = item.selector();
+        let selector = item.selector(self.browser.kind);
         let selected = self.browser.cursor() == Some(position);
         let (clicked, pressed) = (item.id(), item.id());
         let frame = v_flex()
@@ -242,7 +242,7 @@ impl Library {
                 h_flex()
                     .gap_2()
                     .child(name)
-                    .children(item.is_invalid().then(|| invalid_mark(cx))),
+                    .children(item.is_invalid_macro().then(|| invalid_mark(cx))),
             )
             .children(self.row_summary(item, cx).map(|summary| {
                 div()

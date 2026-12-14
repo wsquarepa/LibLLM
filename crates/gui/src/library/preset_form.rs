@@ -74,16 +74,15 @@ impl<T: GlobalPreset + Into<AnyPreset>> PresetForm<T> {
     }
 
     /// The request that stores `preset`, as the form spells it, for `editor` as the preset the
-    /// editor started from.
-    pub(super) fn save(&self, editor: EditorId, preset: T) -> LibraryEvent
-    where
-        Draft: From<GlobalDraft<T>>,
-    {
-        let draft = GlobalDraft {
-            id: self.original.id,
-            preset,
-        };
-        LibraryRequest::save(editor, draft.into()).into()
+    /// editor started from. `draft` is the [`Draft`] of its kind.
+    pub(super) fn save(
+        &self,
+        editor: EditorId,
+        preset: T,
+        draft: fn(GlobalDraft<T>) -> Draft,
+    ) -> LibraryEvent {
+        let id = self.original.id;
+        LibraryRequest::save(editor, draft(GlobalDraft { id, preset })).into()
     }
 
     /// Takes `stored` for the draft the form is compared with and the next save overwrites.

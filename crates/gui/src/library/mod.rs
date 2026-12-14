@@ -716,6 +716,11 @@ impl Library {
         self.cursor_card()
     }
 
+    /// Whether there is a card or a row at the cursor.
+    fn has_selection(&self) -> bool {
+        self.selected().is_some() || self.browser.selected().is_some()
+    }
+
     fn selected_target(&self) -> Option<PortraitId> {
         self.browser
             .kind
@@ -856,7 +861,7 @@ impl Library {
     /// left at the cursor to show the details of.
     fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         let in_details = self.detail_focus.contains_focused(window, cx);
-        if self.selected().is_none() && self.browser.selected().is_none() {
+        if !self.has_selection() {
             self.detail_view = false;
             if in_details {
                 window.focus(&self.filter_focus(cx), cx);
@@ -1009,7 +1014,7 @@ impl Library {
             None => self.browser.selected().map(|item| {
                 let mut contents = vec![detail_panel::heading(item.name()).into_any_element()];
                 contents.extend(self.item_details(item, window, cx));
-                (item.selector(), contents)
+                (item.selector(kind), contents)
             }),
         };
         let Some((selector, mut contents)) = described else {

@@ -15,7 +15,7 @@ use super::editor::{
 };
 use super::preset_form::{GlobalDraft, PresetForm};
 use super::turn_prompt_preview::beside_preview;
-use super::{Kind, LibraryEvent};
+use super::{Draft, Kind, LibraryEvent};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
@@ -126,7 +126,9 @@ impl LibraryEditor for ContextEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        Ok(self.form.save(editor, self.preset(cx)))
+        Ok(self
+            .form
+            .save(editor, self.preset(cx), Draft::ContextPreset))
     }
 
     fn continue_on(&mut self, stored: GlobalDraft<ContextPreset>) {

@@ -11,7 +11,7 @@ use super::editor::{
 };
 use super::preset_form::{GlobalDraft, PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
-use super::{Kind, LibraryEvent};
+use super::{Draft, Kind, LibraryEvent};
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_PREFIX_SELECTOR: &str = "reasoning-editor-prefix";
@@ -121,7 +121,9 @@ impl LibraryEditor for ReasoningEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        Ok(self.form.save(editor, self.preset(cx)))
+        Ok(self
+            .form
+            .save(editor, self.preset(cx), Draft::ReasoningPreset))
     }
 
     fn continue_on(&mut self, stored: GlobalDraft<ReasoningPreset>) {

@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
 use super::preset_form::{GlobalDraft, PresetForm, text_input};
 use super::turn_prompt_preview::beside_preview;
-use super::{Kind, LibraryEvent};
+use super::{Draft, Kind, LibraryEvent};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -478,7 +478,9 @@ impl LibraryEditor for InstructEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        Ok(self.form.save(editor, self.preset(cx)))
+        Ok(self
+            .form
+            .save(editor, self.preset(cx), Draft::InstructPreset))
     }
 
     fn continue_on(&mut self, stored: GlobalDraft<InstructPreset>) {

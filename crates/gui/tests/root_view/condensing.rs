@@ -16,7 +16,7 @@ use adamantine_gui::chat_view::{
     summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::{Database, SessionChanges, Under};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -171,6 +171,41 @@ async fn the_rows_under_a_new_summary_keep_their_focus_and_text(cx: &mut TestApp
         });
         assert!(focused, "condensed first: {condensed_first}");
     }
+}
+
+#[gpui::test]
+async fn a_summary_put_in_as_the_list_changes_size_scrolls_it_nowhere(cx: &mut TestAppContext) {
+    let WaitingSend {
+        runtime: _runtime,
+        held,
+        view,
+        mut visual,
+        _data_dir,
+        ..
+    } = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&view, &mut visual);
+    visual.simulate_resize(size(px(700.), px(500.)));
+    focus_message(&mut visual, 1);
+    let first = bounds_of(&mut visual, leak(message_selector(0))).top();
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    // The line that says so takes its height from the list, in the frame that first draws the
+    // Summary.
+    let _server_lost = visual.update(|_, cx| {
+        cx.observe(&chat, |chat, cx| {
+            if chat.read(cx).unsent_count() > 0 && chat.read(cx).unavailable().is_none() {
+                chat.update(cx, |chat, cx| chat.disconnect("No server".to_owned(), cx));
+            }
+        })
+    });
+
+    held.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.unavailable().is_some())
+    });
+
+    // The line over the messages that are no longer sent is the first thing in the list now.
+    let now_first = bounds_of(&mut visual, NOT_SENT_DIVIDER_SELECTOR).top();
+    assert_eq!(now_first, first);
 }
 
 #[gpui::test]

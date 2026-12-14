@@ -55,7 +55,8 @@ impl HeldRow {
 impl ChatView {
     /// What stays in place should the list change size: the message that has the focus or is being
     /// edited, if it is in view, and otherwise the one at the top edge. `None` for a list that
-    /// goes on following its end, as it always does while a reply streams.
+    /// goes on following its end, as it always does while a reply streams, and in the frame that
+    /// adds or removes rows, since the positions of the last one are those of other rows.
     pub(super) fn held_row(&self, window: &Window, cx: &App) -> Option<HeldRow> {
         let (list, offset) = (self.list_bounds?, self.scroll.offset().y);
         let top_of = |child| Some(self.scroll.bounds_for_item(child)?.top() + offset - list.top());
@@ -66,7 +67,10 @@ impl ChatView {
             })
         };
         let rows = &self.open.rows;
-        if self.is_following() && self.is_generating() {
+        // The strip under the rows is the last child.
+        let end = self.list_child_index(rows.len());
+        let drawn = |child| self.scroll.bounds_for_item(child).is_some();
+        if (self.is_following() && self.is_generating()) || !drawn(end) || drawn(end + 1) {
             return None;
         }
         let focused = rows

@@ -20,6 +20,7 @@ const EMPTY: &str = "Type a message to send it.";
 const REPLYING: &str = "Wait for the reply, or press Esc to stop it.";
 const RELOADING: &str = "Wait for the reply to be stored.";
 const MOVING_BRANCH: &str = "Wait for the other branch to open.";
+const OPENING: &str = "Wait for the chat to open.";
 const EDIT_OPEN: &str = "Save or cancel the open edit first.";
 
 /// Runs one task at a time until Send is refused for `reason`.
@@ -378,4 +379,30 @@ async fn nothing_is_asked_for_until_the_branch_switched_to_is_on_screen(cx: &mut
         shown_texts(&view, &visual),
         ["Opening question", "alpha and omega"]
     );
+}
+
+#[gpui::test]
+async fn enter_says_to_wait_while_a_chat_is_opened(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    save_chat_config(&server, None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    type_message(&mut visual, "/clear");
+    let held = hold_write_lock();
+    press_enter(&mut visual);
+    visual.run_until_parked();
+
+    type_anew(&mut visual, "Hello");
+    assert_refused(&view, &mut visual, OPENING);
+
+    store_what_waits(held, &mut visual);
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(chat_note(&view, &visual), None);
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| {
+        shown_texts(&view, visual).first().map(String::as_str) == Some("Hello")
+    });
 }

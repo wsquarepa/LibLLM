@@ -479,11 +479,13 @@ impl AppView {
         let display = Arc::clone(&self.display);
         let live = self.portraits.live_keys();
         self.sessions_opening = Some(opening.clone());
+        self.publish_opening(cx);
         self.read(
             Read::Sessions,
             move |db| read_sessions(db, &opening, &display, &live),
             move |view, read, window, cx| {
                 view.sessions_opening = None;
+                view.publish_opening(cx);
                 view.sessions_read(read, on_failure, window, cx);
             },
             cx,
@@ -583,18 +585,31 @@ impl AppView {
         failed: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Asked {
-        self.write(
+        let asked = self.write(
             asked,
             write,
-            move |view, written, window, cx| match written {
-                Ok(written) => done(view, written, window, cx),
-                Err(error) => {
-                    tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
-                    failed(view, format!("{error:#}"), window, cx);
+            move |view, written, window, cx| {
+                match written {
+                    Ok(written) => done(view, written, window, cx),
+                    Err(error) => {
+                        tracing::error!(operation, error = %error_chain(error.as_ref()), "app_view.sessions");
+                        failed(view, format!("{error:#}"), window, cx);
+                    }
                 }
+                view.publish_opening(cx);
             },
             cx,
-        )
+        );
+        self.publish_opening(cx);
+        asked
+    }
+
+    /// Tells the chat whether sessions are being read or stored, which may be about to open one.
+    fn publish_opening(&self, cx: &mut Context<Self>) {
+        let opening =
+            self.sessions_opening.is_some() || self.work.last_asked::<SessionWrite>().is_some();
+        self.chat
+            .update(cx, |chat, cx| chat.set_opening(opening, cx));
     }
 
     pub(super) fn fail_in_sidebar(&mut self, message: String, cx: &mut Context<Self>) {
@@ -618,11 +633,8 @@ impl AppView {
     }
 
     /// Opens a new session as [`AppView::create_session`] does and sends the composer's draft in
-    /// it. Does nothing while sessions are being read or stored, which may be about to open one.
+    /// it.
     pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
-        if self.sessions_opening.is_some() || self.work.last_asked::<SessionWrite>().is_some() {
-            return;
-        }
         let config_path = self.config_path(cx);
         self.write_sessions(
             "create",

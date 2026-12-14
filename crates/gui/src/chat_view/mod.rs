@@ -904,6 +904,9 @@ pub struct ChatView {
     path_writes: usize,
     /// Whether such a write has landed and the owner has yet to show where it led.
     branch_moved: bool,
+    /// Whether the owner may be about to open a session, which a message then waits for rather
+    /// than start another.
+    opening: bool,
     /// The turns, and the database reads of counts, which go on after their task is dropped.
     in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -990,6 +993,7 @@ impl ChatView {
             last_write: None,
             path_writes: 0,
             branch_moved: false,
+            opening: false,
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1036,6 +1040,13 @@ impl ChatView {
     /// Whether the Branch on screen may not be the one that is stored.
     fn is_moving_branch(&self) -> bool {
         self.path_writes > 0 || self.branch_moved
+    }
+
+    pub(crate) fn set_opening(&mut self, opening: bool, cx: &mut Context<Self>) {
+        if self.opening != opening {
+            self.opening = opening;
+            cx.notify();
+        }
     }
 
     /// The chips of the composer footer.

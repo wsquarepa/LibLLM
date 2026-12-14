@@ -56,6 +56,7 @@ pub(super) enum Blocked {
     SavingReply,
     SavingEdit,
     MovingBranch,
+    OpeningSession,
     ReadingFiles,
     Empty,
     EditOpen,
@@ -89,6 +90,7 @@ impl Blocked {
             Self::SavingReply => "Wait for the reply to be saved.",
             Self::SavingEdit => "Wait for the edit to be saved.",
             Self::MovingBranch => "Wait for the other branch to open.",
+            Self::OpeningSession => "Wait for the chat to open.",
             Self::ReadingFiles => "Wait for the attached files to be read.",
             Self::Empty => "Type a message to send it.",
             Self::EditOpen => EDIT_IS_OPEN,
@@ -182,6 +184,8 @@ impl ChatView {
             Some(blocked)
         } else if matches!(self.open.turn, TurnState::Reloading { .. }) {
             Some(Blocked::Reloading)
+        } else if self.open.session.is_none() && self.opening {
+            Some(Blocked::OpeningSession)
         } else if self.attachments.is_reading() {
             Some(Blocked::ReadingFiles)
         } else {

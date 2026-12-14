@@ -627,9 +627,13 @@ async fn a_switch_that_fails_once_its_book_is_off_the_screen_says_so_in_a_toast(
     let shown = capture_feedback(cx);
     let (startup, books) = world_books_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    show_world_books(&mut visual);
-    for away in [book_row(books.beta), LIBRARY_CLOSE_SELECTOR] {
+    for away in [
+        book_row(books.beta),
+        leak(rail_selector(Kind::Macro)),
+        LIBRARY_CLOSE_SELECTOR,
+    ] {
         shown.borrow_mut().clear();
+        show_world_books(&mut visual);
         click(&mut visual, book_row(books.alpha));
         let held = HeldConfigWrite::new();
         click_unsettled(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);

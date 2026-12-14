@@ -172,7 +172,7 @@ impl Recovery<'_> {
                     plain_size(point)
                 );
                 match self.keys {
-                    Some(_) => format!("{row}  {}", menu_status(&point.key_status)),
+                    Some(_) => format!("{row}  {}", point.key_status_label()),
                     None => row,
                 }
             })
@@ -561,13 +561,6 @@ fn print_restore_target(point: &BackupPoint) {
 }
 
 fn print_menu_choice(point: &BackupPoint) {
-    let status = match &point.key_status {
-        KeyStatus::Current => "current passkey".to_owned(),
-        KeyStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
-        KeyStatus::ArchivedUnknown => "archived, fingerprint unknown".to_owned(),
-        KeyStatus::Unencrypted => "not encrypted".to_owned(),
-        KeyStatus::BaseMissing => "base missing, key unknown".to_owned(),
-    };
     println!();
     println!("Backup ID:        {}", point.id);
     println!("Full backup:      {}", point.chain_root);
@@ -578,7 +571,7 @@ fn print_menu_choice(point: &BackupPoint) {
         "Created at (UTC): {}",
         point.created_at.format("%Y-%m-%d %H:%M:%S")
     );
-    println!("Status:           {status}");
+    println!("Status:           {}", point.key_status_label());
     println!();
 }
 
@@ -590,15 +583,6 @@ fn status(key: &KeyStatus) -> String {
         KeyStatus::ArchivedUnknown => "archived unknown".to_owned(),
         KeyStatus::Unencrypted => "n/a".to_owned(),
         KeyStatus::BaseMissing => "base missing".to_owned(),
-    }
-}
-
-/// The last column of the menu's backup list.
-fn menu_status(key: &KeyStatus) -> String {
-    match key {
-        KeyStatus::Archived(fp) => format!("archived  fp:{}", &fp[..8.min(fp.len())]),
-        KeyStatus::ArchivedUnknown | KeyStatus::Unencrypted => "archived  fp:unknown".to_owned(),
-        KeyStatus::Current | KeyStatus::BaseMissing => status(key),
     }
 }
 

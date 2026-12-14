@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{Database, sampling_presets};
+use super::{Database, author_note_columns, sampling_presets};
 use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::character::CharacterId;
@@ -172,22 +172,11 @@ fn join_truncated_names(names: &[&str]) -> String {
     }
 }
 
-fn author_note_columns(session: &Session) -> (Option<&str>, i64, i64) {
-    match session.author_note.as_ref() {
-        Some(note) => (
-            Some(note.text.as_str()),
-            note.depth as i64,
-            note.at_top as i64,
-        ),
-        None => (None, i64::from(DEFAULT_DEPTH), 0),
-    }
-}
-
 fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<()> {
     let now = now_iso8601();
     let name = derived_name(conn, session)?;
     let head_id = session.tree.head().map(|h| h as i64);
-    let (note_text, note_depth, note_at_top) = author_note_columns(session);
+    let (note_text, note_depth, note_at_top) = author_note_columns(session.author_note.as_ref());
 
     conn.execute(
         "INSERT INTO sessions (id, display_name, model, system_prompt_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)

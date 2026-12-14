@@ -7,7 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::named_rows::{NamedTable, require_row, stored_name};
-use super::{Database, StoredPicture, picture_key, pictures};
+use super::{Database, StoredPicture, author_note_columns, picture_key, pictures};
 use crate::error::{DbError, ObjectKind, Result, query_error};
 use adamantine_core::character::{CharacterCard, CharacterId};
 use adamantine_core::session::now_iso8601;
@@ -43,17 +43,6 @@ type CharacterRow = (
     i64,
     Option<String>,
 );
-
-fn author_note_columns(card: &CharacterCard) -> (Option<&str>, i64, i64) {
-    match card.author_note.as_ref() {
-        Some(note) => (
-            Some(note.text.as_str()),
-            note.depth as i64,
-            note.at_top as i64,
-        ),
-        None => (None, adamantine_core::author_note::DEFAULT_DEPTH as i64, 0),
-    }
-}
 
 fn alternate_greetings_json(card: &CharacterCard) -> Result<String> {
     serde_json::to_string(&card.alternate_greetings).map_err(|source| DbError::Json {
@@ -108,7 +97,7 @@ fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -
         ; {
             let name = stored_name(CHARACTERS.kind, &card.name)?;
             let alternate_greetings = alternate_greetings_json(card)?;
-            let (note_text, note_depth, note_at_top) = author_note_columns(card);
+            let (note_text, note_depth, note_at_top) = author_note_columns(card.author_note.as_ref());
             let renamed = load_character_name(conn, id)? != name;
             let changed = conn
                 .execute(
@@ -221,7 +210,7 @@ impl Database {
                 let name = stored_name(CHARACTERS.kind, &card.name)?;
                 let now = now_iso8601();
                 let alternate_greetings = alternate_greetings_json(card)?;
-                let (note_text, note_depth, note_at_top) = author_note_columns(card);
+                let (note_text, note_depth, note_at_top) = author_note_columns(card.author_note.as_ref());
                 let picture_key = picture_png.map(picture_key);
                 self.conn.execute(
                     "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)

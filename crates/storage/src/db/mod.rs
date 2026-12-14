@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, Row, config::DbConfig, types::Type};
 use uuid::Uuid;
 
 use crate::error::{DbError, Result, query_error};
+use adamantine_core::author_note::{AuthorNote, DEFAULT_DEPTH};
 use adamantine_core::crypto::{DerivedKey, chmod_0600, with_suffix};
 use adamantine_core::text::error_chain;
 
@@ -80,6 +81,18 @@ fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
     source
         .sqlite_error()
         .is_some_and(|error| error.extended_code == extended_code)
+}
+
+/// The text, depth and placement columns that hold the Author's Note of a session or character.
+fn author_note_columns(note: Option<&AuthorNote>) -> (Option<&str>, i64, i64) {
+    match note {
+        Some(note) => (
+            Some(note.text.as_str()),
+            i64::from(note.depth),
+            i64::from(note.at_top),
+        ),
+        None => (None, i64::from(DEFAULT_DEPTH), 0),
+    }
 }
 
 /// Reads the UUID stored as text in column `index` of `row`.

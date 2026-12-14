@@ -2170,29 +2170,53 @@ async fn restoring_a_built_in_restored_elsewhere_meanwhile_says_there_is_nothing
 }
 
 #[gpui::test]
-async fn a_restore_refused_once_another_section_shows_says_so_in_a_toast(cx: &mut TestAppContext) {
+async fn a_restore_refused_once_the_list_is_off_the_screen_says_so_in_a_toast(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let feedback = capture_feedback(cx);
-    let (view, mut visual) = open_instruct_library_after(cx, |db| {
+    let (_view, mut visual) = open_instruct_library_after(cx, |db| {
         let renamed = InstructPreset {
             name: "Mine".to_owned(),
             ..bundled_chatml()
         };
         preset_store::save(db, chatml_id(), &renamed).unwrap();
+        preset_store::create(db, &squatter()).unwrap();
     });
-    click(&mut visual, instruct_row(chatml_id()));
-    click(&mut visual, action(Kind::InstructPreset, Act::Restore));
-    let held = hold_write_lock_then(format!(
-        "UPDATE instruct_presets SET name = 'ChatML', name_key = 'chatml' WHERE id = '{}'",
-        alpaca_id()
-    ));
-    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    type Leave = fn(&mut VisualTestContext);
+    let leaves: [(&str, Leave); 4] = [
+        ("another section", |visual| {
+            click_unsettled(visual, leak(rail_selector(Kind::SamplingPreset)));
+        }),
+        ("the details of a narrow window", |visual| {
+            visual.simulate_resize(size(px(NARROW_WINDOW), px(720.)));
+            click_unsettled(visual, instruct_row(chatml_id()));
+        }),
+        ("a filter that nothing matches", |visual| {
+            press_unsettled(visual, filter_shortcut());
+            visual.simulate_input("zz");
+        }),
+        ("an editor", |visual| press_unsettled(visual, NEW_ITEM_KEYS)),
+    ];
+    for (shown, leave) in leaves {
+        feedback.borrow_mut().clear();
+        visual.simulate_resize(size(px(WIDE_WINDOW), px(720.)));
+        // The way through another section empties the filter.
+        for kind in [Kind::SamplingPreset, Kind::InstructPreset] {
+            click(&mut visual, leak(rail_selector(kind)));
+        }
+        click(&mut visual, instruct_row(chatml_id()));
+        click(&mut visual, action(Kind::InstructPreset, Act::Restore));
+        let held = hold_write_lock();
+        click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
-    click_unsettled(&mut visual, leak(rail_selector(Kind::SamplingPreset)));
-    store_what_waits(held, &mut visual);
+        leave(&mut visual);
+        visual.run_until_parked();
+        store_what_waits(held, &mut visual);
 
-    assert_toast_text(&feedback, "Could not restore the preset");
-    assert_eq!(list_note(&view, &visual), None);
+        let toast = FeedbackText::Toast("Could not restore the preset".into());
+        assert_eq!(feedback.borrow().last(), Some(&toast), "behind {shown}");
+    }
 }
 
 fn alpaca_id() -> Uuid {

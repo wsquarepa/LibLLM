@@ -162,10 +162,9 @@ impl Library {
         .track_scroll(&self.browser.scroll);
         // The World book's note stands at its switch, in the details.
         let note = self
-            .browser
-            .note
-            .clone()
-            .filter(|_| self.browser.kind != Kind::WorldBook);
+            .note()
+            .filter(|_| self.browser.kind != Kind::WorldBook)
+            .cloned();
         list.child(rows)
             .children(note.map(|note| {
                 div()

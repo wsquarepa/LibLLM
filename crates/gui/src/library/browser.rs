@@ -15,7 +15,7 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextViewState;
 use uuid::Uuid;
 
-use super::grid::name_matches;
+use super::grid::{Layout, name_matches};
 use super::items::{Item, RowId};
 use super::request::{LibraryRequest, RowItem, with_preset_kind};
 use super::{Kind, Library};
@@ -354,12 +354,27 @@ impl Library {
         self.browser.selected()?.id().uuid()
     }
 
-    /// Why the last change asked of the list, or of its selected row, did nothing.
-    pub fn note(&self) -> Option<&str> {
-        match self.browser.kind {
-            Kind::RegexRule => self.regex.error.as_deref(),
-            _ => self.browser.note.as_deref(),
-        }
+    /// Whether what draws [`Self::note`] is on screen: the details for a World book, else the list,
+    /// which has no room for it in place of rows, except above the regex rules.
+    pub(super) fn draws_note(&self) -> bool {
+        let wide = self.layout == Layout::Wide;
+        let (list, details) = (wide || !self.detail_view, wide || self.detail_view);
+        let drawn = match self.browser.kind {
+            Kind::WorldBook => details && self.browser.selected().is_some(),
+            Kind::RegexRule => list && self.stored_count(Kind::RegexRule) != Some(0),
+            _ => list && self.browser.status().is_none(),
+        };
+        drawn && !self.holds_editor_or_import()
+    }
+
+    /// Why the last change asked of the list, or of its selected row, did nothing, while that is
+    /// drawn.
+    pub fn note(&self) -> Option<&SharedString> {
+        let note = match self.browser.kind {
+            Kind::RegexRule => &self.regex.error,
+            _ => &self.browser.note,
+        };
+        note.as_ref().filter(|_| self.draws_note())
     }
 
     /// Why the name typed into the row being renamed was refused.

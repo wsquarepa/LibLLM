@@ -429,6 +429,8 @@ pub struct Library {
     detail_text: DetailText,
     /// The code block Copy in the detail panel that confirms the last copy, while it does.
     code_copied: Option<Confirmation<CopiedBlock>>,
+    /// The layout last drawn.
+    layout: Layout,
     /// Whether the narrow layout shows the details instead of the grid.
     detail_view: bool,
     changing_picture: bool,
@@ -499,6 +501,7 @@ impl Library {
             grid: CardGrid::new(cx),
             detail_text: DetailText::default(),
             code_copied: None,
+            layout: Layout::Wide,
             detail_view: false,
             changing_picture: false,
             picture_failure: None,
@@ -780,6 +783,7 @@ impl Library {
     /// Keeps the focused control on screen when the window's width changes the layout, or nothing is
     /// left at the cursor to show the details of.
     fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout = layout;
         let in_details = self.detail_focus.contains_focused(window, cx);
         if !self.has_selection() {
             self.detail_view = false;

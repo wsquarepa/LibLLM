@@ -83,24 +83,25 @@ impl Library {
     }
 
     /// Says why the last change asked of the list of `kind`, or of its selected row, did nothing,
-    /// or, with `None`, clears what was said. Returns `false`, and does nothing, while another list
-    /// or an empty one is on show, which has no place to say it.
+    /// or, with `None`, clears what was said. Returns `false`, and says nothing, while what would
+    /// draw it is off the screen.
     pub(crate) fn show_note(
         &mut self,
         kind: Kind,
         note: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if kind != self.browser.kind || self.stored_count(kind) == Some(0) {
+        if kind != self.browser.kind {
             return false;
         }
-        let note = note.map(Into::into);
+        let drawn = self.draws_note();
+        let note = note.filter(|_| drawn).map(Into::into);
         match kind {
             Kind::RegexRule => self.regex.error = note,
             _ => self.browser.note = note,
         }
         cx.notify();
-        true
+        drawn
     }
 
     /// Answers `editor`, whose draft is stored as `draft`, as [`Self::saved`] does.

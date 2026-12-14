@@ -3377,7 +3377,7 @@ pub(crate) fn menu_row(view: &Entity<AppView>, visual: &VisualTestContext) -> Op
 }
 
 pub(crate) fn list_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    library(view, visual).read_with(visual, |library, _| library.note().map(str::to_owned))
+    library(view, visual).read_with(visual, |library, _| library.note().map(ToString::to_string))
 }
 
 pub(crate) fn rename_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {

@@ -711,6 +711,7 @@ async fn a_refused_delete_that_finds_no_rule_left_leaves_the_narrow_details(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let [only, ..] = three_rules();
     let (_view, mut visual, ids) = open_regex_rules_in(cx, &[only], NARROW_WINDOW);
     click(&mut visual, rule_row(ids[0]));
@@ -722,6 +723,24 @@ async fn a_refused_delete_that_finds_no_rule_left_leaves_the_narrow_details(
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert!(rendered(&mut visual, EMPTY_SELECTOR).is_some());
+    assert_toast_text(&feedback, "Could not change the regex rules");
+}
+
+#[gpui::test]
+async fn a_refused_delete_in_the_narrow_details_is_raised_as_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (_view, mut visual, ids) = open_regex_rules_in(cx, &three_rules(), NARROW_WINDOW);
+    click(&mut visual, rule_row(ids[0]));
+    click(&mut visual, action(Kind::RegexRule, Act::Delete));
+    stored_database()
+        .delete_regex_rule(ids[0])
+        .expect("the rule is deleted behind the app");
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_some());
+    assert_toast_text(&feedback, "Could not change the regex rules");
 }
 
 #[gpui::test]

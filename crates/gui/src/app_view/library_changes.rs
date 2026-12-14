@@ -748,8 +748,8 @@ impl AppView {
         self.show_listing(listing, window, cx);
     }
 
-    /// Says `reason` at the list of `kind` in `library`, or in a toast titled `title` while that list
-    /// is not on show or is empty.
+    /// Says `reason` at the list of `kind` in `library`, or for a World book at the switch of the
+    /// selected one, or in a toast titled `title` while that is off the screen.
     fn say_at_list(
         &self,
         library: &Entity<Library>,
@@ -811,9 +811,7 @@ impl AppView {
             LibraryRequest::SetGlobal { id, .. }
                 if self.shows_library(library) && library.read(cx).selected_row() == Some(*id) =>
             {
-                library.update(cx, |library, cx| {
-                    library.show_note(Kind::WorldBook, Some(reason), cx);
-                });
+                self.say_at_list(library, Kind::WorldBook, title, reason, window, cx);
             }
             _ if request.list() == StoredList::RegexRules => {
                 if let LibraryRequest::MoveRule { .. } = request {

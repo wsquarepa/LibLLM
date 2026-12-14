@@ -48,14 +48,14 @@ use adamantine_gui::library::world_book_editor::{
     WorldBookEditor, entry_row_selector, key_chip_selector,
 };
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
-    object_selector, rail_selector,
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::row_selector as ordered_row_selector;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
-use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -633,15 +633,18 @@ async fn a_switch_that_cannot_save_the_configuration_says_why_beside_it_until_it
     std::fs::write(adamantine_config::config_path(), "worldbooks = [")
         .expect("the config is overwritten");
 
-    click(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
+    for width in [WIDE_WINDOW, NARROW_WINDOW] {
+        visual.simulate_resize(size(px(width), px(720.)));
+        click(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
 
-    assert!(rendered(&mut visual, WORLD_BOOK_NOTE_SELECTOR).is_some());
-    let note = list_note(&view, &visual);
-    assert!(
-        note.as_deref()
-            .is_some_and(|note| note.starts_with("failed to parse")),
-        "{note:?}"
-    );
+        assert!(rendered(&mut visual, WORLD_BOOK_NOTE_SELECTOR).is_some());
+        let note = list_note(&view, &visual);
+        assert!(
+            note.as_deref()
+                .is_some_and(|note| note.starts_with("failed to parse")),
+            "{note:?}"
+        );
+    }
 
     std::fs::remove_file(adamantine_config::config_path()).expect("the config is removed");
     click(&mut visual, WORLD_BOOK_GLOBAL_SELECTOR);
@@ -658,12 +661,14 @@ async fn a_switch_that_fails_once_its_book_is_off_the_screen_says_so_in_a_toast(
     let shown = capture_feedback(cx);
     let (startup, books) = world_books_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    for away in [
-        book_row(books.beta),
-        leak(rail_selector(Kind::Macro)),
-        LIBRARY_CLOSE_SELECTOR,
+    for (width, away) in [
+        (NARROW_WINDOW, LIBRARY_BACK_SELECTOR),
+        (WIDE_WINDOW, book_row(books.beta)),
+        (WIDE_WINDOW, leak(rail_selector(Kind::Macro))),
+        (WIDE_WINDOW, LIBRARY_CLOSE_SELECTOR),
     ] {
         shown.borrow_mut().clear();
+        visual.simulate_resize(size(px(width), px(720.)));
         show_world_books(&mut visual);
         click(&mut visual, book_row(books.alpha));
         let held = HeldConfigWrite::new();

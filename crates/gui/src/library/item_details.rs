@@ -239,7 +239,7 @@ impl Library {
             .on_click(cx.listener(move |library, checked: &bool, _, cx| {
                 library.set_world_book_global(id, *checked, cx);
             }));
-        let note = self.browser.note.clone().map(|note| {
+        let note = self.note().cloned().map(|note| {
             div()
                 .id("library-world-book-note")
                 .debug_selector(|| WORLD_BOOK_NOTE_SELECTOR.to_owned())

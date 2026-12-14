@@ -573,7 +573,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     click(&mut visual, character_card(BOB_NAME));
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
-        Some("No description".to_owned())
+        Some("No About text".to_owned())
     );
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 

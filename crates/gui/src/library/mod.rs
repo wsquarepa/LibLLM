@@ -701,7 +701,7 @@ impl Library {
         {
             self.picture_failure = None;
         }
-        self.detail_text = DetailText::of(self.selected(), cx);
+        self.detail_text = DetailText::of(self.described(), cx);
         cx.notify();
     }
 
@@ -947,9 +947,9 @@ impl Library {
             .rounded_br(inner_corner(cx));
         let kind = self.browser.kind;
         let described = match kind.cards() {
-            Some(_) => self.selected().map(|entry| {
+            Some(cards) => self.selected().map(|entry| {
                 let selector = object_selector(kind, entry.id.uuid());
-                (selector, self.card_details(entry, window, cx))
+                (selector, self.card_details(cards, entry, window, cx))
             }),
             None => self.browser.selected().map(|item| {
                 let mut contents = vec![detail_panel::heading(item.name()).into_any_element()];

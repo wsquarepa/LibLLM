@@ -22,7 +22,7 @@ use super::{
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape, section_label};
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, search_field};
-use crate::library::detail::{DetailText, NO_DESCRIPTION, written};
+use crate::library::detail::{DetailText, written};
 use crate::library::grid::{
     CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, picture_request,
     render_card_grid, request_pictures,
@@ -53,8 +53,6 @@ pub(super) struct PickerWords {
     pub(super) kind: CardKind,
     /// The filter's name and placeholder.
     pub(super) search: &'static str,
-    /// Over the description of the card shown beside the grid.
-    pub(super) description: &'static str,
     /// Opens the sentence about a card that cannot be read, as in "This card".
     pub(super) this_card: &'static str,
     pub(super) nothing_listed: &'static str,
@@ -175,7 +173,7 @@ impl CardPicker {
     /// The stored text the detail panel shows for the card it describes.
     pub fn about(&self) -> Option<String> {
         let described = self.described.as_ref().filter(|card| card.id.is_some())?;
-        let about = written(described.about.as_deref()).unwrap_or(NO_DESCRIPTION);
+        let about = written(described.about.as_deref()).unwrap_or(self.words.kind.no_text());
         Some(about.to_owned())
     }
 
@@ -247,7 +245,8 @@ impl CardPicker {
         let card = self.card_to_describe();
         if card != self.described.as_ref() {
             let card = card.cloned();
-            self.detail_text = DetailText::of(card.as_ref(), cx);
+            self.detail_text =
+                DetailText::of(card.as_ref().map(|card| (self.words.kind, card)), cx);
             self.described = card;
         }
         cx.notify();
@@ -303,9 +302,9 @@ impl CardPicker {
                     .child(self.refusal(problem))
                     .into_any_element()
             }));
-            contents.push(section_label(self.words.description, cx).into_any_element());
+            contents.push(section_label(self.words.kind.text_heading(), cx).into_any_element());
             let missing = match card.id {
-                Some(_) => NO_DESCRIPTION,
+                Some(_) => self.words.kind.no_text(),
                 None => WITHOUT_DESCRIPTION,
             };
             contents.push(

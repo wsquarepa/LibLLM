@@ -492,7 +492,7 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
     assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
     assert_eq!(
         wizard_about(&view, &visual).as_deref(),
-        Some("No description"),
+        Some("No About text"),
         "the panel follows what the filter lists first"
     );
 
@@ -525,7 +525,7 @@ async fn the_wizard_side_panel_shows_about_and_the_first_message_of_the_card_at_
 
     assert_eq!(
         wizard_about(&view, &visual).as_deref(),
-        Some("No description")
+        Some("No About text")
     );
     assert_eq!(rendered(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR), None);
 }
@@ -541,10 +541,10 @@ async fn the_wizard_details_show_unsupported_tags_literally(cx: &mut TestAppCont
             "name": "Aaron",
             "description": "The model-facing definition.",
             "creator_notes": "Knows <sample>*much*</sample>.",
-            "first_mes": "<think>\nplan\n</think>"
+            "first_mes": "<think>\nplan\n</think>\n\nHello {{user}}, I am {{char}}."
         }"#,
     );
-    import_persona(&db, "Abe", "Says <aside-note>hello</aside-note>.");
+    import_persona(&db, "Abe", "{{user}} says <aside-note>hello</aside-note>.");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_wizard(&view, &mut visual);
@@ -559,7 +559,10 @@ async fn the_wizard_details_show_unsupported_tags_literally(cx: &mut TestAppCont
 
     assert_eq!(
         shown(&view, &visual),
-        ["Knows <sample>much</sample>.", "<think>\nplan\n</think>"]
+        [
+            "Knows <sample>much</sample>.",
+            "<think>\nplan\n</think>\nHello User, I am Aaron."
+        ]
     );
 
     keys(&mut visual, "space");
@@ -568,7 +571,7 @@ async fn the_wizard_details_show_unsupported_tags_literally(cx: &mut TestAppCont
 
     assert_eq!(
         shown(&view, &visual),
-        ["Says <aside-note>hello</aside-note>."]
+        ["Abe says <aside-note>hello</aside-note>."]
     );
 }
 

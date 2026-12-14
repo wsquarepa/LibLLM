@@ -23,7 +23,6 @@ use crate::portrait::PortraitId;
 const WORDS: PickerWords = PickerWords {
     kind: CardKind::Character,
     search: "Search characters",
-    description: "DESCRIPTION",
     this_card: "This card",
     nothing_listed: "No character to show",
 };

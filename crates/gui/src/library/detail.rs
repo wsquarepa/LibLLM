@@ -2,6 +2,9 @@
 //! Change picture, About and first message.
 
 use adamantine_app::characters::LibraryEntry;
+use adamantine_app::message_header::role_name;
+use adamantine_app::prompt::RoleNames;
+use adamantine_core::session::Role;
 use gpui::{AnyElement, AppContext as _, Context, Div, Entity, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::text::TextViewState;
@@ -9,7 +12,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, FIRST_MESSAGE_SELECTOR, Library,
+    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library,
     PICTURE_ERROR_SELECTOR, chat_count_label,
 };
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
@@ -25,10 +28,36 @@ const IDENTITY: IdentityShape = IdentityShape {
     gap: px(12.),
     line_gap: px(6.),
 };
-pub(crate) const NO_DESCRIPTION: &str = "No description";
 
-/// The rendered markdown of the selected object, parsed when the selection changes and prepared
-/// as a chat message is, so that a tag shown as written wraps in the narrow panel.
+impl CardKind {
+    /// The heading over the text the detail panel shows of a card, as the card's editor names it.
+    pub(crate) fn text_heading(self) -> &'static str {
+        match self {
+            Self::Character => "ABOUT",
+            Self::Persona => "DESCRIPTION",
+        }
+    }
+
+    /// What stands under [`Self::text_heading`] for a card without that text.
+    pub(crate) fn no_text(self) -> &'static str {
+        match self {
+            Self::Character => "No About text",
+            Self::Persona => "No description",
+        }
+    }
+
+    /// The names that fill `{{char}}` and `{{user}}` in the texts of the card named `name`, as in a
+    /// session with it and nobody else.
+    fn names(self, name: &str) -> RoleNames {
+        match self {
+            Self::Character => RoleNames::new(name, role_name(Role::User)),
+            Self::Persona => RoleNames::without_character(name),
+        }
+    }
+}
+
+/// The rendered markdown of the selected card, parsed when the selection changes and prepared as a
+/// chat message is, names filled in, so that a tag shown as written wraps in the narrow panel.
 #[derive(Default)]
 pub(crate) struct DetailText {
     pub(crate) about: Option<Entity<TextViewState>>,
@@ -37,19 +66,20 @@ pub(crate) struct DetailText {
 
 impl DetailText {
     pub(crate) fn of<V: 'static, Id>(
-        entry: Option<&LibraryEntry<Id>>,
+        card: Option<(CardKind, &LibraryEntry<Id>)>,
         cx: &mut Context<V>,
     ) -> Self {
-        let Some(entry) = entry else {
+        let Some((kind, entry)) = card else {
             return Self::default();
         };
-        let about = written(entry.about.as_deref()).map(str::to_owned);
-        let first_message = written(entry.first_message.as_deref()).map(str::to_owned);
-        let mut markdown =
-            |text: String| cx.new(|cx| TextViewState::markdown(&prepare(&text).markdown, cx));
+        let names = kind.names(&entry.name);
+        let mut markdown = |text: &str| {
+            let markdown = prepare(&names.fill(text)).markdown;
+            cx.new(|cx| TextViewState::markdown(&markdown, cx))
+        };
         Self {
-            about: about.map(&mut markdown),
-            first_message: first_message.map(&mut markdown),
+            about: written(entry.about.as_deref()).map(&mut markdown),
+            first_message: written(entry.first_message.as_deref()).map(&mut markdown),
         }
     }
 }
@@ -68,11 +98,14 @@ pub(super) fn marked(selector: &'static str, element: impl IntoElement) -> Div {
 impl Library {
     /// The About text the detail panel shows for the selected object, as written.
     pub fn about(&self) -> Option<String> {
-        self.selected().map(|entry| {
-            written(entry.about.as_deref())
-                .unwrap_or(NO_DESCRIPTION)
-                .to_owned()
-        })
+        let (kind, entry) = self.described()?;
+        let about = written(entry.about.as_deref()).unwrap_or(kind.no_text());
+        Some(about.to_owned())
+    }
+
+    /// The card at the cursor, with its kind.
+    pub(super) fn described(&self) -> Option<(CardKind, &LibraryEntry<PortraitId>)> {
+        self.browser.kind.cards().zip(self.selected())
     }
 
     /// The Copy over the code blocks of the detail panel.
@@ -99,9 +132,10 @@ impl Library {
         ))
     }
 
-    /// The details of the card at the cursor, `entry`.
+    /// The details of the card at the cursor, `entry` of `kind`.
     pub(super) fn card_details(
         &self,
+        kind: CardKind,
         entry: &LibraryEntry<PortraitId>,
         window: &Window,
         cx: &Context<Self>,
@@ -117,11 +151,12 @@ impl Library {
                 Tone::Failed,
             )
         });
-        contents.push(beside(section_label("ABOUT", cx), picture_error).into_any_element());
+        contents
+            .push(beside(section_label(kind.text_heading(), cx), picture_error).into_any_element());
         contents.push(
             detail_panel::body_text(
                 self.detail_text.about.as_ref(),
-                NO_DESCRIPTION,
+                kind.no_text(),
                 &code_copy,
                 window,
                 cx,

@@ -8,12 +8,11 @@ use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, ClipboardItem, Context, Global, InteractiveElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, px,
+    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::notification::{Notification, NotificationType as Level};
-use gpui_component::{Theme, WindowExt as _};
+use gpui_component::{Theme, WindowExt as _, h_flex};
 
 use super::AppView;
 use crate::edit_group::Next;
@@ -477,18 +476,15 @@ pub(crate) fn show_report(
             .title(title)
             .child(
                 div()
-                    .id(FEEDBACK_REPORT_SELECTOR)
                     .debug_selector(|| FEEDBACK_REPORT_SELECTOR.to_owned())
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
                     .child(report.clone()),
             )
-            .child(
-                div()
-                    .self_end()
-                    .mt_2()
-                    .debug_selector(|| FEEDBACK_REPORT_COPY_SELECTOR.to_owned())
-                    .child(copy),
+            .footer(
+                h_flex().justify_end().child(
+                    div()
+                        .debug_selector(|| FEEDBACK_REPORT_COPY_SELECTOR.to_owned())
+                        .child(copy),
+                ),
             )
     });
 }

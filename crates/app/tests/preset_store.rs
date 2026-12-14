@@ -59,7 +59,8 @@ impl DataDir {
     }
 
     fn settings_default(&self) -> Uuid {
-        preset_store::settings_default(&self.entries(), &self.config())
+        let stored = self.entries().into_iter().map(|entry| entry.id);
+        preset_store::settings_default(PresetKind::Instruct, stored, &self.config())
     }
 
     fn entry(&self, id: Uuid) -> PresetEntry<InstructPreset> {
@@ -596,7 +597,11 @@ fn off_is_locked_and_the_reasoning_default_while_deepseek_can_be_edited_and_dele
         .unwrap();
     assert!(off.locked);
     assert_eq!(
-        preset_store::settings_default(&entries, &Config::default()),
+        preset_store::settings_default(
+            PresetKind::Reasoning,
+            entries.iter().map(|entry| entry.id),
+            &Config::default()
+        ),
         OFF_REASONING_PRESET_ID
     );
 

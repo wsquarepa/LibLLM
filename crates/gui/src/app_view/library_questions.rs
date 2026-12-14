@@ -43,7 +43,11 @@ pub(super) fn deletion_question(
                 let entry = entries.iter().find(|entry| entry.id == id)?;
                 Some(entry.preset.name())
             };
-            let fallback = (preset_store::settings_default(&entries, settings) == *id)
+            let fallback = (preset_store::settings_default(
+                *kind,
+                entries.iter().map(|entry| entry.id),
+                settings,
+            ) == *id)
                 .then(|| name_of(T::DEFAULT_ID))
                 .flatten();
             global_preset_question(*kind, name_of(*id).context(NOT_STORED)?, fallback)

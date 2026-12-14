@@ -330,7 +330,8 @@ impl<T: GlobalPreset + DeserializeOwned> Library for Global<T> {
     fn entries(&self, db: &Database) -> anyhow::Result<Vec<Entry>> {
         let config = adamantine_config::load()?;
         let presets = preset_store::list::<T>(db)?;
-        let default = preset_store::settings_default(&presets, &config);
+        let default =
+            preset_store::settings_default(T::KIND, presets.iter().map(|entry| entry.id), &config);
         Ok(presets
             .into_iter()
             .map(|entry| {

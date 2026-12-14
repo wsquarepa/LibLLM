@@ -105,6 +105,15 @@ impl PresetKind {
         }
     }
 
+    /// The preset used when Settings names none that is stored, which is never deleted.
+    pub fn default_id(self) -> Uuid {
+        match self {
+            Self::Instruct => InstructPreset::DEFAULT_ID,
+            Self::Context => ContextPreset::DEFAULT_ID,
+            Self::Reasoning => ReasoningPreset::DEFAULT_ID,
+        }
+    }
+
     /// The kind's locked preset, which is never edited: Raw or Off.
     pub fn locked_id(self) -> Option<Uuid> {
         match self {

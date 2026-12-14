@@ -221,7 +221,8 @@ struct ShelfView<'a> {
 impl Library {
     /// The preset of kind `T` that Settings › Generation uses.
     pub(super) fn settings_default<T: LibraryPreset>(&self, cx: &App) -> Uuid {
-        preset_store::settings_default(T::shelf(self).rows.all(), self.settings.read(cx).saved())
+        let stored = T::shelf(self).rows.all().iter().map(|entry| entry.id);
+        preset_store::settings_default(T::KIND, stored, self.settings.read(cx).saved())
     }
 
     fn shelf_view<T: LibraryPreset>(&self, cx: &App) -> ShelfView<'_> {

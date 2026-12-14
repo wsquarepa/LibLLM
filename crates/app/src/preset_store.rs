@@ -117,14 +117,17 @@ fn origin<T: GlobalPreset>(row: &Stored<T>, built_ins: &[Stored<T>]) -> Origin {
     }
 }
 
-/// The preset of `entries`, every stored one of its kind, that Settings › Generation uses: the one
-/// `config` names, or the kind's default when that names none that is stored.
-pub fn settings_default<T: GlobalPreset>(entries: &[PresetEntry<T>], config: &Config) -> Uuid {
-    T::KIND
-        .choice(config)
+/// The preset of `kind` that Settings › Generation uses: the one `config` names, or the kind's
+/// default when that names none of `stored`, every stored preset of the kind.
+pub fn settings_default(
+    kind: PresetKind,
+    stored: impl IntoIterator<Item = Uuid>,
+    config: &Config,
+) -> Uuid {
+    kind.choice(config)
         .and_then(|choice| Uuid::parse_str(choice).ok())
-        .filter(|id| entries.iter().any(|entry| entry.id == *id))
-        .unwrap_or(T::DEFAULT_ID)
+        .filter(|id| stored.into_iter().any(|stored| stored == *id))
+        .unwrap_or(kind.default_id())
 }
 
 /// Every stored preset of kind `T`, ordered by name without regard to case, marked as the bundled

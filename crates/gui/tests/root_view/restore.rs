@@ -27,7 +27,8 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, SettingsEvent,
-    backup_point_selector, check_with_passkey_selector, number_selector, restore_selector,
+    backup_point_facts_selector, backup_point_selector, check_with_passkey_selector,
+    number_selector, restore_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::sidebar::row_selector;
@@ -37,7 +38,7 @@ use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_sche
 use adamantine_storage::db::{CURRENT_VERSION, Database};
 #[cfg(unix)]
 use gpui::Modifiers;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -401,6 +402,30 @@ fn open_session_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec
 }
 
 #[gpui::test]
+async fn a_backup_points_row_shows_its_key_whole_in_every_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, archived) = open_with_an_archived_session_chain(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual) == Some(2)
+    });
+
+    for (window, lines) in [
+        (size(px(1200.), px(800.)), 1.),
+        (size(px(480.), px(360.)), 2.),
+    ] {
+        visual.simulate_resize(window);
+        visual.run_until_parked();
+
+        let row = bounds_of(&mut visual, leak(backup_point_selector(&archived)));
+        let facts = bounds_of(&mut visual, leak(backup_point_facts_selector(&archived)));
+
+        assert_eq!((facts.size.height / px(19.)).round(), lines, "{facts:?}");
+        assert!(facts.bottom() <= row.bottom(), "{facts:?} in {row:?}");
+    }
+}
+
+#[gpui::test]
 async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_one(
     cx: &mut TestAppContext,
 ) {
@@ -417,7 +442,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         rendered(&mut visual, leak(backup_point_selector(&archived))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 1);
-    assert!(last_question(&shown).1.contains("Archived (key "));
+    assert!(last_question(&shown).1.contains("Archived key "));
 
     submit_passkey_question(&mut visual);
     assert_eq!(

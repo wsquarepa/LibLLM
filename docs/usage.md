@@ -340,8 +340,8 @@ skips the backup on closing, so quit with Cmd+Q or close the window to get one.
 
 - **Back up now** takes a backup point even with automatic backups off.
 - The backup point list shows each point, newest first, with its time and age, Base or Diff, its
-  size, whether it is encrypted, and its key status: Current, Archived with the key's
-  fingerprint, Archived (unknown key), Unencrypted, or Base missing for an encrypted diff whose
+  size, and the key that it is encrypted with: Current key, Archived key with the key's
+  fingerprint, Archived, unknown key, Not encrypted, or Base missing for an encrypted diff whose
   base is gone.
 - **Restore…** on a point replaces your data with it, after a confirmation. A point made under
   an earlier passkey asks for that passkey, which is used for this restore only. The data it

@@ -87,7 +87,7 @@ impl VerifyReport {
     }
 
     /// The summary, then every archived chain left out ("Chain from 2026-11-30 11:05 · 3h,
-    /// Archived (key 1a2b3c4d): Not replayed: needs the passkey it was made with") and every
+    /// Archived key 1a2b3c4d: Not replayed: needs the passkey it was made with") and every
     /// error, one per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())

@@ -73,28 +73,21 @@ impl BackupPoint {
         format_size(self.stored_size)
     }
 
-    /// The chain's key status: "Current", "Archived (key 1a2b3c4d)", "Archived (unknown key)",
-    /// "Unencrypted", or "Base missing" for an encrypted diff whose base is gone.
+    /// Which key the chain is encrypted with: "Current key", "Archived key 1a2b3c4d" or
+    /// "Archived, unknown key". "Not encrypted" without one, and "Base missing" for an encrypted
+    /// diff whose base is gone.
     pub fn key_status_label(&self) -> String {
         match &self.key_status {
-            KeyStatus::Current => "Current".to_owned(),
+            KeyStatus::Current => "Current key".to_owned(),
             KeyStatus::Archived(fingerprint) => {
                 let shown = fingerprint
                     .get(..SHOWN_FINGERPRINT_DIGITS)
                     .unwrap_or(fingerprint);
-                format!("Archived (key {shown})")
+                format!("Archived key {shown}")
             }
-            KeyStatus::ArchivedUnknown => "Archived (unknown key)".to_owned(),
-            KeyStatus::Unencrypted => "Unencrypted".to_owned(),
+            KeyStatus::ArchivedUnknown => "Archived, unknown key".to_owned(),
+            KeyStatus::Unencrypted => "Not encrypted".to_owned(),
             KeyStatus::BaseMissing => "Base missing".to_owned(),
-        }
-    }
-
-    pub fn encryption_label(&self) -> &'static str {
-        if self.encrypted {
-            "Encrypted"
-        } else {
-            "Not encrypted"
         }
     }
 }
@@ -294,19 +287,13 @@ mod tests {
 
         let shown: Vec<_> = points
             .iter()
-            .map(|point| {
-                (
-                    point.kind_label(),
-                    point.encryption_label(),
-                    point.key_status_label(),
-                )
-            })
+            .map(|point| (point.kind_label(), point.key_status_label()))
             .collect();
         assert_eq!(
             shown,
             [
-                ("Diff", "Not encrypted", "Unencrypted".to_owned()),
-                ("Base", "Not encrypted", "Unencrypted".to_owned()),
+                ("Diff", "Not encrypted".to_owned()),
+                ("Base", "Not encrypted".to_owned()),
             ]
         );
         assert!(points[0].created_at >= points[1].created_at);
@@ -322,7 +309,6 @@ mod tests {
         let points = list_backup_points(dir.path(), Some(&keys)).expect("the points are listed");
 
         assert_eq!(points.len(), 1);
-        assert_eq!(points[0].encryption_label(), "Encrypted");
         assert_eq!(points[0].key_status, KeyStatus::Current);
     }
 
@@ -402,13 +388,13 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("old".to_owned(), "Archived (unknown key)".to_owned()),
-                ("archived".to_owned(), "Archived (key 99887766)".to_owned()),
+                ("old".to_owned(), "Archived, unknown key".to_owned()),
+                ("archived".to_owned(), "Archived key 99887766".to_owned()),
                 (
                     "archived-diff".to_owned(),
-                    "Archived (key 99887766)".to_owned()
+                    "Archived key 99887766".to_owned()
                 ),
-                ("now".to_owned(), "Current".to_owned()),
+                ("now".to_owned(), "Current key".to_owned()),
             ]
         );
     }
@@ -443,7 +429,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("plain-diff".to_owned(), "Unencrypted".to_owned()),
+                ("plain-diff".to_owned(), "Not encrypted".to_owned()),
                 ("encrypted-diff".to_owned(), "Base missing".to_owned()),
             ]
         );

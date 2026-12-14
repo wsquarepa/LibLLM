@@ -175,7 +175,7 @@ async fn a_full_check_replays_the_current_chain_and_reports_the_archived_one_wit
     assert_eq!(lines.len(), 2, "{result}");
     assert_eq!(lines[0], "Checked 3 backup points. No errors found.");
     assert!(lines[1].starts_with("Chain from "), "{result}");
-    assert!(lines[1].contains("Archived (key "), "{result}");
+    assert!(lines[1].contains("Archived key "), "{result}");
     assert!(
         lines[1].ends_with(": Not replayed: needs the passkey it was made with"),
         "{result}"

@@ -18,7 +18,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, h_flex,
     v_flex, v_virtual_list,
@@ -43,6 +42,10 @@ pub const INDEX_UNAVAILABLE_NOTE: &str =
 
 /// Two lines of text.
 const POINT_ROW_HEIGHT: Pixels = px(40.);
+/// Three lines of text.
+const NARROW_POINT_ROW_HEIGHT: Pixels = px(60.);
+/// Below this width of Settings a point's facts take two lines.
+const NARROW_BELOW: Pixels = px(640.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
 const COLUMN_GAP: Pixels = px(8.);
@@ -62,6 +65,11 @@ pub fn restore_selector(id: &str) -> String {
 /// Names the "Check with its passkey…" button of an archived backup point's row.
 pub fn check_with_passkey_selector(id: &str) -> String {
     format!("settings-check-with-passkey-{id}")
+}
+
+/// Names what a backup point's row says of it under its date.
+pub fn backup_point_facts_selector(id: &str) -> String {
+    format!("settings-backup-point-facts-{id}")
 }
 
 /// Names the date and time in a backup point's row.
@@ -131,6 +139,8 @@ pub(super) struct Backups {
     points: Option<Result<Vec<BackupPoint>, String>>,
     /// The selected row.
     cursor: Option<usize>,
+    /// Set by [`Self::fit`].
+    row_height: Pixels,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     row_menu: Entity<RowMenu>,
@@ -143,10 +153,20 @@ impl Backups {
             unavailable: None,
             points: None,
             cursor: None,
+            row_height: POINT_ROW_HEIGHT,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             row_menu: cx.new(|_| RowMenu::default()),
         }
+    }
+
+    /// Gives each row the height that its text takes in Settings of this `width`.
+    pub(super) fn fit(&mut self, width: Pixels) {
+        self.row_height = if width < NARROW_BELOW {
+            NARROW_POINT_ROW_HEIGHT
+        } else {
+            POINT_ROW_HEIGHT
+        };
     }
 
     /// Whether the backup actions cannot run now: a data operation runs, which they have to
@@ -294,10 +314,11 @@ impl SettingsModal {
     fn point_menu_position(&self) -> Option<(usize, Point<Pixels>)> {
         let position = self.backups.cursor?;
         // The virtual list lays its rows out itself, so the scroll handle has no bounds for them;
-        // every row is `POINT_ROW_HEIGHT` tall from the top of the list's viewport.
+        // every row is as tall as the next from the top of the list's viewport.
         let viewport = self.backups.scroll.bounds();
-        let top =
-            viewport.top() + POINT_ROW_HEIGHT * position as f32 + self.backups.scroll.offset().y;
+        let top = viewport.top()
+            + self.backups.row_height * position as f32
+            + self.backups.scroll.offset().y;
         Some((position, point(viewport.left(), top.max(viewport.top()))))
     }
 
@@ -344,21 +365,21 @@ impl SettingsModal {
                     .children(lines.into_iter().map(|line| div().child(line))),
             );
         }
-        let sizes = Rc::new(vec![size(px(0.), POINT_ROW_HEIGHT); count]);
-        list.h(POINT_ROW_HEIGHT * count.min(VISIBLE_POINTS) as f32)
-            .child(
-                v_virtual_list(
-                    cx.entity(),
-                    "settings-backup-point-rows",
-                    sizes,
-                    |view, visible, _, cx| {
-                        visible
-                            .filter_map(|position| view.backup_point_row(position, cx))
-                            .collect()
-                    },
-                )
-                .track_scroll(&self.backups.scroll),
+        let row_height = self.backups.row_height;
+        let sizes = Rc::new(vec![size(px(0.), row_height); count]);
+        list.h(row_height * count.min(VISIBLE_POINTS) as f32).child(
+            v_virtual_list(
+                cx.entity(),
+                "settings-backup-point-rows",
+                sizes,
+                |view, visible, _, cx| {
+                    visible
+                        .filter_map(|position| view.backup_point_row(position, cx))
+                        .collect()
+                },
             )
+            .track_scroll(&self.backups.scroll),
+        )
     }
 
     fn backup_point_row(
@@ -373,11 +394,9 @@ impl SettingsModal {
         let facts = [
             point.kind_label(),
             &point.size_label(),
-            point.encryption_label(),
             &point.key_status_label(),
         ];
         let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
-        let whole = label.clone();
         let shown_facts = facts.join(" \u{b7} ");
         Some(
             h_flex()
@@ -386,11 +405,9 @@ impl SettingsModal {
                 .role(Role::ListBoxOption)
                 .aria_label(label)
                 .aria_selected(selected)
-                // Its lines are cut short where the page is narrow.
-                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .w_full()
-                .h(POINT_ROW_HEIGHT)
-                .px_2()
+                .h(self.backups.row_height)
+                .px_1()
                 .gap(COLUMN_GAP)
                 .rounded(cx.theme().radius)
                 .text_size(SECONDARY_SIZE)
@@ -410,7 +427,10 @@ impl SettingsModal {
                         )
                         .child(
                             div()
-                                .truncate()
+                                .debug_selector({
+                                    let facts = backup_point_facts_selector(&point.id);
+                                    move || facts
+                                })
                                 .text_color(cx.theme().muted_foreground)
                                 .child(shown_facts),
                         ),
@@ -451,6 +471,10 @@ impl SettingsModal {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
                 )
         });
-        h_flex().flex_shrink_0().children(buttons)
+        let stacked = self.backups.row_height == NARROW_POINT_ROW_HEIGHT;
+        h_flex()
+            .flex_shrink_0()
+            .when(stacked, gpui::Styled::flex_col)
+            .children(buttons)
     }
 }

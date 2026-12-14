@@ -43,7 +43,7 @@ async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_u
 
     let expected: Vec<(String, String)> = indexed_points_newest_first()
         .into_iter()
-        .map(|id| (id, "Unencrypted".to_owned()))
+        .map(|id| (id, "Not encrypted".to_owned()))
         .collect();
     assert_eq!(expected.len(), 2);
     assert_eq!(listed_points(&view, &visual), expected);
@@ -67,7 +67,7 @@ async fn back_up_now_takes_a_point_with_automatic_backups_off_and_lists_it(
     assert_eq!(on_disk.len(), 1);
     assert_eq!(
         listed_points(&view, &visual),
-        [(on_disk[0].clone(), "Unencrypted".to_owned())]
+        [(on_disk[0].clone(), "Not encrypted".to_owned())]
     );
     assert_eq!(
         backup_note(&view, &visual).as_deref(),

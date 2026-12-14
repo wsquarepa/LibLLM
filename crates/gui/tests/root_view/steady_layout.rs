@@ -12,8 +12,8 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
     attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, header_portrait_selector, mention_row_selector, message_selector,
-    shown_actions_selector,
+    drawer_name_selector, edit_selector, header_portrait_selector, mention_row_selector,
+    message_selector, shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -326,6 +326,63 @@ async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
         resize(&mut visual, window);
         assert_eq!(top_row(&mut visual), read, "{window:?}");
     }
+}
+
+#[gpui::test]
+async fn a_list_back_at_its_end_follows_it_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_long_chat(cx);
+    let comes_back_to_its_end: [(&str, Step); 2] = [
+        ("an edit cancelled in the composer", |visual| {
+            hover(visual, leak(message_selector(12)));
+            click(visual, leak(edit_selector(12)));
+            keys(visual, "escape");
+            assert_eq!(rendered(visual, COMPOSER_EDIT_SELECTOR), None);
+        }),
+        ("a message clicked, then a narrow window", |visual| {
+            click(visual, leak(author_selector(12)));
+            resize(visual, NARROWEST);
+            resize(visual, WIDE);
+        }),
+    ];
+    for (what, go) in comes_back_to_its_end {
+        resize(&mut visual, WIDE);
+        go(&mut visual);
+
+        paste_into_composer(&mut visual, "1\n2\n3\n4\n5\n6");
+
+        let at_end = chat_value(&view, &visual, |chat, _| {
+            chat.is_at_bottom() && chat.is_following()
+        });
+        assert!(at_end, "{what}");
+        press_unsettled(&mut visual, &["backspace"; 11].join(" "));
+    }
+}
+
+#[gpui::test]
+async fn a_streaming_reply_is_followed_when_the_window_changes_size_with_its_prompt_focused(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"]), more]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chat_with(cx, &stream.api_url, &["Sam"], &[]);
+    resize(&mut visual, WIDE);
+    type_message(&mut visual, "Go on");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Once");
+    click_unsettled(&mut visual, leak(author_selector(4)));
+
+    resize(&mut visual, (700., 500.));
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.contains("more 39"))
+    });
+    draw_again(&mut visual);
+
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_at_bottom()));
 }
 
 #[gpui::test]

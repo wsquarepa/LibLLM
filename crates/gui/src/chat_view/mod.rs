@@ -2603,8 +2603,8 @@ impl Render for ChatView {
             .child(
                 gpui::canvas(
                     move |bounds, window, cx| {
-                        view.update(cx, |view, _| {
-                            view.keep_place(held.as_ref(), bounds, window);
+                        view.update(cx, |view, cx| {
+                            view.keep_place(held.as_ref(), bounds, window, cx);
                         });
                     },
                     |_, (), _, _| {},

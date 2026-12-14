@@ -6,8 +6,8 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Window, px,
+    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Window, px,
 };
 
 use super::ChatView;
@@ -55,7 +55,7 @@ impl HeldRow {
 impl ChatView {
     /// What stays in place should the list change size: the message that has the focus or is being
     /// edited, if it is in view, and otherwise the one at the top edge. `None` for a list that
-    /// goes on following its end.
+    /// goes on following its end, as it always does while a reply streams.
     pub(super) fn held_row(&self, window: &Window, cx: &App) -> Option<HeldRow> {
         let (list, offset) = (self.list_bounds?, self.scroll.offset().y);
         let top_of = |child| Some(self.scroll.bounds_for_item(child)?.top() + offset - list.top());
@@ -66,6 +66,9 @@ impl ChatView {
             })
         };
         let rows = &self.open.rows;
+        if self.is_following() && self.is_generating() {
+            return None;
+        }
         let focused = rows
             .iter()
             .position(|row| row.focus.contains_focused(window, cx));
@@ -96,13 +99,16 @@ impl ChatView {
         held: Option<&HeldRow>,
         bounds: Bounds<Pixels>,
         window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         self.list_bounds = Some(bounds);
         if let Some(offset) = held.and_then(|held| held.offset_in(bounds, window)) {
-            self.open.scrolled_away = true;
             let mut scrolled = self.scroll.offset();
             scrolled.y = offset;
             self.scroll.set_offset(scrolled);
+            // The end may have left the view or come back to it, which shows once the list is
+            // placed.
+            cx.defer_in(window, |view, _, _| view.sync_follow());
         } else if self.is_following() {
             self.scroll.scroll_to_bottom();
         }

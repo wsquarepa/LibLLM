@@ -11,7 +11,7 @@ adamantine --data ./project-data
 admc -d ./project-data -m "hello"
 ```
 
-Versions before 4.0 used a directory named `libllm` in the same place. The first run moves it to the new name once, and stops with an error naming both paths if both hold data. A directory chosen with `--data` is never moved.
+Versions before 4.0 used a directory named `libllm` in the same place. The first run moves it to the new name once, and stops with an error naming both paths if the old one holds data and the new one already exists, even empty. A directory chosen with `--data` is never moved.
 
 | File | Holds |
 |---|---|
@@ -19,17 +19,18 @@ Versions before 4.0 used a directory named `libllm` in the same place. The first
 | `data.db` | Sessions, the Library's content and presets |
 | `.salt` | What the keys are derived from together with the passkey. **Without it no encrypted data or backup opens** |
 | `backups/` | Backup points |
+| `pre_restore/` | The database the last restore replaced |
 | `themes/` | Custom themes |
+| `.db_shell_history` | The SQL you typed in [`admc db shell`](cli.md#db) |
 
 ## Encryption
 
 A data directory is encrypted with a passkey, or is plaintext, for good: `--no-encrypt` is refused on encrypted data and `--passkey` on plaintext data.
 
-- **There is no passkey recovery.**
-- `admc` takes the passkey from `--passkey`, `ADAMANTINE_PASSKEY`, a remembered device, the program `ADAMANTINE_ASKPASS` names, or a prompt; see [Passkey Sources](cli.md#passkey-sources).
-- `admc` needs `--no-encrypt` on every command for a plaintext directory.
+- For an encrypted directory, `admc` takes the passkey from one of its [passkey sources](cli.md#passkey-sources).
+- For a plaintext directory, `admc` needs both `--data` and `--no-encrypt` on every command, also when it is the default directory.
 
-`config.toml` itself is never encrypted, including an API secret stored in `[auth]`.
+`config.toml`, including an API secret stored in `[auth]`, `themes/` and `.db_shell_history` are never encrypted.
 
 ## Connection
 
@@ -194,13 +195,13 @@ rebase_threshold_percent = 50
 rebase_hard_ceiling = 10
 ```
 
-`enabled` governs automatic backups only: the desktop app takes one when its window closes, and every hour while it runs if the database changed since the newest backup point. The backups taken before a passkey change, a database replace, a `db import` and an import that replaces a stored item are always taken, and a failure stops what they were taken for.
+`enabled` switches automatic backups on and off; [Backups in the Usage Guide](usage.md#backups) says when each backup is taken.
 
 Every point younger than `keep_all_days` is kept, then the newest of each day until `keep_daily_days`, the newest of each week until `keep_weekly_days`, and the newest of each month after that.
 
 A point holds the whole database or only what changed since the last full backup. The next point is a full one once the changes reach `rebase_threshold_percent` of the last full backup's size, or after `rebase_hard_ceiling` points of changes.
 
-Settings › Data & security edits these values and lists and restores the points; see [backups](usage.md#backups). `admc recover` does the same from a terminal; see the [CLI Reference](cli.md#recover).
+Settings › Data & security edits these values and lists and restores the points. `admc recover` does the same from a terminal; see the [CLI Reference](cli.md#recover).
 
 ## Appearance
 

@@ -275,7 +275,8 @@ impl Row {
             Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
             Row::Verify => {
-                "Checks that every backup file is intact; a full check also rebuilds every point"
+                "Checks that every backup file is intact; a full check also rebuilds every point the \
+                 current passkey opens"
             }
             Row::RebuildIndex => {
                 "Reconstructs the backup index from the backup files, after copying it aside"

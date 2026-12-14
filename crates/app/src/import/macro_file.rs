@@ -252,7 +252,10 @@ mod tests {
                 matches!(&error, ImportError::TooLarge { limit, .. } if *limit == SIZE_CAP),
                 "{forced:?}: {error:?}"
             );
-            assert!(error.to_string().contains(&SIZE_CAP.to_string()), "{error}");
+            assert!(
+                error.to_string().ends_with("the limit is 1.0 MB"),
+                "{error}"
+            );
         }
     }
 

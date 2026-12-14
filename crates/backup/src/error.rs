@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_core::crypto::CryptoError;
 use adamantine_core::redact::JsonError;
+use adamantine_core::text::format_size;
 
 /// Which passkey an archived chain can be under. A passkey change moves the chains of the passkey
 /// before it along, and may have been killed once it had moved them.
@@ -195,8 +196,8 @@ pub enum BackupError {
     // ---- payload and crypto ----
     /// The database is larger than a backup point can hold.
     #[error(
-        "the database is too large to back up: it has {bytes} bytes, and a backup point holds at \
-         most {max_bytes}"
+        "the database is too large to back up: a backup point holds at most {}",
+        format_size(max_bytes.unsigned_abs())
     )]
     DatabaseTooLarge { bytes: i64, max_bytes: i64 },
 

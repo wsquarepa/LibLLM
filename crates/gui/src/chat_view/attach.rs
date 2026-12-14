@@ -187,7 +187,7 @@ impl ChatView {
         let name = basename(&path);
         let Some(connection) = self.connection.clone() else {
             self.attachments
-                .refuse(format!("{name} can't be tokenized: {NOT_CONNECTED}"));
+                .refuse(format!("{name} was not attached: {NOT_CONNECTED}"));
             return;
         };
         self.start_read(

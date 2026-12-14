@@ -975,7 +975,7 @@ fn import_refuses_a_macro_file_over_a_mebibyte_with_and_without_type() {
         assert!(!output.status.success(), "{type_args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("too large") && stderr.contains("1048576"),
+            stderr.contains("too large to import; the limit is 1.0 MB"),
             "{type_args:?}: stderr: {stderr}"
         );
         assert!(db.list_macros().expect("list macros").is_empty());

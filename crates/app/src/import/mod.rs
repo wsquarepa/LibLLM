@@ -32,7 +32,7 @@ use adamantine_core::macros::{Macro, MacroError, MacroNameError};
 use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
-use adamantine_core::text::folded_name;
+use adamantine_core::text::{folded_name, format_size};
 use adamantine_core::worldinfo::{ParseWorldBookError, ParsedWorldBook};
 use adamantine_storage::db::Database;
 use adamantine_storage::{DbError, ObjectKind};
@@ -555,7 +555,7 @@ pub enum ImportError {
         extension: String,
     },
 
-    #[error("{path}: file is too large to import ({bytes} bytes; limit is {limit} bytes)")]
+    #[error("{path}: file is too large to import; the limit is {}", format_size(*.limit))]
     TooLarge {
         path: PathBuf,
         bytes: u64,

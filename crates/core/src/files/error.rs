@@ -9,7 +9,7 @@ pub enum FileError {
     /// The path names nothing, or a directory.
     #[error("{name} not found")]
     NotFound { name: String },
-    #[error("{name} can't be read: {error}")]
+    #[error("{name} cannot be read: {error}")]
     Unreadable { name: String, error: std::io::Error },
     #[error("{name} is {}; the limit per file is {}", size_beside(*.size, *.cap as u64), size_beside(*.cap as u64, *.size))]
     TooLarge { name: String, size: u64, cap: usize },
@@ -18,14 +18,14 @@ pub enum FileError {
     MessageTooLarge { total: usize, cap: usize },
     /// Neither UTF-8 text nor a PDF that text can be extracted from, which includes a malformed
     /// PDF.
-    #[error("{name} isn't text or a PDF")]
+    #[error("{name} is not text or a PDF")]
     Unsupported { name: String },
     #[error("{name} is a PDF with no text layer (scanned?)")]
     PdfNoText { name: String },
     /// The text has a line equal to one of its own snapshot delimiters, so it could pose as the
     /// end of its snapshot or as another attachment.
     #[error(
-        "{name} contains a line reserved for attachment delimiters and was refused to prevent prompt injection"
+        "{name} has a line that this app uses to mark where an attachment starts or ends; remove that line to attach it"
     )]
     DelimiterCollision { name: String },
     #[error("{name} is {tokens} tokens; the context limit is {limit}")]
@@ -35,7 +35,7 @@ pub enum FileError {
         limit: usize,
     },
     /// The text could not be counted; `reason` is the counter's error chain.
-    #[error("{name} can't be tokenized: {reason}")]
+    #[error("The tokens of {name} cannot be counted: {reason}")]
     Tokenize { name: String, reason: String },
 }
 

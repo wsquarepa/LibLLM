@@ -213,12 +213,12 @@ async fn each_refusal_prints_its_reason_exits_1_and_stores_nothing() {
             None,
             "Attachments would total 12 B; the limit per message is 10 B",
         ),
-        ("", "read @img.png", None, "img.png isn't text or a PDF"),
+        ("", "read @img.png", None, "img.png is not text or a PDF"),
         (
             "",
             "read @broken.pdf",
             None,
-            "broken.pdf isn't text or a PDF",
+            "broken.pdf is not text or a PDF",
         ),
         (
             "",
@@ -230,8 +230,8 @@ async fn each_refusal_prints_its_reason_exits_1_and_stores_nothing() {
             "",
             "read @evil.md",
             None,
-            "evil.md contains a line reserved for attachment delimiters and was refused to \
-             prevent prompt injection",
+            "evil.md has a line that this app uses to mark where an attachment starts or \
+             ends; remove that line to attach it",
         ),
         (
             "[summarization]\ncontext_size = 40\n",
@@ -239,7 +239,7 @@ async fn each_refusal_prints_its_reason_exits_1_and_stores_nothing() {
             None,
             "long.md is 50 tokens; the context limit is 40",
         ),
-        ("", "summarise", Some(&png()), "stdin isn't text or a PDF"),
+        ("", "summarise", Some(&png()), "stdin is not text or a PDF"),
         (
             "[files]\nper_message_bytes = 10\n",
             "summarise",
@@ -283,7 +283,7 @@ async fn an_unreadable_file_is_refused_with_the_os_error() {
     assert!(
         outcome
             .stderr
-            .contains("secret.md can't be read: Permission denied"),
+            .contains("secret.md cannot be read: Permission denied"),
         "{}",
         outcome.stderr
     );
@@ -314,7 +314,9 @@ async fn a_tokenizer_failure_refuses_the_file_with_its_reason() {
 
     assert_eq!(outcome.code, Some(1), "{}", outcome.stderr);
     assert!(
-        outcome.stderr.contains("notes.md can't be tokenized: "),
+        outcome
+            .stderr
+            .contains("The tokens of notes.md cannot be counted: "),
         "{}",
         outcome.stderr
     );
@@ -332,9 +334,9 @@ async fn a_file_is_refused_when_the_server_tokenizer_is_unavailable() {
 
     assert_eq!(outcome.code, Some(1), "{}", outcome.stderr);
     assert!(
-        outcome
-            .stderr
-            .contains("notes.md can't be tokenized: the server tokenizer is unavailable"),
+        outcome.stderr.contains(
+            "The tokens of notes.md cannot be counted: the server tokenizer is unavailable"
+        ),
         "{}",
         outcome.stderr
     );

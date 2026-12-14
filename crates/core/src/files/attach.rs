@@ -206,7 +206,7 @@ mod tests {
         let message = refusal(&path);
 
         assert!(
-            message.starts_with("secret.md can't be read: Permission denied"),
+            message.starts_with("secret.md cannot be read: Permission denied"),
             "{message}"
         );
     }
@@ -238,8 +238,8 @@ mod tests {
         let image = file(&dir, "img.png", &png);
         let invalid = file(&dir, "blob", &[0xff, 0xfe, 0x00, 0x00]);
 
-        assert_eq!(refusal(&image), "img.png isn't text or a PDF");
-        assert_eq!(refusal(&invalid), "blob isn't text or a PDF");
+        assert_eq!(refusal(&image), "img.png is not text or a PDF");
+        assert_eq!(refusal(&invalid), "blob is not text or a PDF");
     }
 
     #[test]
@@ -247,7 +247,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = file(&dir, "broken.pdf", b"%PDF-1.4\nnot really a pdf\n%%EOF\n");
 
-        assert_eq!(refusal(&path), "broken.pdf isn't text or a PDF");
+        assert_eq!(refusal(&path), "broken.pdf is not text or a PDF");
     }
 
     #[test]
@@ -280,13 +280,13 @@ mod tests {
 
         assert_eq!(
             refusal(&start),
-            "evil.md contains a line reserved for attachment delimiters and was refused to \
-             prevent prompt injection"
+            "evil.md has a line that this app uses to mark where an attachment starts or \
+             ends; remove that line to attach it"
         );
         assert_eq!(
             refusal(&end),
-            "sly.md contains a line reserved for attachment delimiters and was refused to \
-             prevent prompt injection"
+            "sly.md has a line that this app uses to mark where an attachment starts or \
+             ends; remove that line to attach it"
         );
     }
 

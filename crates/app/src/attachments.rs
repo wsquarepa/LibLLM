@@ -273,11 +273,11 @@ mod tests {
 
         assert_eq!(
             file.to_string(),
-            "notes.md can't be tokenized: the server tokenizer is unavailable"
+            "The tokens of notes.md cannot be counted: the server tokenizer is unavailable"
         );
         assert_eq!(
             stdin.to_string(),
-            "stdin can't be tokenized: the server tokenizer is unavailable"
+            "The tokens of stdin cannot be counted: the server tokenizer is unavailable"
         );
     }
 
@@ -292,7 +292,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "notes.md can't be tokenized: API returned 500"
+            "The tokens of notes.md cannot be counted: API returned 500"
         );
     }
 

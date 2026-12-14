@@ -209,7 +209,10 @@ async fn a_refused_file_never_becomes_a_thumbnail_and_the_draft_is_untouched(
     );
     let mut shown = refusals(&view, &visual);
     shown.sort();
-    assert_eq!(shown, ["blob.bin isn't text or a PDF", "gone.md not found"]);
+    assert_eq!(
+        shown,
+        ["blob.bin is not text or a PDF", "gone.md not found"]
+    );
     assert!(rendered(&mut visual, ATTACH_REFUSAL_SELECTOR).is_some());
     assert_eq!(composer_text(&view, &visual), "Look at @these");
 }
@@ -1906,7 +1909,7 @@ async fn a_pasted_path_whose_file_is_refused_at_attach_says_so_and_attaches_noth
     click(&mut visual, PASTE_ATTACH_SELECTOR);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
-    assert_eq!(refusals(&view, &visual), ["blob.bin isn't text or a PDF"]);
+    assert_eq!(refusals(&view, &visual), ["blob.bin is not text or a PDF"]);
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
     assert_eq!(paste_confirm(&view, &visual), None);
 }
@@ -1966,7 +1969,7 @@ async fn attaching_without_a_connection_refuses_each_file_as_uncountable(cx: &mu
 
     assert_eq!(
         refusals(&view, &visual),
-        ["notes.md can't be tokenized: the app is not connected to a server"]
+        ["notes.md was not attached: the app is not connected to a server"]
     );
     assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
 }

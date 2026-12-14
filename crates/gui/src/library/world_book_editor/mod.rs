@@ -309,31 +309,15 @@ impl WorldBookEditor {
         self.form.content.read(cx).token_line(cx)
     }
 
-    /// Which part of the editor holds the keyboard focus, also where it was put just now in a part
-    /// that is not drawn yet.
+    /// Which part of the editor holds the keyboard focus.
     pub fn focused_part(&self, window: &Window, cx: &App) -> Option<EditorPart> {
-        let within = |part: &FocusHandle, held: Vec<FocusHandle>| {
-            part.contains_focused(window, cx) || held.iter().any(|held| held.is_focused(window))
-        };
         if self.head.focus_handle(cx).is_focused(window) {
             Some(EditorPart::Name)
         } else if self.filter.read(cx).focus_handle(cx).is_focused(window) {
             Some(EditorPart::Filter)
-        } else if within(
-            &self.list_focus,
-            self.entries
-                .iter()
-                .map(|entry| entry.focus.clone())
-                .collect(),
-        ) {
+        } else if self.list_focus.contains_focused(window, cx) {
             Some(EditorPart::EntryList)
-        } else if within(
-            &self.form.focus,
-            self.form
-                .inputs()
-                .map(|input| input.read(cx).focus_handle(cx))
-                .to_vec(),
-        ) {
+        } else if self.form.focus.contains_focused(window, cx) {
             Some(EditorPart::Form)
         } else {
             None
@@ -382,6 +366,7 @@ impl WorldBookEditor {
             .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
         {
             self.select(Some(index), window, cx);
+            self.half = Half::Form;
             let field = match error {
                 DraftError::Depth => &self.form.depth,
                 DraftError::Order => &self.form.order,
@@ -589,8 +574,8 @@ impl LibraryEditor for WorldBookEditor {
 }
 
 impl WorldBookEditor {
-    /// The half a narrow Library shows: the one the focus is in, and the last shown while it is in
-    /// neither, as on a button of the footer. So whatever moves the focus also shows where it goes.
+    /// The half a narrow Library shows: the one the focus is in, and while it is in neither, as on
+    /// a button of the footer or just put where nothing is drawn yet, the one last shown or set.
     fn narrow_half(&mut self, window: &Window, cx: &App) -> Half {
         match self.focused_part(window, cx) {
             Some(EditorPart::Form) => self.half = Half::Form,
@@ -609,6 +594,7 @@ impl WorldBookEditor {
             Some(index) => window.focus(&self.entries[index].focus, cx),
             None => self.focus_filter(window, cx),
         }
+        self.half = Half::List;
         cx.notify();
     }
 }
@@ -617,7 +603,10 @@ impl Render for WorldBookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut to_list = None;
         let body = if self.expanded(cx) {
-            room().p(PADDING).child(self.form.content.clone())
+            room()
+                .track_focus(&self.form.focus)
+                .p(PADDING)
+                .child(self.form.content.clone())
         } else {
             match Layout::of(window, cx) {
                 Layout::Wide => room()
@@ -629,19 +618,22 @@ impl Render for WorldBookEditor {
                     Half::Form => {
                         to_list = Some(self.to_list_button(cx));
                         self.form_column(cx)
-                            .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
-                            .on_action(cx.listener(|editor, _: &CloseDetail, window, cx| {
-                                editor.show_list(window, cx);
-                            }))
                     }
                 },
             }
         };
+        let alone = to_list.is_some();
         EditorPage {
             leading: to_list,
             ..EditorPage::of(WORLD_BOOK_EDITOR_SELECTOR, body)
         }
         .draw(&self.head, cx)
+        .when(alone, |page| {
+            page.key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+                .on_action(cx.listener(|editor, _: &CloseDetail, window, cx| {
+                    editor.show_list(window, cx);
+                }))
+        })
         .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
             editor.new_entry(window, cx);
         }))

@@ -3,7 +3,7 @@
 
 use adamantine_core::worldinfo::Entry;
 use gpui::{
-    AppContext as _, Context, Div, Entity, Pixels, Role, ScrollHandle, SharedString, Window, div,
+    AppContext as _, Context, Div, Pixels, Role, ScrollHandle, SharedString, Window, div,
     prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
@@ -92,11 +92,6 @@ impl EntryForm {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
-    }
-
-    /// The fields that can be given the focus from outside the form.
-    pub(super) fn inputs(&self) -> [&Entity<InputState>; 3] {
-        [&self.title, &self.depth, &self.order]
     }
 }
 

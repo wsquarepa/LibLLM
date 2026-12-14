@@ -7,7 +7,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WorldBookEditor,
+    ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, Half, NEW_ENTRY_SELECTOR, WorldBookEditor,
     entry_row_selector,
 };
 use crate::dialog_controls::labelled_button;
@@ -208,10 +208,11 @@ impl WorldBookEditor {
     }
 
     /// Puts the focus in the form of the selected entry.
-    pub(super) fn focus_title(&self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+    pub(super) fn focus_title(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
         self.form
             .title
             .update(cx, |title, cx| title.focus(window, cx));
+        self.half = Half::Form;
         cx.notify();
     }
 }

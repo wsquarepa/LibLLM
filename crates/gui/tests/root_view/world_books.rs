@@ -1518,6 +1518,36 @@ async fn a_narrow_editor_shows_its_list_or_its_form(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn escape_keeps_the_focus_in_the_form_or_takes_it_to_the_list_across_the_width_limit(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_numbered_book(cx, 3);
+    select_entry(&mut visual, 1);
+    click(&mut visual, ENTRY_EXPAND_SELECTOR);
+    visual.simulate_resize(SMALLEST_CONTENT);
+    visual.run_until_parked();
+
+    press(&mut visual, "escape");
+    assert!(rendered(&mut visual, ENTRY_BACK_SELECTOR).is_some());
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Form));
+
+    press(&mut visual, "escape");
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::EntryList));
+
+    // Two steps back from Title are the Library's own buttons, then come Save, Cancel and Entries.
+    for steps in 3..=5 {
+        press(&mut visual, "enter");
+        press(&mut visual, &["shift-tab"; 5][..steps].join(" "));
+        assert_eq!(editor_part(&view, &mut visual), None, "{steps} back");
+        press(&mut visual, "escape");
+        assert!(editor_open(&view, &visual), "{steps} back");
+        let part = editor_part(&view, &mut visual);
+        assert_eq!(part, Some(EditorPart::EntryList), "{steps} back");
+    }
+}
+
+#[gpui::test]
 async fn the_number_fields_show_100_whole_and_the_arrows_keep_the_entry_on_show(
     cx: &mut TestAppContext,
 ) {

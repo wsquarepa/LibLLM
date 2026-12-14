@@ -395,7 +395,7 @@ pub(crate) fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
     format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
 }
 
-/// A picture the grid is about to draw, with its stored content key.
+/// A picture of a grid's card, with its stored content key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PictureRequest {
     pub(crate) target: PortraitId,
@@ -614,6 +614,14 @@ impl Library {
         self.entries = entries
             .map(PortraitEntries::of)
             .map_err(|error| format!("{error:#}"));
+        if let Ok(PortraitEntries {
+            characters,
+            personas,
+        }) = &self.entries
+        {
+            self.grid.drop_changed_pictures(characters);
+            self.grid.drop_changed_pictures(personas);
+        }
         // The rows do not wait for these, so a selection among them is left alone.
         match self.browser.kind.cards() {
             Some(_) => self.refilter(cx),
@@ -666,11 +674,11 @@ impl Library {
 
     pub(crate) fn show_changed_picture(
         &mut self,
-        target: PortraitId,
+        stored: PictureRequest,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
-        self.grid.replace_picture(target, picture);
+        self.grid.replace_picture(stored, picture);
         self.changing_picture = false;
         cx.notify();
     }

@@ -274,19 +274,19 @@ impl NewChatWizard {
         }
     }
 
-    /// Shows `picture` as the one of `portrait`, which the Library changed.
+    /// Shows `picture` as the one stored as `stored` now, which the Library changed.
     pub(crate) fn show_changed_picture(
         &mut self,
-        portrait: PortraitId,
+        stored: PictureRequest,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
-        let picker = match portrait {
+        let picker = match stored.target {
             PortraitId::Character(_) => &self.character.picker,
             PortraitId::Persona(_) => &self.persona.picker,
         };
         picker.update(cx, |picker, cx| {
-            picker.show_changed_picture(portrait, picture, cx);
+            picker.show_changed_picture(stored, picture, cx);
         });
     }
 

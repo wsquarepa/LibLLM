@@ -1644,6 +1644,56 @@ async fn an_unreadable_card_that_an_import_replaced_can_be_chosen(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn a_character_replaced_by_an_import_shows_its_new_picture_in_the_library_and_the_wizard(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    let db = stored_database();
+    import_card(&db, r#"{"name": "Ada", "description": "d"}"#);
+    let ada = character_id("Ada");
+    let icon = include_bytes!("../../../../packaging/icons/dev.wsquarepa.Adamantine-256.png");
+    db.set_character_picture(&ada, icon)
+        .expect("the first picture is stored");
+    let portrait = PortraitId::Character(ada.clone());
+    let in_wizard = |visual: &VisualTestContext| {
+        wizard_value(&view, visual, |wizard, cx| {
+            let picture = wizard.picture(&portrait, cx)?;
+            Some(picture.bytes.clone())
+        })
+    };
+    let in_library = |visual: &VisualTestContext| {
+        library(&view, visual).read_with(visual, |library, _| {
+            let picture = library.picture(&portrait)?;
+            Some(picture.bytes.clone())
+        })
+    };
+    open_wizard(&view, &mut visual);
+    wait_until(&mut visual, |visual| in_wizard(visual).is_some());
+    finalize_with(&mut visual, &["Ada"], None);
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
+    wait_until(&mut visual, |visual| in_library(visual).is_some());
+
+    let files = tempfile::tempdir().expect("a directory for the file");
+    let card = files.path().join("ada.png");
+    std::fs::write(&card, ADA_PICTURE).expect("the file is written");
+    import_through_the_dialog(&mut visual, &[card]);
+    import_rows(&view, &mut visual);
+    choose_replace(&mut visual, 0, 0);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    commit_import(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    let stored = db
+        .load_character_picture(&ada)
+        .expect("the picture is read");
+    assert_ne!(stored.as_deref(), Some(icon.as_slice()));
+    wait_until(&mut visual, |visual| in_library(visual) == stored);
+    close_library_and_go_back(&view, &mut visual);
+    wait_until(&mut visual, |visual| in_wizard(visual) == stored);
+}
+
+#[gpui::test]
 async fn characters_imported_from_the_empty_wizard_are_listed_in_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

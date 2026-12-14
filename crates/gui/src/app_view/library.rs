@@ -114,11 +114,11 @@ pub(super) fn say_if_refused(
 
 fn show_loaded_picture<H: CardGridHost>(
     host: &mut H,
-    target: PortraitId,
+    request: &PictureRequest,
     picture: Option<Arc<Image>>,
     cx: &mut Context<H>,
 ) {
-    if host.card_grid_mut().show_loaded_picture(target, picture) {
+    if host.card_grid_mut().show_loaded_picture(request, picture) {
         cx.notify();
     }
 }
@@ -372,7 +372,7 @@ impl AppView {
         for request in requests {
             match self.portraits.get(&request.key) {
                 Some(picture) => host.update(cx, |host, cx| {
-                    show_loaded_picture(host, request.target, Some(picture), cx);
+                    show_loaded_picture(host, &request, Some(picture), cx);
                 }),
                 None => unread.push(request),
             }
@@ -406,7 +406,7 @@ impl AppView {
                 for (request, png) in read {
                     let picture = view.portraits.get_or_load(&request.key, || png);
                     host.update(cx, |host, cx| {
-                        show_loaded_picture(host, request.target, picture, cx);
+                        show_loaded_picture(host, &request, picture, cx);
                     })
                     .ok();
                 }
@@ -488,14 +488,15 @@ impl AppView {
     ) {
         let StoredPicture { key, png } = picture;
         let picture = self.portraits.get_or_load(&key, || Ok(Some(png)));
+        let stored = PictureRequest { target: card, key };
         if let Some(wizard) = self.new_chat_wizard() {
             wizard.update(cx, |wizard, cx| {
-                wizard.show_changed_picture(card.clone(), picture.clone(), cx);
+                wizard.show_changed_picture(stored.clone(), picture.clone(), cx);
             });
         }
         if let Some(library) = self.library() {
             library.update(cx, |library, cx| {
-                library.show_changed_picture(card, picture, cx);
+                library.show_changed_picture(stored, picture, cx);
             });
         }
     }

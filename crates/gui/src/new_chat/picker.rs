@@ -129,6 +129,7 @@ impl CardPicker {
 
     /// Lists `cards`, with the cursor nowhere.
     pub(super) fn list(&mut self, cards: Vec<LibraryEntry<CardId>>, cx: &mut Context<Self>) {
+        self.grid.drop_changed_pictures(&cards);
         self.cards = cards;
         self.refilter(cx);
     }
@@ -195,14 +196,14 @@ impl CardPicker {
         self.grid.picture(id)
     }
 
-    /// Shows `picture` as the one of `portrait` now.
+    /// Shows `picture` as the one stored as `stored` now.
     pub(super) fn show_changed_picture(
         &mut self,
-        portrait: PortraitId,
+        stored: PictureRequest,
         picture: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
-        self.grid.replace_picture(portrait, picture);
+        self.grid.replace_picture(stored, picture);
         cx.notify();
     }
 

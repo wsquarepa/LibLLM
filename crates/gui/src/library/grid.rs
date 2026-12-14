@@ -79,6 +79,14 @@ pub(crate) fn matching_positions<Id>(entries: &[LibraryEntry<Id>], query: &str) 
         .collect()
 }
 
+/// A picture a grid asked for.
+struct AskedPicture {
+    /// The stored content key it was asked for by.
+    key: String,
+    /// Present once it arrived.
+    image: Option<Arc<Image>>,
+}
+
 /// What a grid keeps between frames: the entries the filter kept, the keyboard cursor and the
 /// pictures it asked for. The entries themselves stay with the host.
 pub(crate) struct CardGrid {
@@ -86,8 +94,7 @@ pub(crate) struct CardGrid {
     filtered: Vec<usize>,
     /// The cursor's position among the listed cards.
     cursor: Option<usize>,
-    /// An entry is present once its picture was asked for, and holds it once it arrived.
-    pictures: HashMap<PortraitId, Option<Arc<Image>>>,
+    pictures: HashMap<PortraitId, AskedPicture>,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
 }
@@ -150,26 +157,48 @@ impl CardGrid {
     }
 
     pub(crate) fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
-        self.pictures.get(portrait)?.as_ref()
+        self.pictures.get(portrait)?.image.as_ref()
     }
 
-    /// Records a picture read for a request, and says whether it is the one now shown. A
-    /// picture that arrived in the meantime, from a change, is newer and is kept.
+    /// Records the picture read for `request`, and says whether it is the one now shown: the
+    /// stored one can have changed in the meantime.
     pub(crate) fn show_loaded_picture(
         &mut self,
-        target: PortraitId,
+        request: &PictureRequest,
         picture: Option<Arc<Image>>,
     ) -> bool {
-        let shown = self.pictures.entry(target).or_default();
-        if shown.is_some() {
-            return false;
+        match self.pictures.get_mut(&request.target) {
+            Some(asked) if asked.key == request.key => {
+                asked.image = picture;
+                true
+            }
+            _ => false,
         }
-        *shown = picture;
-        true
     }
 
-    pub(crate) fn replace_picture(&mut self, target: PortraitId, picture: Option<Arc<Image>>) {
-        self.pictures.insert(target, picture);
+    /// Shows `image` as the picture stored under `key` for `target`.
+    pub(crate) fn replace_picture(
+        &mut self,
+        PictureRequest { target, key }: PictureRequest,
+        image: Option<Arc<Image>>,
+    ) {
+        self.pictures.insert(target, AskedPicture { key, image });
+    }
+
+    /// Drops the pictures that are no longer the stored ones of `entries`, listed anew, so that
+    /// the stored ones are asked for.
+    pub(crate) fn drop_changed_pictures<Id: Clone + Into<Option<PortraitId>>>(
+        &mut self,
+        entries: &[LibraryEntry<Id>],
+    ) {
+        for entry in entries {
+            if let Some(target) = entry.id.clone().into()
+                && let Some(asked) = self.pictures.get(&target)
+                && entry.picture_key.as_ref() != Some(&asked.key)
+            {
+                self.pictures.remove(&target);
+            }
+        }
     }
 }
 
@@ -289,8 +318,8 @@ pub(crate) fn request_pictures<H: CardGridHost>(
     if requests.is_empty() {
         return;
     }
-    for request in &requests {
-        pictures.insert(request.target.clone(), None);
+    for PictureRequest { target, key } in requests.iter().cloned() {
+        pictures.insert(target, AskedPicture { key, image: None });
     }
     host.load_card_pictures(requests, cx);
 }

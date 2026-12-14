@@ -6,11 +6,11 @@
 //! one, in a menu whose rows can.
 //!
 //! A multi-select menu (see [`Menu::multi_select`]) keeps its rows as checkboxes and stays open
-//! when one is picked. There Enter opens the highlighted row instead, and Space picks it, and the
-//! other three keys do nothing. Space is also a character of the filter, so while the filter has
-//! the focus it picks only when the filter is empty or once an arrow has moved the highlight since
-//! the filter last changed. A click on a row leaves the focus on the menu itself, which cannot
-//! type, so there Space always picks. A button of the menu that has the focus keeps Space.
+//! when one is picked, by Enter or by Space. Space is also a character of the filter, so while the
+//! filter has the focus it picks only when the filter is empty or once an arrow has moved the
+//! highlight since the filter last changed. A click on a row leaves the focus on the menu itself,
+//! which cannot type, so there Space always picks. A button of the menu that has the focus keeps
+//! Space.
 //!
 //! A row is addressed by its position among all of the menu's rows, filtered out or not.
 
@@ -87,7 +87,6 @@ pub(super) struct Menu {
     /// The placeholder of the filter, in a menu that may grow long enough to need one.
     pub(super) filter: Option<&'static str>,
     /// Whether the menu picks any number of its rows, and so stays open when one is picked.
-    /// F2, Ctrl/Cmd+D and Ctrl/Cmd+N do nothing in such a menu.
     pub(super) multi_select: bool,
     pub(super) rows: Vec<Row>,
     /// The "New …" row under the others.
@@ -407,13 +406,13 @@ impl ComposerChips {
         Some(self.open_contents(cx)?.new?.event)
     }
 
-    /// What Enter reports: the highlighted row's pick, or its edit in a multi-select menu.
-    fn entered(&self, cx: &App) -> Option<ChipEvent> {
-        let row = self.highlighted_row(cx)?;
-        if self.open_contents(cx)?.multi_select {
-            Some(row.edit?.event)
-        } else {
-            row.pick
+    fn choose_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.state.view.highlighted)
+        {
+            self.choose(row, window, cx);
         }
     }
 
@@ -454,9 +453,7 @@ impl ComposerChips {
         if !plain_space || !(view.focus.is_focused(window) || filter_spares_space) {
             return false;
         }
-        if let Some(row) = view.highlighted {
-            self.choose(row, window, cx);
-        }
+        self.choose_highlighted(window, cx);
         true
     }
 
@@ -493,23 +490,24 @@ fn shell(menu: &Menu, view: &MenuView, chips: &WeakEntity<ComposerChips>, cx: &A
             }
         }
     };
-    let enter = leaving(ComposerChips::entered);
+    let edit = leaving(ComposerChips::highlighted_edit);
+    let duplicate = leaving(ComposerChips::highlighted_duplicate);
+    let new = leaving(ComposerChips::new_event);
+    let choosing = chips.clone();
 
     v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
         .on_action(move |_: &PreviousItem, _, cx| previous(cx))
         .on_action(move |_: &NextItem, _, cx| next(cx))
-        .on_action(move |_: &ActivateItem, window, cx| enter(window, cx))
-        .when(!menu.multi_select, |frame| {
-            let edit = leaving(ComposerChips::highlighted_edit);
-            let duplicate = leaving(ComposerChips::highlighted_duplicate);
-            let new = leaving(ComposerChips::new_event);
-            frame
-                .on_action(move |_: &EditItem, window, cx| edit(window, cx))
-                .on_action(move |_: &DuplicateItem, window, cx| duplicate(window, cx))
-                .on_action(move |_: &NewItem, window, cx| new(window, cx))
+        .on_action(move |_: &ActivateItem, window, cx| {
+            choosing
+                .update(cx, |chips, cx| chips.choose_highlighted(window, cx))
+                .ok();
         })
+        .on_action(move |_: &EditItem, window, cx| edit(window, cx))
+        .on_action(move |_: &DuplicateItem, window, cx| duplicate(window, cx))
+        .on_action(move |_: &NewItem, window, cx| new(window, cx))
         .debug_selector(|| CHIP_MENU_SELECTOR.to_owned())
         .w(MENU_WIDTH)
         .p(MENU_PADDING)

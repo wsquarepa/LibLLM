@@ -2236,12 +2236,13 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
     assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
-    press(&mut visual, "down");
-    press(&mut visual, "enter");
+    press(&mut visual, "down enter");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::WorldBooks));
+    press(&mut visual, "f2");
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / Alpha"),
-        "Enter on the global book's row opens its editor"
+        "F2 on the global book's row opens its editor"
     );
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
 }
@@ -2270,7 +2271,7 @@ async fn a_chat_that_also_attaches_a_global_book_counts_it_once_and_keeps_its_ow
 }
 
 #[gpui::test]
-async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_to_the_chat(
+async fn edit_opens_the_editor_by_click_and_by_f2_and_save_or_cancel_returns_to_the_chat(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -2290,12 +2291,11 @@ async fn edit_opens_the_editor_by_click_and_by_enter_and_save_or_cancel_returns_
     assert!(back_in_the_composer(&view, &mut visual));
 
     open_world_books_menu(&mut visual);
-    press(&mut visual, "down down");
-    press(&mut visual, "enter");
+    press(&mut visual, "down down f2");
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / World books / beta"),
-        "Enter opens the highlighted book"
+        "F2 opens the highlighted book"
     );
     click(&mut visual, EDITOR_NAME_SELECTOR);
     press(&mut visual, "ctrl-a");
@@ -2391,7 +2391,7 @@ async fn a_new_book_from_the_chip_that_is_stored_but_not_attached_says_so(cx: &m
 }
 
 #[gpui::test]
-async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_character(
+async fn the_menu_filters_and_enter_picks_as_space_does_unless_the_filter_needs_it_as_a_character(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -2433,6 +2433,15 @@ async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_charac
         [books.alpha],
         "the highlight is still there after a pick"
     );
+
+    press(&mut visual, "enter");
+    assert_eq!(
+        attached_books(&books.without),
+        [books.alpha, books.coastline]
+    );
+    press(&mut visual, "enter");
+    assert_eq!(attached_books(&books.without), [books.alpha]);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::WorldBooks));
 }
 
 #[gpui::test]

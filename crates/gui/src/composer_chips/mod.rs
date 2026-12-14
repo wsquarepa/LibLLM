@@ -1814,7 +1814,7 @@ mod tests {
         use ChipEvent::{
             Character, DuplicateSamplingPreset, DuplicateSystemPrompt, EditGroup,
             EditSamplingPreset, EditStoredCharacter, EditSystemPrompt, EditWorldBook, NewCharacter,
-            NewSamplingPreset, SamplingPreset, SystemPrompt, WorldBook,
+            NewSamplingPreset, NewWorldBook, SamplingPreset, SystemPrompt, WorldBook,
         };
         init(cx);
         let [ada, cyd] = [1, 3].map(character);
@@ -1876,14 +1876,14 @@ mod tests {
                 &[
                     ("enter", None),
                     ("space", None),
-                    ("down enter", Some(EditWorldBook(one))),
+                    ("down enter", Some(detach.clone())),
                     ("down space", Some(detach)),
                     // The last book is attached to every session, so it opens but does not toggle.
-                    ("up enter", Some(EditWorldBook(three))),
+                    ("up enter", None),
                     ("up space", None),
-                    (edit, None),
+                    ("up f2", Some(EditWorldBook(three))),
                     (duplicate, None),
-                    (NEW_ITEM_KEYS, None),
+                    (NEW_ITEM_KEYS, Some(NewWorldBook)),
                     ("down tab tab enter", Some(EditWorldBook(two))),
                 ],
             ),

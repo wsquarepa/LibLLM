@@ -47,7 +47,7 @@ pub(crate) const EDIT_GROUP_CONTEXT: &str = "EditGroup";
 pub(crate) const RADIO_CONTEXT: &str = "RadioButton";
 
 /// Makes a new object in the focused list: a Library object, a chat, or, from a chip's menu, a
-/// sampling preset or a character.
+/// sampling preset, a World book or a character.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {

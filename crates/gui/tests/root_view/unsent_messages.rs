@@ -1,0 +1,99 @@
+//! A message typed and not sent: it waits in its own session, and closing the window asks first.
+
+use adamantine_gui::app_view::FEEDBACK_REPORT_SELECTOR;
+use gpui::TestAppContext;
+use tokio::runtime::Runtime;
+
+use crate::message_edits::two_chats;
+use crate::support::*;
+
+#[gpui::test]
+async fn an_unsent_message_and_its_files_wait_in_the_session_they_were_made_in(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "For the first");
+    attach(&mut visual, &paths);
+    visual.run_until_parked();
+
+    click_row(&mut visual, &ids[1]);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+
+    type_message(&mut visual, "For the second");
+    click_row(&mut visual, &ids[0]);
+
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(0))
+    });
+    assert_eq!(composer_text(&view, &visual), "For the first");
+    assert!(thumbnails(&view, &visual)[0].starts_with("notes.md"));
+
+    click_row(&mut visual, &ids[1]);
+
+    assert_eq!(composer_text(&view, &visual), "For the second");
+    assert_eq!(thumbnails(&view, &visual), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_once(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for elsewhere in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        click_row(&mut visual, &ids[0]);
+        type_message(&mut visual, "Not sent");
+        if elsewhere {
+            click_row(&mut visual, &ids[1]);
+        }
+
+        assert!(!visual.simulate_close());
+        wait_until(&mut visual, |visual| {
+            cx.update(|cx| cx.windows().is_empty())
+                || rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+        });
+
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{elsewhere}");
+        assert_report_text(
+            &feedback,
+            "A message is not sent",
+            &["Other", "Closing the window again discards it."],
+        );
+        assert!(!visual.simulate_close(), "the window waits for the backup");
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
+}
+
+#[gpui::test]
+async fn the_unsent_message_of_a_deleted_session_does_not_hold_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "Not sent");
+
+    ask_to_delete(&view, &mut visual, &ids[0]);
+    click(
+        &mut visual,
+        adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR,
+    );
+
+    assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+    assert_eq!(composer_text(&view, &visual), "");
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}

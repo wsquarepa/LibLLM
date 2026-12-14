@@ -326,6 +326,10 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     visual.run_until_parked();
     assert!(input_blocked(&view, &visual));
     held.release();
+    wait_until(&mut visual, |visual| {
+        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+    });
+    assert!(!visual.simulate_close(), "the window waits for the backup");
 
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(safety_copies(), 1, "the restore ran");

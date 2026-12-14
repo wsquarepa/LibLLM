@@ -228,6 +228,8 @@ async fn a_macro_looked_up_in_one_session_is_not_run_in_another(cx: &mut TestApp
         assert_eq!(stored_messages(id), Vec::new());
     }
     assert!(completion_prompts(&runtime, &server).is_empty());
+    assert_eq!(composer_text(&view, &visual), "");
+    click_row(&mut visual, &ids[0]);
     assert_eq!(composer_text(&view, &visual), invocation);
 }
 

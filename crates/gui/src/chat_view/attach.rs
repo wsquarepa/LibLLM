@@ -262,18 +262,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let per_message_bytes = self.files.per_message_bytes;
-        // A draft set aside by an edit keeps reading its files meanwhile.
-        match self.composer_edit.as_mut() {
-            Some(edit) if self.attachments.position(thumbnail).is_none() => {
-                edit.set_aside_files_mut()
-                    .finish(thumbnail, outcome, per_message_bytes);
-            }
-            _ => {
-                self.attachments
-                    .finish(thumbnail, outcome, per_message_bytes);
-                self.recount_prompt(cx);
-            }
+        if let Some(files) = self.files_with(thumbnail) {
+            files.finish(thumbnail, outcome, per_message_bytes);
         }
+        self.recount_prompt(cx);
         cx.notify();
     }
 

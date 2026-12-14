@@ -608,7 +608,7 @@ async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn opening_the_library_keeps_an_edit_and_switching_sessions_brings_back_the_draft(
+async fn opening_the_library_keeps_an_edit_and_leaving_the_session_ends_it_and_keeps_the_draft(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -623,6 +623,7 @@ async fn opening_the_library_keeps_an_edit_and_switching_sessions_brings_back_th
     assert_eq!(composer_text(&view, &visual), "message 0");
 
     click_row(&mut visual, &ids[1]);
+    click_row(&mut visual, &ids[0]);
 
     assert!(!editing_in_composer(&view, &visual));
     assert_eq!(composer_text(&view, &visual), "my draft");

@@ -6,7 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -79,8 +79,10 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
+pub(crate) use self::unsaved::CloseRefusal;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
 use self::unsaved::{Progress, Unsaved};
+use self::unsent::{AtRisk, Unsent};
 use crate::composer_chips::{ChipKind, ComposerChips};
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -120,6 +122,7 @@ mod template_banner;
 mod turn;
 mod turn_prompt_preview;
 mod unsaved;
+mod unsent;
 mod viewer_summary;
 
 pub const MESSAGE_LIST_SELECTOR: &str = "chat-messages";
@@ -887,6 +890,11 @@ pub struct ChatView {
     send_with_enter: bool,
     /// How much of the pane the message column and the dock take.
     chat_width: ChatWidth,
+    /// The messages typed and not sent in sessions that are not shown, by session id. `None` is the
+    /// one typed with no session open.
+    unsent: BTreeMap<Option<String>, Unsent>,
+    /// The unsent messages that a close of the window was last refused for.
+    close_refused_for: Vec<AtRisk>,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
@@ -979,6 +987,8 @@ impl ChatView {
             list_bounds: None,
             card_top: Rc::default(),
             composer_edit: None,
+            unsent: BTreeMap::new(),
+            close_refused_for: Vec::new(),
             composer,
             send_with_enter: true,
             chat_width: ChatWidth::default(),
@@ -1355,6 +1365,7 @@ impl ChatView {
         } else {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
+            self.change_unsent(shown.as_ref().map(|shown| shown.id.clone()), window, cx);
             self.report_unsaved_reply(window, cx);
             // What the turn left behind cannot store is still reported.
             if let Some(running) = self.open.turn.running_mut() {
@@ -1888,11 +1899,13 @@ impl ChatView {
             .update(cx, |chips, cx| chips.show_active_entries(active, cx));
     }
 
-    /// Forgets the Active entries of every session but the `listed` ones, which are all that
-    /// remain stored.
-    pub(crate) fn forget_active_entries_except(&mut self, listed: &[&str]) {
-        self.active_entries
-            .retain(|session, _| listed.contains(&session.as_str()));
+    /// Forgets the Active entries and the unsent message of every session but the `listed` ones,
+    /// which are all that remain stored.
+    pub(crate) fn forget_sessions_except(&mut self, listed: &[&str]) {
+        let listed = |session: &String| listed.contains(&session.as_str());
+        self.active_entries.retain(|session, _| listed(session));
+        self.unsent
+            .retain(|session, _| session.as_ref().is_none_or(listed));
     }
 
     /// Ends the turn and asks the owner to show what it stored, keeping the reply on screen until it
@@ -2568,7 +2581,7 @@ mod tests {
         });
 
         chat.update(visual, |chat, _| {
-            chat.forget_active_entries_except(&["session", "never sent"]);
+            chat.forget_sessions_except(&["session", "never sent"]);
         });
 
         let kept: Vec<String> = chat.read_with(visual, |chat, _| {

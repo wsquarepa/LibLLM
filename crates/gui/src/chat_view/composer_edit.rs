@@ -11,10 +11,10 @@ use gpui::{
     ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Position;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use super::pending_attachments::PendingAttachments;
+use super::unsent::Unsent;
 use super::{COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_EDIT_SELECTOR, ChatView};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -30,15 +30,7 @@ pub(super) struct ComposerEdit {
     /// The message's stored text, and the thumbnails its stored files were given.
     original: String,
     original_files: Vec<FocusHandle>,
-    set_aside_text: String,
-    set_aside_files: PendingAttachments,
-}
-
-impl ComposerEdit {
-    /// The files of the draft set aside, which go on being read meanwhile.
-    pub(super) fn set_aside_files_mut(&mut self) -> &mut PendingAttachments {
-        &mut self.set_aside_files
-    }
+    pub(super) set_aside: Unsent,
 }
 
 impl ChatView {
@@ -98,26 +90,14 @@ impl ChatView {
         let original = self
             .row_of(node_id)
             .map_or_else(String::new, |row| self.messages()[row].stored_text.clone());
-        let set_aside_text = self.composer.read(cx).value().to_string();
-        let set_aside_files = std::mem::take(&mut self.attachments);
+        let set_aside = self.compose(text, PendingAttachments::default(), window, cx);
         self.composer_edit = Some(ComposerEdit {
             node_id,
             original,
             original_files: Vec::new(),
-            set_aside_text,
-            set_aside_files,
+            set_aside,
         });
-        let last_line = u32::try_from(text.matches('\n').count()).unwrap_or(u32::MAX);
-        self.composer.update(cx, |composer, cx| {
-            composer.set_value(text, window, cx);
-            // The column is clamped to the line's end, which puts the caret after the text.
-            composer.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
-        });
-        self.drawer = None;
-        self.open.note = None;
         window.focus(&self.composer_focus(cx), cx);
-        self.recount_prompt(cx);
-        cx.notify();
     }
 
     /// Puts the draft the open edit set aside back in the composer, dropping what the edit
@@ -131,15 +111,7 @@ impl ChatView {
             return false;
         };
         self.end_paste_offer(window, cx);
-        // Setting the value is no change the draft reports.
-        self.composer.update(cx, |composer, cx| {
-            composer.set_value(edit.set_aside_text, window, cx);
-        });
-        self.attachments = edit.set_aside_files;
-        self.drawer = None;
-        self.open.note = None;
-        self.recount_prompt(cx);
-        cx.notify();
+        self.bring_back(edit.set_aside, window, cx);
         true
     }
 

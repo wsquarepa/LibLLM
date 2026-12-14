@@ -725,13 +725,14 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
-        let listed: Vec<&str> = sessions.iter().map(|summary| summary.id.as_str()).collect();
-        self.chat
-            .update(cx, |chat, _| chat.forget_active_entries_except(&listed));
+        self.chat.update(cx, |chat, cx| {
+            chat.show(shown, window, cx);
+            // Leaving a deleted session sets its unsent message aside.
+            let listed: Vec<&str> = sessions.iter().map(|it| it.id.as_str()).collect();
+            chat.forget_sessions_except(&listed);
+        });
         self.show_in_sidebar(sessions, pictures, cx);
         self.search_messages_again(cx);
-        self.chat
-            .update(cx, |chat, cx| chat.show(shown, window, cx));
         self.publish_roles(cx);
         self.publish_sampling_chip(cx);
         self.publish_prompt_chip(cx);

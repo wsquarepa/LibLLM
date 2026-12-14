@@ -2,13 +2,14 @@
 //! be stored. The chat refuses what would take an edit's place, and the owner asks before it
 //! leaves the session or closes the window over either. What goes all the same is reported with
 //! its text: a reply with the next request or a Branch switch, and an edit whose message is gone.
+//! A message typed and not sent stays with its session, so only closing the window asks about it.
 
 use adamantine_app::chat::{self, UnsavedReply};
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
 use super::row_edit::RowEdit;
-use super::{ChatView, Failure, TurnState};
+use super::{ChatView, Failure, TurnState, unsent};
 use crate::app_view::feedback;
 
 /// Why the chat does not do what would take the place of the open edit.
@@ -21,6 +22,15 @@ pub(super) enum Progress {
     Saving,
     /// It is stored, and the chat shows it once the owner has read the session again.
     Stored,
+}
+
+const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
+    window again does not save it.";
+
+/// What the window stays open for, and how the user keeps it.
+pub(crate) struct CloseRefusal {
+    pub(crate) title: &'static str,
+    pub(crate) report: String,
 }
 
 /// Something that is not stored.
@@ -127,15 +137,28 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Refuses a close of the window once for each thing that is not stored. Returns the title of
-    /// the one it is refused for now.
-    pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<&'static str> {
+    /// Refuses a close of the window once for each thing that is not stored, then once for all the
+    /// messages that are not sent. Returns what it is refused for now.
+    pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<CloseRefusal> {
         let unsaved = self
             .all_unsaved(cx)
-            .find(|unsaved| !self.open.refused_close.contains(unsaved))?;
-        let title = unsaved.title();
-        self.open.refused_close.push(unsaved);
-        Some(title)
+            .find(|unsaved| !self.open.refused_close.contains(unsaved));
+        if let Some(unsaved) = unsaved {
+            let title = unsaved.title();
+            self.open.refused_close.push(unsaved);
+            let report = HOW_TO_KEEP_UNSAVED.to_owned();
+            return Some(CloseRefusal { title, report });
+        }
+        let unsent = self.messages_at_risk(cx);
+        if unsent.is_empty() || unsent == self.close_refused_for {
+            return None;
+        }
+        let report = unsent::how_to_keep(&unsent);
+        self.close_refused_for = unsent;
+        Some(CloseRefusal {
+            title: "A message is not sent",
+            report,
+        })
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

@@ -57,6 +57,7 @@ mod steering;
 mod support;
 mod template_match;
 mod themes;
+mod unsent_messages;
 mod update_notice;
 mod verify;
 mod window;

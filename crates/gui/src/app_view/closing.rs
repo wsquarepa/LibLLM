@@ -11,10 +11,8 @@ use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
 use super::{AppView, feedback};
+use crate::chat_view::CloseRefusal;
 use crate::library::editing::Leave;
-
-const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
-    window again does not save it.";
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
 /// without a backup waits for.
@@ -66,8 +64,8 @@ impl AppView {
     /// typed in Settings and what has arrived of a reply, which is stopped: before the backup is
     /// taken, or, when none is, before the window closes, which then waits for the writes under
     /// way. A further request while it waits closes at once. An interactive request that finds an
-    /// edit or a reply that is not stored on screen keeps the window open once, so that it can be
-    /// saved, and the next goes on without it.
+    /// edit or a reply that is not stored on screen, or a message not sent in any session, keeps the
+    /// window open once, so that it can be kept, and the next goes on without it.
     ///
     /// A Library draft or Edit group… that changed comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
@@ -112,9 +110,9 @@ impl AppView {
         );
         if begins
             && !self.work.is_writing()
-            && let Some(title) = self.refused_for(request, cx)
+            && let Some(refusal) = self.refused_for(request, cx)
         {
-            self.stay_open_for(title, window, cx);
+            self.stay_open_for(refusal, window, cx);
             return false;
         }
         match self.close_progress {
@@ -184,24 +182,28 @@ impl AppView {
                     .is_some_and(|settings| settings.read(cx).holds_uncommitted_text()))
     }
 
-    /// Refuses `request` once for each edit or reply that is not stored, whose title it returns for
-    /// [`Self::stay_open_for`].
+    /// Refuses `request` once for each edit or reply that is not stored, and once for the messages
+    /// not sent.
     fn refused_for(
         &mut self,
         request: CloseRequest,
         cx: &mut Context<Self>,
-    ) -> Option<&'static str> {
+    ) -> Option<CloseRefusal> {
         (request == CloseRequest::Interactive)
             .then(|| self.chat.update(cx, |chat, cx| chat.refuse_close(cx)))
             .flatten()
     }
 
-    /// Says with `title` what is not stored, which the window stays open for. The next request
-    /// starts over.
-    fn stay_open_for(&mut self, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Says with `refusal` what the window stays open for. The next request starts over.
+    fn stay_open_for(
+        &mut self,
+        refusal: CloseRefusal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         self.close_progress = CloseProgress::NotStarted;
-        self.stay_open(title, HOW_TO_KEEP_UNSAVED.into(), window, cx);
+        self.stay_open(refusal.title, refusal.report.into(), window, cx);
     }
 
     /// Takes back a close that cannot go through, and reports why. Call it with no data operation
@@ -345,7 +347,7 @@ impl AppView {
             return;
         }
         match self.refused_for(request, cx) {
-            Some(title) => self.stay_open_for(title, window, cx),
+            Some(refusal) => self.stay_open_for(refusal, window, cx),
             None => window.remove_window(),
         }
     }
@@ -403,9 +405,9 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
-        if let Some(title) = self.refused_for(request, cx) {
+        if let Some(refusal) = self.refused_for(request, cx) {
             drop(operation);
-            self.stay_open_for(title, window, cx);
+            self.stay_open_for(refusal, window, cx);
             return;
         }
         if self.backup_index_unavailable() {

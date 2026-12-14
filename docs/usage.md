@@ -85,6 +85,8 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 
 The line under the composer says what Enter does now, such as send, retry the reply or, in a group chat, who likely replies next. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
 
+A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in.
+
 The chips beside it show the session's character, persona, sampling preset, World books and system prompt. World books show how many apply and, after a dot, how many entries were active in the last turn. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
 
 ### Commands

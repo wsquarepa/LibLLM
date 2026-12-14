@@ -77,13 +77,16 @@ Sidebar arrows move focus without opening a session; Enter opens it. The rename,
 shortcuts apply to session rows, so typing in the rename field keeps its normal keys.
 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
-or by typing `/` into an empty composer. Over a message you are writing, the shortcut lists every
-command, and running one leaves the message as it is. Type to filter by name, alias or description, then
-press Enter or click a command to run it. For example, type `/clear` and press Enter to start an
-empty session. `/macro` needs a name, so Enter fills it in and lists your macros. Tab fills the
+or by typing `/` into an empty composer. Type to filter by name, alias or description, then press
+Enter or click a command to run it. For example, type `/clear` and press Enter to start an empty
+session. `/macro` needs a name, so Enter fills it in and lists your macros. Tab fills the
 highlighted name in without running it. Escape closes the drawer and puts back what you typed
-before it filled anything in. The commands are `/clear`, `/retry`, `/continue` (alias `/cont`) and
-`/macro` (alias `/m`).
+before it filled anything in. The commands are `/clear`, `/retry`, `/continue` (alias `/cont`),
+`/macro` (alias `/m`) and, in a group chat, `/next`, which lets the cast speak again.
+
+Over a message you are writing, the shortcut lists every command but `/macro`. Choose one with
+Up/Down and press Enter or Tab, or click it: it runs, and the message stays as it is. What you type
+goes on to the message and closes the list.
 
 To send a message that starts with a slash, begin it with two (`//`).
 Escape closes the drawer or an inline editor before stopping a reply.

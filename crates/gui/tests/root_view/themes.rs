@@ -93,13 +93,14 @@ fn active_look(cx: &mut TestAppContext) -> Look {
 /// `bundled` sets over it.
 fn toolkit_colors(cx: &mut TestAppContext, mode: ToolkitThemeMode, bundled: &str) -> ThemeColor {
     cx.update(|cx| {
-        let bundled: Value = serde_json::from_str(bundled).unwrap();
+        let bundled: Value = serde_json::from_str(bundled).expect("the file is JSON");
         let mut default = (*ThemeRegistry::global(cx).default_themes()[&mode]).clone();
+        let set = bundled["themes"][0]["colors"].as_object();
         let mut colors = json!(default.colors);
-        for (name, colour) in bundled["themes"][0]["colors"].as_object().unwrap() {
+        for (name, colour) in set.expect("the theme sets colours") {
             colors[name] = colour.clone();
         }
-        default.colors = serde_json::from_value(colors).unwrap();
+        default.colors = serde_json::from_value(colors).expect("the colours are known");
         let mut toolkit = Theme::global(cx).clone();
         toolkit.apply_config(&Rc::new(default));
         toolkit.colors

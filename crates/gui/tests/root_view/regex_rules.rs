@@ -741,6 +741,27 @@ async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
     assert_toast_text(&feedback, "Could not change the regex rules");
 }
 
+#[gpui::test]
+async fn rules_that_cannot_be_read_after_the_library_closed_are_raised_as_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    let held = hold_write_lock_then(format!(
+        "UPDATE regex_rules SET name = x'ff' WHERE id = '{}'",
+        ids[1]
+    ));
+    press_unsettled(&mut visual, "space");
+
+    click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    assert!(library_closed(&view, &visual));
+    store_what_waits(held, &mut visual);
+
+    assert_toast_text(&feedback, "Could not read the regex rules");
+}
+
 /// Selects the field's text, which is then replaced by what is typed. Unlike `type_into`, ends
 /// without Enter, which a multi-line field takes as a new line.
 fn type_in_field(visual: &mut VisualTestContext, selector: &'static str, text: &str) {

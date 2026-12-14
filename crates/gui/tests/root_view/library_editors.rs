@@ -46,6 +46,16 @@ const STORED_KINDS: [(Kind, &str); 10] = [
     (Kind::Macro, "macros"),
 ];
 
+/// The kinds whose copy is stored as soon as it is asked for.
+const COPIED_AT_ONCE: [Kind; 6] = [
+    Kind::SamplingPreset,
+    Kind::InstructPreset,
+    Kind::ContextPreset,
+    Kind::ReasoningPreset,
+    Kind::RegexRule,
+    Kind::WorldBook,
+];
+
 /// Makes the database refuse every new object.
 fn refuse_every_new_object() -> String {
     STORED_KINDS
@@ -286,12 +296,12 @@ async fn a_failed_save_leaves_the_text_caret_and_footer_of_every_form_in_place(
     );
 }
 
-/// Makes storing an object called "Kept" leave the one called "Old" of the same table unreadable,
-/// so that the save goes through and the list read after it does not.
-fn spoil_the_list_after_a_save() {
+/// Makes storing an object whose name is LIKE `stored` leave the one called "Old" of the same table unreadable,
+/// so that the change goes through and the list read after it does not.
+fn spoil_the_list_after_storing(stored: &str) {
     let spoil = STORED_KINDS.map(|(_, table)| {
         format!(
-            "CREATE TRIGGER spoil_{table} AFTER INSERT ON {table} WHEN NEW.name = 'Kept'
+            "CREATE TRIGGER spoil_{table} AFTER INSERT ON {table} WHEN NEW.name LIKE '{stored}'
              BEGIN UPDATE {table} SET name = x'ff' WHERE name = 'Old'; END;"
         )
     });
@@ -305,7 +315,7 @@ async fn a_save_whose_list_cannot_be_read_again_is_reported_as_stored(cx: &mut T
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    spoil_the_list_after_a_save();
+    spoil_the_list_after_storing("Kept");
 
     let outcomes = STORED_KINDS.map(|(kind, table)| {
         show_section(&mut visual, kind);
@@ -462,17 +472,35 @@ async fn new_and_duplicate_answer_their_keys_from_the_filter_of_every_section(
 }
 
 #[gpui::test]
+async fn a_copy_whose_list_cannot_be_read_again_is_reported_as_stored(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let shown = capture_feedback(cx);
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    spoil_the_list_after_storing("Kept %");
+
+    let outcomes = COPIED_AT_ONCE.map(|kind| {
+        for name in ["Old", "Kept"] {
+            name_a_new_one(&mut visual, kind);
+            press(&mut visual, SELECT_ALL_KEYS);
+            type_into_focus(&mut visual, name);
+            press(&mut visual, SAVE_DRAFT_KEYS);
+        }
+        press(&mut visual, filter_shortcut());
+        type_into_focus(&mut visual, "Kept");
+        press(&mut visual, DUPLICATE_ITEM_KEYS);
+        let says_why = rendered(&mut visual, EMPTY_SELECTOR).is_some();
+        (kind, kept_count(kind), says_why)
+    });
+
+    assert_eq!(outcomes, COPIED_AT_ONCE.map(|kind| (kind, 2, true)));
+    assert_eq!(shown.borrow().len(), 0, "{shown:?}");
+}
+
+#[gpui::test]
 async fn copies_asked_for_in_other_sections_while_one_is_stored_are_all_stored(
     cx: &mut TestAppContext,
 ) {
-    const COPIED_AT_ONCE: [Kind; 6] = [
-        Kind::SamplingPreset,
-        Kind::InstructPreset,
-        Kind::ContextPreset,
-        Kind::ReasoningPreset,
-        Kind::RegexRule,
-        Kind::WorldBook,
-    ];
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);

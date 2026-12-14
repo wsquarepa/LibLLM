@@ -74,10 +74,10 @@ pub enum DataDirError {
         source: io::Error,
     },
     #[error(
-        "{} holds data in the 3.x file format; run `{command}` once (with --passkey, or --no-encrypt for a plaintext directory) to migrate it, then start this app again",
-        .path.display()
+        "{} holds data in the 3.x file format; run `admc {}` once (with --passkey, or --no-encrypt for a plaintext directory) to migrate it, then start this app again",
+        .path.display(), data_flag(.path)
     )]
-    LegacyData { path: PathBuf, command: String },
+    LegacyData { path: PathBuf },
     #[error("failed to inspect {}", .path.display())]
     Inspect {
         path: PathBuf,
@@ -212,10 +212,7 @@ fn way_back(path: &Path) -> io::Result<Option<String>> {
     if backup_file_ids(&path.join("backups"))?.is_empty() {
         return Ok(None);
     }
-    let mut command = cli_command(path);
-    if !path.join(SALT_FILE).try_exists()? {
-        command.push_str(" --no-encrypt");
-    }
+    let command = cli_command(path);
     Ok(Some(format!(
         "`{command} recover list` shows the backups and `{command} recover restore <id>` brings \
          one back"
@@ -349,7 +346,6 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     if !has_database && has_legacy_data(path) {
         return Err(DataDirError::LegacyData {
             path: path.to_path_buf(),
-            command: cli_command(path),
         });
     }
     let lost = DatabaseLost::find(path).map_err(|source| DataDirError::Inspect {
@@ -369,17 +365,24 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     }
 }
 
-/// How `admc` is called on `path`: plain `admc` only reaches the platform default.
+/// How `admc` is called on `path` once it holds data. Plain `admc` only reaches the platform default,
+/// and that one only when it is encrypted, since `--no-encrypt` needs `--data`.
 pub fn cli_command(path: &Path) -> String {
     cli_command_unless_default(path, &adamantine_config::default_data_dir())
 }
 
 fn cli_command_unless_default(path: &Path, default: &Path) -> String {
-    if path == default {
-        "admc".to_owned()
-    } else {
-        format!("admc --data {}", quote_path(&path.to_string_lossy()))
+    let plaintext = matches!(path.join(SALT_FILE).try_exists(), Ok(false));
+    match (plaintext, path == default) {
+        (true, _) => format!("admc {} --no-encrypt", data_flag(path)),
+        (false, true) => "admc".to_owned(),
+        (false, false) => format!("admc {}", data_flag(path)),
     }
+}
+
+/// The flag that gives `admc` the directory `path`, quoted for a shell.
+pub fn data_flag(path: &Path) -> String {
+    format!("--data {}", quote_path(&path.to_string_lossy()))
 }
 
 #[cfg(not(windows))]
@@ -926,10 +929,10 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        DataDirError, DataDirState, DefaultPersonaMigration, UnlockError, classify, cli_command,
-        cli_command_unless_default, dev_build_refuses_default_data_dir, discard_partial_setup,
-        migrated_default_persona, open_data_dir, open_plaintext, set_up_passkey, set_up_plaintext,
-        unlock,
+        DataDirError, DataDirState, DefaultPersonaMigration, UnlockError, classify,
+        cli_command_unless_default, data_flag, dev_build_refuses_default_data_dir,
+        discard_partial_setup, migrated_default_persona, open_data_dir, open_plaintext,
+        set_up_passkey, set_up_plaintext, unlock,
     };
     use crate::regex_rules;
     use crate::unimported_regex::UnimportedRegexRules;
@@ -971,31 +974,43 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_command_names_the_directory_unless_it_is_the_default() {
-        let default = Path::new("/data/adamantine");
-        assert_eq!(cli_command_unless_default(default, default), "admc");
+    fn the_cli_command_reaches_the_directory_as_it_is_encrypted() {
+        let encrypted = tempfile::tempdir().unwrap();
+        fs::write(encrypted.path().join(".salt"), [0; 16]).unwrap();
+        let plaintext = tempfile::tempdir().unwrap();
+        let elsewhere = Path::new("/elsewhere");
+        for (directory, default, flags) in [
+            (&encrypted, encrypted.path(), None),
+            (&encrypted, elsewhere, Some("")),
+            (&plaintext, plaintext.path(), Some(" --no-encrypt")),
+            (&plaintext, elsewhere, Some(" --no-encrypt")),
+        ] {
+            let path = directory.path();
+            let expected = flags.map_or_else(
+                || "admc".to_owned(),
+                |flags| format!("admc {}{flags}", data_flag(path)),
+            );
+            assert_eq!(cli_command_unless_default(path, default), expected);
+        }
+    }
 
+    #[test]
+    fn the_data_flag_quotes_the_path_for_a_shell() {
         #[cfg(not(windows))]
         let examples = [
-            (
-                "/elsewhere/chat files",
-                "admc --data '/elsewhere/chat files'",
-            ),
+            ("/elsewhere/chat files", "--data '/elsewhere/chat files'"),
             (
                 "/elsewhere/ada's chat",
-                r"admc --data '/elsewhere/ada'\''s chat'",
+                r"--data '/elsewhere/ada'\''s chat'",
             ),
         ];
         #[cfg(windows)]
         let examples = [
-            (r"C:\chat files\", r#"admc --data "C:\chat files\\""#),
-            (r#"C:\ada"chat"#, r#"admc --data "C:\ada\"chat""#),
+            (r"C:\chat files\", r#"--data "C:\chat files\\""#),
+            (r#"C:\ada"chat"#, r#"--data "C:\ada\"chat""#),
         ];
-        for (path, command) in examples {
-            assert_eq!(
-                cli_command_unless_default(Path::new(path), default),
-                command
-            );
+        for (path, flag) in examples {
+            assert_eq!(data_flag(Path::new(path)), flag);
         }
     }
 
@@ -1012,7 +1027,7 @@ mod tests {
             message.contains(&dir.path().display().to_string()),
             "{message}"
         );
-        assert!(message.contains(&cli_command(dir.path())), "{message}");
+        assert!(message.contains(&data_flag(dir.path())), "{message}");
     }
 
     #[test]

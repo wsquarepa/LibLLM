@@ -3,7 +3,7 @@
 use crate::update;
 use crate::update::asset::{download_asset, release_asset, write_executable};
 use crate::validation::{self, PasskeyKind};
-use adamantine_app::data_dir::with_suffix;
+use adamantine_app::data_dir::{data_flag, with_suffix};
 use adamantine_app::data_dir_validation::legacy_dir_count;
 use adamantine_app::update_check::{DEFAULT_API_BASE, REPO, build_client, fetch_release_by_tag};
 use anyhow::{Context, Result};
@@ -71,8 +71,9 @@ pub async fn check_and_run_migration(
         );
         anyhow::bail!(
             "legacy data detected but no encryption choice was provided; \
-             pass --no-encrypt to migrate as plaintext, or --passkey \
-             (or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS) to migrate as encrypted"
+             pass {} with --no-encrypt to migrate as plaintext, or with --passkey \
+             (or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS) to migrate as encrypted",
+            data_flag(&data_dir)
         );
     }
 

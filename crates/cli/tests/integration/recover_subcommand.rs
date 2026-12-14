@@ -432,6 +432,7 @@ fn a_rebuild_that_can_use_no_file_names_the_way_on_when_nobody_can_be_asked() {
             "to replace it anyway, run `{} recover rebuild-index` in a terminal",
             cli_command(dir.path())
         );
+        assert!(way_on.contains(" --no-encrypt recover"), "{way_on}");
         assert!(
             stderr.contains(&format!("skipping {name}: ")) && stderr.contains(&way_on),
             "{stderr}"

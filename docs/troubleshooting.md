@@ -23,10 +23,10 @@ Make sure you use the same data directory as before. `admc -m` saves nothing wit
 
 ## Plaintext And Encrypted Modes Are Mixed
 
-A data directory [stays encrypted or plaintext](configuration.md#encryption). A plaintext directory opened by `admc` without `--no-encrypt` fails with:
+A data directory [stays encrypted or plaintext](configuration.md#encryption). A plaintext directory, also the default one, opened by `admc` without `--no-encrypt` fails with:
 
 ```text
---data directory has data.db but no .salt
+the data directory has data.db but no .salt
 ```
 
 Pass `-d <dir> --no-encrypt` if the directory is plaintext. If it is encrypted, its `.salt` file is lost: put it back from a copy of the directory, because nothing encrypted opens without it.

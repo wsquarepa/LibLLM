@@ -6,6 +6,7 @@ use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
 use adamantine_app::data_dir::{DataDirState, UnlockError, classify, read_salt};
+use adamantine_app::data_dir_validation::require_salt;
 use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
@@ -323,12 +324,14 @@ pub(crate) fn automatic_keys(
 
 /// Resolves a supplied passkey, a remembered device, askpass or a terminal prompt, in that order.
 /// Returns an open database when the remembered device already opened it for the requested use.
+/// Errors without asking for anything when the directory has a database and no `.salt`.
 pub(crate) fn resolve_derived_key(
     sources: UnlockSources<'_>,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
     key_use: KeyUse,
 ) -> Result<ResolvedKeys> {
+    require_salt(data_dir)?;
     let passkey = match passkey {
         Some(passkey) => passkey,
         None => match remembered_keys(sources, data_dir, key_use)? {

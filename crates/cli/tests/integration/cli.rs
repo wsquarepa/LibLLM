@@ -1284,6 +1284,39 @@ fn default_directory_run(home: &std::path::Path) -> std::process::Command {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn a_plaintext_default_directory_names_the_flags_that_open_it() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("adamantine");
+    std::fs::create_dir(&data).unwrap();
+    drop(adamantine_app::data_dir::set_up_plaintext(&data).unwrap());
+    let card = home.path().join("card.json");
+    std::fs::write(&card, "{}").unwrap();
+    let card = card.to_str().unwrap();
+    let flags = format!("--data '{}' --no-encrypt", data.display());
+
+    for arguments in [
+        ["recover", "list"].as_slice(),
+        &["recover", "rebuild-index"],
+        &["db", "sql", "SELECT 1"],
+        &["db", "sql", "--write", "SELECT 1"],
+        &["search", "hello"],
+        &["preset", "list", "--kind", "sampling"],
+        &["import", card],
+    ] {
+        let output = default_directory_run(home.path())
+            .args(arguments)
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{arguments:?}");
+        assert!(stderr.contains(&flags), "{arguments:?}: {stderr}");
+        assert!(!stderr.contains("passkey"), "{arguments:?}: {stderr}");
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn config_sampling_keeps_applying_after_its_import_into_a_plaintext_directory() {
     let home = tempfile::tempdir().unwrap();

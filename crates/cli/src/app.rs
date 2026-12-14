@@ -5,7 +5,7 @@ use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, sen
 use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
-    DataDirContents, validate_before_lock, validate_data_dir,
+    DataDirContents, require_salt, validate_before_lock, validate_data_dir,
 };
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::remembered_device::OsCredentialStore;
@@ -573,14 +573,8 @@ fn resolve_recover_keys(
     if let Some(passkey) = passkey {
         return Ok(Some(validation::derive_keys(data_dir, passkey)?));
     }
+    require_salt(data_dir)?;
     if !data_dir.join(".salt").exists() {
-        if data_dir.join("data.db").exists() {
-            anyhow::bail!(
-                "data directory has data.db but no .salt: {}\n\
-                 pass --no-encrypt to open it as plaintext, or restore the .salt file before proceeding",
-                data_dir.display()
-            );
-        }
         return Ok(None);
     }
     if let Some(keys) = validation::automatic_keys(sources, data_dir, KeyUse::KeysOnly)? {

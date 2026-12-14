@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::data_dir::{DATABASE_FILE, DatabaseLost, SALT_FILE};
+use crate::data_dir::{DATABASE_FILE, DatabaseLost, SALT_FILE, data_flag};
 use crate::writer_lock::{self, WriterLockError};
 
 /// The desktop app's single-instance socket. It is a socket, not a regular file, and like the
@@ -39,9 +39,9 @@ pub enum DataDirCheckError {
         source: io::Error,
     },
     #[error(
-        "--data directory has data.db but no .salt: {}\n\
-         pass --no-encrypt to open it as plaintext, or restore the .salt file before proceeding",
-        .path.display()
+        "the data directory has data.db but no .salt: {}\n\
+         pass {} --no-encrypt to open it as plaintext, or restore the .salt file before proceeding",
+        .path.display(), data_flag(.path)
     )]
     DatabaseWithoutSalt { path: PathBuf },
     #[error(
@@ -146,6 +146,18 @@ pub fn validate_data_dir(
     Ok(contents)
 }
 
+/// Refuses a directory whose keys are asked for when nothing in it is encrypted, or its `.salt` is
+/// lost. Errors with [`DataDirCheckError::DatabaseWithoutSalt`].
+pub fn require_salt(data_path: &Path) -> Result<(), DataDirCheckError> {
+    if data_path.join(DATABASE_FILE).exists() && !data_path.join(SALT_FILE).exists() {
+        tracing::warn!(result = "error", reason = "db_without_salt", path = %data_path.display(), "validation.data_dir");
+        return Err(DataDirCheckError::DatabaseWithoutSalt {
+            path: data_path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
 fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDirCheckError> {
     let path_str = data_path.display().to_string();
     adamantine_core::timed_result!(tracing::Level::INFO, "validation.data_dir", path = path_str.as_str(), no_encrypt = no_encrypt ; {
@@ -177,9 +189,8 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDi
             let has_db = data_path.join(DATABASE_FILE).exists();
             let has_salt = data_path.join(SALT_FILE).exists();
             let path = data_path.to_path_buf();
-            if !no_encrypt && has_db && !has_salt {
-                tracing::warn!(phase = "summary", result = "error", reason = "db_without_salt", path = %data_path.display(), "validation.data_dir");
-                return Err(DataDirCheckError::DatabaseWithoutSalt { path });
+            if !no_encrypt {
+                require_salt(data_path)?;
             }
             if !no_encrypt && has_salt && !has_db {
                 tracing::warn!(phase = "summary", result = "error", reason = "salt_without_db", path = %data_path.display(), "validation.data_dir");

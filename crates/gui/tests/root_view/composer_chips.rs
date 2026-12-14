@@ -2084,6 +2084,13 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
         row.top() > menu.top() && row.bottom() <= menu.bottom().min(edit.top()),
         "the chosen prompt at {row:?} is on show in {menu:?} above {edit:?}"
     );
+    let heading = bounds_of(&mut visual, "PROMPT");
+    for (key, prompt) in [("down", ASSISTANT_SYSTEM_PROMPT_ID), ("up", chosen)] {
+        press(&mut visual, key);
+        let row = bounds_of(&mut visual, leak(prompt_option(prompt)));
+        assert!(row.top() >= heading.bottom(), "{key}: {row:?}");
+        assert!(row.bottom() <= menu.bottom(), "{key}: {row:?}");
+    }
 
     visual.simulate_event(ScrollEvent {
         position: menu.center(),
@@ -2093,6 +2100,21 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
     visual.run_until_parked();
     let end = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
     assert!(end.bottom() <= menu.bottom(), "{end:?} in {menu:?}");
+
+    visual.simulate_accessibility_activation();
+    draw_again(&mut visual);
+    let spoken = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    let spoken: serde_json::Value = serde_json::from_str(&spoken).expect("the tree is JSON");
+    let nodes = spoken["nodes"].as_object().expect("the tree has nodes");
+    let role = |node: &serde_json::Value| node["aria"]["role"].clone();
+    let list = nodes.values().find(|node| role(node) == "ListBox");
+    let held = list.expect("the prompts are a list")["children"].as_array();
+    for id in held.expect("the list holds nodes") {
+        let id = id.as_str().expect("an id is text");
+        assert_eq!(role(&nodes[id]), "ListBoxOption", "{}", nodes[id]);
+    }
 }
 
 #[gpui::test]

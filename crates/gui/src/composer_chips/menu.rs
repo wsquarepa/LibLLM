@@ -14,6 +14,7 @@
 //!
 //! A row is addressed by its position among all of the menu's rows, filtered out or not.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use adamantine_app::prompt::Activation;
@@ -23,7 +24,7 @@ use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, Focusable as _,
     Image, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollHandle,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled,
-    WeakEntity, Window, div, hsla, prelude::FluentBuilder as _, px,
+    WeakEntity, Window, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
@@ -39,6 +40,7 @@ use super::{
     CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ComposerChips, MENU_PORTRAIT_WIDTH,
     NAME_LINE_HEIGHT, cast, prompt, row_text, world_books,
 };
+use crate::dialog_controls::scroll_to;
 use crate::keyboard::{
     ActivateItem, CHIP_MENU_CONTEXT, CHIP_ROW_ACTION_CONTEXT, CursorDirection, NextItem,
     PreviousItem,
@@ -55,6 +57,8 @@ const ROW_HEIGHT: f32 = 48.;
 /// The most rows on show at once. A menu with less room above its chip shows fewer.
 const VISIBLE_ROWS: f32 = 6.;
 const LIST_MAX_HEIGHT: Pixels = px(VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1.) * MENU_ITEM_GAP);
+/// How far down the list a menu opens with its choice, which the smallest window has room for.
+const LOWEST_CHOICE: usize = 2;
 /// A menu with less room than this has too little for its rows beside what follows them.
 const ONE_SCROLL_BELOW: Pixels = px(480.);
 pub(super) const ROW_PADDING_X: Pixels = px(8.);
@@ -248,7 +252,8 @@ impl MenuState {
             .filter(|menu| !menu.multi_select)
             .and_then(|menu| menu.rows.iter().position(|row| row.check == Check::Checked));
         if let Some(chosen) = chosen {
-            scroll.scroll_to_item(chosen);
+            let below = place_of_row(chosen).end - place_of_row(LOWEST_CHOICE).end;
+            scroll.set_offset(point(px(0.), -below.max(px(0.))));
         }
         let filter = menu
             .and_then(|menu| menu.filter)
@@ -316,6 +321,12 @@ fn next_row(
     selectable.get(to).copied()
 }
 
+/// From where to where the row at `position` of those on show goes in the list.
+fn place_of_row(position: usize) -> Range<Pixels> {
+    let top = position as f32 * (ROW_HEIGHT + MENU_ITEM_GAP);
+    px(top)..px(top + ROW_HEIGHT)
+}
+
 impl ComposerChips {
     /// Moves the highlight to `row` of those `shown` and scrolls it into view.
     fn reveal(&mut self, row: Option<usize>, shown: &[usize], cx: &mut Context<Self>) {
@@ -324,7 +335,7 @@ impl ComposerChips {
         };
         menu.state.view.highlighted = row;
         if let Some(position) = shown.iter().position(|&shown| Some(shown) == row) {
-            menu.state.view.scroll.scroll_to_item(position);
+            scroll_to(&menu.state.view.scroll, place_of_row(position));
         }
         cx.notify();
     }
@@ -596,16 +607,22 @@ fn with_rows(
         }))
         .child(
             v_flex()
-                .id("chip-menu-rows")
-                .role(Role::ListBox)
+                .id("chip-menu-scroll")
                 .when(!one_scroll, |list| list.max_h(LIST_MAX_HEIGHT))
                 .overflow_y_scroll()
                 .track_scroll(&view.scroll)
                 .gap(px(MENU_ITEM_GAP))
-                .children(
-                    shown
-                        .into_iter()
-                        .map(|index| render_row(index, menu, view.highlighted, chips, cx)),
+                .child(
+                    v_flex()
+                        .id("chip-menu-rows")
+                        .role(Role::ListBox)
+                        .flex_shrink_0()
+                        .gap(px(MENU_ITEM_GAP))
+                        .children(
+                            shown
+                                .into_iter()
+                                .map(|index| render_row(index, menu, view.highlighted, chips, cx)),
+                        ),
                 )
                 .children(
                     after_rows

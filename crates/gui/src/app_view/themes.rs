@@ -221,7 +221,7 @@ impl AppView {
         let invalid = self.themes.invalid();
         if invalid.len() != previous_invalid {
             if invalid.is_empty() {
-                feedback::ToastId::ThemesNotLoaded.withdraw(window, cx);
+                feedback::Toast::withdraw(feedback::THEMES_NOT_LOADED, window, cx);
             } else {
                 feedback::themes_not_loaded(invalid, cx.weak_entity()).show(window, cx);
             }

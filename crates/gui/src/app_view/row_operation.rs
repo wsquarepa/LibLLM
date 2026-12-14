@@ -66,7 +66,8 @@ impl RowReport {
         match self {
             Self::Said(text) => feedback::success(text, window, cx),
             Self::Reported { title, report } => {
-                feedback::Toast::success_with_details(title, report).show(window, cx);
+                feedback::Toast::reported(NotificationType::Success, title, report)
+                    .show(window, cx);
             }
             Self::FailedReport { title, report } => feedback::failure(title, report, window, cx),
             Self::Written { message, path } => {

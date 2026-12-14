@@ -94,7 +94,7 @@ impl AppView {
         }
         match &fallback {
             Some(fallback) => feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx),
-            None => feedback::ToastId::ThemeFallback.withdraw(window, cx),
+            None => feedback::Toast::withdraw(feedback::THEME_FALLBACK, window, cx),
         }
         self.theme_fallback = fallback;
     }

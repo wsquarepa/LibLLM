@@ -2094,8 +2094,8 @@ impl ChatView {
         let Some(role) = self.messages().get(index).map(|message| message.role) else {
             return;
         };
-        if self.has_unsaved_edit(cx) {
-            return self.refuse(Blocked::EditOpen, cx);
+        if let Some(blocked) = self.changed_edit(cx) {
+            return self.refuse(blocked, cx);
         }
         if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.

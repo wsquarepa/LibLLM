@@ -387,6 +387,11 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
     press_enter(&mut visual);
     assert_eq!(note(&mut visual).as_deref(), Some(WAITS));
     assert_eq!(editor(&visual).as_deref(), Some("Hi there"));
+    click_unsettled(&mut visual, leak(edit_selector(0)));
+    assert_eq!(
+        note(&mut visual).as_deref(),
+        Some("Save or cancel the open edit first.")
+    );
 
     release.send(()).expect("the lock holder is waiting");
     holder.join().expect("the lock holder ends");

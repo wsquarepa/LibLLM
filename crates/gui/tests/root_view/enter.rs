@@ -150,6 +150,24 @@ async fn enter_says_to_finish_the_edit_that_a_command_would_take_away(cx: &mut T
     );
 }
 
+#[gpui::test]
+async fn a_changed_edit_is_the_reason_even_in_a_chat_that_cannot_answer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let messages = [
+        (Role::User, "Hello"),
+        (Role::Assistant, "Hi"),
+        (Role::Assistant, "Again"),
+    ];
+    let (startup, _) = startup_with_deleted_character(&messages, None);
+    let (view, mut visual) = open_chatting(cx, NOWHERE, startup);
+    click(&mut visual, leak(edit_selector(1)));
+    visual.simulate_input(" there");
+
+    click(&mut visual, leak(edit_selector(2)));
+
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(EDIT_OPEN));
+}
+
 /// [`type_anew`] once the composer has the focus, which leaves what is under way in flight.
 fn type_message_unsettled(visual: &mut VisualTestContext, text: &str) {
     click_unsettled(visual, adamantine_gui::chat_view::COMPOSER_SELECTOR);

@@ -204,8 +204,12 @@ impl ChatView {
 
     /// Why what is on screen does not make way for something else now.
     pub(super) fn holds_place(&self, cx: &App) -> Option<Blocked> {
-        self.saving()
-            .or_else(|| self.has_unsaved_edit(cx).then_some(Blocked::EditOpen))
+        self.saving().or_else(|| self.changed_edit(cx))
+    }
+
+    /// The edit that has changed and so keeps its place.
+    pub(super) fn changed_edit(&self, cx: &App) -> Option<Blocked> {
+        self.has_unsaved_edit(cx).then_some(Blocked::EditOpen)
     }
 
     fn nothing_to_retry(&self) -> Option<Blocked> {
@@ -338,9 +342,14 @@ impl ChatView {
         let Some(blocked) = self.open.note.as_ref().and_then(|it| it.blocked.as_ref()) else {
             return;
         };
-        let holds = self.enter_does(cx).err().as_ref() == Some(blocked)
-            || self.holds_request(cx).as_ref() == Some(blocked);
-        if !holds {
+        // Each is asked on its own, as the chat may refuse for several reasons at once.
+        let holding = [
+            self.enter_does(cx).err(),
+            self.holds_request(cx),
+            self.saving(),
+            self.changed_edit(cx),
+        ];
+        if !holding.iter().flatten().any(|it| it == blocked) {
             self.open.note = None;
         }
     }

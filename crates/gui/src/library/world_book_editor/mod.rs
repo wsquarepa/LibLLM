@@ -12,24 +12,28 @@ use std::str::FromStr;
 
 use adamantine_core::worldinfo::Entry;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
-    Subscription, Window, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels,
+    ScrollHandle, Subscription, Window, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use thiserror::Error;
 
 use super::editor::{DraftHead, EditorEvent, EditorId, EditorPage, LibraryEditor, Refusal};
+use super::grid::Layout;
 use super::request::{Draft, LibraryRequest};
 use super::world_book_draft::{
     NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, never_activates_hint,
 };
-use super::{Kind, LibraryEvent, NewItem, PADDING};
+use super::{CloseDetail, Kind, LibraryEvent, NewItem, PADDING};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
 use crate::dialog_controls::room;
+use crate::keyboard::LIBRARY_DETAIL_VIEW_CONTEXT;
 use crate::long_text::{LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
 
 const WORLD_BOOK_EDITOR_SELECTOR: &str = "world-book-editor";
+/// The way back from the form to the list where only one of them is on show.
+pub const ENTRY_BACK_SELECTOR: &str = "world-book-entry-back";
 pub const ENTRY_FILTER_SELECTOR: &str = "world-book-entry-filter";
 pub const NEW_ENTRY_SELECTOR: &str = "world-book-new-entry";
 pub const ENTRY_TITLE_SELECTOR: &str = "world-book-entry-title";
@@ -61,12 +65,22 @@ fn secondary_chip_selector(index: usize) -> String {
     format!("world-book-entry-secondary-key-{index}")
 }
 
+/// The width of the list beside the form.
+const LIST_WIDTH: Pixels = px(336.);
+
 /// Where the keyboard focus is in the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorPart {
     Name,
     Filter,
     EntryList,
+    Form,
+}
+
+/// Which half of the editor is on show where the Library is too narrow for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Half {
+    List,
     Form,
 }
 
@@ -118,6 +132,7 @@ struct EntryForm {
     depth: Entity<InputState>,
     order: Entity<InputState>,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 pub struct WorldBookEditor {
@@ -133,6 +148,7 @@ pub struct WorldBookEditor {
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
+    half: Half,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,6 +240,7 @@ impl WorldBookEditor {
             entries,
             selected,
             form,
+            half: Half::List,
             _subscriptions: subscriptions,
         };
         editor.load_form(window, cx);
@@ -292,15 +309,31 @@ impl WorldBookEditor {
         self.form.content.read(cx).token_line(cx)
     }
 
-    /// Which part of the editor holds the keyboard focus.
+    /// Which part of the editor holds the keyboard focus, also where it was put just now in a part
+    /// that is not drawn yet.
     pub fn focused_part(&self, window: &Window, cx: &App) -> Option<EditorPart> {
+        let within = |part: &FocusHandle, held: Vec<FocusHandle>| {
+            part.contains_focused(window, cx) || held.iter().any(|held| held.is_focused(window))
+        };
         if self.head.focus_handle(cx).is_focused(window) {
             Some(EditorPart::Name)
         } else if self.filter.read(cx).focus_handle(cx).is_focused(window) {
             Some(EditorPart::Filter)
-        } else if self.list_focus.contains_focused(window, cx) {
+        } else if within(
+            &self.list_focus,
+            self.entries
+                .iter()
+                .map(|entry| entry.focus.clone())
+                .collect(),
+        ) {
             Some(EditorPart::EntryList)
-        } else if self.form.focus.contains_focused(window, cx) {
+        } else if within(
+            &self.form.focus,
+            self.form
+                .inputs()
+                .map(|input| input.read(cx).focus_handle(cx))
+                .to_vec(),
+        ) {
             Some(EditorPart::Form)
         } else {
             None
@@ -334,7 +367,8 @@ impl WorldBookEditor {
     }
 
     /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
-    /// with the first entry holding a number that is not one selected to show it.
+    /// with the first entry holding a number that is not one selected, and the focus in that
+    /// number's field.
     fn draft(
         &mut self,
         window: &mut Window,
@@ -348,6 +382,11 @@ impl WorldBookEditor {
             .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
         {
             self.select(Some(index), window, cx);
+            let field = match error {
+                DraftError::Depth => &self.form.depth,
+                DraftError::Order => &self.form.order,
+            };
+            field.update(cx, |field, cx| field.focus(window, cx));
             return Err(error);
         }
         Ok(WorldBookDraft {
@@ -396,10 +435,7 @@ impl WorldBookEditor {
         });
         self.selected = Some(self.entries.len() - 1);
         self.load_form(window, cx);
-        self.form
-            .title
-            .update(cx, |title, cx| title.focus(window, cx));
-        cx.notify();
+        self.focus_title(window, cx);
     }
 
     /// Removes the selected entry, without asking, and selects its nearest shown neighbour. When
@@ -552,24 +588,63 @@ impl LibraryEditor for WorldBookEditor {
     }
 }
 
+impl WorldBookEditor {
+    /// The half a narrow Library shows: the one the focus is in, and the last shown while it is in
+    /// neither, as on a button of the footer. So whatever moves the focus also shows where it goes.
+    fn narrow_half(&mut self, window: &Window, cx: &App) -> Half {
+        match self.focused_part(window, cx) {
+            Some(EditorPart::Form) => self.half = Half::Form,
+            Some(EditorPart::Name | EditorPart::Filter | EditorPart::EntryList) => {
+                self.half = Half::List;
+            }
+            None => {}
+        }
+        self.half
+    }
+
+    /// Goes back to the list from the form that a narrow Library shows in its place.
+    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.selected.filter(|index| self.shown(cx).contains(index));
+        match row {
+            Some(index) => window.focus(&self.entries[index].focus, cx),
+            None => self.focus_filter(window, cx),
+        }
+        cx.notify();
+    }
+}
+
 impl Render for WorldBookEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut to_list = None;
         let body = if self.expanded(cx) {
             room().p(PADDING).child(self.form.content.clone())
         } else {
-            room()
-                .p(PADDING)
-                .flex_row()
-                .gap_4()
-                .items_start()
-                .child(self.entry_column(window, cx))
-                .child(self.form_column(cx))
+            match Layout::of(window, cx) {
+                Layout::Wide => room()
+                    .flex_row()
+                    .child(self.entry_column(cx).w(LIST_WIDTH).flex_shrink_0().pr_0())
+                    .child(self.form_column(cx).min_w_0().h_full()),
+                Layout::Narrow => match self.narrow_half(window, cx) {
+                    Half::List => room().child(self.entry_column(cx)),
+                    Half::Form => {
+                        to_list = Some(self.to_list_button(cx));
+                        self.form_column(cx)
+                            .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+                            .on_action(cx.listener(|editor, _: &CloseDetail, window, cx| {
+                                editor.show_list(window, cx);
+                            }))
+                    }
+                },
+            }
         };
-        EditorPage::of(WORLD_BOOK_EDITOR_SELECTOR, body)
-            .draw(&self.head, cx)
-            .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
-                editor.new_entry(window, cx);
-            }))
+        EditorPage {
+            leading: to_list,
+            ..EditorPage::of(WORLD_BOOK_EDITOR_SELECTOR, body)
+        }
+        .draw(&self.head, cx)
+        .on_action(cx.listener(|editor, _: &NewItem, window, cx| {
+            editor.new_entry(window, cx);
+        }))
     }
 }
 

@@ -1,20 +1,26 @@
-//! The entry column: the Name field, the filter, the ordered list of entries and "+ New entry".
+//! The entry column: the Name field, the filter, "+ New entry" and the ordered list of entries.
 
-use gpui::{ElementId, Pixels, SharedString, Window, div, prelude::*, px};
-use gpui_component::button::Button;
+use gpui::{AnyElement, Div, ElementId, SharedString, Window, div, prelude::*};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 
-use super::{ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WorldBookEditor, entry_row_selector};
+use super::{
+    ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, NEW_ENTRY_SELECTOR, WorldBookEditor,
+    entry_row_selector,
+};
+use crate::dialog_controls::labelled_button;
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
+use crate::library::detail::marked;
+use crate::library::grid::Layout;
 use crate::library::world_book_draft::{entry_label, entry_name};
-use crate::library::{DeleteItem, OpenCard};
+use crate::library::{DeleteItem, OpenCard, PADDING};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow};
 use crate::theme;
 
-const COLUMN_WIDTH: Pixels = px(320.);
 /// Filter and "+ New entry" come after the form in the Tab order: Tab goes Name, entry list,
 /// form, and Ctrl/Cmd+F and Ctrl/Cmd+N reach these two.
 const AFTER_FORM: isize = 1;
@@ -43,7 +49,9 @@ impl WorldBookEditor {
         let position = self
             .selected
             .and_then(|selected| shown.iter().position(|index| *index == selected));
-        if let Some(next) = cursor_index(position, shown.len(), direction).map(|at| shown[at]) {
+        if let Some(at) = cursor_index(position, shown.len(), direction) {
+            let next = shown[at];
+            self.list_scroll.scroll_to_item(at);
             self.select(Some(next), window, cx);
             window.focus(&self.entries[next].focus, cx);
         }
@@ -69,7 +77,11 @@ impl WorldBookEditor {
             .hover(|row| row.bg(cx.theme().accent))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 editor.select(Some(index), window, cx);
-                window.focus(&editor.entries[index].focus, cx);
+                match Layout::of(window, cx) {
+                    Layout::Wide => window.focus(&editor.entries[index].focus, cx),
+                    // The focus takes the form's place on show with it.
+                    Layout::Narrow => editor.focus_title(window, cx),
+                }
             }))
             .child(
                 div()
@@ -85,12 +97,8 @@ impl WorldBookEditor {
             .child(marker(entry.order.to_string(), muted))
     }
 
-    /// The Name field, the filter, the entries and the button that adds one.
-    pub(super) fn entry_column(
-        &self,
-        _: &Window,
-        cx: &mut gpui::Context<Self>,
-    ) -> impl IntoElement {
+    /// The Name field, the filter beside the button that adds an entry, and the entries.
+    pub(super) fn entry_column(&self, cx: &mut gpui::Context<Self>) -> Div {
         let shown = self.shown(cx);
         let filtering = if shown.len() == self.entries.len() {
             Filtering::ShowsAll
@@ -134,10 +142,7 @@ impl WorldBookEditor {
             }))
             .on_action(cx.listener(|editor, _: &OpenCard, window, cx| {
                 editor.select_focused_row(window, cx);
-                editor
-                    .form
-                    .title
-                    .update(cx, |title, cx| title.focus(window, cx));
+                editor.focus_title(window, cx);
             }))
             .child(OrderedList::render(
                 &self.list,
@@ -147,15 +152,33 @@ impl WorldBookEditor {
                 cx,
             ));
         v_flex()
-            .w(COLUMN_WIDTH)
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
+            .p(PADDING)
             .gap_2()
             .child(self.head.name_field(div().text_sm(), cx))
             .child(
-                after_form("world-book-entry-filter-group")
-                    .debug_selector(|| ENTRY_FILTER_SELECTOR.to_owned())
-                    .child(Input::new(&self.filter).aria_label("Filter entries")),
+                h_flex()
+                    .id("world-book-entry-tools")
+                    .gap_2()
+                    .tab_group()
+                    .tab_index(AFTER_FORM)
+                    .tab_stop(false)
+                    .child(
+                        marked(
+                            ENTRY_FILTER_SELECTOR,
+                            Input::new(&self.filter).aria_label("Filter entries"),
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(marked(
+                        NEW_ENTRY_SELECTOR,
+                        Button::new(NEW_ENTRY_SELECTOR)
+                            .label("+ New entry")
+                            .on_click(
+                                cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
+                            ),
+                    )),
             )
             // Every row is built on each draw: a book of a few hundred entries is the ceiling the
             // ordered list supports until it can virtualize its rows.
@@ -168,27 +191,29 @@ impl WorldBookEditor {
                     .map(|scroll| theme::focus_ring(scroll, false, cx))
                     .child(list),
             )
-            .child(
-                after_form("world-book-new-entry-group")
-                    .debug_selector(|| NEW_ENTRY_SELECTOR.to_owned())
-                    .child(
-                        Button::new(NEW_ENTRY_SELECTOR)
-                            .label("+ New entry")
-                            .on_click(
-                                cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
-                            ),
-                    ),
-            )
     }
-}
 
-/// A container whose controls come after every other control of the editor in the Tab order.
-fn after_form(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .tab_group()
-        .tab_index(AFTER_FORM)
-        .tab_stop(false)
+    /// The button that leaves the form for the list where only one of them is on show.
+    pub(super) fn to_list_button(&self, cx: &gpui::Context<Self>) -> AnyElement {
+        labelled_button(
+            ENTRY_BACK_SELECTOR,
+            Some(IconName::ArrowLeft),
+            "Entries",
+            None,
+        )
+        .debug_selector(|| ENTRY_BACK_SELECTOR.to_owned())
+        .ghost()
+        .on_click(cx.listener(|editor, _, window, cx| editor.show_list(window, cx)))
+        .into_any_element()
+    }
+
+    /// Puts the focus in the form of the selected entry.
+    pub(super) fn focus_title(&self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.form
+            .title
+            .update(cx, |title, cx| title.focus(window, cx));
+        cx.notify();
+    }
 }
 
 /// Small text at the end of an entry's row: a marker, or the entry's Order.

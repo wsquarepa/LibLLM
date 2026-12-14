@@ -2,8 +2,11 @@
 //! and Expand, the switches, Depth and Order.
 
 use adamantine_core::worldinfo::Entry;
-use gpui::{AppContext as _, Context, Role, SharedString, Window, div, prelude::*};
-use gpui_component::input::Input;
+use gpui::{
+    AppContext as _, Context, Div, Entity, Pixels, Role, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
+};
+use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
@@ -15,13 +18,18 @@ use super::{
     key_selectors,
 };
 use crate::chip_field::ChipField;
+use crate::dialog_controls::page;
 use crate::library::detail::marked;
 use crate::library::editor::editor_error;
 use crate::library::world_book_draft::never_activates_hint;
+use crate::library::{GAP, PADDING};
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 const CONTENT_SELECTORS: LongTextSelectors =
     LongTextSelectors::new(ENTRY_CONTENT_SELECTOR, ENTRY_EXPAND_SELECTOR);
+
+/// Shows an Order of up to six digits whole.
+const NUMBER_WIDTH: Pixels = px(96.);
 
 /// Which of an entry's switches a click flips.
 #[derive(Clone, Copy)]
@@ -74,15 +82,21 @@ impl EntryForm {
     pub(super) fn new(window: &mut Window, cx: &mut Context<WorldBookEditor>) -> Self {
         let (keys, secondary) = key_selectors();
         Self {
-            title: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
+            title: cx.new(|cx| InputState::new(window, cx)),
             keys: cx.new(|cx| ChipField::new("Key", "Keys", keys, window, cx)),
             secondary: cx.new(|cx| ChipField::new("Key", "Secondary keys", secondary, window, cx)),
             content: cx
                 .new(|cx| LongTextField::new("", "Content", CONTENT_SELECTORS, None, window, cx)),
-            depth: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
-            order: cx.new(|cx| gpui_component::input::InputState::new(window, cx)),
+            depth: cx.new(|cx| InputState::new(window, cx)),
+            order: cx.new(|cx| InputState::new(window, cx)),
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The fields that can be given the focus from outside the form.
+    pub(super) fn inputs(&self) -> [&Entity<InputState>; 3] {
+        [&self.title, &self.depth, &self.order]
     }
 }
 
@@ -144,15 +158,16 @@ impl WorldBookEditor {
     }
 
     /// The form of the selected entry, or what stands in its place without one.
-    pub(super) fn form_column(&self, cx: &Context<Self>) -> impl IntoElement {
-        let column = v_flex()
-            .id("world-book-entry-form")
+    pub(super) fn form_column(&self, cx: &Context<Self>) -> Div {
+        let fields = v_flex()
             .track_focus(&self.form.focus)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .gap_3();
+            .p(PADDING)
+            .gap(GAP)
+            .map(|column| self.fields(column, cx));
+        page("world-book-entry-form", &self.form.scroll, fields)
+    }
+
+    fn fields(&self, column: Div, cx: &Context<Self>) -> Div {
         let Some(EditorEntry {
             data: entry,
             unparsed,
@@ -193,12 +208,14 @@ impl WorldBookEditor {
                         "Depth",
                         div()
                             .debug_selector(|| ENTRY_DEPTH_SELECTOR.to_owned())
+                            .w(NUMBER_WIDTH)
                             .child(Input::new(&self.form.depth).aria_label("Depth")),
                     ))
                     .child(Self::labelled(
                         "Order",
                         div()
                             .debug_selector(|| ENTRY_ORDER_SELECTOR.to_owned())
+                            .w(NUMBER_WIDTH)
                             .child(Input::new(&self.form.order).aria_label("Order")),
                     )),
             )

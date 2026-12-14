@@ -40,7 +40,7 @@ use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 use adamantine_gui::library::item_details::{WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR};
 use adamantine_gui::library::row_list::RENAME_ERROR_SELECTOR;
 use adamantine_gui::library::world_book_editor::{
-    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
+    ENTRY_BACK_SELECTOR, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
@@ -49,13 +49,16 @@ use adamantine_gui::library::world_book_editor::{
 };
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind,
-    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, object_selector, rail_selector,
+    LIBRARY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::row_selector as ordered_row_selector;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
-use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Entity, KeyUpEvent, Keystroke, Modifiers, Pixels, ScrollDelta, ScrollEvent, Size,
+    TestAppContext, VisualTestContext, point, px, size,
+};
 use serde_json::json;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
@@ -1442,6 +1445,101 @@ async fn the_expanded_content_field_fills_the_editor_body(cx: &mut TestAppContex
         gpui::px(0.) < below && below < gpui::px(BELOW_A_FILLING_FIELD),
         "the field reaches down to the token count, and a long text scrolls inside it: {below:?}"
     );
+}
+
+/// Opens a book of `count` entries in the editor.
+fn edit_numbered_book(
+    cx: &mut TestAppContext,
+    count: usize,
+) -> (Entity<AppView>, VisualTestContext) {
+    let (startup, _) = world_books_startup();
+    let entries = (0..count)
+        .map(|number| lore(&format!("Entry {number}"), &["key"], "Ships."))
+        .collect();
+    let book = store_book(&stored_database(), "Long", entries);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, book);
+    (view, visual)
+}
+
+/// The smallest window that draws no shadow around its content.
+const SMALLEST_CONTENT: Size<Pixels> = size(px(480.), px(360.));
+
+#[gpui::test]
+async fn a_narrow_editor_shows_its_list_or_its_form(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_numbered_book(cx, 3);
+    visual.simulate_resize(SMALLEST_CONTENT);
+    visual.run_until_parked();
+    let shown = |visual: &mut VisualTestContext| {
+        [ENTRY_FILTER_SELECTOR, ENTRY_ORDER_SELECTOR].map(|s| rendered(visual, s).is_some())
+    };
+    let (list, form) = ([true, false], [false, true]);
+    assert_eq!(shown(&mut visual), list);
+
+    select_entry(&mut visual, 1);
+    assert_eq!(shown(&mut visual), form, "a click on a row opens its form");
+    type_into(&mut visual, ENTRY_TITLE_SELECTOR, "Renamed");
+    let library = bounds_of(&mut visual, LIBRARY_SELECTOR);
+    let content = bounds_of(&mut visual, ENTRY_CONTENT_SELECTOR);
+    assert!(content.size.width > library.size.width * 0.8, "{content:?}");
+
+    click(&mut visual, ENTRY_BACK_SELECTOR);
+    assert_eq!(shown(&mut visual), list, "the button goes back");
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::EntryList));
+
+    press(&mut visual, "down enter");
+    assert_eq!(shown(&mut visual), form, "Enter on a row opens its form");
+    press(&mut visual, "escape");
+    assert_eq!(shown(&mut visual), list, "Escape goes back");
+    assert!(editor_open(&view, &visual));
+
+    click(&mut visual, NEW_ENTRY_SELECTOR);
+    assert_eq!(shown(&mut visual), form, "a new entry opens its form");
+    visual.simulate_event(ScrollEvent {
+        position: library.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..ScrollEvent::default()
+    });
+    type_into(&mut visual, ENTRY_ORDER_SELECTOR, "first");
+    press(&mut visual, "escape");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        shown(&mut visual),
+        form,
+        "a number that is refused is shown"
+    );
+    assert_eq!(
+        entry_labels(&view, &visual)[1],
+        "Renamed, entry 2 of 4",
+        "the form that was left keeps its changes"
+    );
+}
+
+#[gpui::test]
+async fn the_number_fields_show_100_whole_and_the_arrows_keep_the_entry_on_show(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_numbered_book(cx, 30);
+    for number in [ENTRY_DEPTH_SELECTOR, ENTRY_ORDER_SELECTOR] {
+        let field = bounds_of(&mut visual, number);
+        assert!(field.size.width >= px(80.), "{number} at {field:?}");
+    }
+
+    select_entry(&mut visual, 0);
+    for _ in 0..25 {
+        press(&mut visual, "down");
+    }
+
+    assert_eq!(
+        editor_value(&view, &visual, |editor, _| editor.selected_entry()),
+        Some(25)
+    );
+    let row = bounds_of(&mut visual, leak(entry_row_selector(25)));
+    let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+    assert!(row.bottom() <= save.top(), "{row:?} above {save:?}");
 }
 
 #[gpui::test]

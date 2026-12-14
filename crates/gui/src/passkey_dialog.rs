@@ -50,8 +50,15 @@ impl EventEmitter<PasskeyDialogEvent> for PasskeyDialog {}
 impl PasskeyDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let [current, new, confirmation] =
-            ["Current passkey", "New passkey", "Confirm new passkey"]
-                .map(|placeholder| submitting_passkey_input(placeholder, Self::submit, window, cx));
+            ["Current passkey", "New passkey", "Confirm new passkey"].map(|placeholder| {
+                submitting_passkey_input(
+                    placeholder,
+                    Self::submit,
+                    |form| &mut form.error,
+                    window,
+                    cx,
+                )
+            });
         Self {
             current,
             new,

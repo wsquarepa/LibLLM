@@ -21,7 +21,9 @@ use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::app_view::{
     FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
 };
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_PASSKEY_SELECTOR};
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, CONFIRM_PASSKEY_SELECTOR,
+};
 use adamantine_gui::launch::{self, Startup, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
@@ -467,9 +469,18 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         None
     );
 
+    assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());
+    let accept = bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
     click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
     keys(&mut visual, "ctrl-a");
     type_into_focus(&mut visual, ARCHIVED_PASSKEY);
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ERROR_SELECTOR),
+        None,
+        "the refusal goes once a correction is typed"
+    );
+    assert_eq!(bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR), accept);
     submit_passkey_question(&mut visual);
     wait_for_restore(&view, &mut visual);
 

@@ -84,6 +84,13 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     );
 
     visual.simulate_input(PASSKEY);
+    visual.run_until_parked();
+    assert_eq!(
+        screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
+        None,
+        "the refusal goes once a correction is typed"
+    );
+    assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
@@ -320,6 +327,15 @@ async fn first_run_refuses_mismatched_passkeys(cx: &mut TestAppContext) {
     );
     assert!(!adamantine_config::data_dir().join(".salt").exists());
     assert!(!showing_layout(&view, &visual));
+
+    visual.simulate_input("!");
+    visual.run_until_parked();
+    assert_eq!(
+        screen.read_with(&visual, |screen, _| screen.error().map(str::to_owned)),
+        None,
+        "the refusal goes once a correction is typed"
+    );
+    assert_eq!(bounds_of(&mut visual, FIRST_RUN_ERROR_SELECTOR), slot);
 }
 
 #[gpui::test]

@@ -111,10 +111,12 @@ pub(crate) fn passkey_input(
     })
 }
 
-/// A [`passkey_input`] of the form `T`, in which Enter does `submit`.
+/// A [`passkey_input`] of the form `T`, in which Enter does `submit`. Typing in it clears the
+/// form's `error`, which was about what was typed before.
 pub(crate) fn submitting_passkey_input<T: 'static>(
     placeholder: &'static str,
     submit: fn(&mut T, &mut Window, &mut Context<T>),
+    error: fn(&mut T) -> &mut Option<SharedString>,
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Entity<InputState> {
@@ -122,10 +124,13 @@ pub(crate) fn submitting_passkey_input<T: 'static>(
     cx.subscribe_in(
         &input,
         window,
-        move |form, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                submit(form, window, cx);
+        move |form, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => submit(form, window, cx),
+            InputEvent::Change => {
+                *error(form) = None;
+                cx.notify();
             }
+            InputEvent::Focus | InputEvent::Blur => {}
         },
     )
     .detach();
@@ -209,7 +214,13 @@ impl EventEmitter<ScreenEvent> for UnlockScreen {}
 impl UnlockScreen {
     /// `can_remember` is whether a credential store exists to offer "Remember on this device".
     pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let passkey = submitting_passkey_input("Passkey", Self::submit_requested, window, cx);
+        let passkey = submitting_passkey_input(
+            "Passkey",
+            Self::submit_requested,
+            |screen| &mut screen.error,
+            window,
+            cx,
+        );
         passkey.update(cx, |state, cx| state.focus(window, cx));
         Self {
             passkey,
@@ -385,7 +396,13 @@ impl FirstRunScreen {
     /// `can_remember` is whether a credential store exists to offer "Remember on this device".
     pub fn new(can_remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let [passkey, confirmation] = ["Passkey", "Confirm passkey"].map(|placeholder| {
-            submitting_passkey_input(placeholder, Self::set_passkey_requested, window, cx)
+            submitting_passkey_input(
+                placeholder,
+                Self::set_passkey_requested,
+                |screen| &mut screen.error,
+                window,
+                cx,
+            )
         });
         passkey.update(cx, |state, cx| state.focus(window, cx));
         Self {

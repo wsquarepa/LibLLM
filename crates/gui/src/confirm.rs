@@ -413,12 +413,23 @@ fn ask(
         let asked = asked.clone();
         window
             .subscribe(&passkey, cx, move |_, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. })
-                    && let Some(question) = asked.upgrade()
-                    && let Some(main) = question.read(cx).others.last()
-                {
-                    let chosen = main.chosen.clone();
-                    choose(&question, &chosen, window, cx);
+                let Some(question) = asked.upgrade() else {
+                    return;
+                };
+                match event {
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(main) = question.read(cx).others.last() {
+                            let chosen = main.chosen.clone();
+                            choose(&question, &chosen, window, cx);
+                        }
+                    }
+                    InputEvent::Change => question.update(cx, |question, cx| {
+                        if let Stage::Asking { refused } = &mut question.stage {
+                            *refused = None;
+                            cx.notify();
+                        }
+                    }),
+                    InputEvent::Focus | InputEvent::Blur => {}
                 }
             })
             .detach();

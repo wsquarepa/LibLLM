@@ -643,6 +643,12 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
         visual.update(|window, cx| window.focus(&handle, cx));
         type_into_focus(&mut visual, text);
     }
+    assert_eq!(
+        passkey_dialog_error(&view, &visual),
+        None,
+        "the refusal goes once a correction is typed"
+    );
+    assert_eq!(bounds_of(&mut visual, CHANGE_PASSKEY_SELECTOR), change);
     click(&mut visual, CHANGE_PASSKEY_SELECTOR);
     wait_until(&mut visual, |visual| {
         passkey_dialog_error(&view, visual).as_deref() == Some("The passkeys do not match")

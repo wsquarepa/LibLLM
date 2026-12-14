@@ -54,7 +54,7 @@ A cast member's time until its next automatic turn; the lowest goes next in acti
 The run of automatic replies, one speaker at a time, that follows a user message.
 
 **Forced turn**:
-A reply from a named cast member, asked for with `@Name`, that bypasses the speaker mode and starts no turn chain.
+A reply from a named cast member, asked for with `@Name`, `admc --speaker` or the "Who speaks next?" banner, that bypasses the speaker mode and starts no turn chain.
 
 ### Prompt shaping
 
@@ -63,7 +63,7 @@ An imported character definition (name, description, scenario, greetings) that t
 _Avoid_: bot, agent
 
 **Authored object**:
-A character card, persona, system prompt, world book or preset: something the user creates or imports in the Library. Each is identified by a UUID; its name is free text, unique within its kind regardless of case, and renaming changes nothing else.
+Something the user creates or imports in the Library: a character card, persona, system prompt, world book, preset, regex rule, macro or theme. Each is identified by a UUID, except a macro and a theme, which are known by name. The name is free text, unique within its kind regardless of case (a regex rule's need not be unique), and renaming changes nothing else.
 _Avoid_: slug (as an identity)
 
 **Deleted character**:
@@ -197,11 +197,11 @@ The check that every backup point's file exists and matches its recorded hash. A
 Reconstructing the backup index from the backup files, after copying the old index aside. A rebuild that finds fewer points than the old index is saved only once confirmed.
 
 **Data operation**:
-Work that rewrites, or opens for writing, what the data directory holds: a backup, a restore, a database replace, a passkey change, Rebuild index, an import commit, Verify, or a backup index read. The desktop app runs one at a time; scheduled backups skip while one runs.
+Work that needs what the data directory holds to stay as it is, or that rewrites it: a backup, a restore, a database replace, a passkey change, Rebuild index, an import commit, Verify, Export database, or a backup index read. The desktop app runs one at a time; scheduled backups skip while one runs.
 _Avoid_: job, task
 
 **Row operation**:
-A long data operation started from a row of Settings › Data & security, Verify or Rebuild index, which shows its progress and Cancel in that row and keeps running when Settings closes.
+A long data operation started from a row of Settings › Data & security, Verify, Rebuild index or Export database, which shows its progress and Cancel in that row and keeps running when Settings closes.
 
 **Database loan**:
 Handing the open database and key set to the worker of a restore or a database replace, which closes the connection, replaces the file and reopens the database before handing it back. The window takes no input meanwhile.
@@ -215,7 +215,7 @@ A decrypted SQLite copy of the whole database, taken in one read transaction, fo
 _Avoid_: dump (except as the command name), backup
 
 **Migration**:
-A numbered schema upgrade step applied once when the database is opened.
+A numbered schema upgrade step applied once, when a process that may write opens the database.
 
 **Override**:
 A setting forced from the command line or environment; Settings shows it read-only.
@@ -234,14 +234,14 @@ _Avoid_: find
 The modal holding every authored object: characters, personas, world books, system prompts, presets, regex rules, macros, and themes.
 
 **Import view**:
-The Library's review step for imported files: one row per file with its detected kind, name and preview, where name collisions are resolved before anything is stored.
+The Library's review step for imported files: one row per item with its detected kind, name and preview, where name collisions are resolved before anything is stored.
 
 **Settings**:
 The modal holding configuration values only. A setting that picks an authored object links into the Library to edit it.
 _Avoid_: preferences
 
 **Chip**:
-A per-session switch in the composer footer (character or cast, persona, sampling preset, world books, prompt) that opens a menu.
+A per-session control in the composer footer: character or cast, persona, sampling preset, world books, prompt. It opens a menu, except the character and persona chips, which only name what the session was created with; the character's opens one to replace a deleted character.
 
 **Command drawer**:
 The list of slash commands docked above the composer, filtered by the command name being typed in the composer. Typing `/` at the start of the composer opens it; Ctrl/Cmd+K focuses the composer and types that `/` when the composer is empty, or lists every command but `/macro` over a message, which stays as it is.

@@ -2365,23 +2365,20 @@ impl ChatView {
         }
     }
 
-    /// What to do where no session is open, or about to be, in place of its messages.
+    /// What to do where no session is open, in place of its messages, while it can be done.
     fn no_session_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        (self.open.session.is_none() && !self.opening).then(|| {
+        (self.open.session.is_none() && self.takes_messages(cx)).then(|| {
             v_flex()
+                .id(NO_SESSION_SELECTOR)
+                .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
+                .role(gpui::Role::Label)
+                .aria_label(NO_SESSION)
                 .absolute()
                 .inset_0()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .id(NO_SESSION_SELECTOR)
-                        .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
-                        .role(gpui::Role::Label)
-                        .aria_label(NO_SESSION)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(NO_SESSION),
-                )
+                .text_color(cx.theme().muted_foreground)
+                .child(NO_SESSION)
         })
     }
 }

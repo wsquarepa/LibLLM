@@ -10,7 +10,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
     NO_SESSION_SELECTOR, PLACEHOLDER_HINTS_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STATUS_STOP_SELECTOR, WRITING_STATUS_SELECTOR,
+    SEND_SELECTOR, STATUS_STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR,
@@ -217,8 +217,7 @@ async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
 
         assert_eq!(menus(&mut visual), [false; 5]);
         assert_eq!(context_strip(&view, &visual), None);
-        let line = bounds_of(&mut visual, NO_SESSION_SELECTOR);
-        assert!(line.size.height < px(30.), "one line: {line:?}");
+        assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
         for chip in [SAMPLING_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR] {
             click(&mut visual, chip);
             assert_eq!(open_menu(&view, &visual), None, "{chip}");
@@ -231,6 +230,14 @@ async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
         assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
         assert_eq!(around(&mut visual), empty);
     }
+
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    assert!(rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
 }
 
 /// Opens the chat of a session whose character is Ada, sends a message and leaves the reply

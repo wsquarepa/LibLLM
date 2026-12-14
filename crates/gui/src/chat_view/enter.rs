@@ -185,6 +185,11 @@ impl ChatView {
         }
     }
 
+    /// Whether a message typed now would be sent.
+    pub(super) fn takes_messages(&self, cx: &App) -> bool {
+        self.holds_message("a message", cx).is_none()
+    }
+
     /// Why a reply is not asked for now without the composer's text. One under way is no reason:
     /// it ends for this one.
     pub(super) fn holds_request(&self, cx: &App) -> Option<Blocked> {

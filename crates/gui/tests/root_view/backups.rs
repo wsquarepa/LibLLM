@@ -758,6 +758,8 @@ async fn an_import_replace_while_the_backup_index_cannot_open_says_so_in_its_sta
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
     visual.update(|window, cx| window.clear_notifications(cx));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    wait_until(&mut visual, |visual| toast_count(visual) == 0);
     allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);

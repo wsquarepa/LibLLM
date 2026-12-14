@@ -94,6 +94,17 @@ fn collision_choices(id: ItemId, offers_replace: bool) -> Vec<Choice<CollisionCh
         .collect()
 }
 
+/// Names the row of the `item`th item of the `file`th file.
+pub fn row_selector(file: usize, item: usize) -> String {
+    format!("import-row-{file}-{item}")
+}
+
+/// Names the line of that row that says which file it is from, and what it holds or why it
+/// cannot be stored.
+pub fn row_detail_selector(file: usize, item: usize) -> String {
+    format!("import-row-detail-{file}-{item}")
+}
+
 /// Names the kind select of the `file`th file, in the order the files were given.
 pub fn kind_select_selector(file: usize) -> String {
     format!("import-kind-{file}")
@@ -603,7 +614,7 @@ impl ImportView {
         };
         let path = file.path.clone();
         let read = match read {
-            Ok(read) => read.map_err(|error| unreadable_reason(&error)),
+            Ok(read) => read.map_err(|error| unreadable_reason(&path, &error)),
             Err(error) => Err(error_chain(&error)),
         };
         let mut master_export = false;
@@ -678,12 +689,16 @@ impl ImportView {
         let name = item.name().to_owned();
         let preview = item.preview();
         let (name, state) = match refused {
-            // A theme without a name is titled by its file.
-            Some(reason) if name.is_empty() => (
-                file_name(path),
-                State::Unreadable(error_chain(reason.as_ref())),
-            ),
-            Some(reason) => (name, State::Unreadable(error_chain(reason.as_ref()))),
+            Some(reason) => {
+                let reason = without_path(path, &error_chain(reason.as_ref()));
+                let name = if name.is_empty() {
+                    // Only a theme can be without a name.
+                    file_name(path)
+                } else {
+                    name
+                };
+                (name, State::Unreadable(reason))
+            }
             None => {
                 let (choice_select, subscription) = choice_select(
                     collision_choices(id, false),
@@ -904,9 +919,19 @@ fn file_name(path: &Path) -> String {
 }
 
 /// The reason a file's row shows when the file cannot be imported as it was read.
-fn unreadable_reason(error: &ImportError) -> String {
+fn unreadable_reason(path: &Path, error: &ImportError) -> String {
     match error {
         ImportError::KindNotDetected { .. } => NOT_RECOGNISED.to_owned(),
-        error => error_chain(error),
+        error => without_path(path, &error_chain(error)),
     }
+}
+
+/// `reason` without the path it starts with, and with only the file's name where it has the path
+/// elsewhere: the row says which file it is.
+fn without_path(path: &Path, reason: &str) -> String {
+    let shown = path.display().to_string();
+    reason
+        .strip_prefix(&format!("{shown}: "))
+        .unwrap_or(reason)
+        .replace(&shown, &file_name(path))
 }

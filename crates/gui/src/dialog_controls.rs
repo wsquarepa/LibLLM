@@ -25,9 +25,9 @@ const CLOSE_ICON_SIZE: Pixels = px(16.);
 const BUTTON_PADDING: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(6.);
 /// Two of these lines fit in the height of a control.
-const ERROR_LINE_HEIGHT: Pixels = px(15.);
+const SMALL_LINE_HEIGHT: Pixels = px(15.);
 /// How far the letters of the last line reach below it, where the clamp would cut them.
-const ERROR_DESCENT: Pixels = px(1.);
+const SMALL_LINE_DESCENT: Pixels = px(1.);
 const ERROR_DETAILS_GAP: Pixels = px(8.);
 /// The dialog surface's border, on each side.
 pub(crate) const DIALOG_BORDER: Pixels = px(1.);
@@ -194,6 +194,16 @@ pub(crate) fn details_button(
         )
 }
 
+/// Small text of at most two lines, no taller than a button.
+pub(crate) fn two_small_lines() -> Div {
+    div()
+        .text_size(SUPPORTING_SIZE)
+        .line_height(SMALL_LINE_HEIGHT)
+        .line_clamp(2)
+        .text_ellipsis()
+        .pb(SMALL_LINE_DESCENT)
+}
+
 /// Why something failed, for a room of fixed height such as that beside the buttons of a dialog's
 /// footer: at most two lines, no taller than a button, so that showing it takes no height from
 /// what is around it. Details opens the whole `report` under the heading `title`, and is there
@@ -238,18 +248,8 @@ impl RenderOnce for ErrorLine {
             .flex_1()
             .min_w_0()
             .gap(ERROR_DETAILS_GAP)
-            .text_size(SUPPORTING_SIZE)
             .text_color(cx.theme().danger)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .line_height(ERROR_LINE_HEIGHT)
-                    .pb(ERROR_DESCENT)
-                    .child(shown),
-            )
+            .child(two_small_lines().flex_1().min_w_0().child(shown))
             .child(watch)
             .when(is_cut || report != reason, |line| {
                 line.child(details_button(details_selector, title, report))

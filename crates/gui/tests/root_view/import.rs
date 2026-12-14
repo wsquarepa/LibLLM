@@ -18,7 +18,7 @@ use adamantine_gui::confirm::{
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow,
     RowState, collision_option_selector, collision_select_selector, kind_option_selector,
-    kind_select_selector,
+    kind_select_selector, row_detail_selector, row_selector,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -34,8 +34,9 @@ use adamantine_gui::new_chat::{
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 #[cfg(unix)]
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::ObjectKind;
-use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext, px};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -442,6 +443,68 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
 }
 
 #[gpui::test]
+async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
+    cx: &mut TestAppContext,
+) {
+    for window in [
+        gpui::size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+        gpui::size(px(1200.), px(800.)),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = library_startup();
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        visual.simulate_resize(window);
+        allow_library_reads(&visual);
+        let (_files, paths) = files_to_import(&[
+            ("grace.json", DROPPED_CARD),
+            ("broken.json", "{not json"),
+            ("ada.json", DROPPED_ADA),
+            ("lore.json", DROPPED_BOOK),
+        ]);
+        let position = somewhere_in_the_window(&mut visual);
+        drag_files_over(&mut visual, position, &paths);
+        visual.simulate_event(FileDropEvent::Submit { position });
+        let places = |visual: &mut VisualTestContext| -> Vec<_> {
+            (0..paths.len())
+                .flat_map(|file| [row_selector(file, 0), row_detail_selector(file, 0)])
+                .map(|selector| bounds_of(visual, leak(selector)))
+                .collect()
+        };
+        let reading = places(&mut visual);
+        let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
+        for detail in reading.iter().skip(1).step_by(2) {
+            assert!(
+                detail.size.width >= view_width / 2.,
+                "{window:?}: the file has {:?} of {view_width:?}",
+                detail.size.width
+            );
+        }
+
+        import_rows(&view, &mut visual);
+        assert_eq!(places(&mut visual), reading, "{window:?}: once read");
+        store_grace_behind_the_import_view();
+        commit_import(&view, &mut visual);
+        let states: Vec<RowState> = import_rows(&view, &mut visual)
+            .into_iter()
+            .map(|row| row.state)
+            .collect();
+        assert!(
+            matches!(
+                states.as_slice(),
+                [
+                    RowState::Failed(_),
+                    RowState::Unreadable(_),
+                    RowState::Imported,
+                    RowState::Imported
+                ]
+            ),
+            "{states:?}"
+        );
+        assert_eq!(places(&mut visual), reading, "{window:?}: once stored");
+    }
+}
+
+#[gpui::test]
 async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
     cx: &mut TestAppContext,
 ) {
@@ -516,10 +579,7 @@ async fn a_persona_file_whose_stem_is_blank_is_refused_on_its_row(cx: &mut TestA
     let RowState::Unreadable(reason) = &row.state else {
         panic!("the row is refused: {row:?}");
     };
-    assert!(
-        reason.ends_with("   .txt: the Persona name is empty"),
-        "{reason}"
-    );
+    assert_eq!(reason, "the Persona name is empty");
 }
 
 #[gpui::test]

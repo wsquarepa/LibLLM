@@ -9,31 +9,46 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 use super::{
     IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportFile, ImportRow,
     ImportView, Phase, Row, RowState, State, collision_label, collision_select_selector,
-    kind_select_selector,
+    kind_select_selector, row_detail_selector, row_selector,
 };
-use crate::dialog_controls::CONTROL_SIZE;
+use crate::dialog_controls::{CONTROL_SIZE, ErrorLine, two_small_lines};
+use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const ROW_GAP: Pixels = px(12.);
 const ROW_PADDING: Pixels = px(8.);
+const CONTROLS_GAP: Pixels = px(4.);
 const SELECT_WIDTH: Pixels = px(160.);
-const STATE_WIDTH: Pixels = px(200.);
+/// Where the text of a select starts: past its border and padding.
+const SELECT_TEXT_INSET: Pixels = px(11.);
+const STATE_WIDTH: Pixels = px(72.);
+/// The least a row's text takes beside its controls, which go under it where this does not fit.
+const TEXT_MIN_WIDTH: Pixels = px(240.);
 
-fn state_text(state: &RowState) -> Option<String> {
+/// The word beside a row's name. Why a row cannot be stored is told under the name.
+fn state_word(state: &RowState) -> Option<&'static str> {
     match state {
-        RowState::Reading => Some("Reading…".to_owned()),
-        RowState::Unreadable(reason) | RowState::Failed(reason) => Some(reason.clone()),
-        RowState::Ready => None,
-        RowState::Skipped => Some("Skipped".to_owned()),
-        RowState::Importing => Some("Importing…".to_owned()),
-        RowState::Imported => Some("Imported".to_owned()),
+        RowState::Ready | RowState::Unreadable(_) => None,
+        RowState::Reading => Some("Reading…"),
+        RowState::Skipped => Some("Skipped"),
+        RowState::Importing => Some("Importing…"),
+        RowState::Imported => Some("Imported"),
+        RowState::Failed(_) => Some("Failed"),
     }
 }
 
+/// The place of a row's control, the same size whether it holds a select, words or nothing.
+fn control_cell() -> Div {
+    h_flex().w(SELECT_WIDTH).h(CONTROL_SIZE).flex_shrink_0()
+}
+
+/// A choice that can no longer change, with its words where the select had them.
+fn settled_choice(words: impl Into<SharedString>) -> Div {
+    control_cell().pl(SELECT_TEXT_INSET).child(words.into())
+}
+
 fn select_box(selector: String, control: impl IntoElement) -> Div {
-    div()
+    control_cell()
         .debug_selector(move || selector)
-        .w(SELECT_WIDTH)
-        .flex_shrink_0()
         .child(control)
 }
 
@@ -59,10 +74,7 @@ impl ImportView {
                     .text_base(),
             )
             .into_any_element(),
-            _ => div()
-                .w(SELECT_WIDTH)
-                .flex_shrink_0()
-                .child(row.kind.map(|kind| kind.to_string()).unwrap_or_default())
+            _ => settled_choice(row.kind.map(|kind| kind.to_string()).unwrap_or_default())
                 .into_any_element(),
         }
     }
@@ -81,64 +93,103 @@ impl ImportView {
                     .text_base(),
             )
             .into_any_element(),
-            (Some(choice), _) => div()
-                .w(SELECT_WIDTH)
-                .flex_shrink_0()
+            (Some(choice), _) => settled_choice(collision_label(choice))
                 .when(choice == CollisionChoice::Replace, |label| {
                     label.text_color(cx.theme().danger)
                 })
-                .child(collision_label(choice))
                 .into_any_element(),
-            (None, _) => div().w(SELECT_WIDTH).flex_shrink_0().into_any_element(),
+            (None, _) => control_cell().into_any_element(),
         }
     }
 
+    /// A row: its name with how it stands, what it is from and holds, or why it failed, and its
+    /// controls. Each part has its place in every state, so a row never moves another.
     fn row(&self, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
         let shown = self.shown(row);
         let (index, item) = (row.id.file, row.id.item);
         let theme = cx.theme();
-        let failed = matches!(shown.state, RowState::Unreadable(_) | RowState::Failed(_));
-        let detail: SharedString = if shown.preview.is_empty() {
-            shown.file.clone().into()
-        } else {
-            format!("{} · {}", shown.file, shown.preview).into()
+        let (said, failed) = match &shown.state {
+            RowState::Unreadable(reason) | RowState::Failed(reason) => (reason, true),
+            _ => (&shown.preview, false),
         };
+        // A file that was not read is named by its own row.
+        let detail: SharedString = match (shown.file == shown.name, said.as_str()) {
+            (true, said) => said.to_owned(),
+            (false, "") => shown.file.clone(),
+            (false, said) => format!("{} · {said}", shown.file),
+        }
+        .into();
         let label: SharedString = format!("{}, {detail}", shown.name).into();
+        let detail = if failed {
+            ErrorLine {
+                selector: "import-row-reason",
+                details_selector: "import-row-reason-details",
+                title: "Not imported",
+                reason: detail.clone(),
+                report: detail,
+            }
+            .into_any_element()
+        } else {
+            two_small_lines()
+                .w_full()
+                .text_color(theme.muted_foreground)
+                .child(detail)
+                .into_any_element()
+        };
         h_flex()
-            .id(SharedString::from(format!("import-row-{index}-{item}")))
+            .id(SharedString::from(row_selector(index, item)))
+            .debug_selector(move || row_selector(index, item))
             .role(Role::Row)
             .aria_label(label)
             .w_full()
-            .gap(ROW_GAP)
+            .flex_wrap()
+            .gap_x(ROW_GAP)
+            .gap_y(CONTROLS_GAP)
             .py(ROW_PADDING)
             .border_b_1()
             .border_color(theme.border)
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
-                    .child(div().font_medium().truncate().child(shown.name.clone()))
+                    .min_w(TEXT_MIN_WIDTH)
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
+                        h_flex()
+                            .gap(ROW_GAP)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_medium()
+                                    .truncate()
+                                    .child(shown.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(STATE_WIDTH)
+                                    .flex_shrink_0()
+                                    .text_size(SUPPORTING_SIZE)
+                                    .text_right()
+                                    .text_color(if failed {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .children(state_word(&shown.state)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .debug_selector(move || row_detail_selector(index, item))
+                            .h(CONTROL_SIZE)
+                            .items_start()
                             .child(detail),
                     ),
             )
-            .child(self.kind_control(index, &self.files[index], &shown, item == 0))
-            .child(self.collision_control(row, &shown, cx))
             .child(
-                div()
-                    .w(STATE_WIDTH)
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(if failed {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .children(state_text(&shown.state)),
+                h_flex()
+                    .gap(ROW_GAP)
+                    .child(self.kind_control(index, &self.files[index], &shown, item == 0))
+                    .child(self.collision_control(row, &shown, cx)),
             )
     }
 

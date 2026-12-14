@@ -1211,7 +1211,8 @@ async fn a_streaming_reply_is_shown_the_way_it_will_be_once_stored(cx: &mut Test
     visual.run_until_parked();
     let streaming = chat_value(&view, &visual, |chat, cx| chat.rendered_draft_text(cx));
     let badge = leak(display_rules_badge_selector(1));
-    assert_eq!(rendered(&mut visual, badge), None);
+    click_unsettled(&mut visual, badge);
+    assert_eq!(raw_text(&view, &visual, 1), None, "nothing is stored yet");
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
     wait_until(&mut visual, |_| stored_messages(&id).len() == 2);

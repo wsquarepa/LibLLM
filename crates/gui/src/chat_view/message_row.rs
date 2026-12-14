@@ -167,7 +167,7 @@ fn header_line(
     index: usize,
     role: Role,
     header: MessageHeader,
-    badge: Option<Div>,
+    badge: Option<gpui::Stateful<Div>>,
     chips: Option<Div>,
     cx: &App,
 ) -> Div {
@@ -461,7 +461,7 @@ impl ChatView {
             )
     }
 
-    fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<Div> {
+    fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let (rules, stored) = match self.messages().get(index) {
             Some(message) => (&message.matched_display_rules, message.node_id.is_some()),
             None => (&self.shown_draft(index)?.matched_display_rules, false),
@@ -479,17 +479,10 @@ impl ChatView {
             .accessibility_label(label.clone())
             .selected(raw)
             .toggled(raw)
+            // It toggles the stored text, and there is none yet while the reply streams.
+            .disabled(!stored)
             .on_click(cx.listener(move |view, _, window, cx| view.toggle_raw(index, window, cx)));
-        // It toggles the stored text. Until there is one it only keeps its room.
-        Some(if stored {
-            div().child(tooltipped(
-                display_rules_badge_selector(index),
-                Some(label),
-                button,
-            ))
-        } else {
-            div().invisible().child(button)
-        })
+        Some(tooltipped(display_rules_badge_selector(index), Some(label), button).flex_shrink_0())
     }
 
     pub(super) fn stored_row(

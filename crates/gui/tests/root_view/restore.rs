@@ -443,11 +443,11 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         listed_point_count(&view, visual) == Some(2)
     });
 
-    // The row's context menu offers Restore… first.
+    // The row's context menu offers Restore… last.
     let row =
         rendered(&mut visual, leak(backup_point_selector(&archived))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
-    choose_from_menu(&mut visual, 1);
+    choose_from_menu(&mut visual, 2);
     assert!(last_question(&shown).1.contains("Earlier passkey ("));
 
     submit_passkey_question(&mut visual);

@@ -202,10 +202,10 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
         "a current point has nothing to check with a passkey"
     );
 
-    // The row's context menu offers it too, after Restore….
+    // The row's context menu offers it too, before Restore….
     let row = rendered(&mut visual, leak(backup_point_selector(&diff))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
-    choose_from_menu(&mut visual, 2);
+    choose_from_menu(&mut visual, 1);
     assert!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR).is_some());
     click(&mut visual, CONFIRM_CANCEL_SELECTOR);
     assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);

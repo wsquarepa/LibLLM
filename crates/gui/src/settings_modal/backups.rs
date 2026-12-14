@@ -86,8 +86,9 @@ enum PointAction {
 }
 
 impl PointAction {
-    /// Every action, in the order rows and menus show them.
-    const ALL: [PointAction; 2] = [PointAction::Restore, PointAction::CheckWithPasskey];
+    /// Every action, in the order rows and menus show them: Restore last, so that it stands at
+    /// one place in every row.
+    const ALL: [PointAction; 2] = [PointAction::CheckWithPasskey, PointAction::Restore];
 
     fn label(self) -> &'static str {
         match self {
@@ -119,7 +120,7 @@ impl PointAction {
 }
 
 /// The actions `point` offers, in the order [`PointAction::ALL`] gives.
-fn point_actions(point: &BackupPoint) -> impl DoubleEndedIterator<Item = PointAction> + use<'_> {
+fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use<'_> {
     PointAction::ALL
         .into_iter()
         .filter(|action| action.offered_for(point))
@@ -450,10 +451,10 @@ impl SettingsModal {
     }
 
     /// A button for each action `point` offers, at the end of its row: Restore, which every
-    /// point offers, last and in words, and the others as icons before it.
+    /// point offers, in words, and the others as icons.
     fn point_action_buttons(&self, point: &BackupPoint, cx: &mut Context<Self>) -> gpui::Div {
         let blocked = self.backups.actions_blocked();
-        let buttons = point_actions(point).rev().map(|action| {
+        let buttons = point_actions(point).map(|action| {
             let selector = action.selector(&point.id);
             let event = action.event(point);
             let button = Button::new(SharedString::from(selector.clone()));

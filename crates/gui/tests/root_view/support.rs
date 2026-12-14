@@ -3498,9 +3498,9 @@ pub(crate) fn wizard_is_open(view: &Entity<AppView>, visual: &VisualTestContext)
 pub(crate) fn wizard_value<T>(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
-    read: impl FnOnce(&NewChatWizard) -> T,
+    read: impl FnOnce(&NewChatWizard, &App) -> T,
 ) -> T {
-    wizard(view, visual).read_with(visual, |wizard, _| read(wizard))
+    wizard(view, visual).read_with(visual, read)
 }
 
 /// Presses the sidebar's New session button and waits for the wizard.

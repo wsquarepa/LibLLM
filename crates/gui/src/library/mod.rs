@@ -90,8 +90,8 @@ pub use self::editor::{
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
 };
 pub(crate) use self::grid::{
-    CardGrid, CardGridHost, CardMove, Layout, RING as GRID_RING, column_count, matching_positions,
-    moved, name_matches, render_card_grid,
+    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, name_matches,
+    render_card_grid,
 };
 pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
@@ -191,8 +191,6 @@ pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(1000.), px(640.));
 const NARROW_BELOW: Pixels = px(820.);
 const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(12.);
-/// Between the cards of a grid, across and down.
-pub(crate) const GRID_CARD_GAP: Pixels = GAP;
 const HEADER_PADDING_Y: Pixels = px(12.);
 const HEADER_GAP: Pixels = px(8.);
 const DETAIL_WIDTH: Pixels = px(300.);
@@ -393,7 +391,7 @@ fn chat_count_label(count: u32) -> String {
     }
 }
 
-fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
+pub(crate) fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
     format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
 }
 
@@ -487,13 +485,14 @@ impl PortraitEntries {
     }
 }
 
-fn portrait_entries<Id: Into<PortraitId>>(
+/// `entries` under ids that tell a character from a persona, for a [`CardGrid`].
+pub(crate) fn portrait_entries<Id: Into<PortraitId>, CardId: From<PortraitId>>(
     entries: Vec<LibraryEntry<Id>>,
-) -> Vec<LibraryEntry<PortraitId>> {
+) -> Vec<LibraryEntry<CardId>> {
     entries
         .into_iter()
         .map(|entry| LibraryEntry {
-            id: entry.id.into(),
+            id: CardId::from(entry.id.into()),
             name: entry.name,
             chat_count: entry.chat_count,
             about: entry.about,
@@ -629,7 +628,7 @@ impl Library {
 
     /// The accessible labels of the cards the grid lists, in order.
     pub fn card_labels(&self) -> Vec<String> {
-        self.grid.labels(self.all_cards())
+        self.listed_labels()
     }
 
     /// The filter field's name, which is also its placeholder.

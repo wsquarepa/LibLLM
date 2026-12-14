@@ -43,7 +43,9 @@ fn open_numbered_cast_app(
 }
 
 fn chosen_names(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    let chosen = wizard_value(view, visual, |wizard| wizard.chosen_characters().to_vec());
+    let chosen = wizard_value(view, visual, |wizard, _| {
+        wizard.chosen_characters().to_vec()
+    });
     let db = stored_database();
     chosen
         .iter()
@@ -56,11 +58,13 @@ fn summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String>
 }
 
 fn note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| wizard.note().map(str::to_owned))
+    wizard_value(view, visual, |wizard, cx| {
+        wizard.note(cx).map(|note| note.to_string())
+    })
 }
 
 fn error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| {
+    wizard_value(view, visual, |wizard, _| {
         wizard.error().map(|reason| reason.to_string())
     })
 }
@@ -148,7 +152,7 @@ async fn two_characters_sharing_a_name_are_refused_on_step_one(cx: &mut TestAppC
     assert!(rendered(&mut visual, WIZARD_ERROR_SELECTOR).is_some());
     keys(&mut visual, primary_enter());
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::announcement),
+        wizard_value(&view, &visual, |wizard, _| wizard.announcement()),
         "Step 1 of 3"
     );
 
@@ -158,7 +162,7 @@ async fn two_characters_sharing_a_name_are_refused_on_step_one(cx: &mut TestAppC
     assert_eq!(error(&view, &visual), None);
     keys(&mut visual, primary_enter());
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::announcement),
+        wizard_value(&view, &visual, |wizard, _| wizard.announcement()),
         "Step 2 of 3"
     );
 }

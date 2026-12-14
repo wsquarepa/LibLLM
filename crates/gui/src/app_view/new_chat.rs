@@ -1,44 +1,43 @@
 //! Opening the new-chat wizard, and the database work behind what it offers and creates.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use adamantine_app::characters;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_config::ConfigError;
-use adamantine_core::character::CharacterId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::modals::Modal;
-use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::library::{EditorStart, Listing, OnSaved, PresetDraft};
-use crate::new_chat::{ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, WizardEvent};
+use crate::new_chat::{
+    ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, UnreadableCards, WizardEvent,
+};
+use crate::portrait::PortraitId;
 
 const NOT_STARTED: &str = "Could not start a new session";
 
 fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
-    let library = characters::list_library(db)?;
     Ok(NewChatOffer {
-        characters: library.characters,
+        cards: characters::list_library(db)?,
         unreadable: unreadable_cards(db)?,
-        personas: characters::list_personas(db)?,
-        persona_entries: library.personas,
         presets: db.list_sampling_presets()?,
     })
 }
 
-/// Why a card cannot be read, for each one that cannot.
-fn unreadable_cards(db: &Database) -> Result<HashMap<CharacterId, String>, SessionStoreError> {
-    Ok(characters::list_characters(db)?
+fn unreadable_cards(db: &Database) -> Result<UnreadableCards, SessionStoreError> {
+    let characters = characters::list_characters(db)?
         .into_iter()
-        .filter_map(|card| Some((card.id, card.problem?)))
-        .collect())
+        .filter_map(|card| Some((PortraitId::Character(card.id), card.problem?)));
+    let personas = characters::list_personas(db)?
+        .into_iter()
+        .filter_map(|persona| Some((PortraitId::Persona(persona.id), persona.problem?)));
+    Ok(characters.chain(personas).collect())
 }
 
 fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionStoreError> {
@@ -79,24 +78,19 @@ impl AppView {
         }
         let returns_focus = self.focus_after_modal(window, cx);
         let config_path = self.config_path(cx);
-        let live = self.portraits.live_keys();
         self.read_to_open(
             move |db| -> anyhow::Result<_> {
                 let offer = read_offer(db)?;
-                let pictures =
-                    read_pictures(db, offer.personas.iter().map(|persona| &persona.id), &live);
                 let saved = adamantine_config::load_at(&config_path)?;
-                Ok((saved.default_persona, offer, pictures))
+                Ok((saved.default_persona, offer))
             },
             move |view, read, window, cx| match read {
-                Ok((default_persona, offer, pictures)) => {
-                    let pictures = view.cache_pictures(pictures);
+                Ok((default_persona, offer)) => {
                     if view.modals.is_empty() && !window.has_active_dialog(cx) {
                         let operations = view.data_operations.clone();
                         let wizard = cx.new(|cx| {
                             NewChatWizard::new(
                                 offer,
-                                pictures,
                                 default_persona,
                                 operations,
                                 window,
@@ -136,8 +130,8 @@ impl AppView {
             wizard,
             window,
             |view, wizard, event: &WizardEvent, window, cx| match event {
-                WizardEvent::LoadPictures(requests) => {
-                    view.load_card_pictures(wizard, requests.clone(), cx);
+                WizardEvent::LoadPictures(picker, requests) => {
+                    view.load_card_pictures(picker, requests.clone(), cx);
                 }
                 WizardEvent::Create(chosen) => {
                     let (wizard, chosen) = (wizard.clone(), chosen.clone());

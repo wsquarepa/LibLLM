@@ -26,8 +26,7 @@ use adamantine_gui::library::{
     Act, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, Kind, rail_selector,
 };
 use adamantine_gui::new_chat::{
-    NewChatWizard, WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR,
-    WIZARD_PRESET_SELECTOR,
+    WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
 };
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR as SETTINGS_CLOSE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Section,
@@ -148,7 +147,7 @@ async fn a_preset_is_chosen_in_the_wizard_only_when_the_editor_it_opened_saved_i
 
     assert_eq!(stored_preset_names(), ["Default", "Terse"]);
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        wizard_value(&view, &visual, |wizard, _| wizard.sampling_preset()),
         DEFAULT_SAMPLING_PRESET_ID
     );
 }

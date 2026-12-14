@@ -29,6 +29,7 @@ use adamantine_gui::new_chat::{
     WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
     WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_preset_selector,
 };
+use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
 use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_SELECTOR, Section, default_persona_option_selector,
@@ -87,7 +88,7 @@ fn open_wizard_app_with(
 }
 
 fn announced(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
-    wizard_value(view, visual, NewChatWizard::announcement)
+    wizard_value(view, visual, |wizard, _| wizard.announcement())
 }
 
 fn wizard_cards(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
@@ -95,7 +96,7 @@ fn wizard_cards(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<Strin
 }
 
 fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| {
+    wizard_value(view, visual, |wizard, _| {
         wizard.chosen_characters().first().map(|id| {
             stored_database()
                 .load_character_name(id)
@@ -105,21 +106,19 @@ fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
 }
 
 fn wizard_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| wizard.note().map(str::to_owned))
+    wizard_value(view, visual, |wizard, cx| {
+        wizard.note(cx).map(|note| note.to_string())
+    })
 }
 
 fn wizard_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| {
+    wizard_value(view, visual, |wizard, _| {
         wizard.error().map(|reason| reason.to_string())
     })
 }
 
 fn chosen_persona(view: &Entity<AppView>, visual: &VisualTestContext) -> PersonaPick {
-    wizard_value(view, visual, |wizard| wizard.persona().clone())
-}
-
-fn persona_labels(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    wizard(view, visual).read_with(visual, |wizard, cx| wizard.persona_labels(cx))
+    wizard_value(view, visual, |wizard, _| wizard.persona().clone())
 }
 
 fn wizard_summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -127,7 +126,7 @@ fn wizard_summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<
 }
 
 fn chosen_preset(view: &Entity<AppView>, visual: &VisualTestContext) -> Uuid {
-    wizard_value(view, visual, NewChatWizard::sampling_preset)
+    wizard_value(view, visual, |wizard, _| wizard.sampling_preset())
 }
 
 #[gpui::test]
@@ -203,7 +202,7 @@ async fn the_wizard_is_finished_by_keyboard_alone(cx: &mut TestAppContext) {
 
     assert_eq!(announced(&view, &visual), "Step 2 of 3");
     assert_eq!(
-        persona_labels(&view, &visual),
+        wizard_cards(&view, &visual),
         ["No persona", "Charles, default", "Dana"]
     );
     assert_eq!(
@@ -430,7 +429,7 @@ async fn new_preset_in_the_wizard_opens_the_editor_over_it_and_chooses_the_saved
     );
     assert!(wizard_is_open(&view, &visual));
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        wizard_value(&view, &visual, |wizard, _| wizard.sampling_preset()),
         DEFAULT_SAMPLING_PRESET_ID
     );
     type_into_focus(&mut visual, "Terse");
@@ -445,7 +444,7 @@ async fn new_preset_in_the_wizard_opens_the_editor_over_it_and_chooses_the_saved
         .id;
     assert!(wizard_is_open(&view, &visual));
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        wizard_value(&view, &visual, |wizard, _| wizard.sampling_preset()),
         terse
     );
     click(&mut visual, WIZARD_NEXT_SELECTOR);
@@ -576,25 +575,30 @@ async fn focusing_a_wizard_grid_with_the_mouse_leaves_its_cursor_alone(cx: &mut 
 async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = wizard_startup();
-    stored_database()
-        .set_character_picture(
-            &character_id(ADA_NAME),
-            include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
-        )
-        .expect("the picture is stored");
+    let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+    let db = stored_database();
+    db.set_character_picture(&character_id(ADA_NAME), picture)
+        .expect("the picture of the character is stored");
+    db.set_persona_picture(&persona_id(CHARLES_NAME), picture)
+        .expect("the picture of the persona is stored");
+    let [ada, bob] = [ADA_NAME, BOB_NAME].map(|name| PortraitId::Character(character_id(name)));
+    let [charles, dana] =
+        [CHARLES_NAME, DANA_NAME].map(|name| PortraitId::Persona(persona_id(name)));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     open_wizard(&view, &mut visual);
 
     let wizard = wizard(&view, &visual);
     wait_until(&mut visual, |visual| {
-        wizard.read_with(visual, |wizard, _| {
-            wizard.picture(&character_id(ADA_NAME)).is_some()
-        })
+        wizard.read_with(visual, |wizard, cx| wizard.picture(&ada, cx).is_some())
     });
-    assert!(wizard.read_with(&visual, |wizard, _| {
-        wizard.picture(&character_id(BOB_NAME)).is_none()
-    }));
+    assert!(wizard.read_with(&visual, |wizard, cx| wizard.picture(&bob, cx).is_none()));
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        wizard.read_with(visual, |wizard, cx| wizard.picture(&charles, cx).is_some())
+    });
+    assert!(wizard.read_with(&visual, |wizard, cx| wizard.picture(&dana, cx).is_none()));
 }
 
 #[gpui::test]
@@ -711,7 +715,7 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     assert_eq!(next.left() - summary.right(), px(8.));
 
     type_text(&mut visual, "dAn");
-    assert_eq!(persona_labels(&view, &visual), ["Dana"]);
+    assert_eq!(wizard_cards(&view, &visual), ["Dana"]);
     assert_eq!(
         chosen_persona(&view, &visual),
         PersonaPick::Persona(persona_id(CHARLES_NAME))
@@ -723,7 +727,7 @@ async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut T
     keys(&mut visual, filter_shortcut());
     keys(&mut visual, "backspace backspace backspace");
     assert_eq!(
-        persona_labels(&view, &visual),
+        wizard_cards(&view, &visual),
         ["No persona", "Charles, default", "Dana"]
     );
 
@@ -965,7 +969,7 @@ async fn without_a_default_persona_the_wizard_preselects_none(cx: &mut TestAppCo
     keys(&mut visual, primary_enter());
 
     assert_eq!(
-        persona_labels(&view, &visual),
+        wizard_cards(&view, &visual),
         ["No persona", "Charles", "Dana"]
     );
     assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
@@ -1072,29 +1076,6 @@ async fn the_wizard_refuses_an_unreadable_card_and_says_why(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn the_wizard_shows_the_stored_pictures_of_its_personas(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _, _) = open_wizard_app(cx, None);
-    let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    stored_database()
-        .set_persona_picture(&persona_id(CHARLES_NAME), picture)
-        .expect("the persona picture is stored");
-
-    open_wizard(&view, &mut visual);
-
-    for (name, expected) in [(CHARLES_NAME, true), (DANA_NAME, false)] {
-        let id = persona_id(name);
-        assert_eq!(
-            wizard_value(&view, &visual, |wizard| wizard
-                .persona_picture(&id)
-                .is_some()),
-            expected,
-            "{name}"
-        );
-    }
-}
-
-#[gpui::test]
 async fn a_create_asked_for_again_before_the_chat_is_stored_adds_one_chat(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_NAME));
@@ -1176,7 +1157,7 @@ async fn the_default_persona_chosen_in_settings_is_preselected_and_no_other_choi
     click(&mut visual, leak(new_chat_card(BOB_NAME)));
     keys(&mut visual, primary_enter());
     assert_eq!(
-        persona_labels(&view, &visual),
+        wizard_cards(&view, &visual),
         ["No persona", "Charles", "Dana, default"]
     );
     assert_eq!(
@@ -1491,7 +1472,7 @@ async fn a_preset_deleted_over_the_wizard_gives_way_to_default(cx: &mut TestAppC
     assert!(library_closed(&view, &visual));
 
     assert_eq!(
-        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        wizard_value(&view, &visual, |wizard, _| wizard.sampling_preset()),
         DEFAULT_SAMPLING_PRESET_ID
     );
     click(&mut visual, WIZARD_PRESET_SELECTOR);

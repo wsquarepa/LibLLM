@@ -35,7 +35,7 @@ pub(crate) enum Layout {
 pub(crate) const RING: Pixels = px(2.);
 
 #[derive(Clone, Copy)]
-pub(crate) enum CardMove {
+enum CardMove {
     Left,
     Right,
     Up,
@@ -45,12 +45,7 @@ pub(crate) enum CardMove {
 /// Where the cursor goes among `count` cards in rows of `columns`. The first move places it on
 /// the first card. It stops at the grid's edges; moving down into a shorter last row lands on
 /// that row's last card.
-pub(crate) fn moved(
-    cursor: Option<usize>,
-    movement: CardMove,
-    count: usize,
-    columns: usize,
-) -> Option<usize> {
+fn moved(cursor: Option<usize>, movement: CardMove, count: usize, columns: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let Some(at) = cursor else {
         return Some(0);
@@ -66,7 +61,7 @@ pub(crate) fn moved(
 
 /// How many cards of `card_width`, [`GAP`] apart, a row of `width` holds. A row holds at least
 /// one.
-pub(crate) fn column_count(width: Pixels, card_width: Pixels) -> usize {
+fn column_count(width: Pixels, card_width: Pixels) -> usize {
     (((width + GAP) / (card_width + GAP)).floor() as usize).max(1)
 }
 
@@ -155,14 +150,6 @@ impl CardGrid {
         entries.get(*self.filtered.get(position)?)
     }
 
-    /// The accessible labels of the listed cards, in order.
-    pub(crate) fn labels<Id>(&self, entries: &[LibraryEntry<Id>]) -> Vec<String> {
-        (0..self.filtered.len())
-            .filter_map(|position| self.entry(entries, position))
-            .map(card_label)
-            .collect()
-    }
-
     pub(crate) fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
         self.pictures.get(portrait)?.as_ref()
     }
@@ -189,8 +176,9 @@ impl CardGrid {
 
 /// A view that shows a [`CardGrid`] over its own entries.
 pub(crate) trait CardGridHost: Render {
-    /// The id of the objects the grid shows, which names the portrait each card draws.
-    type Id: Clone + PartialEq + Into<PortraitId> + 'static;
+    /// The id of the objects the grid shows, which names the portrait a card draws,
+    /// unless the card stands for none.
+    type Id: Clone + PartialEq + Into<Option<PortraitId>> + 'static;
 
     fn card_grid(&self) -> &CardGrid;
 
@@ -201,6 +189,20 @@ pub(crate) trait CardGridHost: Render {
 
     /// Names an object's card so headless tests can find it.
     fn card_element_selector(&self, kind: CardKind, id: &Self::Id) -> String;
+
+    /// What assistive technology reads for a card.
+    fn card_label(&self, entry: &LibraryEntry<Self::Id>) -> String {
+        card_label(entry)
+    }
+
+    /// [`Self::card_label`] of each listed card, in order.
+    fn listed_labels(&self) -> Vec<String> {
+        let (grid, entries) = (self.card_grid(), self.all_cards());
+        (0..grid.filtered.len())
+            .filter_map(|position| grid.entry(entries, position))
+            .map(|entry| self.card_label(entry))
+            .collect()
+    }
 
     /// In a grid that selects apart from its cursor, whether the object is selected. `None`
     /// makes the card at the cursor the selected one.
@@ -276,7 +278,7 @@ fn request_pictures<H: CardGridHost>(host: &mut H, positions: Range<usize>, cx: 
         .filter_map(|entry| {
             Some(PictureRequest {
                 key: entry.picture_key.clone()?,
-                target: entry.id.clone().into(),
+                target: entry.id.clone().into()?,
             })
         })
         .filter(|request| !grid.pictures.contains_key(&request.target))
@@ -445,13 +447,14 @@ fn card<H: CardGridHost>(
     let at_cursor = grid.cursor == Some(position);
     let state = card_state(host, position, &entry.id);
     let selector = host.card_element_selector(cards, &entry.id);
-    let picture = grid.picture(&entry.id.clone().into()).cloned();
+    let portrait = entry.id.clone().into();
+    let picture = portrait.and_then(|id| grid.picture(&id).cloned());
     Some(
         portrait_card(&entry.name, picture, host.card_width(state), state, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)
-            .aria_label(card_label(entry))
+            .aria_label(host.card_label(entry))
             .aria_selected(mark.unwrap_or(at_cursor))
             .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                 host.open_card(position, layout, window, cx);

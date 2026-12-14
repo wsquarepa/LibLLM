@@ -8,21 +8,21 @@
 mod character_step;
 mod finalize_step;
 mod persona_step;
+mod picker;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use adamantine_app::characters::{LibraryEntry, PersonaEntry};
+use adamantine_app::characters::LibraryEntries;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::SamplingPreset;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels,
-    Render, Role, SharedString, Size, Subscription, Window, actions, div, prelude::*, px, size,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, Pixels, Render,
+    Role, SharedString, Size, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::InputState;
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 use uuid::Uuid;
@@ -32,14 +32,12 @@ use self::finalize_step::{FinalizeStep, Subject};
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub(crate) use self::persona_step::missing_default_persona;
-use crate::copy_feedback::Confirmation;
-use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
-use crate::dialog_controls::{
-    CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
-};
+use self::picker::{CardPicker, PickerEvent};
+use crate::dialog_controls::{CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
-use crate::library::{FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, written};
+use crate::library::{CardGridHost as _, FocusFilter, PictureRequest};
+use crate::portrait::PortraitId;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 
 pub const NEW_CHAT_WIZARD_SELECTOR: &str = "new-chat-wizard";
@@ -65,14 +63,6 @@ pub const WIZARD_NEW_PRESET_SELECTOR: &str = "new-chat-preset-option-new";
 
 /// The wizard's name for assistive technology and over the report of a failure.
 const TITLE: &str = "New session";
-/// The panel beside a step's grid.
-const DETAIL_WIDTH: Pixels = px(280.);
-const DETAIL_IDENTITY: IdentityShape = IdentityShape {
-    picture_width: px(48.),
-    picture_radius: px(10.),
-    gap: px(10.),
-    line_gap: px(0.),
-};
 /// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
 pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(780.), px(540.));
 /// Inside the header and footer, left and right.
@@ -81,11 +71,6 @@ const BAR_PADDING_X: Pixels = px(16.);
 const BAR_PADDING_Y: Pixels = px(12.);
 /// Between the items of the header and the footer.
 const BAR_GAP: Pixels = px(8.);
-/// Around the grid and its filter, and between them.
-const PICKER_PADDING: Pixels = px(16.);
-const PICKER_GAP: Pixels = px(12.);
-const CARD_WIDTH: Pixels = px(104.);
-
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
 const NO_CHARACTERS: &str = "No characters yet";
 const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
@@ -110,15 +95,13 @@ pub fn new_chat_preset_selector(id: Uuid) -> String {
     format!("new-chat-preset-option-{id}")
 }
 
+/// Why a card cannot be read, for each one that cannot.
+pub(crate) type UnreadableCards = HashMap<PortraitId, String>;
+
 /// What the wizard offers, as stored.
 pub(crate) struct NewChatOffer {
-    /// The characters as the grid lists them.
-    pub(crate) characters: Vec<LibraryEntry<CharacterId>>,
-    /// Why a character's card cannot be read, for each one that cannot.
-    pub(crate) unreadable: HashMap<CharacterId, String>,
-    pub(crate) personas: Vec<PersonaEntry>,
-    /// The same personas with their descriptions.
-    pub(crate) persona_entries: Vec<LibraryEntry<PersonaId>>,
+    pub(crate) cards: LibraryEntries,
+    pub(crate) unreadable: UnreadableCards,
     pub(crate) presets: Vec<SamplingPreset>,
 }
 
@@ -143,7 +126,8 @@ pub(crate) enum WizardEvent {
     /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_characters`].
     ImportCharacter,
     CreateCharacter,
-    LoadPictures(Vec<PictureRequest>),
+    /// Answered to the picker that asks.
+    LoadPictures(Entity<CardPicker>, Vec<PictureRequest>),
     /// Answered by closing the wizard, or by [`NewChatWizard::fail`].
     Create(ChosenChat),
     /// Answered by [`NewChatWizard::choose_preset`] once the editor saves a new preset.
@@ -191,21 +175,16 @@ impl Step {
 
 pub struct NewChatWizard {
     step: Step,
-    offer: NewChatOffer,
     character: CharacterStep,
     persona: PersonaStep,
     finalize: FinalizeStep,
     /// Whether an import can start, which waits for any running data operation.
     data_operations: DataOperations,
-    /// Why the last attempt to pick a card did nothing.
-    note: Option<SharedString>,
     /// Why the last attempt to store the chat failed.
     failure: Option<SharedString>,
     /// Whether the chat asked for is being stored. The choices it is made of take no input until
     /// then: the wizard closes, or [`Self::fail`] hands them back.
     creating: bool,
-    /// The code block Copy in a detail panel that confirms the last copy, while it does.
-    code_copied: Option<Confirmation<CopiedBlock>>,
     focus: FocusHandle,
 }
 
@@ -221,31 +200,32 @@ impl NewChatWizard {
     /// `default_persona` is the persona the saved config names, if it names one.
     pub(crate) fn new(
         offer: NewChatOffer,
-        persona_pictures: HashMap<PersonaId, Arc<Image>>,
         default_persona: Option<PersonaId>,
         data_operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut persona = PersonaStep::new(default_persona, window, cx);
-        persona.load(&offer.personas, persona_pictures);
+        let NewChatOffer {
+            cards,
+            unreadable,
+            presets,
+        } = offer;
         let mut finalize = FinalizeStep::new(window, cx);
-        finalize.load(&offer.presets, window, cx);
+        finalize.load(&presets, window, cx);
         let mut wizard = Self {
             step: Step::Character,
-            offer,
             character: CharacterStep::new(window, cx),
-            persona,
+            persona: PersonaStep::new(default_persona, window, cx),
             finalize,
             data_operations,
-            note: None,
             failure: None,
             creating: false,
-            code_copied: None,
             focus: cx.focus_handle(),
         };
-        wizard.refilter(cx);
-        wizard.describe_persona(cx);
+        wizard.refuse_cards(unreadable, cx);
+        wizard.list_characters(cards.characters, window, cx);
+        wizard.persona.list(cards.personas, cx);
+        wizard.persona.preselect(cx);
         wizard
     }
 
@@ -266,42 +246,73 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    /// The Copy over the code blocks of a step's detail panel.
-    fn code_copy(&self, cx: &Context<Self>) -> CodeCopy {
-        CodeCopy::new(
-            self.code_copied.as_ref(),
-            |wizard| &mut wizard.code_copied,
-            cx,
-        )
+    /// Shows the card the user activated as chosen, or no longer, and passes on what a step's
+    /// picker needs read.
+    fn picker_event(
+        &mut self,
+        picker: Entity<CardPicker>,
+        event: &PickerEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PickerEvent::Activated(Some(PortraitId::Character(id))) => {
+                self.toggle_character(id.clone(), cx);
+            }
+            PickerEvent::Activated(Some(PortraitId::Persona(id))) => {
+                self.persona.choose(PersonaPick::Persona(id.clone()), cx);
+            }
+            PickerEvent::Activated(None) => self.persona.choose(PersonaPick::Without, cx),
+            PickerEvent::LoadPictures(requests) => {
+                cx.emit(WizardEvent::LoadPictures(picker, requests.clone()));
+            }
+        }
+    }
+
+    /// Refuses the cards in `unreadable`, for the reason it gives for each, and no others.
+    pub(crate) fn refuse_cards(&mut self, unreadable: UnreadableCards, cx: &mut Context<Self>) {
+        for picker in [&self.character.picker, &self.persona.picker] {
+            picker.update(cx, |picker, cx| picker.refuse_cards(unreadable.clone(), cx));
+        }
+    }
+
+    /// The cards of the current step, unless it has none.
+    fn picker(&self) -> Option<&Entity<CardPicker>> {
+        match self.step {
+            Step::Character => Some(&self.character.picker),
+            Step::Persona => Some(&self.persona.picker),
+            Step::Finalize => None,
+        }
+    }
+
+    /// The accessible labels of the cards the step lists, in order.
+    pub fn card_labels(&self, cx: &App) -> Vec<String> {
+        self.picker()
+            .map(|picker| picker.read(cx).listed_labels())
+            .unwrap_or_default()
+    }
+
+    /// The picture the step's card of `id` shows, once it has arrived.
+    pub fn picture<'a>(&self, id: &PortraitId, cx: &'a App) -> Option<&'a Arc<Image>> {
+        self.picker()?.read(cx).picture(id)
     }
 
     /// Why the last attempt to pick a card did nothing.
-    pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
+    pub fn note(&self, cx: &App) -> Option<SharedString> {
+        self.picker()?.read(cx).note().cloned()
     }
 
-    /// The About text the detail panel shows for the card it describes.
-    pub fn about(&self) -> Option<String> {
-        let about = match self.step {
-            Step::Character => self.described_character().map(|entry| &entry.about),
-            Step::Persona => self.described_persona_entry().map(|entry| &entry.about),
-            Step::Finalize => None,
-        };
-        about.map(|about| {
-            written(about.as_deref())
-                .unwrap_or(NO_DESCRIPTION)
-                .to_owned()
-        })
+    /// The stored text the detail panel shows for the card it describes.
+    pub fn about(&self, cx: &App) -> Option<String> {
+        self.picker()?.read(cx).about()
     }
 
     /// The detail panel's markdown as its views render it, top to bottom: the markup is gone,
     /// and what it stands for is laid out as text.
     pub fn detail_rendered_text(&self, cx: &App) -> Vec<String> {
-        let text = match self.step {
-            Step::Character => self.character.detail_text(),
-            Step::Persona => self.persona.detail_text(),
-            Step::Finalize => return Vec::new(),
+        let Some(picker) = self.picker() else {
+            return Vec::new();
         };
+        let text = picker.read(cx).detail_text();
         [&text.about, &text.first_message]
             .into_iter()
             .flatten()
@@ -320,16 +331,16 @@ impl NewChatWizard {
     pub fn error(&self) -> Option<SharedString> {
         self.failure.clone().or_else(|| match self.step {
             Step::Character => self.character.cast.problem(),
-            Step::Persona => self.persona.problem(),
+            Step::Persona => self.persona.problem.clone(),
             Step::Finalize => None,
         })
     }
 
     /// The footer's account of the step: how many characters are selected, which persona is, or
     /// on the last step what finishing creates. A step with nothing chosen says what to do.
-    pub fn summary(&self) -> Option<String> {
+    pub fn summary(&self, cx: &App) -> Option<String> {
         match self.step {
-            Step::Character if self.offer.characters.is_empty() => Some(NO_CHARACTERS.to_owned()),
+            Step::Character if self.has_no_characters(cx) => Some(NO_CHARACTERS.to_owned()),
             Step::Character => Some(match self.character.cast.members().len() {
                 0 => CHOOSE_A_CHARACTER.to_owned(),
                 1 => "1 character selected".to_owned(),
@@ -338,13 +349,13 @@ impl NewChatWizard {
             Step::Persona => Some(match self.persona() {
                 PersonaPick::Undecided => CHOOSE_A_PERSONA.to_owned(),
                 PersonaPick::Without => persona_step::WITHOUT_LABEL.to_owned(),
-                PersonaPick::Persona(_) => self.persona.chosen_name(self.personas())?.to_owned(),
+                PersonaPick::Persona(_) => self.persona.chosen_name(cx)?.to_owned(),
             }),
             Step::Finalize => {
                 let Some(subject) = self.subject() else {
                     return Some(CHOOSE_A_CHARACTER.to_owned());
                 };
-                let persona = self.persona.chosen_name(self.personas());
+                let persona = self.persona.chosen_name(cx);
                 Some(finalize_step::summary(subject, persona))
             }
         }
@@ -379,26 +390,24 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    fn personas(&self) -> &[PersonaEntry] {
-        &self.offer.personas
-    }
-
     /// The control the current step starts on.
     pub(crate) fn step_focus(&self, cx: &App) -> FocusHandle {
         match self.step {
-            Step::Character if self.offer.characters.is_empty() => {
-                self.character.without_character_focus()
+            Step::Character if self.has_no_characters(cx) => {
+                self.character.without_character.clone()
             }
-            Step::Character => self.character.filter_focus(cx),
-            Step::Persona => self.persona.filter_focus(cx),
+            Step::Character => self.character.picker.read(cx).filter_focus(cx),
+            Step::Persona => self.persona.picker.read(cx).filter_focus(cx),
             Step::Finalize => self.finalize_focus(cx),
         }
     }
 
     fn go_to(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker() {
+            picker.update(cx, |picker, cx| picker.show_note(None, cx));
+        }
         self.step = step;
         self.failure = None;
-        self.note = None;
         if step == Step::Finalize {
             self.prepare_finalize(cx);
         }
@@ -483,32 +492,26 @@ impl NewChatWizard {
             )
     }
 
-    fn body(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn body(&self, cx: &Context<Self>) -> AnyElement {
         match self.step {
-            Step::Character if self.offer.characters.is_empty() => {
+            Step::Character if self.has_no_characters(cx) => {
                 self.no_characters_body(cx).into_any_element()
             }
-            Step::Character => self.character_body(width, window, cx).into_any_element(),
-            Step::Persona => self.persona_body(width, window, cx).into_any_element(),
+            Step::Character => self.character.picker.clone().into_any_element(),
+            Step::Persona => self.persona.picker.clone().into_any_element(),
             Step::Finalize => self.finalize_body(cx).into_any_element(),
         }
     }
 
     /// [`Self::summary`] as the footer draws it.
     fn summary_element(&self, cx: &App) -> Option<AnyElement> {
-        match self.step {
-            Step::Character | Step::Persona => {
-                Some(SharedString::from(self.summary()?).into_any_element())
-            }
-            Step::Finalize => {
-                let Some(subject) = self.subject() else {
-                    return Some(CHOOSE_A_CHARACTER.into_any_element());
-                };
-                let persona = self.persona.chosen_name(self.personas());
-                let summary = finalize_step::styled_summary(subject, persona, cx);
-                Some(summary.into_any_element())
-            }
+        if self.step == Step::Finalize
+            && let Some(subject) = self.subject()
+        {
+            let persona = self.persona.chosen_name(cx);
+            return Some(finalize_step::styled_summary(subject, persona, cx).into_any_element());
         }
+        Some(SharedString::from(self.summary(cx)?).into_any_element())
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -578,67 +581,9 @@ impl NewChatWizard {
     }
 }
 
-/// Runs `entered` when the keyboard brings the focus to `grid`, which is when a grid places its
-/// cursor. A mouse press places the cursor by clicking a card.
-fn on_keyboard_focus(
-    grid: &FocusHandle,
-    window: &mut Window,
-    cx: &mut Context<NewChatWizard>,
-    entered: fn(&mut NewChatWizard, &mut Context<NewChatWizard>),
-) -> Subscription {
-    cx.on_focus(grid, window, move |_, window, cx| {
-        if window.last_input_was_keyboard() {
-            // Focus listeners run while the window is drawing, when GPUI drops a notification.
-            cx.defer_in(window, move |wizard, _, cx| entered(wizard, cx));
-        }
-    })
-}
-
-/// The grey panel beside a step's grid with `contents` in it.
-fn side_panel(id: SharedString, contents: Vec<AnyElement>, cx: &App) -> Div {
-    detail_panel::column(DETAIL_WIDTH, cx)
-        .debug_selector(|| WIZARD_DETAIL_SELECTOR.to_owned())
-        .child(detail_panel::scrolled(id, contents))
-}
-
-/// The width to draw a step's grid at, in a dialog whose content is `width` wide. The grid's
-/// focus ring reserves space on each side, which a negative margin gives back so the cards line
-/// up with the filter.
-fn picker_grid_width(width: Pixels) -> Pixels {
-    (width - DETAIL_WIDTH - PICKER_PADDING * 2. + GRID_RING * 2.).max(px(0.))
-}
-
-/// Why a pick did nothing, under a step's grid.
-fn picker_note(note: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
-    note.map(|note| {
-        div()
-            .id("new-chat-note")
-            .debug_selector(|| WIZARD_NOTE_SELECTOR.to_owned())
-            .role(Role::Status)
-            .flex_shrink_0()
-            .text_size(SUPPORTING_SIZE)
-            .text_color(cx.theme().muted_foreground)
-            .child(note)
-    })
-}
-
-/// The search field above a step's grid, named `label` for a screen reader and, in words, as its
-/// placeholder.
-fn filter_field(
-    filter: &Entity<InputState>,
-    label: &'static str,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    div()
-        .debug_selector(|| WIZARD_FILTER_SELECTOR.to_owned())
-        .flex_shrink_0()
-        .child(search_field(filter, label, cx))
-}
-
 impl Render for NewChatWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Size { width, height } = dialog_size(DIALOG_MINIMUM_SIZE, window, cx);
-        let content_width = width - DIALOG_BORDER * 2.;
+        let height = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).height;
         let step = self.step;
         v_flex()
             .id("new-chat-wizard")
@@ -674,7 +619,7 @@ impl Render for NewChatWizard {
                     .aria_label(format!("{}: {}", step.announcement(), step.title()))
                     .flex_1()
                     .min_h_0()
-                    .child(self.body(content_width, window, cx))
+                    .child(self.body(cx))
                     .when(self.creating, |step| {
                         step.child(div().absolute().inset_0().occlude())
                     }),

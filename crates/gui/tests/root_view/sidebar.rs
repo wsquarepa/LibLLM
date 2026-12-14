@@ -527,7 +527,9 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     activate_focused(&mut visual);
     wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
     wait_until(&mut visual, |visual| {
-        wizard_value(&view, visual, |wizard| !wizard.card_labels().is_empty())
+        wizard_value(&view, visual, |wizard, cx| {
+            !wizard.card_labels(cx).is_empty()
+        })
     });
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     for _ in 0..3 {

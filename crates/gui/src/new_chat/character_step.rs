@@ -1,126 +1,73 @@
-//! Step 1: the character grid with its filter, and beside it the About text and first message of
-//! the card at the cursor, or without one the first listed card.
-
-use std::collections::HashMap;
-use std::sync::Arc;
+//! Step 1: the characters to choose from, and without any, the ways on.
 
 use adamantine_app::characters::LibraryEntry;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::MAX_GROUP_SIZE;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels,
-    Subscription, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, v_flex};
 
+use super::picker::{CardPicker, PickerWords};
 use super::{
-    CARD_WIDTH, DETAIL_IDENTITY, NewChatWizard, PICKER_GAP, PICKER_PADDING, Step,
-    WIZARD_CREATE_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_IMPORT_SELECTOR,
-    WIZARD_WITHOUT_CHARACTER_SELECTOR, WizardEvent, filter_field, new_chat_card_selector,
-    on_keyboard_focus, picker_grid_width, picker_note, side_panel,
+    NewChatWizard, Step, WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR,
+    WIZARD_WITHOUT_CHARACTER_SELECTOR, WizardEvent,
 };
 use crate::cast::{Cast, CastMember};
-use crate::detail_panel::{self, section_label};
 use crate::dialog_controls::{labelled_button, tab_stop_focus};
-use crate::library::{
-    CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
-    PictureRequest, matching_positions, render_card_grid,
-};
+use crate::library::{CardKind, portrait_entries};
 use crate::portrait::PortraitId;
-use crate::portrait_card::CardState;
-use crate::theme::type_scale::SUPPORTING_SIZE;
 
-const SEARCH_LABEL: &str = "Search characters";
-const NOTHING_LISTED: &str = "No character to show";
+const WORDS: PickerWords = PickerWords {
+    kind: CardKind::Character,
+    search: "Search characters",
+    description: "DESCRIPTION",
+    this_card: "This card",
+    nothing_listed: "No character to show",
+};
 const WAYS_ON: &str = "Start right away, or add a character first.";
-/// The column of the ways on from a Library without characters.
+/// The column of the ways on from a Library without characters, and between them.
 const WAYS_ON_WIDTH: Pixels = px(280.);
+const WAYS_ON_GAP: Pixels = px(12.);
 
 pub(super) struct CharacterStep {
-    grid: CardGrid,
-    filter: Entity<InputState>,
-    /// The focus of "Start without a character", which the step starts on while no character is
-    /// stored.
-    without_character: FocusHandle,
-    /// The character whose texts `detail_text` holds.
-    described: Option<CharacterId>,
-    detail_text: DetailText,
+    pub(super) picker: Entity<CardPicker>,
     /// The chosen characters. The filter can hide them without dropping them.
     pub(super) cast: Cast,
-    _subscriptions: [Subscription; 2],
+    /// The focus of "Start without a character", which the step starts on while no character is
+    /// stored.
+    pub(super) without_character: FocusHandle,
+    _picked: Subscription,
 }
 
 impl CharacterStep {
     pub(super) fn new(window: &mut Window, cx: &mut Context<NewChatWizard>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_LABEL));
-        let filter_subscription = cx.subscribe(&filter, |wizard, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                wizard.refilter(cx);
-            }
-        });
-        let grid = CardGrid::new(cx);
-        let focus_subscription = on_keyboard_focus(grid.focus(), window, cx, |wizard, cx| {
-            if wizard.character.grid.cursor().is_none() && !wizard.character.grid.is_empty() {
-                wizard.set_card_cursor(Some(0), cx);
-            }
-        });
+        let picker = cx.new(|cx| CardPicker::new(&WORDS, None, window, cx));
+        let picked = cx.subscribe(&picker, NewChatWizard::picker_event);
         Self {
-            grid,
-            filter,
-            without_character: tab_stop_focus(cx),
-            described: None,
-            detail_text: DetailText::default(),
+            picker,
             cast: Cast::default(),
-            _subscriptions: [filter_subscription, focus_subscription],
+            without_character: tab_stop_focus(cx),
+            _picked: picked,
         }
     }
 
-    pub(super) fn detail_text(&self) -> &DetailText {
-        &self.detail_text
-    }
-
-    pub(super) fn without_character_focus(&self) -> FocusHandle {
-        self.without_character.clone()
-    }
-
-    pub(super) fn filter_focus(&self, cx: &App) -> FocusHandle {
-        self.filter.read(cx).focus_handle(cx)
+    /// Marks the cards of the cast.
+    fn show_cast(&self, cx: &mut Context<NewChatWizard>) {
+        let ids = self.cast.ids().into_iter();
+        let chosen = ids.map(|id| Some(PortraitId::Character(id))).collect();
+        self.picker
+            .update(cx, |picker, cx| picker.show_chosen(chosen, None, cx));
+        cx.notify();
     }
 }
 
 impl NewChatWizard {
-    /// The accessible labels of the cards the grid lists, in order.
-    pub fn card_labels(&self) -> Vec<String> {
-        self.character.grid.labels(self.all_cards())
-    }
-
-    /// The picture the character's card shows, once it has arrived.
-    pub fn picture(&self, id: &CharacterId) -> Option<&Arc<Image>> {
-        self.character
-            .grid
-            .picture(&PortraitId::Character(id.clone()))
-    }
-
     /// The chosen characters in the order picked. Two or more make a group.
     pub fn chosen_characters(&self) -> Vec<CharacterId> {
         self.character.cast.ids()
-    }
-
-    /// Why the character `id` cannot be read, if it cannot.
-    fn card_problem(&self, id: &CharacterId) -> Option<&str> {
-        self.offer.unreadable.get(id).map(String::as_str)
-    }
-
-    /// Refuses the cards in `unreadable`, for the reason it gives for each, and no others.
-    pub(crate) fn refuse_cards(
-        &mut self,
-        unreadable: HashMap<CharacterId, String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.offer.unreadable = unreadable;
-        cx.notify();
     }
 
     /// Lists `characters`, which the store holds by now, and drops the chosen ones that are gone.
@@ -132,13 +79,16 @@ impl NewChatWizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let was_empty = self.offer.characters.is_empty();
+        let was_empty = self.has_no_characters(cx);
         self.character.cast.relist(&characters);
-        self.offer.characters = characters;
-        self.refilter(cx);
+        self.character.show_cast(cx);
+        let cards = portrait_entries(characters);
+        self.character
+            .picker
+            .update(cx, |picker, cx| picker.list(cards, cx));
         match self.step {
             Step::Character => {
-                if was_empty != self.offer.characters.is_empty()
+                if was_empty != self.has_no_characters(cx)
                     && self.focus.contains_focused(window, cx)
                 {
                     window.focus(&self.step_focus(cx), cx);
@@ -149,47 +99,30 @@ impl NewChatWizard {
         }
     }
 
-    pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.character.grid.place_cursor(None);
-        let kept = matching_positions(self.all_cards(), &self.character.filter.read(cx).value());
-        self.character.grid.list(kept);
-        self.describe_character(cx);
+    /// Whether no character is stored, so that the first step shows the ways on.
+    pub(super) fn has_no_characters(&self, cx: &App) -> bool {
+        self.character.picker.read(cx).is_empty()
     }
 
-    /// The card the detail panel describes: the one at the cursor, or without a cursor the first
-    /// listed one.
-    pub(super) fn described_character(&self) -> Option<&LibraryEntry<CharacterId>> {
-        self.cursor_card()
-            .or_else(|| self.character.grid.entry(self.all_cards(), 0))
-    }
-
-    /// Parses the texts of the character the panel now shows, if it shows another one.
-    fn describe_character(&mut self, cx: &mut Context<Self>) {
-        let described = self.described_character().map(|entry| entry.id.clone());
-        if described != self.character.described {
-            self.character.described = described;
-            let text = DetailText::of(self.described_character(), cx);
-            self.character.detail_text = text;
+    /// Chooses the character, or drops it when it is already chosen. One more than a group holds
+    /// is refused.
+    pub(super) fn toggle_character(&mut self, id: CharacterId, cx: &mut Context<Self>) {
+        let cast = &mut self.character.cast;
+        if cast.contains(&id) {
+            cast.remove(&id);
+        } else if cast.is_full() {
+            let note = format!("A group chat takes at most {MAX_GROUP_SIZE} characters");
+            self.character
+                .picker
+                .update(cx, |picker, cx| picker.show_note(Some(note.into()), cx));
+        } else {
+            let card = Some(PortraitId::Character(id.clone()));
+            let picker = self.character.picker.read(cx);
+            if let Some(name) = picker.card(&card).map(|card| card.name.clone().into()) {
+                cast.add(CastMember { id, name });
+            }
         }
-        cx.notify();
-    }
-
-    /// Chooses the character, or drops it when it is already chosen. A card that cannot be read
-    /// is refused, as is one more than a group holds.
-    fn toggle_character(&mut self, id: CharacterId, cx: &mut Context<Self>) {
-        self.note = None;
-        if self.character.cast.contains(&id) {
-            self.character.cast.remove(&id);
-        } else if let Some(problem) = self.card_problem(&id) {
-            self.note = Some(format!("This card cannot be read: {problem}").into());
-        } else if self.character.cast.is_full() {
-            self.note =
-                Some(format!("A group chat takes at most {MAX_GROUP_SIZE} characters").into());
-        } else if let Some(card) = self.offer.characters.iter().find(|card| card.id == id) {
-            let name = card.name.clone().into();
-            self.character.cast.add(CastMember { id, name });
-        }
-        cx.notify();
+        self.character.show_cast(cx);
     }
 
     /// The step while no character is stored: the ways on, in place of the grid.
@@ -204,7 +137,7 @@ impl NewChatWizard {
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(WAYS_ON_WIDTH)
-                .gap(PICKER_GAP)
+                .gap(WAYS_ON_GAP)
                 .child(
                     div()
                         .text_center()
@@ -232,141 +165,5 @@ impl NewChatWizard {
                     || WizardEvent::CreateCharacter,
                 )),
         )
-    }
-
-    pub(super) fn character_body(
-        &self,
-        width: Pixels,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        h_flex()
-            .size_full()
-            .items_start()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .p(PICKER_PADDING)
-                    .gap(PICKER_GAP)
-                    .child(filter_field(&self.character.filter, SEARCH_LABEL, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .m(-GRID_RING)
-                            .child(render_card_grid(
-                                self,
-                                CardKind::Character,
-                                picker_grid_width(width),
-                                Layout::Wide,
-                                cx,
-                            )),
-                    )
-                    .children(picker_note(self.note.clone(), cx)),
-            )
-            .child(self.side_panel(window, cx))
-    }
-
-    fn side_panel(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let Some(entry) = self.described_character() else {
-            return side_panel(
-                "new-chat-detail-scroll".into(),
-                vec![detail_panel::hint(NOTHING_LISTED, cx).into_any_element()],
-                cx,
-            );
-        };
-        let picture = self.picture(&entry.id).cloned();
-        let text = &self.character.detail_text;
-        let code_copy = self.code_copy(cx);
-        let mut contents = vec![
-            detail_panel::identity(DETAIL_IDENTITY, &entry.name, picture.clone(), Vec::new())
-                .into_any_element(),
-        ];
-        contents.extend(self.card_problem(&entry.id).map(|problem| {
-            div()
-                .text_size(SUPPORTING_SIZE)
-                .text_color(cx.theme().danger)
-                .child(format!("This card cannot be read: {problem}"))
-                .into_any_element()
-        }));
-        contents.push(section_label("DESCRIPTION", cx).into_any_element());
-        contents.push(
-            detail_panel::body_text(text.about.as_ref(), NO_DESCRIPTION, &code_copy, window, cx)
-                .into_any_element(),
-        );
-        if let Some(message) = &text.first_message {
-            contents.push(detail_panel::divider(cx).into_any_element());
-            contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
-            contents.push(
-                detail_panel::first_message(&entry.name, picture, message, &code_copy, window, cx)
-                    .debug_selector(|| WIZARD_FIRST_MESSAGE_SELECTOR.to_owned())
-                    .into_any_element(),
-            );
-        }
-        // Without its own id every character would share one scroll position.
-        side_panel(
-            format!("new-chat-detail-scroll-{}", entry.id).into(),
-            contents,
-            cx,
-        )
-    }
-}
-
-impl CardGridHost for NewChatWizard {
-    type Id = CharacterId;
-
-    fn card_grid(&self) -> &CardGrid {
-        &self.character.grid
-    }
-
-    fn card_grid_mut(&mut self) -> &mut CardGrid {
-        &mut self.character.grid
-    }
-
-    fn stored_cards(&self) -> Result<&[LibraryEntry<CharacterId>], &str> {
-        Ok(&self.offer.characters)
-    }
-
-    fn card_element_selector(&self, _: CardKind, id: &CharacterId) -> String {
-        new_chat_card_selector(id)
-    }
-
-    fn card_mark(&self, id: &CharacterId) -> Option<bool> {
-        Some(self.character.cast.contains(id))
-    }
-
-    fn card_width(&self, _: CardState) -> Pixels {
-        CARD_WIDTH
-    }
-
-    fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>) {
-        self.character.grid.place_cursor(cursor);
-        self.describe_character(cx);
-    }
-
-    fn open_card(
-        &mut self,
-        position: usize,
-        _: Layout,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self
-            .character
-            .grid
-            .entry(self.all_cards(), position)
-            .map(|entry| entry.id.clone())
-        else {
-            return;
-        };
-        self.set_card_cursor(Some(position), cx);
-        window.focus(self.character.grid.focus(), cx);
-        self.toggle_character(id, cx);
-    }
-
-    fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
-        cx.emit(WizardEvent::LoadPictures(requests));
     }
 }

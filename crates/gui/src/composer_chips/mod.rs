@@ -1023,10 +1023,12 @@ impl ComposerChips {
         let top = self.chip_tops[kind as usize].clone();
         popover
             .track_focus(&focus)
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
+                // The popover keeps its margin from the frame, which is inside the shadow.
+                let shadow = window.client_inset().unwrap_or_default();
                 let room = top
                     .get()
-                    .map(|top| top - MENU_OFFSET - POPOVER_WINDOW_MARGIN);
+                    .map(|top| top - MENU_OFFSET - POPOVER_WINDOW_MARGIN - shadow);
                 menu::render(&contents, &view, room, &this, cx)
             })
             .into_any_element()

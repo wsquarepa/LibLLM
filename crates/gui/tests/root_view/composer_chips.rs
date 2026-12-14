@@ -36,9 +36,10 @@ use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECT
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{
-    Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
-    px, size,
+    Decorations, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
+    VisualTestContext, point, px, size,
 };
+use gpui_component::window_paddings;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -2060,13 +2061,22 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
         .expect("the session links the prompt");
     drop(db);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
+    // The frame the app draws itself, with its shadow inside the window.
+    let window = visual.update(|window, _| window.window_handle());
+    visual.simulate_window_decorations_change(
+        window,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
 
     let menu = bounds_of(&mut visual, CHIP_MENU_SELECTOR);
     let chip = bounds_of(&mut visual, PROMPT_CHIP_SELECTOR);
-    assert!(menu.top() >= px(0.), "{menu:?}");
+    let shadow = visual.update(|window, _| window_paddings(window).top);
+    assert!(shadow > px(0.) && menu.top() >= shadow, "{menu:?}");
     assert!(menu.bottom() <= chip.top(), "{menu:?} over {chip:?}");
     let row = bounds_of(&mut visual, leak(prompt_option(chosen)));
     let edit = bounds_of(&mut visual, PROMPT_EDIT_SELECTOR);

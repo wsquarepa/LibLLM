@@ -63,7 +63,7 @@ The search field filters the rows by name as you type. From three characters it 
 
 The **New session** button opens a wizard with three steps:
 
-1. Choose a character from the grid of cards; beside it are the About text and first message of the card at the cursor. Choosing two to eight starts a [group chat](#group-chats), whose cast is in the order picked.
+1. Choose a character from the grid of cards; in a wide window the About text and first message of the card at the cursor are beside it. Choosing two to eight starts a [group chat](#group-chats), whose cast is in the order picked.
 2. Choose a persona. The default persona is preselected; without one the wizard starts on **No persona**.
 3. Choose the sampling preset, which starts on Default. **Create session** opens the new session with the character's greeting.
 

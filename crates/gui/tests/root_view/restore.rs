@@ -5,6 +5,7 @@ use std::cell::RefCell;
 #[cfg(unix)]
 use std::ops::ControlFlow;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
@@ -16,7 +17,7 @@ use adamantine_app::settings::NumberSetting;
 use adamantine_core::config::BackupConfig;
 #[cfg(unix)]
 use adamantine_core::config::Config;
-use adamantine_gui::app_view::{AppView, FeedbackText};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 #[cfg(unix)]
 use adamantine_gui::app_view::{
     FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
@@ -247,13 +248,18 @@ async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_
 }
 
 #[gpui::test]
-async fn after_a_restore_that_removes_the_open_session_no_session_is_shown(
+async fn after_a_restore_that_removes_sessions_none_is_open_and_their_messages_are_not_lost(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (startup, point, kept, later) = directory_with_a_session_after_its_backup();
+    let last = store_session("last");
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click_row(&mut visual, &later);
+    type_message(&mut visual, "Elsewhere");
+    click_row(&mut visual, &last);
+    type_message(&mut visual, "In the open one");
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 1);
 
@@ -262,9 +268,15 @@ async fn after_a_restore_that_removes_the_open_session_no_session_is_shown(
     wait_for_restore(&view, &mut visual);
 
     assert_eq!(sidebar_session_ids(&view, &visual), [kept]);
-    assert_eq!(
-        view.read_with(&visual, |view, _| view.open_session_id().map(str::to_owned)),
-        None
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(composer_text(&view, &visual), "In the open one");
+    press(&mut visual, "escape");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &feedback,
+        "A message was not sent",
+        &["\u{201c}later\u{201d}", "Elsewhere"],
     );
 }
 

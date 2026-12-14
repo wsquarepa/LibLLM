@@ -51,25 +51,26 @@ impl PendingEntry {
         !matches!(self.state, EntryState::Reading { .. })
     }
 
+    pub(super) fn name(&self) -> &str {
+        match &self.state {
+            EntryState::Reading { name, .. } => name,
+            EntryState::Waiting(attachment) | EntryState::Read(attachment) => attachment.basename(),
+        }
+    }
+
     /// What the thumbnail reads: the file's name, then its extracted size and token count, or
     /// that it is still being read.
     pub(super) fn label(&self) -> String {
-        match &self.state {
-            EntryState::Reading { name, .. } => format!("{name} {SEPARATOR} {READING}"),
-            EntryState::Waiting(attachment) => {
-                format!("{} {SEPARATOR} {READING}", attachment.basename())
-            }
+        let state = match &self.state {
+            EntryState::Reading { .. } | EntryState::Waiting(_) => READING.to_owned(),
             EntryState::Read(attachment) => {
                 let tokens = attachment
                     .tokens()
                     .map_or_else(|| NOT_COUNTED.to_owned(), token_count);
-                format!(
-                    "{} {SEPARATOR} {}",
-                    attachment.basename(),
-                    sized(attachment.byte_size(), &tokens),
-                )
+                sized(attachment.byte_size(), &tokens)
             }
-        }
+        };
+        format!("{} {SEPARATOR} {state}", self.name())
     }
 }
 

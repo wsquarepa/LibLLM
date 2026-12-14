@@ -6,7 +6,8 @@ use gpui_component::input::InputContent;
 
 use super::ChatView;
 use super::composer_edit::ComposerEdit;
-use super::pending_attachments::PendingAttachments;
+use super::pending_attachments::{PendingAttachments, PendingEntry};
+use super::turn::message_report;
 
 /// A message typed and not sent: its text, with its mention chip, and its files, which go on being
 /// read while it is set aside.
@@ -82,6 +83,55 @@ impl ChatView {
         if at_risk(left.as_ref(), &held.content, &held.files).is_some() {
             self.unsent.insert(left, held);
         }
+    }
+
+    /// Drops what is not stored of session `id`, which the user deleted.
+    pub(crate) fn forget_deleted(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown().is_some_and(|shown| shown.id == id) {
+            for unsaved in self.all_unsaved(cx) {
+                self.discard(&unsaved, window, cx);
+            }
+            // An edit that changed nothing still holds the message aside.
+            self.end_composer_edit(window, cx);
+            self.compose("", PendingAttachments::default(), window, cx);
+        }
+        self.unsent.remove(&Some(id.to_owned()));
+    }
+
+    /// Takes in that only the `listed` sessions are stored, which after a restore may leave out
+    /// some that were. The message not sent in `left`, the session shown before, goes back in the
+    /// composer when no session is open and nothing is written there. Returns the messages of the
+    /// other sessions that are gone: the id of each session, and the message as a report says it.
+    pub(crate) fn keep_only(
+        &mut self,
+        listed: &[&str],
+        left: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, String)> {
+        self.active_entries
+            .retain(|session, _| listed.contains(&session.as_str()));
+        let mut lost = Vec::new();
+        for (session, unsent) in std::mem::take(&mut self.unsent) {
+            let Some(gone) = session
+                .as_deref()
+                .filter(|session| !listed.contains(session))
+            else {
+                self.unsent.insert(session, unsent);
+                continue;
+            };
+            let composer = self.composer.read(cx).content();
+            let room = self.open.session.is_none()
+                && at_risk(None, &composer, &self.attachments).is_none();
+            if room && left == Some(gone) {
+                self.compose(unsent.content, unsent.files, window, cx);
+            } else {
+                let files = unsent.files.entries().iter().map(PendingEntry::name);
+                let report = message_report(unsent.content.text(), files);
+                lost.push((gone.to_owned(), report));
+            }
+        }
+        lost
     }
 
     /// Every message that closing the window would lose.

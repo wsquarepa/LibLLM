@@ -111,22 +111,28 @@ async fn a_close_refused_for_two_unsent_messages_goes_on_from_either_session(
 }
 
 #[gpui::test]
-async fn the_unsent_message_of_a_deleted_session_does_not_hold_the_window(cx: &mut TestAppContext) {
+async fn the_unsent_message_of_a_deleted_session_goes_with_it(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (startup, ids) = two_chats();
-    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-    click_row(&mut visual, &ids[0]);
-    type_message(&mut visual, "Not sent");
+    for elsewhere in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        click_row(&mut visual, &ids[0]);
+        type_message(&mut visual, "Not sent");
+        if elsewhere {
+            click_row(&mut visual, &ids[1]);
+        }
 
-    ask_to_delete(&view, &mut visual, &ids[0]);
-    click(
-        &mut visual,
-        adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR,
-    );
+        ask_to_delete(&view, &mut visual, &ids[0]);
+        click(
+            &mut visual,
+            adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR,
+        );
 
-    assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
-    assert_eq!(composer_text(&view, &visual), "");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
+        assert_eq!(composer_text(&view, &visual), "");
+        assert_eq!(toast_count(&mut visual), 0, "{elsewhere}");
+        assert!(!visual.simulate_close(), "the window waits for the backup");
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
 }

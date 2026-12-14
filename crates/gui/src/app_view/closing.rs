@@ -225,7 +225,7 @@ impl AppView {
     }
 
     /// What a report calls the session `id`, or the lack of one.
-    fn call_session(&self, id: Option<&str>, cx: &App) -> String {
+    pub(super) fn call_session(&self, id: Option<&str>, cx: &App) -> String {
         let Some(id) = id else {
             return "no session".to_owned();
         };

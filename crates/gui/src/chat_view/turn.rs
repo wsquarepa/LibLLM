@@ -2,6 +2,7 @@
 //! Each reply streams in a row of its own, under its speaker in a group, stays on screen once
 //! stored, and the turn's end settles the generation.
 
+use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::UnsavedReply;
 use adamantine_app::chat::failure::ReplyFailure;
 use adamantine_app::chat::turn::{Ask, TurnEnd, TurnEvent};
@@ -24,6 +25,9 @@ const EMPTY_REPLY: &str = "The model returned an empty reply";
 const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
 
 const REPLY_NOT_SAVED: &str = "A reply is not saved";
+
+/// The title of the report of a message that is in no composer any more.
+pub(crate) const MESSAGE_NOT_SENT: &str = "A message was not sent";
 
 /// Reports what the user loses by `event` of a turn whose session is no longer shown: the reply
 /// that arrived, or the message that `ask` posts.
@@ -52,12 +56,23 @@ pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: 
     else {
         return;
     };
-    let mut report = format!("{reason}\n\n{text}");
-    for file in attachments {
+    let message = message_report(text, attachments.iter().map(Attachment::basename));
+    feedback::failure(
+        MESSAGE_NOT_SENT,
+        format!("{reason}\n\n{message}"),
+        window,
+        cx,
+    );
+}
+
+/// What a report of a lost message says of it: its `text` and the names of its `files`.
+pub(super) fn message_report<'a>(text: &str, files: impl Iterator<Item = &'a str>) -> String {
+    let mut report = text.to_owned();
+    for file in files {
         report.push_str("\n\nFile: ");
-        report.push_str(file.basename());
+        report.push_str(file);
     }
-    feedback::failure("A message was not sent", report, window, cx);
+    report
 }
 
 impl ChatView {

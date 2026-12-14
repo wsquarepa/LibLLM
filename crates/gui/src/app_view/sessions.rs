@@ -21,10 +21,10 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, EntityId, Window};
 use uuid::Uuid;
 
-use super::AppView;
 use super::roles::ReadPicture;
 use super::work::{Asked, Read};
-use crate::chat_view::{ChatMessage, Save, ShownSession, visible_messages};
+use super::{AppView, feedback};
+use crate::chat_view::{ChatMessage, MESSAGE_NOT_SENT, Save, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::confirm;
 use crate::group_settings::GroupChoices;
@@ -550,7 +550,7 @@ impl AppView {
                 None
             }
         };
-        self.publish_sessions(sessions, pictures, window, cx);
+        self.publish_sessions(sessions, pictures, left.as_deref(), window, cx);
         if let Some(focus) = focus_after_delete {
             window.focus(&focus, cx);
         } else if left.as_deref() != self.open_session_id() {
@@ -689,15 +689,10 @@ impl AppView {
             SessionWrite::Delete(id.clone()),
             move |db| db.delete_session(&deleted),
             move |view, (), window, cx| {
+                view.chat
+                    .update(cx, |chat, cx| chat.forget_deleted(&id, window, cx));
                 let opening = match view.current_opening() {
-                    Opening::Session(open) if open == id => {
-                        view.chat.update(cx, |chat, cx| {
-                            for unsaved in chat.all_unsaved(cx) {
-                                chat.discard(&unsaved, window, cx);
-                            }
-                        });
-                        Opening::MostRecent
-                    }
+                    Opening::Session(open) if open == id => Opening::MostRecent,
                     opening => opening,
                 };
                 view.show_sessions(opening, cx);
@@ -707,10 +702,12 @@ impl AppView {
         );
     }
 
+    /// Shows `sessions` and the open one in both panes. `left` is the session shown until now.
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
         pictures: Vec<ReadPicture<CharacterId>>,
+        left: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -733,12 +730,18 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
-        self.chat.update(cx, |chat, cx| {
+        let lost = self.chat.update(cx, |chat, cx| {
             chat.show(shown, window, cx);
-            // Leaving a deleted session sets its unsent message aside.
             let listed: Vec<&str> = sessions.iter().map(|it| it.id.as_str()).collect();
-            chat.forget_sessions_except(&listed);
+            chat.keep_only(&listed, left, window, cx)
         });
+        // The sidebar still lists the sessions that are gone, by name.
+        for (session, message) in lost {
+            let session = self.call_session(Some(&session), cx);
+            let report =
+                format!("It was left in {session}, which is no longer there.\n\n{message}");
+            feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
+        }
         self.show_in_sidebar(sessions, pictures, cx);
         self.search_messages_again(cx);
         self.publish_roles(cx);

@@ -80,6 +80,7 @@ pub use self::summary_row::{
     summary_toggle_selector,
 };
 pub use self::template_banner::TemplateBannerAction;
+pub(crate) use self::turn::MESSAGE_NOT_SENT;
 pub(crate) use self::unsaved::CloseRefusal;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
 use self::unsaved::{Progress, Unsaved};
@@ -1900,15 +1901,6 @@ impl ChatView {
             .update(cx, |chips, cx| chips.show_active_entries(active, cx));
     }
 
-    /// Forgets the Active entries and the unsent message of every session but the `listed` ones,
-    /// which are all that remain stored.
-    pub(crate) fn forget_sessions_except(&mut self, listed: &[&str]) {
-        let listed = |session: &String| listed.contains(&session.as_str());
-        self.active_entries.retain(|session, _| listed(session));
-        self.unsent
-            .retain(|session, _| session.as_ref().is_none_or(listed));
-    }
-
     /// Ends the turn and asks the owner to show what it stored, keeping the reply on screen until it
     /// does.
     fn finish_generation(&mut self, cx: &mut Context<Self>) {
@@ -2603,8 +2595,8 @@ mod tests {
             chat.active_entries.insert("deleted".to_owned(), Vec::new());
         });
 
-        chat.update(visual, |chat, _| {
-            chat.forget_sessions_except(&["session", "never sent"]);
+        chat.update_in(visual, |chat, window, cx| {
+            chat.keep_only(&["session", "never sent"], None, window, cx);
         });
 
         let kept: Vec<String> = chat.read_with(visual, |chat, _| {

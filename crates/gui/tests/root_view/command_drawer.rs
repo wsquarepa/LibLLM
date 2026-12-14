@@ -519,6 +519,8 @@ async fn a_banner_leaves_send_in_the_smallest_window_and_an_error_stays_in_the_c
     let banner = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
     let send = bounds_of(&mut visual, SEND_SELECTOR);
     assert!(send.bottom() <= px(MIN_WINDOW_HEIGHT), "{send:?}");
+    let messages = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    assert!(messages.size.height > px(60.), "{messages:?}");
 
     let chat = view.read_with(&visual, |view, _| view.chat().clone());
     chat.update(&mut visual, |chat, cx| {

@@ -4,7 +4,8 @@
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -41,6 +42,9 @@ const BUTTON_PADDING_X: Pixels = px(10.);
 const BUTTON_RADIUS: Pixels = px(8.);
 /// The line height of the banner's description and of its button's label.
 const TEXT_LINE_HEIGHT: Pixels = px(16.);
+/// The lines of a role problem shown at once, which leaves a low window the composer and some of the
+/// conversation. A longer problem scrolls, as the half line tells.
+const PROBLEM_LINES: f32 = 3.5;
 
 const ROLE_BANNER_TITLE: &str = "Check this session's roles";
 const CHARACTER_DELETED: &str = "This chat's character was deleted.";
@@ -148,6 +152,9 @@ impl ChatView {
             banner(ROLE_BANNER_TITLE, Some(dismiss), cx)
                 .child(
                     div()
+                        .id("role-problem")
+                        .max_h(TEXT_LINE_HEIGHT * PROBLEM_LINES)
+                        .overflow_y_scroll()
                         .text_size(SECONDARY_SIZE)
                         .line_height(TEXT_LINE_HEIGHT)
                         .text_color(muted)

@@ -587,8 +587,9 @@ async fn a_reply_edited_during_condensing_waits_in_its_editor_and_condensing_goe
     );
     assert_eq!(editor(&waiting).as_deref(), Some("Hi there"));
     waiting.held.release();
-    wait_until(&mut waiting.visual, |_| {
-        !stored_summaries(&waiting.id).is_empty()
+    wait_until(&mut waiting.visual, |visual| {
+        let shown = shown_messages(&waiting.view, visual);
+        shown.iter().any(|(role, _)| *role == Role::Summary)
     });
     settle_stored_work(&mut waiting.visual);
     assert_eq!(editor(&waiting).as_deref(), Some("Hi there"));

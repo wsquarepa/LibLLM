@@ -158,31 +158,25 @@ fn commands_for(text: &str, answerer: Answerer) -> Option<Drawer> {
     let rows = commands::matching_commands(stem)
         .into_iter()
         .filter(|command| answerer == Answerer::Cast || !slash_commands::group_only(command))
-        .map(|command| command_row(command, stem))
+        .map(command_row)
         .collect();
     Drawer::open(COMMAND_DRAWER, "Commands", Ok(rows))
 }
 
-/// The row of `command` while `stem` is typed after the slash. The key that sends runs a command
-/// whose name is typed in full.
-fn command_row(command: &CommandInfo, stem: &str) -> Row {
+fn command_row(command: &CommandInfo) -> Row {
     let listing = slash_commands::listing_of(command.action);
     let run = if command.action == Action::Macro {
         Accept::Fill(macro_invocation(""))
     } else {
         Accept::Submit(command.name.to_owned())
     };
-    let fill = Accept::Fill(command.name.to_owned());
-    let named = std::iter::once(&command.name)
-        .chain(command.aliases)
-        .any(|name| name.strip_prefix('/') == Some(stem));
     Row {
         icon: listing.icon,
         name: command.name.to_owned(),
         detail: command.description.to_owned(),
         category: Some(listing.category),
-        tab: fill.clone(),
-        enter: if named { run.clone() } else { fill },
+        tab: Accept::Fill(command.name.to_owned()),
+        enter: run.clone(),
         click: run,
     }
 }
@@ -369,15 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn the_key_that_sends_fills_a_partial_command_name_and_runs_a_full_one() {
+    fn the_key_that_sends_runs_a_command_that_needs_nothing_more_and_tab_fills_it() {
         let retry = first_row("/re", &NONE_STORED);
-        assert_eq!(retry.enter, Accept::Fill("/retry".to_owned()));
-        let full = first_row("/retry", &NONE_STORED);
-        assert_eq!(full.enter, Accept::Submit("/retry".to_owned()));
+        assert_eq!(retry.enter, Accept::Submit("/retry".to_owned()));
         assert_eq!(retry.click, Accept::Submit("/retry".to_owned()));
         assert_eq!(retry.tab, Accept::Fill("/retry".to_owned()));
 
-        for text in ["/m", "/macro"] {
+        for text in ["/mac", "/m", "/macro"] {
             let entry = first_row(text, &NONE_STORED);
             assert_eq!(entry.enter, Accept::Fill("/macro ".to_owned()), "{text}");
             assert_eq!(entry.click, Accept::Fill("/macro ".to_owned()), "{text}");

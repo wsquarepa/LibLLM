@@ -3,7 +3,7 @@
 //! composer's text is its query (see [`drawer_for`]).
 //!
 //! The composer keeps the keyboard focus. Up and Down move the highlighted row, Tab fills its text
-//! in, and the key that sends takes it: a command name is filled in, or runs when it is typed in full, `/macro` lists the
+//! in, and the key that sends takes it: a command that needs nothing more runs, `/macro` lists the
 //! Macros, a Macro is filled in for its arguments, or runs when its name is typed in full, and a
 //! character is mentioned. Escape closes the drawer. A click runs a command, fills a Macro in and mentions a character.
 //!

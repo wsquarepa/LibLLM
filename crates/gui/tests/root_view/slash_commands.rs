@@ -407,7 +407,7 @@ async fn with_send_with_enter_off_the_primary_modifier_and_enter_still_send(
 }
 
 #[gpui::test]
-async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_it(
+async fn with_send_with_enter_off_shift_enter_runs_the_highlighted_command(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -416,11 +416,6 @@ async fn with_send_with_enter_off_shift_enter_completes_a_command_and_then_runs_
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat_sending_with_shift_enter(cx, &server);
     paste_into_composer(&mut visual, "/cle");
-
-    press_shift_enter(&mut visual);
-    settle_stored_work(&mut visual);
-    assert_eq!(composer_text(&view, &visual), "/clear");
-    assert_eq!(stored_sessions().len(), 1);
 
     press_shift_enter(&mut visual);
     settle_stored_work(&mut visual);
@@ -447,32 +442,29 @@ async fn up_down_and_tab_choose_and_complete_a_suggestion(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn enter_completes_a_partial_name_and_runs_a_complete_one(cx: &mut TestAppContext) {
+async fn one_enter_runs_the_highlighted_command_and_tab_only_completes_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     paste_into_composer(&mut visual, "/cle");
-
-    press_enter(&mut visual);
-    settle_stored_work(&mut visual);
-    assert_eq!(
-        composer_text(&view, &visual),
-        "/clear",
-        "Enter only completes"
-    );
+    press(&mut visual, "tab");
+    assert_eq!(composer_text(&view, &visual), "/clear");
     assert_eq!(stored_sessions().len(), 1);
 
-    press_enter(&mut visual);
-    settle_stored_work(&mut visual);
-    assert_eq!(
-        stored_sessions().len(),
-        2,
-        "Enter on a complete name runs it"
-    );
-    assert_eq!(composer_text(&view, &visual), "");
-    assert!(drawer_commands(&view, &visual).is_empty());
+    for typed in ["/clear", "/cle"] {
+        let before = stored_sessions().len();
+        select_all_and_clear(&mut visual);
+        paste_into_composer(&mut visual, typed);
+
+        press_enter(&mut visual);
+        settle_stored_work(&mut visual);
+
+        assert_eq!(stored_sessions().len(), before + 1, "{typed}");
+        assert_eq!(composer_text(&view, &visual), "");
+        assert!(drawer_commands(&view, &visual).is_empty());
+    }
 }
 
 #[gpui::test]

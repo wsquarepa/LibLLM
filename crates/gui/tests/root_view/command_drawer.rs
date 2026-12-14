@@ -234,7 +234,7 @@ async fn the_drawer_runs_a_command_with_an_empty_draft(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut TestAppContext) {
+async fn arrow_keys_move_the_highlight_and_one_enter_runs_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     allow_library_reads(&visual);
@@ -248,14 +248,6 @@ async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut 
     visual.simulate_keystrokes("down");
     visual.run_until_parked();
     press_enter(&mut visual);
-    visual.run_until_parked();
-    assert_eq!(composer_text(&view, &visual), "/continue");
-    assert_eq!(
-        chat_note(&view, &visual),
-        None,
-        "the first Enter only takes it"
-    );
-    press_enter(&mut visual);
     settle_stored_work(&mut visual);
 
     assert_eq!(
@@ -263,6 +255,7 @@ async fn arrow_keys_move_the_highlight_and_enter_takes_it_then_runs_it(cx: &mut 
         Some("There is no assistant reply to continue.")
     );
     assert!(!drawer_open(&view, &visual));
+    assert_eq!(composer_text(&view, &visual), "");
 }
 
 #[gpui::test]
@@ -1045,9 +1038,7 @@ async fn running_bare_macro_fills_it_and_shows_the_list(cx: &mut TestAppContext)
     open_drawer_with_keys(&view, &mut visual);
     type_into_focus(&mut visual, "mac");
     press_enter(&mut visual);
-    assert_eq!(composer_text(&view, &visual), "/macro", "Enter completes");
-    press_enter(&mut visual);
-    assert_eq!(composer_text(&view, &visual), "/macro ", "Enter runs");
+    assert_eq!(composer_text(&view, &visual), "/macro ", "one Enter fills");
     assert_eq!(macro_list(&view, &visual), ["greet"]);
 
     replace_composer_text(&mut visual, "");

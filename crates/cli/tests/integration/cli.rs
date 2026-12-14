@@ -367,7 +367,10 @@ fn search_punctuation_only_query_exits_two_as_empty() {
 
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("query is empty"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("no words to search for"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -453,7 +456,7 @@ fn search_query_parse_error_exits_two() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("role:bogus"), "stderr: {stderr}");
+    assert!(stderr.contains("\"bogus\" is not a role"), "stderr: {stderr}");
 }
 
 #[test]
@@ -549,10 +552,7 @@ fn search_a_stored_row_with_a_corrupt_role_fails_as_a_database_error() {
         stderr.contains("message 1 of session sess-alpha"),
         "stderr: {stderr}"
     );
-    assert!(
-        !stderr.contains("invalid match expression"),
-        "stderr: {stderr}"
-    );
+    assert!(!stderr.contains("the search after m:"), "stderr: {stderr}");
     assert_eq!(
         stderr.matches("wizard").count(),
         1,
@@ -584,8 +584,7 @@ fn search_a_storage_failure_is_a_database_error_and_not_a_query_error() {
             "{query:?} stderr: {stderr}"
         );
         assert!(
-            !stderr.contains("malformed scope filter")
-                && !stderr.contains("invalid match expression"),
+            !stderr.contains("the search after m:"),
             "{query:?} stderr: {stderr}"
         );
     }

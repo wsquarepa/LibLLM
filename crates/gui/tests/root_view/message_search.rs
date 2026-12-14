@@ -371,7 +371,7 @@ async fn a_malformed_query_shows_its_error_inline_while_sessions_keep_filtering(
 
     assert_eq!(
         messages_note(&view, &visual).as_deref(),
-        Some("malformed scope filter: role:wizard")
+        Some("\"wizard\" is not a role: use user, assistant, system or summary")
     );
     assert!(rendered(&mut visual, MESSAGES_NOTE_SELECTOR).is_some());
     assert_eq!(messages_heading(&view, &visual), None);
@@ -388,7 +388,10 @@ async fn a_malformed_query_shows_its_error_inline_while_sessions_keep_filtering(
     search(&mut visual, "m:(((");
 
     let note = messages_note(&view, &visual).expect("the match error shows");
-    assert!(note.starts_with("invalid match expression"), "{note}");
+    assert!(
+        note.starts_with("the search after m: cannot be read: "),
+        "{note}"
+    );
     assert_eq!(
         toast_count(&mut visual),
         0,

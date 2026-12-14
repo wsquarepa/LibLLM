@@ -61,7 +61,7 @@ impl SearchHit {
 pub enum SearchError {
     #[error("database error")]
     Db(#[from] rusqlite::Error),
-    #[error("invalid match expression: {0}")]
+    #[error("the search after m: cannot be read: {0}")]
     InvalidMatch(String),
     #[error("message {message_id} of session {session_id} cannot be read")]
     CorruptRow {

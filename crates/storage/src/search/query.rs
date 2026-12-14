@@ -19,7 +19,7 @@ pub struct CompiledQuery {
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueryError {
     Empty,
-    BadFilter(String),
+    UnknownRole(String),
     UnknownSession(String),
     ParseDate(String),
 }
@@ -27,10 +27,13 @@ pub enum QueryError {
 impl std::fmt::Display for QueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Empty => f.write_str("query is empty"),
-            Self::BadFilter(s) => write!(f, "malformed scope filter: {s}"),
-            Self::UnknownSession(s) => write!(f, "no session matched: {s}"),
-            Self::ParseDate(s) => write!(f, "malformed date: {s}"),
+            Self::Empty => f.write_str("no words to search for"),
+            Self::UnknownRole(s) => write!(
+                f,
+                "{s:?} is not a role: use user, assistant, system or summary"
+            ),
+            Self::UnknownSession(s) => write!(f, "no session has {s:?} in its name"),
+            Self::ParseDate(s) => write!(f, "{s:?} is not a date: use one such as 2026-01-15"),
         }
     }
 }
@@ -195,7 +198,7 @@ fn apply_filter(
         "role" => {
             let parsed = value
                 .parse::<Role>()
-                .map_err(|_| QueryError::BadFilter(format!("role:{value}")))?;
+                .map_err(|_| QueryError::UnknownRole(value.to_owned()))?;
             *role = Some(parsed);
         }
         "before" => {
@@ -372,7 +375,7 @@ mod tests {
     #[test]
     fn role_filter_unknown_value_errors() {
         let err = parse("role:bogus x").unwrap_err();
-        assert_eq!(err, QueryError::BadFilter("role:bogus".into()));
+        assert_eq!(err, QueryError::UnknownRole("bogus".into()));
     }
 
     #[test]

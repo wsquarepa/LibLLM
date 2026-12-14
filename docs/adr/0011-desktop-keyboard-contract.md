@@ -18,7 +18,7 @@ Every surface follows one key contract so users never relearn navigation per dia
 | `Ctrl/Cmd+F` | Focus the nearest filter: the open modal's, otherwise the sidebar search. |
 | `Ctrl/Cmd+K` | Open the command drawer above the composer. Inactive while a modal is open. |
 | `Ctrl/Cmd+1/2/3` | Focus the sidebar, the messages, the composer. |
-| `Ctrl/Cmd+Enter` | Next step in a wizard. |
+| `Ctrl/Cmd+Enter` | Next step in a wizard. In the composer, what `Enter` does with "Send with Enter" on. |
 | `Ctrl/Cmd+Shift+E` | Expand the focused long-text field to fill the modal body. |
 | `Ctrl/Cmd+O` | Attach files to the composer draft. Inactive while a modal is open. |
 | `Cmd+Q` (macOS only) | Quit, through the same steps as closing the window. |

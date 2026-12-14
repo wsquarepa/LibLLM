@@ -48,9 +48,14 @@ focusing a collapsed sidebar expands it. Focus uses the active theme's ring colo
 | Save a sampling preset draft | Ctrl+S | Cmd+S |
 | Edit, duplicate or create a preset from the Sampling preset chip's menu | F2 / Ctrl+D / Ctrl+N | F2 / Cmd+D / Cmd+N |
 
-With "Send with Enter" switched off in Settings, Shift+Enter sends from the composer and Enter
-inserts a newline there, and Shift+Enter takes Enter's part in the drawer. The
+With "Send with Enter" switched off in Settings, Enter inserts a newline in the composer, and
+Ctrl+Enter (Cmd+Enter on macOS) or Shift+Enter sends. They also take Enter's part in the drawer. The
 inline message editor keeps the keys above.
+
+The line under the composer says what Enter does now, such as send, retry the reply or, in a group
+chat, who likely replies next. When what you typed cannot be sent or run now, the line says why and
+what to do or wait for. Send is then disabled for the same reason, and pressing Enter shows it over
+the composer. What you typed stays.
 
 In messages, use Up/Down to focus a message, then Tab to reach its thought toggle,
 previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
@@ -72,7 +77,8 @@ Sidebar arrows move focus without opening a session; Enter opens it. The rename,
 shortcuts apply to session rows, so typing in the rename field keeps its normal keys.
 
 The command drawer lists the slash commands above the composer. Open it with the shortcut above,
-or by typing `/` into an empty composer. Type to filter by name, alias or description, then
+or by typing `/` into an empty composer. Over a message you are writing, the shortcut lists every
+command, and running one leaves the message as it is. Type to filter by name, alias or description, then
 press Enter or click a command to run it. For example, type `/clear` and press Enter to start an
 empty session. `/macro` needs a name, so Enter fills it in and lists your macros. Tab fills the
 highlighted name in without running it. Escape closes the drawer and puts back what you typed

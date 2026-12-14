@@ -395,10 +395,10 @@ A custom theme is a gpui-component theme file in the data directory's `themes/` 
 
 ```toml
 [composer]
-send_with_enter = true   # false: Shift+Enter sends and Enter adds a line
+send_with_enter = true   # false: Ctrl+Enter (Cmd+Enter on macOS) sends and Enter adds a line
 ```
 
-The desktop app's "Send with Enter" switch under Settings, General, writes this key. It affects the composer only; the inline message editor always saves with Enter. Ctrl+Enter (Cmd+Enter on macOS) sends in either case.
+The desktop app's "Send with Enter" switch under Settings, General, writes this key. It affects the composer only; the inline message editor always saves with Enter. Ctrl+Enter (Cmd+Enter on macOS) sends in either case, and Shift+Enter sends while the switch is off.
 
 ## Messages
 

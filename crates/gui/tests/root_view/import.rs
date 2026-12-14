@@ -20,8 +20,8 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow,
-    ROW_DETAILS_SELECTOR, RowState, collision_option_selector, collision_select_selector,
-    kind_option_selector, kind_select_selector, row_selector,
+    RowState, collision_option_selector, collision_select_selector, kind_option_selector,
+    kind_select_selector, row_selector,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -44,6 +44,8 @@ use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext, px}
 use tokio::runtime::Runtime;
 
 use crate::support::*;
+
+const ROW_DETAILS_SELECTOR: &str = "import-row-line-details";
 
 const CHARACTER_CARD: ImportKind = ImportKind::Object(ObjectKind::Character);
 const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);

@@ -23,6 +23,7 @@ use gpui_kit_assets::IconName;
 
 use crate::app_view::feedback::show_report;
 use crate::cut_text::watch_cut;
+use crate::feedback_line::details_selector;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
@@ -298,35 +299,15 @@ pub(crate) fn details_button(
 
 /// Why something `failed`, or a quiet note, for a room of fixed height such as that beside the
 /// buttons of a dialog's footer: at most two lines, no taller than a button, so that showing it
-/// takes no height from what is around it. Details opens the whole `report` under the heading
-/// `title`, and is there when the report says more than `reason` or the reason is cut short.
+/// takes no height from what is around it. Details opens the whole `reason`, or the `report` that says
+/// more than it, under the heading `title`, and is there when the line does not show that.
 #[derive(IntoElement)]
 pub(crate) struct CutLine {
     pub(crate) failed: bool,
     pub(crate) selector: &'static str,
-    pub(crate) details_selector: &'static str,
     pub(crate) title: &'static str,
     pub(crate) reason: SharedString,
-    pub(crate) report: SharedString,
-}
-
-impl CutLine {
-    /// Why something failed, which `title` names in Details.
-    pub(crate) fn failure(
-        selector: &'static str,
-        details_selector: &'static str,
-        title: &'static str,
-        reason: SharedString,
-    ) -> Self {
-        Self {
-            failed: true,
-            selector,
-            details_selector,
-            title,
-            report: reason.clone(),
-            reason,
-        }
-    }
+    pub(crate) report: Option<SharedString>,
 }
 
 impl RenderOnce for CutLine {
@@ -334,11 +315,11 @@ impl RenderOnce for CutLine {
         let Self {
             failed,
             selector,
-            details_selector,
             title,
             reason,
             report,
         } = self;
+        let report = report.unwrap_or_else(|| reason.clone());
         let cut = window.use_keyed_state(selector, cx, |_, _| false);
         let is_cut = *cut.read(cx);
         let shown = StyledText::new(reason.clone());
@@ -379,7 +360,7 @@ impl RenderOnce for CutLine {
             )
             .child(watch)
             .when(is_cut || report != reason, |line| {
-                line.child(details_button(details_selector, title, report))
+                line.child(details_button(details_selector(selector), title, report))
             })
     }
 }

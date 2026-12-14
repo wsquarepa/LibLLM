@@ -51,7 +51,6 @@ pub const EDIT_GROUP_FILTER_SELECTOR: &str = "edit-group-filter";
 pub const EDIT_GROUP_CANCEL_SELECTOR: &str = "edit-group-cancel";
 pub const EDIT_GROUP_CLOSE_SELECTOR: &str = "edit-group-close";
 pub const EDIT_GROUP_ERROR_SELECTOR: &str = "edit-group-error";
-pub const EDIT_GROUP_ERROR_DETAILS_SELECTOR: &str = "edit-group-error-details";
 
 const TITLE: &str = "Edit group";
 const CAST_TAB: &str = "Cast";
@@ -508,12 +507,13 @@ impl EditGroupDialog {
             .debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned())
             .into_any_element();
         let failure = self.error().map(|reason| {
-            CutLine::failure(
-                EDIT_GROUP_ERROR_SELECTOR,
-                EDIT_GROUP_ERROR_DETAILS_SELECTOR,
-                TITLE,
+            CutLine {
+                failed: true,
+                selector: EDIT_GROUP_ERROR_SELECTOR,
+                title: TITLE,
                 reason,
-            )
+                report: None,
+            }
             .into_any_element()
         });
         footer_bar(None, failure, [cancel, save], cx)

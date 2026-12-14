@@ -148,7 +148,6 @@ pub const RETRY_SELECTOR: &str = "chat-retry";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
-pub const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
 pub const UNAVAILABLE_SELECTOR: &str = "chat-unavailable";
 /// Names the token count of the context strip under the composer.
 pub const CONTEXT_STRIP_SELECTOR: &str = "chat-context-strip";

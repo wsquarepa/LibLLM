@@ -7,8 +7,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 
 use super::{
     IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow, ImportView,
-    Phase, ROW_DETAILS_SELECTOR, Row, RowState, State, collision_select_selector,
-    kind_select_selector, row_selector,
+    Phase, Row, RowState, State, collision_select_selector, kind_select_selector, row_selector,
 };
 use crate::dialog_controls::{CONTROL_SIZE, CutLine, footer_bar, page};
 use crate::settings_modal::choices::Choice;
@@ -103,10 +102,9 @@ impl ImportView {
         let line = CutLine {
             failed,
             selector: "import-row-line",
-            details_selector: ROW_DETAILS_SELECTOR,
             title: if failed { "Not imported" } else { "Preview" },
-            reason: detail.clone(),
-            report: detail,
+            reason: detail,
+            report: None,
         };
         h_flex()
             .id(SharedString::from(row_selector(index, item)))

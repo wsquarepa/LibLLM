@@ -16,10 +16,9 @@ use adamantine_gui::composer_chips::{
     cast_next_likely_selector, cast_speaking_selector, character_edit_selector,
 };
 use adamantine_gui::edit_group::{
-    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_ERROR_DETAILS_SELECTOR, EDIT_GROUP_ERROR_SELECTOR,
-    EDIT_GROUP_FOOTER_SELECTOR, EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR,
-    EDIT_GROUP_SETTINGS_TAB_SELECTOR, EditGroupDialog, edit_group_add_selector,
-    edit_group_remove_selector,
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_ERROR_SELECTOR, EDIT_GROUP_FOOTER_SELECTOR,
+    EDIT_GROUP_PANEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
+    EditGroupDialog, edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -34,6 +33,8 @@ use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
+
+const EDIT_GROUP_ERROR_DETAILS_SELECTOR: &str = "edit-group-error-details";
 
 const CYD: &str = "Cyd Marsh";
 const FRAME: Duration = Duration::from_millis(16);

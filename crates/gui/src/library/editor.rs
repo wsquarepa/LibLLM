@@ -24,7 +24,6 @@ pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
 pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
 /// Why the last save was refused for another reason than the name.
 pub const EDITOR_ERROR_SELECTOR: &str = "library-editor-error";
-const EDITOR_ERROR_DETAILS_SELECTOR: &str = "library-editor-error-details";
 pub const EDITOR_CANCEL_SELECTOR: &str = "library-editor-cancel";
 pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
 
@@ -261,12 +260,13 @@ impl EditorPage {
             leading,
         } = self;
         let refused = head.error.clone().map(|reason| {
-            CutLine::failure(
-                EDITOR_ERROR_SELECTOR,
-                EDITOR_ERROR_DETAILS_SELECTOR,
-                "Not saved",
+            CutLine {
+                failed: true,
+                selector: EDITOR_ERROR_SELECTOR,
+                title: "Not saved",
                 reason,
-            )
+                report: None,
+            }
             .into_any_element()
         });
         let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)

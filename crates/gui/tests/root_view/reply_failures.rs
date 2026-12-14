@@ -10,9 +10,9 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN,
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector,
-    previous_selector, retry_row_selector,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN, MESSAGE_LIST_SELECTOR,
+    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector, previous_selector,
+    retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::sidebar::row_selector;
@@ -28,6 +28,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::message_edits::{edit_row, two_chats};
 use crate::message_search::jump_to_first_hit;
 use crate::support::*;
+
+const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
 
 const SERVER_ERROR: &str =
     "data: {\"error\":{\"code\":500,\"message\":\"Model disconnected\"}}\n\n";

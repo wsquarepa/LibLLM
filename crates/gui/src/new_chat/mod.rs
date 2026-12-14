@@ -52,7 +52,6 @@ pub const WIZARD_FILTER_SELECTOR: &str = "new-chat-filter";
 pub const WIZARD_DETAIL_SELECTOR: &str = "new-chat-detail";
 pub const WIZARD_NOTE_SELECTOR: &str = "new-chat-note";
 pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
-const WIZARD_ERROR_DETAILS_SELECTOR: &str = "new-chat-error-details";
 /// The ways on from a Library without characters.
 pub const WIZARD_WITHOUT_CHARACTER_SELECTOR: &str = "new-chat-without-character";
 pub const WIZARD_IMPORT_SELECTOR: &str = "new-chat-import";
@@ -513,12 +512,13 @@ impl NewChatWizard {
         // An error takes the summary's place.
         let said = match self.error() {
             Some(reason) => Some(
-                CutLine::failure(
-                    WIZARD_ERROR_SELECTOR,
-                    WIZARD_ERROR_DETAILS_SELECTOR,
-                    TITLE,
+                CutLine {
+                    failed: true,
+                    selector: WIZARD_ERROR_SELECTOR,
+                    title: TITLE,
                     reason,
-                )
+                    report: None,
+                }
                 .into_any_element(),
             ),
             None => self.summary_element(cx).map(|summary| {

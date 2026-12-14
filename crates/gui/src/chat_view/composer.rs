@@ -18,10 +18,10 @@ use gpui_kit_assets::IconName;
 
 use super::dock::{floating_layer, note_element};
 use super::{
-    Answerer, CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
-    COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_SELECTOR,
-    REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    STATUS_STOP_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
+    Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR,
+    RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
+    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use crate::dialog_controls::CutLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
@@ -524,10 +524,9 @@ impl ChatView {
                 .child(CutLine {
                     failed: true,
                     selector: CHAT_ERROR_SELECTOR,
-                    details_selector: CHAT_ERROR_DETAILS_SELECTOR,
                     title: FAILURE_REPORT_TITLE,
                     reason: failure.reason.clone(),
-                    report: failure.report.clone(),
+                    report: Some(failure.report.clone()),
                 })
                 .children(retry),
         )

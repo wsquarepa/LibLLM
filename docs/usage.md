@@ -59,8 +59,8 @@ the composer. What you typed stays.
 
 The chips in the composer's footer show the session's character, persona, sampling preset, World
 books and system prompt. World books show how many apply and, after a dot, how many entries were
-active in the last turn. A chip's tooltip has its whole text. In a narrow chat every chip shows only
-its icon.
+active in the last turn. A chip's tooltip has its whole text. In a narrow window every chip shows
+only its icon.
 
 In messages, use Up/Down to focus a message, then Tab to reach its thought toggle,
 previous/next branch, Retry, Copy, Edit, Fork and Raw controls. Disabled actions are skipped, and
@@ -70,7 +70,7 @@ menu with the same actions. A reply that is still streaming offers Copy, which t
 arrived. The message keys type as usual in the message editor and the raw text field.
 
 Fork creates a new session from the conversation up to and including that message, and opens it.
-The new session keeps the original's character, persona, presets and other chat settings, and is
+The new session keeps the original's character, persona, presets and other settings, and is
 named after the original with "(fork)". The original stays as it is, except that forking while a
 reply streams stops that reply, as opening any other session does.
 
@@ -109,7 +109,7 @@ thumbnail under the draft, which shows its name, the size of its text and its to
 token count under the composer includes them. A file that cannot be attached is refused there,
 with the reason, and the draft is left as it is. Send waits until every file is read. Sending
 stores each file's text ahead of the message, which is stored as typed, so Retry and branches
-reuse that text even after the file changes or is deleted. In the chat, a message's files show as
+reuse that text even after the file changes or is deleted. In the session, a message's files show as
 chips in its header. Enter or a click on a thumbnail or a chip opens a viewer with the file's name,
 size, token count and the text exactly as the model received it, with Copy; Escape closes it and
 returns to the thumbnail or chip. A message's context menu lists its files under **Attachments**,
@@ -149,7 +149,7 @@ Deleting asks first, with the focus on **Cancel**, so Enter does not delete unle
 
 The sidebar's **New session** button opens the new-session wizard, which starts a session in
 three steps. First choose a character from the grid of cards, which has a search field; beside it
-are the About text (labelled **Description**) and first message of the card at the cursor.
+are the About text and first message of the card at the cursor.
 Choosing two to eight characters starts a group chat, whose cast is in the order picked. Then
 choose a persona from a grid of the same kind. The `default_persona` of the config is preselected and marked as the default in
 its details, and without one the wizard starts on **No persona**. Last, choose the sampling
@@ -176,8 +176,8 @@ one. Start a new session to use another character or persona.
 
 ### Group chats
 
-For a group, the last step also sets each member's talkativeness, the speaker mode (Action
-value, preselected; Weighted random; Round robin; or Directed) and an optional scenario. After
+For a group, the last step also sets each member's talkativeness, the speaker mode (By
+talkativeness, preselected; Weighted random; Round robin; or Directed) and an optional scenario. After
 each message the members reply one at a time, each under their own name and portrait, until the
 mode hands the turn back. Type `@` and a name to have that member reply, with or without a
 message, and `/next` to let the members keep talking without writing anything. Stop ends the
@@ -210,7 +210,7 @@ built-in Assistant otherwise. Choose another in the Prompt chip's menu under the
 chip shows the prompt's name, with a dot on its icon when the session has an author's note, and its
 tooltip says where the note lands, such as "Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
 prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose Save
-creates the prompt, links it to the session and returns to the chat, while Cancel links nothing.
+creates the prompt, links it and returns to the session, while Cancel links nothing.
 Adding or removing a character moves a session on the built-in to the other type's built-in and
 leaves any other prompt linked.
 
@@ -221,7 +221,7 @@ group chat says each speaker's card may override the prompt.
 ## Author's Note
 
 The same menu holds the session's author's note, a steering instruction the model reads as a
-system message that many messages from the end of the chat. The note is stored when its field
+system message that many messages from the end of the conversation. The note is stored when its field
 loses focus or the menu closes, with no draft to confirm, and text that is empty or only
 whitespace removes the note. **Expand** makes the field fill the menu until Esc or **Collapse**,
 and a count under it estimates the note's tokens.
@@ -229,7 +229,7 @@ and a count under it estimates the note's tokens.
 **Insert at depth** takes a whole number from 0 to 999, where 0 puts the note at the top, and
 shows an error for anything else. **Pin above history** puts the note at the top whatever the
 depth, and disables the depth field while on. Depth and pin are stored as soon as they change. In
-a chat with one character whose card has its own note, the menu shows that note read-only with
+a session with one character whose card has its own note, the menu shows that note read-only with
 where it lands, and **Edit character…** opens the Library. In a group chat it says each speaker's
 card note is added on their turn. Where the two notes share a position, the session's note comes
 after the card's.
@@ -250,7 +250,7 @@ The arguments are the text after the name and the one whitespace character that 
   after it, joined by single spaces.
 
 A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent as written, and
-a chat with a character shows them as the character's and persona's names. `\{{` writes a literal
+a session with a character shows them as the character's and persona's names. `\{{` writes a literal
 `{{`. Create, edit and export macros in Library › Macros, whose editor shows the exact text a
 template sends for sample arguments.
 
@@ -330,29 +330,31 @@ you choose, and themes are imported through the Import view (see Importing).
 
 ## Backups
 
-Settings › Data & security has a **Backups** group and a **Retention** group. The app takes a
+Settings › Data & security has a **Backups** group, which ends with the **Backup points**, and a
+**Retention** group. The app takes a
 backup point when the window closes, every hour while the database changed since the last one,
 and before a passkey change, a database replace or an import that replaces an item other than a
 theme. Those last
-three stop if the backup fails. **Enabled** under Retention switches the automatic backups off;
-the others are always taken. On macOS, quitting from the Dock or logging out with the app open
+three stop if the backup fails. **Automatic backups** under Retention switches the others off;
+these three are always taken. On macOS, quitting from the Dock or logging out with the app open
 skips the backup on closing, so quit with Cmd+Q or close the window to get one.
 
 - **Back up now** takes a backup point even with automatic backups off.
-- The backup point list shows each point, newest first, with its time and age, Base or Diff, its
-  size, and the key that it is encrypted with: "Current key", "Archived key" with the key's
-  fingerprint, "Archived, unknown key", "Not encrypted", or "Base missing" for an encrypted diff
-  whose base is gone.
+- **Backup points** lists each point, newest first, with its time and age, whether it is a Full
+  backup or holds only the Changes since the last full one, its size, and the passkey that opens
+  it: Current passkey, Earlier passkey with that passkey's fingerprint when the index knows it, or
+  Not encrypted. Full backup missing marks changes whose full backup is gone.
 - **Restore…** on a point replaces your data with it, after a confirmation. A point made under
   an earlier passkey asks for that passkey, which is used for this restore only. The data it
   replaces is kept as a single safety copy, `pre_restore/pre-restore-<timestamp>.db`, until the
   next restore. A point older than data you have now (such as presets you made) asks again,
   naming what would be discarded.
-- **Verify** checks that every point's file is intact. With **Full check** it also replays
-  every unencrypted chain and every chain made under the current passkey; a chain made under an
-  earlier passkey is listed as "Not replayed: needs the passkey it was made with". **Check with its passkey…** on such a
-  point replays that chain with the passkey you type. If the passkey from that time does not open
-  it, try one you were changing to when a passkey change was interrupted.
+- **Verify** checks that every point's file is intact. With **Full check** it also rebuilds the
+  database of every point that the current passkey opens or that is not encrypted; one made under
+  an earlier passkey is listed as "not checked in full, which needs the passkey it was made with".
+  The key button **Check with its passkey…** on such a point checks it with the passkey you type.
+  If the passkey from that time does not open it, try one you were changing to when a passkey
+  change was interrupted.
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to
   `backups/index.json.<time>.bak`. A rebuild that finds fewer points than the index lists asks
   before replacing it, and so does one that can use none of the files, naming each with the
@@ -441,9 +443,9 @@ admc --note "Keep replies concise" --note-top -m "hello"
 
 `--note-depth` controls how close to the latest messages the note is placed. `--note-top` pins it near the system prompt.
 
-## Worldbooks
+## World Books
 
-Worldbooks add keyword-triggered context. Imported worldbooks can also be managed through `admc import` and `admc edit worldbook`.
+World books add keyword-triggered context. Imported World books can also be managed through `admc import` and `admc edit worldbook`.
 
 ## File Attachments
 

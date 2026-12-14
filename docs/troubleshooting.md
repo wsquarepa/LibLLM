@@ -50,7 +50,7 @@ Adamantine Chat rejects unsafe combinations:
 
 Use a different `--data` directory if you want a separate encryption mode.
 
-## A Character, Persona, Worldbook, Or Session Is Stuck
+## A Character, Persona, World Book, Or Session Is Stuck
 
 Use `admc db` to inspect or repair rows directly:
 

@@ -9,13 +9,13 @@ Run `admc --help` for the exact help text for your installed version.
 | Option | Description |
 |---|---|
 | `-V`, `--version` | Print version and exit |
-| `-d`, `--data <PATH>` | Use a specific data directory |
+| `-d`, `--data <PATH>` | Data directory, created when there is none at this path |
 | `--continue <SESSION_ID>` | Continue a saved session by ID; requires `-m` and `-d` |
-| `--passkey <PASSKEY>` | Passkey for encrypted data, requires `-d`. The `ADAMANTINE_PASSKEY` environment variable is ignored without `-d`. |
-| `--no-encrypt` | Use plaintext local data; requires `-d` |
+| `--passkey <PASSKEY>` | Passkey of the data directory; requires `-d`. The `ADAMANTINE_PASSKEY` environment variable is ignored without `-d`. |
+| `--no-encrypt` | Use or create a data directory without encryption; requires `-d` |
 | `-m`, `--message <TEXT>` | Send one message and exit; use `-` to read stdin |
 | `-r`, `--system-prompt <TEXT>` | Override the system prompt for this run, including a card's system prompt |
-| `-p`, `--persona <NAME>` | User persona for a session with or without a character |
+| `-p`, `--persona <NAME>` | Persona for a session with or without a character |
 | `-c`, `--character <NAME_OR_PATH>` | Character card name or file path; repeat for group chats |
 | `--note <TEXT>` | Override the session author's note for this run. Blank text clears it for the run |
 | `--note-depth <N>` | Place the author's note near the Nth message from the end; requires `--note` |
@@ -26,15 +26,15 @@ Run `admc --help` for the exact help text for your installed version.
 | `--top-k <N>` | Top-K sampling |
 | `--top-p <N>` | Top-P sampling |
 | `--min-p <N>` | Min-P sampling |
-| `--repeat-last-n <N>` | Repeat penalty window |
+| `--repeat-last-n <N>` | How many of the last tokens the repeat penalty looks at |
 | `--repeat-penalty <N>` | Repeat penalty strength |
 | `--max-tokens <N>` | Maximum tokens to generate; `-1` means unlimited |
-| `--chat-mode <MODE>` | Group-chat mode: `action-value`, `round-robin`, `weighted-random`, or `directed` |
+| `--chat-mode <MODE>` | Speaker mode of a group chat, how the next speaker is picked: `action-value` (By talkativeness in the app), `round-robin`, `weighted-random`, or `directed` |
 | `--talkativeness <VALUES>` | Per-character weights, such as `alice=0.7,bob=0.3` |
 | `--scenario <TEXT>` | Set the session scenario |
 | `--speaker <NAME>` | Make this member of a group chat's cast reply, printed as `Name: text`; exits with code 2 outside a group or for a name not in the cast |
 | `--tls-skip-verify` | Disable TLS certificate verification |
-| `--no-summarize` | Do not condense the conversation for this run, even when `[summarization]` is enabled |
+| `--no-summarize` | Do not condense the conversation for this run, even when condensing is on |
 | `--auth-type <TYPE>` | API auth type: `none`, `basic`, `bearer`, `header`, or `query` |
 | `--auth-basic-username <NAME>` | Basic auth username |
 | `--auth-header-name <NAME>` | Header auth field name |
@@ -123,13 +123,13 @@ admc recover verify --full
 admc recover rebuild-index
 ```
 
-Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring archived encrypted backups that were created with a different passkey. `restore` says when that passkey is the wrong one. For a chain whose key is unknown (see `rebuild-index`) it cannot tell a wrong passkey from a damaged file, and says so. If the passkey from that time does not open it, try one you were changing to when a passkey change was interrupted.
+Use `ADAMANTINE_ARCHIVED_PASSKEY` or `--archived-passkey` when verifying or restoring encrypted backups made under an earlier passkey. `restore` says when that passkey is the wrong one. For a backup whose passkey the index does not know (see `rebuild-index`) it cannot tell a wrong passkey from a damaged file, and says so. If the passkey from that time does not open it, try one you were changing to when a passkey change was interrupted.
 
 `list` and `verify` do not take the writer lock, so they run while the desktop app is open, and they never write the backup index. When the index format is older than this build, they say that the backup index needs maintenance and exit non-zero. A passkey change left unfinished, or one the app is making, is maintenance too for `verify`; `list` shows the points all the same, because `restore` needs an id from it, and warns on stderr that the change is pending. The desktop app does that maintenance when it unlocks the directory, and so do `restore`, `rebuild-index` and the interactive menu. When the index is missing, unreadable or empty while there are backup files, they and `restore` name `rebuild-index` and exit non-zero.
 
 `recover` also works in a directory whose `data.db` is missing, empty or damaged. In an encrypted one, every other command that needs the database then names the `recover` commands to run, except that `db import` writes its copy to a directory whose `data.db` is missing or empty.
 
-`rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A chain made under a passkey other than the current one is kept as archived with an unknown key; it records no content hash, so its replay is checked only by its encryption, and it restores with `--archived-passkey`. When it finds fewer points than the index lists, or can use none of the files, it asks before it replaces the index; without a terminal to ask on it leaves the index as it was, names that way on and exits non-zero. Either way the old index is copied aside and no backup file is removed.
+`rebuild-index` reconstructs `backups/index.json` from the backup files and warns about each file it cannot use. A backup made under a passkey other than the current one is kept, and the index no longer knows which passkey that was; it records no content hash, so a full check of it relies on its encryption alone, and it restores with `--archived-passkey`. When it finds fewer points than the index lists, or can use none of the files, it asks before it replaces the index; without a terminal to ask on it leaves the index as it was, names that way on and exits non-zero. Either way the old index is copied aside and no backup file is removed.
 
 No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one, and `rebuild-index` does not offer to replace the index: put the file back from a copy of the data directory.
 

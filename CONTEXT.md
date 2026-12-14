@@ -7,7 +7,7 @@ A desktop chat app, with a headless CLI beside it, for the llama.cpp completions
 ### Conversation
 
 **Session**:
-One saved conversation: its message tree, the character it is with, and its chat settings.
+One saved conversation: its message tree, the character it is with, and its settings. The one name for it in every text; only "group chat" keeps the other word.
 _Avoid_: chat, thread
 
 **Message tree**:
@@ -44,7 +44,7 @@ The cast member who wrote a reply, recorded on the message rather than in its te
 A cast member's share of automatic turns, from 0 (never picked automatically) to 1.
 
 **Speaker mode**:
-How a group chat picks the next speaker: action value, weighted random, round robin, or directed.
+How a group chat picks the next speaker: action value, which the app calls "By talkativeness", weighted random, round robin, or directed.
 _Avoid_: chat mode, turn-order mode
 
 **Action value**:
@@ -115,7 +115,7 @@ The chat template the server reports for its loaded model. It is compared with e
 _Avoid_: model template, Jinja template
 
 **Turn prompt preview**:
-The turn prompt a preset editor shows, rendered from its unsaved draft against the current chat or a fixed sample conversation, with whitespace made visible.
+The turn prompt a preset editor shows, rendered from its unsaved draft against the current session or a fixed sample conversation, with whitespace made visible.
 
 **Regex rule**:
 A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, prompt send, prompt receive (rewriting a reply once as it is stored), and export. Only prompt receive changes stored text.
@@ -178,14 +178,14 @@ _Avoid_: biometric lock, app lock
 The exclusive lock a process holds on a data directory while it may write to it. The desktop app holds it for its lifetime.
 
 **Backup point**:
-One entry in the backup set: a base holding the whole database, or a diff against the base before it. Taken on close, hourly when the database changed, before a risky operation, or on demand.
+One entry in the backup set: a base holding the whole database, or a diff against the base before it, which the app calls "Full" and "Changes". Taken on close, hourly when the database changed, before a risky operation, or on demand.
 _Avoid_: snapshot
 
 **Chain**:
-A base backup point and the diffs that depend on it; restoring any point replays its chain.
+A base backup point and the diffs that depend on it; restoring any point replays its chain. No text the user sees says "chain": it names the backup.
 
 **Archived chain**:
-A chain whose key was made under an earlier passkey; replaying it needs that passkey.
+A chain whose key was made under an earlier passkey; replaying it needs that passkey. Its points show "Earlier passkey".
 
 **Safety copy**:
 The single copy of the live database a restore keeps before replacing it, overwritten by the next restore.
@@ -224,7 +224,7 @@ _Avoid_: flag
 ### Interface
 
 **Sidebar**:
-The pane listing sessions, with the search field and the Library and New chat buttons.
+The pane listing sessions, with the search field and the Library and New session buttons.
 
 **Message search**:
 Full-text search over every stored message of every session and branch, from the sidebar's search field or `admc search`, with one query language for both. It is distinct from the sidebar's filter on session names. Choosing a hit moves the session's branch path to the matched message.
@@ -265,5 +265,5 @@ A theme colour the theme leaves unset, which the toolkit computes from the theme
 _Avoid_: inherited colour
 
 **Code block**:
-A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
+A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language, or "Code" without one, and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
 _Avoid_: snippet

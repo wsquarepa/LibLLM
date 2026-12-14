@@ -329,7 +329,7 @@ enabled = false
 
 `admc --no-summarize` turns condensing off for one run.
 
-In the desktop app, Settings › Generation has a **Context** group with these values: Context size, Condense long conversations, Trigger at % of context, Messages kept verbatim, Summary API URL (empty means the main URL) and Conversation summary prompt, which has Expand and Reset to default. They save as soon as they are entered and apply to the next send. The trigger must be a whole number from 1 to 100, and the context size and the messages kept verbatim a whole number of 1 or more; Settings refuses anything else and keeps the saved value. The prompt cannot be empty.
+In the desktop app, Settings › Generation has a **Context** group with these values: Context size, Condense long conversations, Condense at % of context, Messages kept verbatim, Summary API URL (empty means the main URL) and Conversation summary prompt, which has Expand and Reset to default. They save as soon as they are entered and apply to the next send. That percentage must be a whole number from 1 to 100, and the context size and the messages kept verbatim a whole number of 1 or more; Settings refuses anything else and keeps the saved value. The prompt cannot be empty.
 
 ## File Attachments
 
@@ -343,7 +343,7 @@ per_message_bytes = 4194304
 summary_prompt = "Summarize this file. Focus on facts useful for answering questions."
 ```
 
-In the desktop app, Settings › Generation has an **Attachments** group with Allow attachments, Per-file limit and Per-message limit (both in bytes, 1 or more) and File summary prompt, which has Expand and Reset to default and cannot be empty. The values save as soon as they are entered, and Settings refuses a limit that is not a whole number of 1 or more and keeps the saved one. They apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
+In the desktop app, Settings › Generation has an **Attachments** group with Allow attachments, Per-file limit (KB) and Per-message limit (KB), which show the bytes of the config as kilobytes of 1024 bytes, rounded up, and File summary prompt, which has Expand and Reset to default and cannot be empty. The values save as soon as they are entered, and Settings refuses a limit that is not a whole number of 1 or more and keeps the saved one. They apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
 
 `summary_prompt` is the instruction of a file summary: the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable". The `summarize_mode` setting of 3.x is ignored and dropped the next time the settings are saved.
 
@@ -355,7 +355,7 @@ max_consecutive_turns = 6
 nudge_prompt = "[Write the next reply only as {{char}}.]"
 ```
 
-`max_consecutive_turns` is the most replies the characters of a group give in a row before the chat waits for you; a value outside 1 to 50 counts as the nearer bound. `nudge_prompt` is sent just before each group reply, with `{{char}}` standing for the speaker and `{{user}}` for your persona. An empty or blank value sends none.
+`max_consecutive_turns` is the most replies the characters of a group give in a row before the app waits for you; a value outside 1 to 50 counts as the nearer bound. `nudge_prompt` is sent just before each group reply, with `{{char}}` standing for the speaker and `{{user}}` for your persona. An empty or blank value sends none.
 
 In the desktop app, Settings › Generation has a **Group chats** group with Max consecutive replies (a whole number from 1 to 50; Settings refuses anything else and keeps the saved value) and Speaker nudge, which has Expand and Reset to default. They save as soon as they are entered and apply to the next turn. No environment variable or flag overrides them.
 
@@ -373,7 +373,7 @@ rebase_threshold_percent = 50
 rebase_hard_ceiling = 10
 ```
 
-`enabled` governs automatic backups only: the desktop app takes one when its window closes, and every hour while it runs if the database changed since the newest backup point. The backups taken before a passkey change and before `admc db import` are always taken, with these settings, and a failure stops the change or the import. In the desktop app, Settings › Data & security lists the backup points, edits these values, and offers Back up now, which takes a backup point even with `enabled = false`. Its Verify checks that every backup file is intact, and with Full check also replays every chain made under the current passkey; an archived chain is checked on its own with "Check with its passkey…" on one of its points. Rebuild index reconstructs the backup index from the backup files as `admc recover rebuild-index` does, after copying the old index to `backups/index.json.<time>.bak`. It asks before saving an index with fewer points than the old one, or an empty one when it can use none of the files.
+`enabled` governs automatic backups only: the desktop app takes one when its window closes, and every hour while it runs if the database changed since the newest backup point. The backups taken before a passkey change and before `admc db import` are always taken, with these settings, and a failure stops the change or the import. In the desktop app, Settings › Data & security lists the backup points, edits these values (`enabled` as Automatic backups, `rebase_threshold_percent` as New full backup at (%) and `rebase_hard_ceiling` as Changes between full backups), and offers Back up now, which takes a backup point even with `enabled = false`. Its Verify checks that every backup file is intact, and with Full check also rebuilds the database of every point the current passkey opens; one made under an earlier passkey is checked on its own with its "Check with its passkey…" button. Rebuild index reconstructs the backup index from the backup files as `admc recover rebuild-index` does, after copying the old index to `backups/index.json.<time>.bak`. It asks before saving an index with fewer points than the old one, or an empty one when it can use none of the files.
 
 Use `admc recover` to list, verify, and restore backup points.
 
@@ -407,7 +407,7 @@ The desktop app's "Send with Enter" switch under Settings, General, writes this 
 show_thinking = false   # true: a reply's reasoning starts expanded
 ```
 
-The desktop app's "Show thinking by default" switch under Settings, General, writes this key. Opening or closing one reply's reasoning by hand overrides it for that reply while the chat stays open.
+The desktop app's "Show thinking by default" switch under Settings, General, writes this key. Opening or closing one reply's reasoning by hand overrides it for that reply while the session stays open.
 
 ## Window
 
@@ -453,14 +453,14 @@ A remembered device can also require OS sign-in: turn on **Require OS sign-in to
 
 **Windows: Windows Hello.** The app asks Windows Hello to verify you, which accepts whatever Hello sign-in you have set up (a PIN, a fingerprint or face recognition), and the prompt is owned by the app's window. That window-owned request needs Windows 11 (build 22000 or later). On an older build, or when Windows Hello is not set up for your account, turned off by policy, or has no device, the Settings row is locked with the reason and launch goes on to the next way to unlock as when the check cannot run. The prompt says "Use the remembered key to open your chats".
 
-**When the check does not pass,** nothing is locked out and nothing is counted; the operating system applies its own limits. If you cancel the prompt or the operating system refuses you, the app goes on to the next way to unlock: the askpass program if `ADAMANTINE_ASKPASS` is set, then the passkey field. If the check cannot run (no polkit agent answered, no polkit authority, the action is not installed; on macOS, no account password or a check macOS refused to run; on Windows, Windows Hello not set up or a build older than 22000), it does the same and, once unlocked, shows a notice "OS re-authentication unavailable: ..." that opens Settings › Data & security.
+**When the check does not pass,** nothing is locked out and nothing is counted; the operating system applies its own limits. If you cancel the prompt or the operating system refuses you, the app goes on to the next way to unlock: the askpass program if `ADAMANTINE_ASKPASS` is set, then the passkey field. If the check cannot run (no polkit agent answered, no polkit authority, the action is not installed; on macOS, no account password or a check macOS refused to run; on Windows, Windows Hello not set up or a build older than 22000), it does the same and, once unlocked, shows a notice "OS sign-in unavailable: ..." that opens Settings › Data & security.
 
-**`admc`** runs the same check before it uses a remembered device that requires OS sign-in, and never when a passkey is given with `--passkey` or `ADAMANTINE_PASSKEY`. If the check is cancelled, denied, or cannot run, `admc` prints one `Warning: Remembered device not used: OS re-authentication ...` line on stderr naming the outcome, and the reason when it cannot run, then goes on to the askpass program and then the passkey prompt. With neither, it fails with the usual missing-passkey error.
+**`admc`** runs the same check before it uses a remembered device that requires OS sign-in, and never when a passkey is given with `--passkey` or `ADAMANTINE_PASSKEY`. If the check is cancelled, denied, or cannot run, `admc` prints one `Warning: Remembered device not used: OS sign-in ...` line on stderr naming the outcome, and the reason when it cannot run, then goes on to the askpass program and then the passkey prompt. With neither, it fails with the usual missing-passkey error.
 
 - **In a terminal on Linux,** `admc` starts polkit's text agent, `pkttyagent`, for its own process just before the check. In a desktop session the desktop's polkit agent still answers; without one, as over SSH, the password prompt appears in the terminal. Over SSH that prompt needs a logind session, which the usual login through `pam_systemd` provides. Without one (some containers, or an SSH server without `pam_systemd`), polkit finds no agent for the terminal, and the check is reported unavailable. If `pkttyagent` is not installed, the check still runs and is reported unavailable when no agent answers.
 - **In a terminal on macOS,** `admc` asks for the same system prompt as the app.
 - **In a terminal on Windows,** `admc` shows the Windows Hello prompt owned by its console window, or by the foreground window when it has no console window. If neither can be found, the check is reported unavailable rather than showing a prompt no window owns.
-- **In a script,** meaning whenever stdin is not a terminal (a pipe, a redirect, cron, CI), `admc` never runs the check, on every platform, so it cannot raise a desktop prompt or wait for one. It prints `Warning: Remembered device not used: OS re-authentication is unavailable: stdin is not a terminal` and goes on to the next source. Give a script `ADAMANTINE_ASKPASS` or a passkey, or leave OS sign-in off for a directory a script opens unattended.
+- **In a script,** meaning whenever stdin is not a terminal (a pipe, a redirect, cron, CI), `admc` never runs the check, on every platform, so it cannot raise a desktop prompt or wait for one. It prints `Warning: Remembered device not used: OS sign-in is unavailable: stdin is not a terminal` and goes on to the next source. Give a script `ADAMANTINE_ASKPASS` or a passkey, or leave OS sign-in off for a directory a script opens unattended.
 
 ## Regex Rules
 

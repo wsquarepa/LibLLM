@@ -337,11 +337,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let library = library.clone();
-        let then = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+        let show = move |view: &mut Self, listing, window: &mut Window, cx: &mut Context<Self>| {
+            view.show_listing(listing, window, cx);
             library.update(cx, |library, cx| open(library, window, cx));
             view.reveal_library(&library, window, cx);
         };
-        self.read_library_list(Read::OpensNext, list, then, cx);
+        self.read_library_list(Read::OpensNext, list, show, cx);
     }
 
     /// Takes a new Library into the slot, over the new-chat wizard or in place of any other modal,

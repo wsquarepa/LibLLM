@@ -382,16 +382,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         for list in lists {
-            self.read_library_list(Read::LibraryList(list), list, |_, _, _| {}, cx);
+            self.read_library_list(Read::LibraryList(list), list, Self::show_listing, cx);
         }
     }
 
-    /// Reads `list` under `key`, shows it in the open Library, then runs `then`.
+    /// Reads `list` under `key` and gives `show` what it read.
     pub(super) fn read_library_list(
         &mut self,
         key: Read,
         list: StoredList,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        show: impl FnOnce(&mut Self, Listing, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let config_path = self.config_path(cx);
@@ -403,15 +403,19 @@ impl AppView {
                     tracing::error!(?list, error = %error_chain(error.as_ref()), "app_view.library_list");
                     list.unread(error)
                 });
-                view.show_listing(listing, window, cx);
-                then(view, window, cx);
+                show(view, listing, window, cx);
             },
             cx,
         );
     }
 
     /// Shows `listing` in the open Library, and its characters in the new-chat wizard.
-    fn show_listing(&mut self, listing: Listing, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_listing(
+        &mut self,
+        listing: Listing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Listing::Cards(entries) = &listing {
             self.relist_new_chat(entries, window, cx);
         }
@@ -528,7 +532,9 @@ impl AppView {
             move |view, stored, window, cx| {
                 let stored = stored.unwrap_or_else(|error| {
                     if request.is_shown_at_once() {
-                        view.read_library_lists([request.list()], cx);
+                        let list = request.list();
+                        let show = Self::library_list_changed;
+                        view.read_library_list(Read::LibraryList(list), list, show, cx);
                     }
                     Stored::from(Err(error))
                 });
@@ -569,7 +575,9 @@ impl AppView {
         if let Some(listing) = listing
             && !(request.is_shown_at_once() && self.shows_library_ahead())
         {
-            self.library_list_changed(request.list(), listing, window, cx);
+            // A reading still under way may predate the change.
+            self.work.forget_read(&Read::LibraryList(request.list()));
+            self.library_list_changed(listing, window, cx);
         }
         match presets {
             Some(Ok(presets)) => self.use_presets(Arc::new(presets), window, cx),
@@ -653,10 +661,9 @@ impl AppView {
             .any(LibraryRequest::is_shown_at_once)
     }
 
-    /// Shows `list` as a change left it in the Library and wherever else it is used.
+    /// Shows `listing`, read after a change, in the Library and wherever else it is used.
     fn library_list_changed(
         &mut self,
-        list: StoredList,
         listing: Listing,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -683,8 +690,6 @@ impl AppView {
             | Listing::SystemPrompts(_)
             | Listing::Macros(_) => {}
         }
-        // A reading still under way may predate the change.
-        self.work.forget_read(&Read::LibraryList(list));
         self.show_listing(listing, window, cx);
     }
 

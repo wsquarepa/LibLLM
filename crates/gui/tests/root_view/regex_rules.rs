@@ -762,6 +762,45 @@ async fn rules_that_cannot_be_read_after_the_library_closed_are_raised_as_a_toas
     assert_toast_text(&feedback, "Could not read the regex rules");
 }
 
+/// Makes every later opening of the database for writing fail, and leaves it readable: a writer
+/// restricts the permissions of the write-ahead log beside the path it opened, which is no file of
+/// SQLite's here but one whose permissions nobody can change.
+#[cfg(target_os = "linux")]
+fn refuse_writers() -> std::io::Result<()> {
+    let path = |suffix: &str| adamantine_config::data_dir().join(suffix);
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::rename(
+            path(&format!("data.db{suffix}")),
+            path(&format!("moved.db{suffix}")),
+        )?;
+    }
+    std::os::unix::fs::symlink(path("moved.db"), path("data.db"))?;
+    std::os::unix::fs::symlink("/proc/self/status", path("data.db-wal"))
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn after_a_switch_that_could_not_open_the_database_the_chat_applies_the_stored_rules(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, rule_row(ids[0]));
+    stored_database()
+        .set_regex_rule_enabled(ids[2], true)
+        .expect("the rule is turned on behind the app");
+    refuse_writers().expect("the database is moved");
+
+    press(&mut visual, "space");
+
+    let error = list_error(&view, &visual).expect("the failure is shown");
+    assert!(
+        error.starts_with("Could not turn the rule off: failed to restrict permissions"),
+        "{error}"
+    );
+    assert_eq!(shown_texts(&view, &visual), ["Hi", "The color is RED"]);
+}
+
 /// Selects the field's text, which is then replaced by what is typed. Unlike `type_into`, ends
 /// without Enter, which a multi-line field takes as a new line.
 fn type_in_field(visual: &mut VisualTestContext, selector: &'static str, text: &str) {

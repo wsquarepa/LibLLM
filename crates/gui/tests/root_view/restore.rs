@@ -928,6 +928,31 @@ async fn an_open_edit_holds_back_a_restore_and_a_database_replace_and_an_unsaved
 }
 
 #[gpui::test]
+async fn a_file_dialog_that_fails_says_so_in_settings_and_a_cancelled_one_says_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    click(&mut visual, REPLACE_DATABASE_SELECTOR);
+    visual.simulate_path_prompt_response(|_| None);
+    settle_stored_work(&mut visual);
+    assert_eq!(settings_error(&view, &visual), None);
+
+    click(&mut visual, REPLACE_DATABASE_SELECTOR);
+    fail_path_prompt(&mut visual);
+    wait_until(&mut visual, |visual| {
+        settings_error(&view, visual).is_some()
+    });
+    let error = settings_error(&view, &visual).expect("the failure is shown");
+    assert!(
+        error.starts_with("The file dialog did not open: "),
+        "{error}"
+    );
+}
+
+#[gpui::test]
 async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
     cx: &mut TestAppContext,
 ) {

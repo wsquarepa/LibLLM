@@ -1307,6 +1307,27 @@ async fn a_replace_aborted_after_the_library_closed_is_a_toast_whose_details_try
 }
 
 #[gpui::test]
+async fn an_import_dialog_that_fails_says_so_in_a_toast_and_a_cancelled_one_says_nothing(
+    cx: &mut TestAppContext,
+) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    click(&mut visual, adamantine_gui::library::IMPORT_SELECTOR);
+    visual.simulate_path_prompt_response(|_| None);
+    settle_stored_work(&mut visual);
+    assert_eq!(toast_count(&mut visual), 0);
+    assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
+
+    click(&mut visual, adamantine_gui::library::IMPORT_SELECTOR);
+    fail_path_prompt(&mut visual);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+    assert_toast_text(&shown, "Could not open the file dialog");
+}
+
+#[gpui::test]
 async fn an_import_is_chosen_and_committed_by_keyboard_alone(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

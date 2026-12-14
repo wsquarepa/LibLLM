@@ -848,6 +848,24 @@ fn choose_picture(visual: &mut VisualTestContext, choice: Option<&std::path::Pat
     settle_stored_work(visual);
 }
 
+#[gpui::test]
+async fn a_picture_dialog_that_fails_says_so_in_the_library(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+
+    click(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR);
+    fail_path_prompt(&mut visual);
+    wait_until(&mut visual, |visual| picture_error(&view, visual).is_some());
+
+    let error = picture_error(&view, &visual).expect("the failure is shown");
+    assert!(
+        error.starts_with("The file dialog could not be opened: "),
+        "{error}"
+    );
+}
+
 fn library_picture(
     view: &Entity<AppView>,
     visual: &VisualTestContext,

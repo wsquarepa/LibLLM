@@ -133,6 +133,23 @@ async fn an_unencrypted_directory_exports_without_asking_and_says_the_path_in_it
 }
 
 #[gpui::test]
+async fn a_save_dialog_that_fails_says_so_in_the_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_data_security(&view, &mut visual);
+
+    click(&mut visual, EXPORT_DATABASE_SELECTOR);
+    wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
+    fail_save_prompt(&mut visual);
+    let result = wait_for_export_result(&view, &mut visual);
+
+    assert!(
+        result.contains("The save dialog did not open: "),
+        "{result}"
+    );
+}
+
+#[gpui::test]
 async fn an_encrypted_directory_asks_first_with_cancel_focused_and_enter_does_not_export(
     cx: &mut TestAppContext,
 ) {

@@ -257,6 +257,23 @@ async fn a_cancelled_dialog_writes_nothing_and_says_nothing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_save_dialog_that_fails_says_so_in_a_toast(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_menu_by_key(&mut visual, 1);
+    keys(&mut visual, INTO_EXPORT_AS);
+    keys(&mut visual, "enter");
+    wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
+    fail_save_prompt(&mut visual);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
+
+    assert_toast_text(&shown, "Could not export the conversation");
+}
+
+#[gpui::test]
 async fn the_next_export_opens_the_dialog_in_the_folder_of_the_last(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);

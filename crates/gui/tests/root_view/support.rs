@@ -4021,6 +4021,26 @@ pub(crate) fn exported_path(dir: &tempfile::TempDir, name: &str) -> PathBuf {
     dir.path().join(name)
 }
 
+/// Fails the file dialog that is open as one that cannot open does. The test platform answers a
+/// path prompt only with a choice, so the answer is dropped unanswered, as a panic inside the
+/// response does.
+pub(crate) fn fail_path_prompt(visual: &mut VisualTestContext) {
+    assert!(visual.did_prompt_for_paths(), "the file dialog opens");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        visual.simulate_path_prompt_response(|_| panic!("the platform dialog fails"));
+    }));
+    assert!(dropped.is_err());
+}
+
+/// Fails the save dialog that is open, as [`fail_path_prompt`] fails an open dialog.
+pub(crate) fn fail_save_prompt(visual: &mut VisualTestContext) {
+    assert!(visual.did_prompt_for_new_path(), "the save dialog opens");
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        visual.simulate_new_path_selection(|_| panic!("the platform dialog fails"));
+    }));
+    assert!(dropped.is_err());
+}
+
 /// Answers the save dialog the Export… button opened with `path`, or cancels it.
 pub(crate) fn answer_save_dialog(visual: &mut VisualTestContext, path: Option<PathBuf>) {
     assert!(visual.did_prompt_for_new_path(), "the save dialog opens");

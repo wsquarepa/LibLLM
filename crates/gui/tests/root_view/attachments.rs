@@ -1990,13 +1990,7 @@ async fn a_file_dialog_that_fails_says_so_in_the_attachment_area(cx: &mut TestAp
     type_message(&mut visual, "Draft");
 
     click(&mut visual, ATTACH_SELECTOR);
-    // The test platform answers a path prompt only with a choice; dropping its answer
-    // unanswered, as a panic inside the response does, is how a dialog that fails reaches the
-    // app.
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        visual.simulate_path_prompt_response(|_| panic!("the platform dialog fails"));
-    }));
-    assert!(dropped.is_err());
+    fail_path_prompt(&mut visual);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
     let shown = refusals(&view, &visual);

@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, h_flex,
     v_flex, v_virtual_list,
@@ -40,14 +41,11 @@ const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
 pub const INDEX_UNAVAILABLE_NOTE: &str =
     "Unavailable while the backup index cannot open; Backup points has the steps to fix it.";
 
-const POINT_ROW_HEIGHT: Pixels = px(32.);
+/// Two lines of text.
+const POINT_ROW_HEIGHT: Pixels = px(40.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
 const COLUMN_GAP: Pixels = px(8.);
-const KIND_WIDTH: Pixels = px(36.);
-const SIZE_WIDTH: Pixels = px(64.);
-const ENCRYPTION_WIDTH: Pixels = px(92.);
-const KEY_STATUS_WIDTH: Pixels = px(156.);
 const ACTION_SIZE: Pixels = px(24.);
 const ACTION_ICON_SIZE: Pixels = px(14.);
 
@@ -64,6 +62,11 @@ pub fn restore_selector(id: &str) -> String {
 /// Names the "Check with its passkey…" button of an archived backup point's row.
 pub fn check_with_passkey_selector(id: &str) -> String {
     format!("settings-check-with-passkey-{id}")
+}
+
+/// Names the date and time in a backup point's row.
+pub fn backup_point_date_selector(id: &str) -> String {
+    format!("settings-backup-point-date-{id}")
 }
 
 /// What can be done to a backup point, from its row and from its context menu.
@@ -367,16 +370,15 @@ impl SettingsModal {
         let selected = self.backups.cursor == Some(position);
         let selector = backup_point_selector(&point.id);
         let when = point.when_label();
-        let key_status = point.key_status_label();
-        let label = format!(
-            "{when}, {}, {}, {}, {key_status}",
+        let facts = [
             point.kind_label(),
-            point.size_label(),
-            point.encryption_label()
-        );
-        let column = |width: Pixels, text: SharedString| {
-            div().w(width).flex_shrink_0().truncate().child(text)
-        };
+            &point.size_label(),
+            point.encryption_label(),
+            &point.key_status_label(),
+        ];
+        let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
+        let whole = label.clone();
+        let shown_facts = facts.join(" \u{b7} ");
         Some(
             h_flex()
                 .id(SharedString::from(selector.clone()))
@@ -384,6 +386,8 @@ impl SettingsModal {
                 .role(Role::ListBoxOption)
                 .aria_label(label)
                 .aria_selected(selected)
+                // Its lines are cut short where the page is narrow.
+                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
                 .w_full()
                 .h(POINT_ROW_HEIGHT)
                 .px_2()
@@ -391,11 +395,26 @@ impl SettingsModal {
                 .rounded(cx.theme().radius)
                 .text_size(SECONDARY_SIZE)
                 .when(selected, |row| row.bg(cx.theme().accent))
-                .child(div().flex_1().min_w_0().truncate().child(when))
-                .child(column(KIND_WIDTH, point.kind_label().into()))
-                .child(column(SIZE_WIDTH, point.size_label().into()))
-                .child(column(ENCRYPTION_WIDTH, point.encryption_label().into()))
-                .child(column(KEY_STATUS_WIDTH, key_status.into()))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let date = backup_point_date_selector(&point.id);
+                                    move || date
+                                })
+                                .truncate()
+                                .child(when),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(shown_facts),
+                        ),
+                )
                 .child(self.point_action_buttons(point, cx))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -409,8 +428,7 @@ impl SettingsModal {
         )
     }
 
-    /// A button for each action `point` offers, at the end of its row. Every row keeps the room
-    /// for all of them, so the columns line up.
+    /// A button for each action `point` offers, at the end of its row.
     fn point_action_buttons(&self, point: &BackupPoint, cx: &mut Context<Self>) -> gpui::Div {
         let blocked = self.backups.actions_blocked();
         let buttons = point_actions(point).map(|action| {
@@ -433,10 +451,6 @@ impl SettingsModal {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
                 )
         });
-        h_flex()
-            .w(ACTION_SIZE * PointAction::ALL.len() as f32)
-            .flex_shrink_0()
-            .justify_end()
-            .children(buttons)
+        h_flex().flex_shrink_0().children(buttons)
     }
 }

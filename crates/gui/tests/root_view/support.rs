@@ -3895,26 +3895,29 @@ pub(crate) fn reveals(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PathBuf>>> {
     revealed
 }
 
-/// Collects the message of each event logged on the thread it is the default subscriber of.
-struct LoggedMessages(Arc<std::sync::Mutex<Vec<String>>>);
+/// Collects one field of each event logged on the thread it is the default subscriber of.
+struct LoggedField {
+    name: &'static str,
+    values: Arc<std::sync::Mutex<Vec<String>>>,
+}
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LoggedMessages {
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LoggedField {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        struct Message(Option<String>);
-        impl tracing::field::Visit for Message {
+        struct Value(&'static str, Option<String>);
+        impl tracing::field::Visit for Value {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = Some(format!("{value:?}"));
+                if field.name() == self.0 {
+                    self.1 = Some(format!("{value:?}"));
                 }
             }
         }
-        let mut message = Message(None);
-        event.record(&mut message);
-        if let Some(message) = message.0 {
-            self.0
+        let mut value = Value(self.name, None);
+        event.record(&mut value);
+        if let Some(value) = value.1 {
+            self.values
                 .lock()
                 .expect("the log is not poisoned")
-                .push(message);
+                .push(value);
         }
     }
 }
@@ -3925,10 +3928,24 @@ pub(crate) fn capture_log_messages() -> (
     Arc<std::sync::Mutex<Vec<String>>>,
     tracing::subscriber::DefaultGuard,
 ) {
+    capture_log_field("message")
+}
+
+/// [`capture_log_messages`] for the field `name`, of the events that have it.
+pub(crate) fn capture_log_field(
+    name: &'static str,
+) -> (
+    Arc<std::sync::Mutex<Vec<String>>>,
+    tracing::subscriber::DefaultGuard,
+) {
     use tracing_subscriber::layer::SubscriberExt as _;
-    let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let subscriber = tracing_subscriber::registry().with(LoggedMessages(Arc::clone(&messages)));
-    (messages, tracing::subscriber::set_default(subscriber))
+    let values = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let field = LoggedField {
+        name,
+        values: Arc::clone(&values),
+    };
+    let subscriber = tracing_subscriber::registry().with(field);
+    (values, tracing::subscriber::set_default(subscriber))
 }
 
 // Group chats.

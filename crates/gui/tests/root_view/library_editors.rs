@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 #[cfg(unix)]
 use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
@@ -18,7 +18,7 @@ use adamantine_gui::library::{
 use adamantine_gui::library::{
     CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_SAVE_SELECTOR, EMPTY_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR, rail_selector,
+    NEW_SELECTOR, WORLD_BOOK_DELETE_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
 use gpui::Image;
@@ -495,6 +495,40 @@ async fn a_copy_whose_list_cannot_be_read_again_is_reported_as_stored(cx: &mut T
 
     assert_eq!(outcomes, COPIED_AT_ONCE.map(|kind| (kind, 2, true)));
     assert_eq!(shown.borrow().len(), 0, "{shown:?}");
+}
+
+/// The id of the object of `table` called `name`.
+fn stored_id(table: &str, name: &str) -> rusqlite::Result<String> {
+    let query = format!("SELECT id FROM {table} WHERE name = ?1");
+    open_tables()?.query_row(&query, [name], |row| row.get(0))
+}
+
+#[gpui::test]
+async fn the_log_names_each_changed_object_by_its_id_and_never_a_macro(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (logged, _guard) = capture_log_field("item");
+
+    for (kind, _) in STORED_KINDS {
+        name_a_new_one(&mut visual, kind);
+        press(&mut visual, SAVE_DRAFT_KEYS);
+    }
+    show_section(&mut visual, Kind::WorldBook);
+    press(&mut visual, filter_shortcut());
+    type_into_focus(&mut visual, "Kept");
+    press(&mut visual, DUPLICATE_ITEM_KEYS);
+    let copy = stored_id("worldbooks", "Kept (copy)");
+    click(&mut visual, WORLD_BOOK_DELETE_SELECTOR);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    let with_ids = STORED_KINDS.iter().filter(|(kind, _)| *kind != Kind::Macro);
+    let mut expected: Vec<_> = with_ids
+        .map(|(_, table)| stored_id(table, "Kept").expect("the draft is stored"))
+        .collect();
+    let copy = copy.expect("the copy is stored");
+    expected.extend([copy.clone(), copy]);
+    assert_eq!(*logged.lock().expect("the log is not poisoned"), expected);
 }
 
 #[gpui::test]

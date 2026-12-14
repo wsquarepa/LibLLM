@@ -19,6 +19,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, StoredPicture};
 use anyhow::Context as _;
 use gpui::{Context, Entity, Window};
+use uuid::Uuid;
 
 use super::export::report_export_failure;
 use super::library::refusal;
@@ -56,6 +57,23 @@ enum Outcome {
     PictureChanged(PortraitId, StoredPicture),
     /// A switch or a move, which the list alone shows.
     Listed,
+}
+
+impl Outcome {
+    /// What a log names the object by that `request` left: the new one, after a first save or a
+    /// copy.
+    fn item(&self, request: &LibraryRequest) -> Option<Uuid> {
+        let item = match self {
+            Self::Saved { draft, .. } => draft.item(),
+            Self::Copied(copy) => Some(copy.clone()),
+            Self::Renamed(..)
+            | Self::Deleted(_)
+            | Self::Restored(..)
+            | Self::PictureChanged(..)
+            | Self::Listed => request.item(),
+        };
+        item?.uuid()
+    }
 }
 
 /// A change and what it left, read on the same connection.
@@ -612,12 +630,14 @@ impl AppView {
                 return;
             }
         };
+        let item = outcome.item(request).map(tracing::field::display);
         if let Outcome::Restored(_, Some(_)) = &outcome {
-            tracing::warn!(list = ?request.list(), "app_view.preset_restore_refused");
+            tracing::warn!(list = ?request.list(), item, "app_view.preset_restore_refused");
         } else {
             tracing::info!(
                 operation = request.operation(),
                 list = ?request.list(),
+                item,
                 "app_view.library_change"
             );
         }
@@ -724,6 +744,7 @@ impl AppView {
         tracing::warn!(
             operation = request.operation(),
             list = ?request.list(),
+            item = request.item().and_then(|item| item.uuid()).map(tracing::field::display),
             error = %error_chain(error.as_ref()),
             "app_view.library_change"
         );

@@ -73,6 +73,20 @@ impl ItemId {
             Self::Macro(_) => StoredList::Macros,
         }
     }
+
+    /// The UUID a log names the object by. A macro has none, only the name the user gave it, which
+    /// no log may hold.
+    pub(crate) fn uuid(&self) -> Option<Uuid> {
+        match self {
+            Self::Card(card) => Some(card.uuid()),
+            Self::Row(
+                RowItem::WorldBook(id) | RowItem::SamplingPreset(id) | RowItem::GlobalPreset(_, id),
+            )
+            | Self::SystemPrompt(id)
+            | Self::RegexRule(id) => Some(*id),
+            Self::Macro(_) => None,
+        }
+    }
 }
 
 impl RowItem {
@@ -215,6 +229,23 @@ impl LibraryRequest {
             Self::SetRuleEnabled { .. } | Self::DuplicateRule(_) | Self::MoveRule { .. } => {
                 StoredList::RegexRules
             }
+        }
+    }
+
+    /// The stored object that is changed, or copied. `None` for a new one, and for the deleted
+    /// built-ins, which are restored together.
+    pub(crate) fn item(&self) -> Option<ItemId> {
+        match self {
+            Self::Save(_, draft) => draft.item(),
+            Self::Rename(row, _) | Self::Duplicate(row) => Some(ItemId::Row(*row)),
+            Self::Delete(item) => Some(item.clone()),
+            Self::Restore(kind, id) => Some(ItemId::Row(RowItem::GlobalPreset(*kind, *id))),
+            Self::RestoreDeleted(_) => None,
+            Self::ChangePicture(card, _) => Some(ItemId::Card(card.clone())),
+            Self::SetGlobal { id, .. } => Some(ItemId::Row(RowItem::WorldBook(*id))),
+            Self::SetRuleEnabled { id, .. }
+            | Self::DuplicateRule(id)
+            | Self::MoveRule { id, .. } => Some(ItemId::RegexRule(*id)),
         }
     }
 

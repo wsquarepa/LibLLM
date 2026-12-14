@@ -74,6 +74,7 @@ const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+
 /// `number` with a comma before every group of three digits but the first.
 pub(super) fn thousands_separated(number: usize) -> String {
     let digits = number.to_string();

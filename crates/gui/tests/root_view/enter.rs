@@ -319,15 +319,11 @@ async fn the_shortcut_lists_the_commands_over_a_message_and_keeps_it(cx: &mut Te
         }
         press(&mut visual, "down");
     }
-    for key in ["tab", "enter"] {
-        press(&mut visual, key);
-        assert_eq!(
-            chat_note(&view, &visual).as_deref(),
-            Some("Send or clear the text to run a macro."),
-            "{key}"
-        );
-        assert_eq!(composer_text(&view, &visual), DRAFT, "{key}");
-    }
+    let refusal = "Send or clear the text to run a macro.";
+    assert_refused(&view, &mut visual, refusal);
+    press(&mut visual, "tab");
+    assert_eq!(chat_note(&view, &visual).as_deref(), Some(refusal));
+    assert_eq!(composer_text(&view, &visual), DRAFT);
 
     press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
     while highlighted_command(&view, &visual) != Some("/retry") {

@@ -24,6 +24,7 @@ pub const NEXT_ROUND_SELECTOR: &str = "who-speaks-next-next";
 
 const TITLE: &str = "Who speaks next?";
 const NEXT_LABEL: &str = "Next";
+
 /// Names the banner's button of the cast member at `index` in the cast.
 pub fn speaker_choice_selector(index: usize) -> String {
     format!("who-speaks-next-{index}")

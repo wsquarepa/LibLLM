@@ -1471,11 +1471,11 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends `text`, which is stored as given, once nothing holds it. During an edit the text and files are the edited message's
-    /// new version, and the draft the edit set aside comes back. A `mention` chip in the draft
-    /// makes the send a forced turn of its member, which posts nothing when the chip is all the
-    /// text there is; the files attached then stay in the composer. With no session open the owner
-    /// is asked for one, and the draft stays until the owner submits it there.
+    /// Sends `text`, which is stored as given, once nothing holds it. During an edit the text and
+    /// files are the edited message's new version, and the draft the edit set aside comes back. A
+    /// `mention` chip in the draft makes the send a forced turn of its member, which posts nothing
+    /// when the chip is all the text there is; the files attached then stay in the composer. With no
+    /// session open the owner is asked for one, and the draft stays until the owner submits it there.
     fn send_message(
         &mut self,
         text: String,

@@ -130,6 +130,14 @@ pub(super) fn label(applying: usize, active: usize) -> String {
     }
 }
 
+/// [`label`] in as little room as two counts take.
+pub(super) fn drawn_label(applying: usize, active: usize) -> String {
+    match active {
+        0 => applying.to_string(),
+        active => format!("{applying}\u{b7}{active}"),
+    }
+}
+
 /// What the row of an Active entry announces: the entry's name, then its book's.
 pub(super) fn announced(active: &Activation) -> String {
     format!(

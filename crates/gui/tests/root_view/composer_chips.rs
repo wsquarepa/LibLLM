@@ -25,16 +25,16 @@ use adamantine_gui::composer_chips::{
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR,
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
-    PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
-    PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector,
-    sampling_option_selector,
+    PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
+    PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR,
+    WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector, sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -84,10 +84,7 @@ async fn the_chips_sit_under_the_composer_and_list_the_live_characters(cx: &mut 
         chosen_roles(&view, &visual).map(|chosen| chosen.deleted),
         Some(true)
     );
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Character),
-        "Deleted character"
-    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Deleted");
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).expect("the composer renders");
     let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
     for selector in [
@@ -915,6 +912,8 @@ const CHIPS: [&str; 5] = [
 ];
 /// What the smallest window leaves the app where the platform draws its shadow inside it.
 const SMALLEST_CONTENT: (f32, f32) = (MIN_WINDOW_WIDTH - 40., MIN_WINDOW_HEIGHT - 40.);
+/// The row that the chips' own tests fit the app's words in.
+const NORMAL_ROW: Pixels = px(437.);
 const LONG_PRESET: &str = "A sampling preset with a very long name";
 
 /// Opens a chat with Ada in `window`, with [`LONG_PRESET`] stored. Returns the preset's id too.
@@ -956,6 +955,10 @@ async fn the_chips_take_one_row_and_leave_a_narrow_chat_to_the_conversation(
             chat.size.height
         );
         let mut row = CHIPS.map(|chip| bounds_of(&mut visual, chip)).to_vec();
+        if window.0 == 1200. {
+            let width = row[4].right() - row[0].left();
+            assert!(width >= NORMAL_ROW, "{width}");
+        }
         row.push(bounds_of(&mut visual, SEND_SELECTOR));
         assert!(row[0].left() >= card.left(), "{row:?} at {window:?}");
         for pair in row.windows(2) {
@@ -1630,6 +1633,11 @@ async fn whitespace_only_text_clears_the_note_and_the_chip_names_only_the_prompt
         chip_label(&view, &visual, ChipKind::Prompt),
         "Assistant \u{b7} note at depth 4"
     );
+    for width in [MIN_WINDOW_WIDTH, 1200.] {
+        visual.simulate_resize(size(px(width), px(800.)));
+        draw_again(&mut visual);
+        assert!(rendered(&mut visual, PROMPT_NOTE_MARK_SELECTOR).is_some());
+    }
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, " \n  ");
@@ -1641,6 +1649,7 @@ async fn whitespace_only_text_clears_the_note_and_the_chip_names_only_the_prompt
         None
     );
     assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Assistant");
+    assert_eq!(rendered(&mut visual, PROMPT_NOTE_MARK_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -1962,10 +1971,7 @@ async fn with_no_session_open_the_prompt_chip_says_there_is_no_prompt_not_that_o
     let (_window, view, visual) = open_visual_app(cx, Config::default());
 
     assert_eq!(chosen_roles(&view, &visual), None);
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Prompt),
-        "No system prompt"
-    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "No prompt");
 }
 
 #[gpui::test]

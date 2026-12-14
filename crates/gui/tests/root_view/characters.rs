@@ -1133,10 +1133,7 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     click(&mut visual, CLOSE_SELECTOR);
     assert!(library_closed(&view, &visual));
 
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Character),
-        "Deleted character"
-    );
+    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Deleted");
     assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
     assert!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR).is_some());
     let greeter = chat_value(&view, &visual, |chat, _| {
@@ -1246,7 +1243,7 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     assert_eq!(stored_card(&grace).name, "Grace Hopper");
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Character),
-        "Deleted character",
+        "Deleted",
         "New leaves the chat's character as it was"
     );
     click(&mut visual, CHARACTER_CHIP_SELECTOR);

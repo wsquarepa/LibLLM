@@ -203,8 +203,8 @@ confirmation that says how many there are. Default cannot be deleted.
 
 Every session links one system prompt: the built-in Roleplay when it has a character and the
 built-in Assistant otherwise. Choose another in the Prompt chip's menu under the composer. The
-chip shows the prompt's name, and the author's note's position when there is a note, such as
-"Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
+chip shows the prompt's name, with a dot on its icon when the session has an author's note, and its
+tooltip says where the note lands, such as "Roleplay · note at depth 4". A change applies from the next turn. **Edit** opens the linked
 prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft whose Save
 creates the prompt, links it to the session and returns to the chat, while Cancel links nothing.
 Adding or removing a character moves a session on the built-in to the other type's built-in and

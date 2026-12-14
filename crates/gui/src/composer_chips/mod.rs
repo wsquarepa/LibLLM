@@ -26,6 +26,7 @@ use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
+use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
@@ -82,8 +83,8 @@ pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
 /// The chip label for a chosen character or persona that is not among the choices and whose name
 /// could not be read.
-const UNREADABLE_NAME: &str = "Unreadable name";
-const DELETED_CHARACTER: &str = "Deleted character";
+const UNREADABLE_NAME: &str = "Unreadable";
+const DELETED_CHARACTER: &str = "Deleted";
 /// Why the Character chip opens no menu while the chat's character exists.
 const CHARACTER_LOCKED: &str = "A chat keeps the character it was created with";
 /// Why the Persona chip opens no menu.
@@ -95,8 +96,8 @@ const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
-const NO_SYSTEM_PROMPT: &str = "No system prompt";
-const NO_SAMPLING_PRESET: &str = "No sampling preset";
+const NO_SYSTEM_PROMPT: &str = "No prompt";
+const NO_SAMPLING_PRESET: &str = "No preset";
 const WORLD_BOOKS_UNLISTED: &str = "The World books cannot be listed";
 const WORLD_BOOKS_LOADING: &str = "The World books are loading";
 /// The gap between a chip and the menu that opens above it.
@@ -112,19 +113,28 @@ const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
 const LABELLED_ROW_MIN_WIDTH: Pixels = px(400.);
 const CHIP_HEIGHT: Pixels = px(28.);
 const CHIP_RADIUS: Pixels = px(8.);
-const CHIP_PADDING_X: Pixels = px(4.);
+const CHIP_PADDING_X: Pixels = px(3.);
 const CHIP_CONTENT_GAP: Pixels = px(3.);
 const CHIP_ICON_SIZE: Pixels = px(16.);
-const CHIP_CHEVRON_SIZE: Pixels = px(12.);
+const CHIP_CHEVRON_SIZE: Pixels = px(10.);
+const NOTE_MARK_SIZE: Pixels = px(6.);
 const CHIP_LABEL_OPACITY: f32 = 0.85;
 /// A chip grows no wider than this in a wide row, so that the chips stay together.
 const CHIP_MAX_WIDTH: Pixels = px(168.);
 const ERROR_PADDING_X: Pixels = px(4.);
 
+/// Names the dot on the Prompt chip's icon that says the session has an author's note.
+pub const PROMPT_NOTE_MARK_SELECTOR: &str = "prompt-chip-note-mark";
+
 /// Names a chip's chevron, which points up while the chip's menu is open.
 pub fn chip_chevron_selector(kind: ChipKind, open: bool) -> String {
     let direction = if open { "up" } else { "down" };
     format!("{}-chevron-{direction}", kind.selector())
+}
+
+/// Names the text drawn on a chip, which is `label` as long as it is not cut.
+fn chip_label_selector(kind: ChipKind, label: &str) -> String {
+    format!("{}-label {label}", kind.selector())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,15 +176,16 @@ impl ChipKind {
         }
     }
 
-    /// The chip's share of a row that shows labels: room for a usual name, or for World books for a
-    /// count. It never depends on the label itself, so that no label moves another chip.
+    /// The chip's share of a row that shows labels: room for a usual name and for every word of the
+    /// app's own, or for World books for two counts of two digits. It never depends on the label
+    /// itself, so that no label moves another chip. Together they fill the row of a normal window.
     fn labelled_width(self) -> Pixels {
         match self {
-            Self::Character => px(103.),
-            Self::Persona => px(95.),
-            Self::Sampling => px(86.),
-            Self::WorldBooks => px(57.),
-            Self::Prompt => px(95.),
+            Self::Character => px(100.),
+            Self::Persona => px(92.),
+            Self::Sampling => px(82.),
+            Self::WorldBooks => px(70.),
+            Self::Prompt => px(91.),
         }
     }
 
@@ -514,7 +525,7 @@ impl ComposerChips {
         format!("{error:#}").into()
     }
 
-    /// The text on a chip: the choice's name, "Cast (N)" for a group of N, "Deleted character"
+    /// The text on a chip: the choice's name, "Cast (N)" for a group of N, "Deleted"
     /// when every character of the session was deleted, the stored name when the card or persona
     /// is not among the choices, why there is nothing to choose, or for the World books chip how
     /// many books apply and how many entries are active.
@@ -549,8 +560,28 @@ impl ComposerChips {
             ChipKind::Prompt if self.is_loading(kind) => PROMPTS_LOADING.into(),
             ChipKind::Prompt => self
                 .prompt()
-                .and_then(linked_prompt_label)
-                .map_or_else(|| NO_SYSTEM_PROMPT.into(), SharedString::from),
+                .and_then(|choices| {
+                    let name = &linked_prompt(choices)?.name;
+                    Some(note::chip_label(name, &choices.note).into())
+                })
+                .unwrap_or_else(|| NO_SYSTEM_PROMPT.into()),
+        }
+    }
+
+    /// What the chip has room to draw of its [`Self::label`]. `None` while what it tells is not
+    /// read, or could not be.
+    fn drawn_label(&self, kind: ChipKind) -> Option<SharedString> {
+        match kind {
+            _ if self.chosen.is_none() => Some(self.label(kind)),
+            ChipKind::Character | ChipKind::Persona => Some(self.label(kind)),
+            ChipKind::Sampling => Some(self.sampling()?.active_preset()?.name.clone().into()),
+            ChipKind::WorldBooks => {
+                self.world_books()?;
+                let label =
+                    world_books::drawn_label(self.applying_world_books(), self.active.len());
+                Some(label.into())
+            }
+            ChipKind::Prompt => Some(linked_prompt(self.prompt()?)?.name.clone().into()),
         }
     }
 
@@ -873,8 +904,7 @@ impl ComposerChips {
     fn row(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let labelled = width >= LABELLED_ROW_MIN_WIDTH;
         let chips = ChipKind::ALL.map(|kind| {
-            let label = (labelled && !self.is_loading(kind)).then(|| self.label(kind));
-            let chip = div().min_w_0().child(self.chip(kind, label, cx));
+            let chip = div().min_w_0().child(self.chip(kind, labelled, cx));
             if labelled {
                 chip.flex_1()
                     .flex_basis(kind.labelled_width())
@@ -886,14 +916,9 @@ impl ComposerChips {
         h_flex().w_full().justify_end().children(chips)
     }
 
-    /// The chip of `kind`, with `label` beside its icon if it shows one. Its tooltip has its name
+    /// The chip of `kind`, with its label beside its icon when `labelled`. Its tooltip has its name
     /// and its whole label either way.
-    fn chip(
-        &self,
-        kind: ChipKind,
-        label: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn chip(&self, kind: ChipKind, labelled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = SharedString::from(
             if kind == ChipKind::Character && self.cast_menu_group().is_some() {
                 self.label(kind).to_string()
@@ -902,7 +927,12 @@ impl ComposerChips {
             },
         );
         let state = self.chip_state(kind);
-        let face = chip_face(kind, label, state, cx);
+        let label = labelled.then(|| self.drawn_label(kind)).flatten();
+        let noted = kind == ChipKind::Prompt
+            && self
+                .prompt()
+                .is_some_and(|choices| !choices.note.is_blank());
+        let face = chip_face(kind, label, noted, state, cx);
         let control = if state == ChipState::Label {
             locked_chip(kind, name.clone(), face).into_any_element()
         } else {
@@ -1002,9 +1032,15 @@ fn locked_chip(kind: ChipKind, name: SharedString, face: Div) -> Stateful<Div> {
         .child(face)
 }
 
-/// What a chip shows: the icon of its kind, `label` if it has room for one, and for a chip with a
-/// menu a chevron that points up while the menu is open.
-fn chip_face(kind: ChipKind, label: Option<SharedString>, state: ChipState, cx: &App) -> Div {
+/// What a chip shows: the icon of its kind, marked with a dot when `noted`, `label` if it has room
+/// for one, and for a chip with a menu a chevron that points up while the menu is open.
+fn chip_face(
+    kind: ChipKind,
+    label: Option<SharedString>,
+    noted: bool,
+    state: ChipState,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let disabled = state == ChipState::Disabled;
@@ -1032,14 +1068,31 @@ fn chip_face(kind: ChipKind, label: Option<SharedString>, state: ChipState, cx: 
         .min_w_0()
         .gap(CHIP_CONTENT_GAP)
         .child(
-            Icon::new(kind.icon())
-                .size(CHIP_ICON_SIZE)
+            div()
+                .relative()
                 .flex_shrink_0()
-                .text_color(icon_color),
+                .child(
+                    Icon::new(kind.icon())
+                        .size(CHIP_ICON_SIZE)
+                        .text_color(icon_color),
+                )
+                .when(noted, |icon| {
+                    icon.child(
+                        div()
+                            .debug_selector(|| PROMPT_NOTE_MARK_SELECTOR.to_owned())
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .size(NOTE_MARK_SIZE)
+                            .rounded_full()
+                            .bg(theme.primary),
+                    )
+                }),
         )
         .when_some(label, |face, label| {
             face.child(
                 div()
+                    .debug_selector(|| chip_label_selector(kind, &label))
                     .min_w_0()
                     .truncate()
                     .text_size(SECONDARY_SIZE)
@@ -1074,13 +1127,10 @@ fn role_label<'a, Id: PartialEq + 'a>(
         .map_or_else(|| UNREADABLE_NAME.into(), SharedString::from)
 }
 
-/// The text on the Prompt chip, or `None` when the linked prompt is not among the choices.
-fn linked_prompt_label(choices: &PromptChoices) -> Option<String> {
-    let linked = choices
-        .prompts
-        .iter()
-        .find(|prompt| prompt.id == choices.linked)?;
-    Some(note::chip_label(&linked.name, &choices.note))
+/// The session's prompt, or `None` when it is not among the choices.
+fn linked_prompt(choices: &PromptChoices) -> Option<&SystemPrompt> {
+    let linked = choices.linked;
+    choices.prompts.iter().find(|prompt| prompt.id == linked)
 }
 
 /// The text column of a row: its name over an optional muted second line, each on one line.
@@ -1151,7 +1201,6 @@ mod tests {
 
     use adamantine_app::session_prompt::{CardNote, CardSlot};
     use adamantine_core::sampling::{SamplingParams, SamplingPreset};
-    use adamantine_core::system_prompt::SystemPrompt;
     use gpui::{
         AppContext as _, Bounds, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext,
         size,
@@ -1516,6 +1565,155 @@ mod tests {
             .chain(heard)
             .map(|line| line.replace(&uuid(0).to_string()[..35], "#"))
             .collect()
+    }
+
+    /// Sets every chip to what it tells of a session with these choices.
+    fn show_session(
+        chosen: Chosen,
+        (applying, active): (u128, usize),
+        (prompt, note): (&str, &str),
+        chips: &mut ComposerChips,
+        cx: &mut Context<ComposerChips>,
+    ) {
+        show_presets_named(&["Warm", "Default"], chips, cx);
+        show_chosen(chosen, chips, cx);
+        let book = |number: u128| SessionBook {
+            id: uuid(number),
+            name: format!("Book {number}"),
+            attached: true,
+            global: false,
+            entries: 1,
+        };
+        chips.show_world_books(Ok((1..=applying).map(book).collect()), cx);
+        let entry = Activation {
+            book: uuid(1),
+            book_name: "Book 1".to_owned(),
+            entry: 4,
+            title: "Harbour".to_owned(),
+            keys: Vec::new(),
+        };
+        chips.show_active_entries(vec![entry; active], cx);
+        let choices = PromptChoices {
+            prompts: vec![SystemPrompt {
+                id: uuid(1),
+                name: prompt.to_owned(),
+                content: String::new(),
+                builtin: true,
+            }],
+            linked: uuid(1),
+            built_in: uuid(1),
+            card: CardSlot::Linked,
+            note: AuthorNote {
+                text: note.to_owned(),
+                depth: 4,
+                at_top: false,
+            },
+            card_note: CardNote::None,
+        };
+        chips.show_prompt("session".to_owned(), Ok(choices), cx);
+    }
+
+    /// GPUI's test platform gives every letter one width, so this draws with the text system and
+    /// the typeface of the app.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_apps_own_words_are_drawn_whole_in_a_normal_window() {
+        fn role<Id>(id: Id) -> ChosenRole<Id> {
+            ChosenRole {
+                id: Some(id),
+                name: None,
+            }
+        }
+        let cast = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
+            let member = |number| CastMember {
+                id: character(number),
+                name: "Ada".to_owned(),
+                talkativeness: 1.,
+            };
+            let group = ChosenGroup {
+                cast: (1..=12).map(member).collect(),
+                chat_mode: ChatMode::Directed,
+                next_likely: None,
+            };
+            let chosen = Chosen {
+                group: Some(group),
+                ..Chosen::default()
+            };
+            show_session(chosen, (1, 2), ("Roleplay", ""), chips, cx);
+        };
+        let deleted = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
+            let chosen = Chosen {
+                deleted: true,
+                ..Chosen::default()
+            };
+            show_session(chosen, (12, 34), ("Assistant", "Be brief."), chips, cx);
+        };
+        let unreadable = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
+            let chosen = Chosen {
+                character: role(character(9)),
+                persona: role(PersonaId::from_uuid(uuid(9))),
+                ..Chosen::default()
+            };
+            show_session(chosen, (3, 0), ("Roleplay", ""), chips, cx);
+        };
+        let cases: [(Show, [&str; 5]); 4] = [
+            (
+                |_, _| {},
+                ["No character", "No persona", "No preset", "0", "No prompt"],
+            ),
+            (
+                cast,
+                ["Cast (12)", "No persona", "Default", "1\u{b7}2", "Roleplay"],
+            ),
+            (
+                deleted,
+                [
+                    "Deleted",
+                    "No persona",
+                    "Default",
+                    "12\u{b7}34",
+                    "Assistant",
+                ],
+            ),
+            (
+                unreadable,
+                ["Unreadable", "Unreadable", "Default", "3", "Roleplay"],
+            ),
+        ];
+
+        let fonts = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+        let dispatcher = gpui::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build_with_text_system(dispatcher, None, Arc::new(fonts));
+        cx.update(|cx| crate::assets::register_fonts(cx))
+            .expect("the typeface is registered");
+        init(&mut cx);
+        let mut cut = Vec::new();
+        for (show, words) in cases {
+            let (_, mut visual) = window_showing(show, None, NORMAL_WINDOW, &mut cx);
+            for (kind, word) in ChipKind::ALL.into_iter().zip(words) {
+                let run = gpui::TextRun {
+                    len: word.len(),
+                    font: gpui::Font {
+                        weight: gpui::FontWeight::MEDIUM,
+                        ..gpui::font("Noto Sans")
+                    },
+                    ..Default::default()
+                };
+                let whole = visual.update(|window, _| {
+                    let text = window.text_system();
+                    text.shape_line(word.into(), SECONDARY_SIZE, &[run], None)
+                        .width
+                });
+                let selector: &str = chip_label_selector(kind, word).leak();
+                let drawn = visual
+                    .debug_bounds(selector)
+                    .map(|bounds| bounds.size.width);
+                if drawn.is_none_or(|drawn| drawn < whole) {
+                    cut.push(format!("{word}: {drawn:?} of {whole:?}"));
+                }
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
     }
 
     #[gpui::test]

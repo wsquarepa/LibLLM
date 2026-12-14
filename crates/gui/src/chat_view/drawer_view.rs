@@ -179,18 +179,13 @@ impl ChatView {
         listed: &anyhow::Result<Vec<Macro>>,
         cx: &mut Context<Self>,
     ) {
-        let macros = match listed {
+        self.macros = match listed {
             Ok(stored) => Ok(stored.clone()),
             Err(error) => {
                 let reason = error_chain(error.as_ref());
                 Err(format!("Couldn't list the macros: {reason}").into())
             }
         };
-        // The same list keeps the row the user has highlighted.
-        if self.macros == macros {
-            return;
-        }
-        self.macros = macros;
         if self.drawer.is_some() {
             self.relist_drawer(cx);
         }
@@ -212,10 +207,16 @@ impl ChatView {
         cx.notify();
     }
 
-    /// [`Self::list_drawer`] for a text that has not changed.
+    /// [`Self::list_drawer`] for a text that has not changed, which leaves the highlight on its row.
     pub(super) fn relist_drawer(&mut self, cx: &mut Context<Self>) {
-        let typed = self.drawer.take().and_then(|open| open.typed);
-        self.list_drawer(typed, cx);
+        let before = self.drawer.take();
+        self.list_drawer(None, cx);
+        if let Some(before) = before {
+            self.drawer = self.drawer.take().map(|open| open.in_place_of(before));
+        }
+        if let Some(drawer) = &self.drawer {
+            self.drawer_scroll.scroll_to_item(drawer.selected);
+        }
     }
 
     /// Closes the drawer and leaves the composer's text as it is.

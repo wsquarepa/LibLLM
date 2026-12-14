@@ -119,6 +119,20 @@ impl Drawer {
         self.rows().get(self.selected)
     }
 
+    /// This drawer in place of `before`, which was open on the same text: the highlight stays on the
+    /// row that fills the same in, while it is still listed, and Escape puts the same text back.
+    pub(super) fn in_place_of(self, before: Self) -> Self {
+        let selected = before
+            .highlighted()
+            .and_then(|kept| self.rows().iter().position(|row| row.tab == kept.tab))
+            .unwrap_or(0);
+        Self {
+            selected,
+            typed: before.typed,
+            ..self
+        }
+    }
+
     /// Moves the highlight by `delta` rows, wrapping around the ends.
     pub(super) fn move_selection(&mut self, delta: isize) {
         self.selected = wrapped_index(self.selected, delta, self.rows().len());
@@ -426,6 +440,22 @@ mod tests {
         let full = first_row("/m GREET", &stored);
         assert_eq!(full.enter, Accept::Submit("/m GREET".to_owned()));
         assert_eq!((&full.tab, &full.click), (&fill, &fill));
+    }
+
+    #[test]
+    fn a_list_read_again_keeps_the_highlight_on_its_row_unless_that_is_gone() {
+        let open = |names: &[&str]| {
+            let stored: Vec<_> = names.iter().map(|name| (*name, "Hello")).collect();
+            drawer_for("/macro ", 7, Answerer::Solo, &library(&stored), &[]).expect("it opens")
+        };
+        for (listed, selected) in [(["a", "aa", "b"], 2), (["a", "c", "d"], 0)] {
+            let before = Drawer {
+                selected: 1,
+                ..open(&["a", "b"])
+            };
+            let after = open(&listed).in_place_of(before);
+            assert_eq!(after.selected, selected, "{listed:?}");
+        }
     }
 
     #[test]

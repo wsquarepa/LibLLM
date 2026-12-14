@@ -760,6 +760,45 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[(
+        "greet.json",
+        r#"{"kind": "macro", "name": "greet", "template": "Hello"}"#,
+    )]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    let (release, holder) = hold_write_lock();
+    click_unsettled(&mut visual, IMPORT_COMMIT_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    paste_into_composer(&mut visual, "/c");
+    press_unsettled(&mut visual, "down");
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
+    let before = stored_sessions().len();
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_sessions().len(), before + 1);
+    paste_into_composer(&mut visual, "/macro ");
+    assert_eq!(
+        drawer_macros(&view, &visual).len(),
+        1,
+        "the list had changed"
+    );
+}
+
+#[gpui::test]
 async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the_result(
     cx: &mut TestAppContext,
 ) {

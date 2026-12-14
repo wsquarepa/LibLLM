@@ -3232,7 +3232,7 @@ pub(crate) fn store_macro(name: &str, template: &str) {
     insert_macro(&stored_database(), name, template);
 }
 
-fn insert_macro(db: &Database, name: &str, template: &str) {
+pub(crate) fn insert_macro(db: &Database, name: &str, template: &str) {
     db.insert_macro(&Macro {
         name: name.to_owned(),
         template: template.to_owned(),

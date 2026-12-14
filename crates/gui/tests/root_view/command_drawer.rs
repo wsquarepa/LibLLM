@@ -1,8 +1,11 @@
 //! The command drawer and the banner docked on the composer card.
 
+use std::time::Duration;
+
+use adamantine_app::data_dir::set_up_passkey;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
+use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS, Screen};
 use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     DOCKED_BANNER_SELECTOR, DRAWER_FAILURE_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR,
@@ -11,6 +14,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{OPEN_PASSKEY_DIALOG_SELECTOR, Section};
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
@@ -707,6 +711,25 @@ async fn moving_the_focus_elsewhere_closes_the_drawer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn switching_windows_leaves_the_highlight(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    activate_window(&mut visual);
+    paste_into_composer(&mut visual, "/c");
+    press(&mut visual, "down");
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
+
+    visual.deactivate_window();
+    visual.run_until_parked();
+    activate_window(&mut visual);
+
+    assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_sessions().len(), 2);
+}
+
+#[gpui::test]
 async fn a_slash_in_an_empty_composer_opens_the_drawer(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -879,6 +902,43 @@ fn drawer_macro_failure(view: &Entity<AppView>, visual: &VisualTestContext) -> O
     })
 }
 
+/// Presses `key` without running the executors, so no read can answer before the next assertion.
+fn press_before_any_read_answers(visual: &mut VisualTestContext, key: &'static str) {
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(key).expect("the key parses"), cx);
+    });
+}
+
+#[gpui::test]
+async fn before_the_macros_are_read_the_drawer_says_so_and_then_lists_them(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let (opened, _) = set_up_passkey(&dir, passkey("drawer")).expect("the database is created");
+    insert_macro(&opened.database, "greet", "Hello");
+    drop(opened);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_input("drawer");
+    press_before_any_read_answers(&mut visual, "enter");
+    // The tick that shows the chat asks for the Macros, and only a later one can bring them.
+    while !view.read_with(&visual, |view, _| matches!(view.screen(), Screen::Main)) {
+        if !visual.executor().tick() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
+    press_before_any_read_answers(&mut visual, PASTE_KEYS);
+
+    assert_eq!(
+        drawer_macro_failure(&view, &visual).as_deref(),
+        Some("The macros are still being read.")
+    );
+    settle_stored_work(&mut visual);
+    assert_eq!(macro_list(&view, &visual), ["greet"]);
+}
+
 #[gpui::test]
 async fn a_failed_macro_list_stays_in_the_drawer_while_the_name_is_typed(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -915,11 +975,8 @@ async fn enter_right_after_a_partial_macro_name_fills_it_at_once(cx: &mut TestAp
     );
     focus_composer(&mut visual);
     visual.write_to_clipboard(ClipboardItem::new_string("/macro na".to_owned()));
-    // Nothing pumps the executors between the keys and the assertions, so no read could answer.
     for key in [PASTE_KEYS, "enter"] {
-        visual.update(|window, cx| {
-            window.dispatch_keystroke(Keystroke::parse(key).expect("parses"), cx);
-        });
+        press_before_any_read_answers(&mut visual, key);
     }
 
     assert_eq!(composer_text(&view, &visual), "/macro name ");

@@ -155,7 +155,7 @@ pub struct EditGroupDialog {
     opening: GroupChoices,
     settings: Entity<GroupSettings>,
     filter: Entity<InputState>,
-    /// Why the last Save failed.
+    /// Why the last Save failed, until the cast changes.
     failure: Option<SharedString>,
     progress: Progress,
     focus: FocusHandle,
@@ -332,6 +332,7 @@ impl EditGroupDialog {
     }
 
     fn cast_changed(&mut self, cx: &mut Context<Self>) {
+        self.failure = None;
         let members = self.members.members();
         self.settings
             .update(cx, |settings, cx| settings.set_members(members, cx));

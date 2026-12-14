@@ -1435,6 +1435,24 @@ async fn a_member_deleted_over_the_last_step_leaves_the_session_create_makes(
 }
 
 #[gpui::test]
+async fn a_character_deleted_after_a_refused_create_is_asked_for_in_place_of_the_reason(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = create_a_refused_session(cx, |_| {});
+    assert!(wizard_error(&view, &visual).is_some());
+
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
+    delete_card(&mut visual, Kind::Character, ADA_NAME);
+
+    assert_eq!(wizard_error(&view, &visual), None);
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Choose a character to continue")
+    );
+}
+
+#[gpui::test]
 async fn the_last_step_without_its_only_character_asks_for_one_and_creates_nothing(
     cx: &mut TestAppContext,
 ) {

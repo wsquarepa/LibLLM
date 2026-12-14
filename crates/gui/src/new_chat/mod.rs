@@ -180,7 +180,7 @@ pub struct NewChatWizard {
     finalize: FinalizeStep,
     /// Whether an import can start, which waits for any running data operation.
     data_operations: DataOperations,
-    /// Why the last attempt to store the chat failed.
+    /// Why the last attempt to store the chat failed, until the step or the stored cards change.
     failure: Option<SharedString>,
     /// Whether the chat asked for is being stored. The choices it is made of take no input until
     /// then: the wizard closes, or [`Self::fail`] hands them back.

@@ -738,6 +738,23 @@ async fn a_failed_save_says_why_in_the_footer_without_shrinking_the_tab(cx: &mut
 }
 
 #[gpui::test]
+async fn a_cast_changed_after_a_failed_save_drops_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_edit_group_that_refuses_saving(cx, "the session refuses edits");
+    save_and_wait_for_the_refusal(&view, &mut visual);
+
+    click(
+        &mut visual,
+        leak(edit_group_remove_selector(character_id(ADA_NAME).uuid())),
+    );
+
+    assert_eq!(
+        dialog_value(&view, &visual, |dialog, _| dialog.error()),
+        None
+    );
+}
+
+#[gpui::test]
 async fn a_cut_off_failure_reason_opens_in_full_from_the_keyboard(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

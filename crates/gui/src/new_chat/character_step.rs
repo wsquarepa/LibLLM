@@ -82,6 +82,7 @@ impl NewChatWizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.failure = None;
         let was_empty = self.has_no_characters(cx);
         self.character.cast.relist(&characters);
         self.character.show_cast(cx);

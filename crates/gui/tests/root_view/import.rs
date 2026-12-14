@@ -26,7 +26,10 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
     SamplingEditor, rail_selector,
 };
-use adamantine_gui::new_chat::{WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR};
+use adamantine_gui::new_chat::{
+    WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
+    new_chat_preset_selector,
+};
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_storage::ObjectKind;
@@ -816,11 +819,11 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     assert!(rendered(&mut visual, IMPORT_VIEW_SELECTOR).is_some());
 }
 
-/// Commits the import of Grace that the Library shows and closes it, then lets `ask` open
+/// Commits the import that the Library shows and closes it, then lets `ask` open
 /// something whose read is held until the commit has ended. That read found the cards as they
 /// were before it: the cards come first in what it reads, and `config.toml`, which is held, later.
 #[cfg(unix)]
-fn import_grace_behind_the_read_of(
+fn import_behind_the_read_of(
     visual: &mut VisualTestContext,
     directory: &std::path::Path,
     ask: &'static str,
@@ -860,7 +863,7 @@ async fn the_library_lists_what_an_import_stored_while_it_was_being_read(cx: &mu
     drop_files(&mut visual, position, &paths);
     import_rows(&view, &mut visual);
 
-    import_grace_behind_the_read_of(&mut visual, data_dir.path(), LIBRARY_BUTTON_SELECTOR);
+    import_behind_the_read_of(&mut visual, data_dir.path(), LIBRARY_BUTTON_SELECTOR);
 
     assert_eq!(card_labels(&view, &visual).len(), 3);
 }
@@ -872,15 +875,29 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let (_files, paths) = files_to_import(&[
+        ("grace.json", DROPPED_CARD),
+        ("sampling.json", SAMPLING_FILE),
+    ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
     import_rows(&view, &mut visual);
 
-    import_grace_behind_the_read_of(&mut visual, data_dir.path(), NEW_CHAT_SELECTOR);
+    import_behind_the_read_of(&mut visual, data_dir.path(), NEW_CHAT_SELECTOR);
 
     assert!(wizard_is_open(&view, &visual));
-    assert!(rendered(&mut visual, leak(new_chat_card("Grace Hopper"))).is_some());
+    click(&mut visual, leak(new_chat_card("Grace Hopper")));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, WIZARD_PRESET_SELECTOR);
+    let imported = stored_database()
+        .list_sampling_presets()
+        .expect("the presets are read")
+        .into_iter()
+        .find(|preset| preset.name == "Fixture Creative")
+        .expect("the preset is imported");
+    let option = leak(new_chat_preset_selector(imported.id));
+    assert!(rendered(&mut visual, option).is_some());
 }
 
 #[cfg(unix)]
@@ -896,7 +913,7 @@ async fn a_library_read_during_an_import_leaves_the_wizard_under_it_the_new_card
     visual.simulate_path_prompt_response(|_| Some(paths));
     import_rows(&view, &mut visual);
 
-    import_grace_behind_the_read_of(&mut visual, data_dir.path(), WIZARD_CREATE_SELECTOR);
+    import_behind_the_read_of(&mut visual, data_dir.path(), WIZARD_CREATE_SELECTOR);
 
     assert!(!library_closed(&view, &visual));
     assert!(rendered(&mut visual, leak(new_chat_card("Grace Hopper"))).is_some());

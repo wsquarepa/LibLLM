@@ -395,7 +395,7 @@ impl AppView {
         if self.library().is_some() {
             self.read_library_lists(StoredList::ALL, cx);
         } else if self.new_chat_wizard().is_some() {
-            self.read_library_lists([StoredList::Cards], cx);
+            self.read_library_lists([StoredList::Cards, StoredList::SamplingPresets], cx);
         }
     }
 

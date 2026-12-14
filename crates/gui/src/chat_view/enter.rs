@@ -244,9 +244,8 @@ impl ChatView {
         }
     }
 
-    /// Whether the Branch on screen is not the one that is stored.
     fn moving_branch(&self) -> Option<Blocked> {
-        (self.path_writes > 0).then_some(Blocked::MovingBranch)
+        self.is_moving_branch().then_some(Blocked::MovingBranch)
     }
 
     /// The Save the user pressed, until it has ended.

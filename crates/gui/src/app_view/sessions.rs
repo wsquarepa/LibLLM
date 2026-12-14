@@ -359,8 +359,8 @@ impl AppView {
         );
     }
 
-    /// [`Self::write_sessions`] for a write that moves a stored Branch path, during which the chat
-    /// sends nothing.
+    /// [`Self::write_sessions`] for a write that moves a stored Branch path. The chat asks for no
+    /// reply until it shows the Branch that led to.
     pub(super) fn write_branch_path<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
         &mut self,
         operation: &'static str,
@@ -377,6 +377,9 @@ impl AppView {
             |view, written, window, cx| {
                 view.chat.update(cx, |chat, cx| chat.path_write_ended(cx));
                 done(view, written, window, cx);
+                if view.sessions_opening.is_some() {
+                    view.chat.update(cx, |chat, cx| chat.wait_for_branch(cx));
+                }
             },
             |view, message, window, cx| {
                 view.chat.update(cx, |chat, cx| chat.path_write_ended(cx));

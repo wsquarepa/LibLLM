@@ -7,7 +7,7 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STOP_SELECTOR, edit_selector,
+    SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -19,6 +19,7 @@ const NOWHERE: &str = "http://127.0.0.1:9/v1";
 const EMPTY: &str = "Type a message to send it.";
 const REPLYING: &str = "Wait for the reply, or press Esc to stop it.";
 const RELOADING: &str = "Wait for the reply to be stored.";
+const MOVING_BRANCH: &str = "Wait for the other branch to open.";
 const EDIT_OPEN: &str = "Save or cancel the open edit first.";
 
 /// Runs one task at a time until Send is refused for `reason`.
@@ -331,4 +332,50 @@ async fn no_hint_and_no_reason_moves_anything(cx: &mut TestAppContext) {
         wait_for_strip(&view, &mut visual, |counted| counted != strip);
         assert_eq!(places(&mut visual), idle, "counted at {width}");
     }
+}
+
+/// The switch is stored before the panes show the branch it leads to, and a command that came in
+/// between acted on the branch the user could not see.
+#[gpui::test]
+async fn nothing_is_asked_for_until_the_branch_switched_to_is_on_screen(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    mount_replies(&runtime, &server, &["alpha", "beta", " and omega"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    send_message(&view, &mut visual, "Opening question");
+    click(&mut visual, leak(retry_row_selector(1)));
+    wait_for_idle_chat(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    click_unsettled(&mut visual, leak(previous_selector(1)));
+    for typed in ["Next question", "/retry", "/continue"] {
+        type_message_unsettled(&mut visual, typed);
+        assert_refused(&view, &mut visual, MOVING_BRANCH);
+    }
+
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    let on_screen = |visual: &VisualTestContext| shown_texts(&view, visual)[1].clone();
+    let mut steps = 0;
+    while on_screen(&visual) == "beta" {
+        assert_eq!(
+            send_unavailable(&view, &visual).as_deref(),
+            Some(MOVING_BRANCH),
+            "after {steps} steps"
+        );
+        if !visual.executor().tick() {
+            std::thread::sleep(WAIT_STEP);
+        }
+        steps += 1;
+        assert!(steps < WAIT_STEPS, "the branch never opened");
+    }
+
+    assert_eq!(on_screen(&visual), "alpha");
+    press_enter(&mut visual);
+    wait_for_idle_chat(&view, &mut visual);
+    assert_eq!(
+        shown_texts(&view, &visual),
+        ["Opening question", "alpha and omega"]
+    );
 }

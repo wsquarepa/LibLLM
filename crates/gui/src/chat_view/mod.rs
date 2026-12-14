@@ -899,9 +899,11 @@ pub struct ChatView {
     /// The last write the window queued, such as of the open session's sampling preset or persona,
     /// which a request waits for so that it reads what the user picked.
     last_write: Option<PendingWrite>,
-    /// The writes under way that move a stored Branch path, during which nothing is sent: a
-    /// message sent then would show on the Branch the write leaves.
+    /// The writes under way that move a stored Branch path, during which no reply is asked for: it
+    /// would follow the Branch the write leads to, with the one it leaves on screen.
     path_writes: usize,
+    /// Whether such a write has landed and the owner has yet to show where it led.
+    branch_moved: bool,
     /// The turns, and the database reads of counts, which go on after their task is dropped.
     in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -987,6 +989,7 @@ impl ChatView {
             tokenizer_state: TokenizerState::default(),
             last_write: None,
             path_writes: 0,
+            branch_moved: false,
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1005,8 +1008,8 @@ impl ChatView {
         self.last_write = Some(write);
     }
 
-    /// Holds sending until the matching [`path_write_ended`](Self::path_write_ended), for a
-    /// write that moves a stored Branch path.
+    /// Holds what asks for a reply until the matching [`path_write_ended`](Self::path_write_ended),
+    /// for a write that moves a stored Branch path.
     pub(crate) fn path_write_started(&mut self, cx: &mut Context<Self>) {
         self.path_writes += 1;
         cx.notify();
@@ -1021,6 +1024,18 @@ impl ChatView {
         );
         self.path_writes = self.path_writes.saturating_sub(1);
         cx.notify();
+    }
+
+    /// Goes on holding it until the owner, which is reading the session again, has shown the Branch
+    /// the write led to or said that it cannot.
+    pub(crate) fn wait_for_branch(&mut self, cx: &mut Context<Self>) {
+        self.branch_moved = true;
+        cx.notify();
+    }
+
+    /// Whether the Branch on screen may not be the one that is stored.
+    fn is_moving_branch(&self) -> bool {
+        self.path_writes > 0 || self.branch_moved
     }
 
     /// The chips of the composer footer.
@@ -1321,6 +1336,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.branch_moved = false;
         self.close_stored_edit(window, cx);
         let mut next = None;
         if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
@@ -1407,6 +1423,7 @@ impl ChatView {
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_moved = false;
         self.close_stored_edit(window, cx);
         if let Some(asked) = self.reloaded() {
             self.begin(asked, window, cx);

@@ -212,7 +212,7 @@ impl ChatView {
         let state = ActionState {
             idle: !self.is_generating(),
             connected: self.connection.is_some(),
-            unsettled: self.path_writes > 0
+            unsettled: self.is_moving_branch()
                 || self.open.editing.as_ref().is_some_and(Editing::is_saving)
                 || self
                     .open

@@ -51,7 +51,7 @@ impl AppView {
                 backup_verify::verify_backups(directory.path(), keys.as_ref(), scope, progress)
             },
             |view, outcome, _operation, window, cx| {
-                view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
+                view.finish_verify(outcome, window, cx);
             },
             window,
             cx,
@@ -145,7 +145,7 @@ impl AppView {
                 )
             },
             |view, outcome, _operation, window, cx| {
-                view.finish_verify(outcome.and_then(|checked| Ok(checked?)), window, cx);
+                view.finish_verify(outcome, window, cx);
             },
             window,
             cx,

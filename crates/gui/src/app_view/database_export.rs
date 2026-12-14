@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::export_file::database_export_file_name;
-use adamantine_core::text::error_chain;
 use adamantine_storage::db::export::{ExportCancel, export_database, refuse_source_as_destination};
 use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
@@ -171,12 +170,12 @@ impl AppView {
     fn finish_database_export(
         &mut self,
         destination: PathBuf,
-        outcome: anyhow::Result<Result<(), DbError>>,
+        outcome: anyhow::Result<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(Ok(())) => {
+            Ok(()) => {
                 tracing::info!(result = "exported", "app_view.export_database");
                 self.exported_to(&destination);
                 let message = format!("Exported the database to {}", destination.display());
@@ -186,12 +185,11 @@ impl AppView {
                 };
                 self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
             }
-            Ok(Err(DbError::ExportCancelled)) => {
+            Err(error) if matches!(error.downcast_ref(), Some(DbError::ExportCancelled)) => {
                 tracing::info!(result = "cancelled", "app_view.export_database");
                 let report = RowReport::Said(CANCELLED.to_owned());
                 self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
             }
-            Ok(Err(error)) => self.fail_database_export(error_chain(&error), window, cx),
             Err(error) => self.fail_database_export(format!("{error:#}"), window, cx),
         }
     }

@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use adamantine_app::backup_rebuild::{self, Rebuild, RebuildEnd, RebuildReport, RebuiltIndex};
+use adamantine_app::backup_rebuild::{
+    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex,
+};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
 use adamantine_core::crypto::KeySet;
@@ -31,8 +33,8 @@ const REPLACE_VERB: &str = "Replace index";
 
 /// What the rebuild's worker hands back.
 enum Rebuilt {
-    /// The rebuild ended: saved, cancelled, or failed.
-    Ended(anyhow::Result<RebuildReport>),
+    /// The rebuild was saved or cancelled.
+    Ended(RebuildReport),
     /// Saving it needs confirming, so it waits for an answer, under the operation it still holds.
     Unconfirmed(RebuiltIndex),
 }
@@ -69,7 +71,7 @@ impl AppView {
                 Ok(Rebuilt::Unconfirmed(rebuilt)) => {
                     view.ask_to_replace_index(rebuilt, operation, window, cx);
                 }
-                Ok(Rebuilt::Ended(ended)) => view.finish_rebuild(ended, window, cx),
+                Ok(Rebuilt::Ended(report)) => view.finish_rebuild(Ok(report), window, cx),
                 Err(error) => view.finish_rebuild(Err(error), window, cx),
             },
             window,
@@ -249,11 +251,15 @@ fn replace_question(rebuilt: &RebuiltIndex) -> String {
 
 /// The rebuild's work on the worker: rebuilds the index and saves it at once unless that needs
 /// confirming, in which case it hands the index back for the user to answer.
-fn rebuild(data_dir: &Path, keys: Option<&KeySet>, progress: &OperationProgress) -> Rebuilt {
-    match backup_rebuild::rebuild_backup_index(data_dir, keys, progress) {
-        Ok(Rebuild::Ready(rebuilt)) if rebuilt.needs_confirming() => Rebuilt::Unconfirmed(rebuilt),
-        Ok(Rebuild::Ready(rebuilt)) => Rebuilt::Ended(rebuilt.save().map_err(anyhow::Error::from)),
-        Ok(Rebuild::Cancelled(report)) => Rebuilt::Ended(Ok(report)),
-        Err(error) => Rebuilt::Ended(Err(error.into())),
-    }
+fn rebuild(
+    data_dir: &Path,
+    keys: Option<&KeySet>,
+    progress: &OperationProgress,
+) -> Result<Rebuilt, RebuildError> {
+    let rebuild = backup_rebuild::rebuild_backup_index(data_dir, keys, progress)?;
+    Ok(match rebuild {
+        Rebuild::Ready(rebuilt) if rebuilt.needs_confirming() => Rebuilt::Unconfirmed(rebuilt),
+        Rebuild::Ready(rebuilt) => Rebuilt::Ended(rebuilt.save()?),
+        Rebuild::Cancelled(report) => Rebuilt::Ended(report),
+    })
 }

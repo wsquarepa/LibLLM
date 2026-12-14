@@ -11,10 +11,10 @@ use adamantine_app::data_operation::DataOperationGuard;
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{Context, Task, Window};
 
+use super::work::run_blocking;
 use super::{AppView, feedback};
 use crate::feedback_line::Tone;
 use crate::settings_modal::{Row, RowOperation, RowResult, RowStatus};
-use crate::tokio_bridge;
 use gpui_component::notification::NotificationType;
 
 /// Where Settings says how an operation ended.
@@ -87,7 +87,7 @@ pub(super) struct RunningRowOperation {
 impl AppView {
     /// Runs `work` off the foreground as the data operation `operation` holds, shown in Settings
     /// under `row` as "{label}… done of total" while it runs. Once the work ends, `finished`
-    /// gets its outcome, or why the worker did not return one, with Settings open or closed,
+    /// gets its outcome, as [`run_blocking`] gives it, with Settings open or closed,
     /// together with `operation`; it decides whether the outcome is shown in the row or as a
     /// toast, and the operation ends when it drops `operation`, so an operation waiting for the
     /// slot (the close backup) begins only after the outcome is shown. `finished` keeps
@@ -101,12 +101,12 @@ impl AppView {
         clippy::too_many_arguments,
         reason = "the window and context come on top of what describes the operation"
     )]
-    pub(super) fn run_row_operation<T: Send + 'static>(
+    pub(super) fn run_row_operation<T: Send + 'static, E: Into<anyhow::Error> + 'static>(
         &mut self,
         row: Row,
         label: &'static str,
         operation: DataOperationGuard,
-        work: impl FnOnce(&OperationProgress) -> T + Send + 'static,
+        work: impl FnOnce(&OperationProgress) -> Result<T, E> + Send + 'static,
         finished: impl FnOnce(
             &mut Self,
             anyhow::Result<T>,
@@ -119,7 +119,7 @@ impl AppView {
     ) {
         let progress = OperationProgress::default();
         let worker_progress = progress.clone();
-        let work = tokio_bridge::spawn_blocking(cx, move || work(&worker_progress));
+        let work = run_blocking(cx, move || work(&worker_progress));
         let mut changes = progress.changes();
         let redraw = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
@@ -142,7 +142,7 @@ impl AppView {
         });
         self.show_row_operation(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = work.await.map_err(anyhow::Error::from);
+            let outcome = work.await;
             this.update_in(cx, |view, window, cx| {
                 view.row_operation = None;
                 view.show_row_operation(cx);

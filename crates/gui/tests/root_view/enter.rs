@@ -14,6 +14,7 @@ use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
+use crate::reply_failures::refuse_replies;
 use crate::support::*;
 
 const NOWHERE: &str = "http://127.0.0.1:9/v1";
@@ -235,41 +236,48 @@ async fn retry_during_a_reply_asks_for_that_reply_again(cx: &mut TestAppContext)
     );
 }
 
+/// The last reply stored is then another member's.
 #[gpui::test]
-async fn retry_before_a_members_first_word_asks_that_member_again(cx: &mut TestAppContext) {
+async fn retry_asks_the_member_again_whose_stopped_reply_is_not_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let stream = ScriptedStream::start(&runtime, vec![Vec::new()]);
     cx.executor().allow_parking();
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, id) = open_group_with(
-        cx,
-        Config::default(),
-        &stream.api_url,
-        GroupSetup {
-            mode: ChatMode::RoundRobin,
-            ..GroupSetup::default()
-        },
-        &[
-            (Role::User, None, "Hi"),
-            (Role::Assistant, Some(ADA), "Welcome."),
-        ],
-        None,
-    );
-    submit(&mut visual, "/next");
-    wait_until(&mut visual, |visual| {
-        let status = chat_value(&view, visual, |chat, cx| chat.writing_status(cx));
-        status.is_some_and(|status| status.starts_with(BOB))
-    });
+    for arrived in [Vec::new(), phase(&["Half a"])] {
+        let is_refused = !arrived.is_empty();
+        let stream = ScriptedStream::start(&runtime, vec![arrived]);
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, id) = open_group_with(
+            cx,
+            Config::default(),
+            &stream.api_url,
+            GroupSetup {
+                mode: ChatMode::RoundRobin,
+                ..GroupSetup::default()
+            },
+            &[
+                (Role::User, None, "Hi"),
+                (Role::Assistant, Some(ADA), "Welcome."),
+            ],
+            None,
+        );
+        submit(&mut visual, "/next");
+        if is_refused {
+            wait_for_draft(&view, &mut visual, "Half a");
+            refuse_replies();
+        } else {
+            wait_until(&mut visual, |visual| {
+                let status = chat_value(&view, visual, |chat, cx| chat.writing_status(cx));
+                status.is_some_and(|status| status.starts_with(BOB))
+            });
+        }
 
-    submit(&mut visual, "/retry");
-    wait_until(&mut visual, |visual| {
-        stream.following_prompt().is_some() || chat_error(&view, visual).is_some()
-    });
+        submit(&mut visual, "/retry");
+        wait_until(&mut visual, |_| stream.following_prompt().is_some());
 
-    let prompt = stream.following_prompt().expect("a reply is asked for");
-    assert!(prompt.contains("Welcome."), "{prompt}");
-    assert!(prompt.trim_end().ends_with("Bob Builder:"), "{prompt}");
-    assert_eq!(stored_messages(&id).len(), 2);
+        let prompt = stream.following_prompt().expect("a reply is asked for");
+        assert!(prompt.contains("Welcome."), "{prompt}");
+        assert!(prompt.trim_end().ends_with("Bob Builder:"), "{prompt}");
+        assert_eq!(stored_messages(&id).len(), 2);
+    }
 }
 
 #[gpui::test]

@@ -229,13 +229,7 @@ impl ChatView {
                 self.start_condensing(Wanted::IfDue, window, cx);
             }
             TurnEnd::Stopped { node_id } => {
-                // The last reply stored is then not the one that was asked for again.
-                if node_id.is_none()
-                    && let Some(running) = self.open.turn.running_mut()
-                    && let Some(next @ Asked::LastReply) = &mut running.next
-                {
-                    *next = running.request.ask.after_failure(None).into();
-                }
+                self.ask_again(node_id);
                 self.finish_generation(cx);
             }
             TurnEnd::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
@@ -270,7 +264,7 @@ impl ChatView {
         self.open.failure = Some(Failure {
             reason: failure.to_string().into(),
             report: format!("{failure}\n\n{}", failure.details).into(),
-            retry: self.retry_of_current(partial),
+            retry: self.ask_again(partial),
         });
         self.finish_generation(cx);
     }
@@ -279,7 +273,7 @@ impl ChatView {
     /// with a Save that stores it, until a request that waits for the reload takes its place.
     fn reply_not_saved(&mut self, message: &str, reply: Box<UnsavedReply>, cx: &mut Context<Self>) {
         let message = format!("The reply could not be saved: {message}");
-        self.open.failure = Some(Failure::plain(message, self.retry_of_current(None)));
+        self.open.failure = Some(Failure::plain(message, self.ask_again(None)));
         let Some(running) = self.open.turn.running_mut() else {
             return;
         };
@@ -303,16 +297,21 @@ impl ChatView {
     }
 
     fn generation_failed(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.open.failure = Some(Failure::plain(message, self.retry_of_current(None)));
+        self.open.failure = Some(Failure::plain(message, self.ask_again(None)));
         self.finish_generation(cx);
     }
 
-    /// What asks again for the reply of the generation in progress, for when it fails with what
-    /// arrived stored as `partial`.
-    fn retry_of_current(&self, partial: Option<NodeId>) -> Option<Ask> {
-        self.open
-            .turn
-            .running()
-            .map(|running| running.request.ask.after_failure(partial))
+    /// What asks again for the reply of the generation in progress, which ended before it was whole,
+    /// with what arrived stored as `partial`. With nothing stored, a wait for the last reply becomes
+    /// a wait for this: the last one stored is another.
+    fn ask_again(&mut self, partial: Option<NodeId>) -> Option<Ask> {
+        let running = self.open.turn.running_mut()?;
+        let again = running.request.ask.after_failure(partial);
+        if partial.is_none()
+            && let Some(next @ Asked::LastReply) = &mut running.next
+        {
+            *next = again.clone().into();
+        }
+        Some(again)
     }
 }

@@ -457,7 +457,6 @@ impl ThemeEditor {
             RESET_COLOURS,
             None,
         )
-        .debug_selector(|| THEME_EDITOR_RESET_COLOURS_SELECTOR.to_owned())
         .on_click(cx.listener(|editor, _, window, cx| editor.confirm_reset_colours(window, cx)))
         .into_any_element()
     }

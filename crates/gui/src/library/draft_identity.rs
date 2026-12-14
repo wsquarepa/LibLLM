@@ -8,7 +8,6 @@ use gpui::{Context, Div, Image, Pixels, SharedString, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use super::detail::marked;
 use super::editor::DraftHead;
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, feedback_line};
@@ -185,17 +184,14 @@ pub(super) fn identity_header<T: 'static>(
         cx.theme().radius,
         MonogramText::scaled(PICTURE_WIDTH),
     );
-    let change_picture = marked(
+    let change_picture = labelled_button(
         selectors.picture,
-        labelled_button(
-            selectors.picture,
-            Some(IconName::Image),
-            "Change picture\u{2026}",
-            None,
-        )
-        .disabled(picture.choosing)
-        .on_click(cx.listener(move |editor, _, _, cx| choose(editor, cx))),
-    );
+        Some(IconName::Image),
+        "Change picture\u{2026}",
+        None,
+    )
+    .disabled(picture.choosing)
+    .on_click(cx.listener(move |editor, _, _, cx| choose(editor, cx)));
     let name = head
         .name_field(div().text_sm(), cx)
         .flex_1()

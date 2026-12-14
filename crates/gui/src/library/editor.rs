@@ -270,11 +270,9 @@ impl EditorPage {
             .into_any_element()
         });
         let cancel = labelled_button(EDITOR_CANCEL_SELECTOR, None, "Cancel", None)
-            .debug_selector(|| EDITOR_CANCEL_SELECTOR.to_owned())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancel)))
             .into_any_element();
         let save = labelled_button(EDITOR_SAVE_SELECTOR, None, "Save", None)
-            .debug_selector(|| EDITOR_SAVE_SELECTOR.to_owned())
             .primary()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Save)))
             .into_any_element();

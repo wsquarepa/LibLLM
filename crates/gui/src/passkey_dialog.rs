@@ -153,12 +153,10 @@ impl Render for PasskeyDialog {
             .into_any_element()
         });
         let cancel = labelled_button(CANCEL_PASSKEY_SELECTOR, None, "Cancel", None)
-            .debug_selector(|| CANCEL_PASSKEY_SELECTOR.to_owned())
             .disabled(self.busy)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PasskeyDialogEvent::Cancel)))
             .into_any_element();
         let change = labelled_button(CHANGE_PASSKEY_SELECTOR, None, TITLE, None)
-            .debug_selector(|| CHANGE_PASSKEY_SELECTOR.to_owned())
             .primary()
             .disabled(self.busy)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)))

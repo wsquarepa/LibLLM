@@ -155,10 +155,9 @@ impl Library {
             .foreground(theme.foreground)
             .hover(theme.secondary_hover)
             .active(theme.secondary_active);
-        let change_picture = h_flex().child(marked(
-            CHANGE_PICTURE_SELECTOR,
+        let change_picture = h_flex().child(
             labelled_button(
-                "library-change-picture",
+                CHANGE_PICTURE_SELECTOR,
                 Some(IconName::Image),
                 "Change picture",
                 None,
@@ -169,7 +168,7 @@ impl Library {
             .border_color(theme.input)
             .disabled(self.changing_picture)
             .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
-        ));
+        );
         detail_panel::identity(
             IDENTITY,
             &entry.name,

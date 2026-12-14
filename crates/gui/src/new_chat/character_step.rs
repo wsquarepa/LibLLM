@@ -135,7 +135,6 @@ impl NewChatWizard {
         let busy = self.data_operations.running().is_some();
         let way_on = |selector: &'static str, label, event: fn() -> WizardEvent| {
             labelled_button(selector, None, label, None)
-                .debug_selector(move || selector.to_owned())
                 .w_full()
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
         };

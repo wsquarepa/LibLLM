@@ -214,16 +214,18 @@ pub(crate) fn icon_button(
         .accessibility_label(name)
 }
 
-/// A button with its label between an optional icon on either side. The icons take the label's
-/// colour.
+/// A button named `selector` with its label between an optional icon on either side. The icons take
+/// the label's colour.
 pub(crate) fn labelled_button(
-    id: impl Into<ElementId>,
+    selector: impl Into<SharedString>,
     leading: Option<IconName>,
     label: &'static str,
     trailing: Option<IconName>,
 ) -> Button {
+    let selector = selector.into();
     let icon = |name: IconName| Icon::new(name).with_size(CONTROL_ICON_SIZE);
-    Button::new(id)
+    Button::new(selector.clone())
+        .debug_selector(move || selector.to_string())
         .h(CONTROL_SIZE)
         .px(BUTTON_PADDING)
         .accessibility_label(label)

@@ -223,7 +223,6 @@ impl SamplingEditor {
 
     fn reset_button(&self, cx: &Context<Self>) -> AnyElement {
         labelled_button(EDITOR_RESET_SELECTOR, None, "Reset to defaults", None)
-            .debug_selector(|| EDITOR_RESET_SELECTOR.to_owned())
             .danger()
             .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx)))
             .into_any_element()

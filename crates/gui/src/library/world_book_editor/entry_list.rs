@@ -206,7 +206,6 @@ impl WorldBookEditor {
             "Entries",
             None,
         )
-        .debug_selector(|| ENTRY_BACK_SELECTOR.to_owned())
         .ghost()
         .on_click(cx.listener(|editor, _, window, cx| editor.show_list(window, cx)))
         .into_any_element()

@@ -373,25 +373,23 @@ impl EditGroupDialog {
     fn member_row(&self, member: &CastMember, cx: &Context<Self>) -> Div {
         let id = member.id.clone();
         let selector = edit_group_remove_selector(member.id.uuid());
-        let remove = labelled_button(SharedString::from(selector.clone()), None, "Remove", None)
+        let remove = labelled_button(selector, None, "Remove", None)
             .ghost()
             .accessibility_label(format!("Remove {}", member.name))
             .disabled(!self.can_remove())
             .on_click(cx.listener(move |dialog, _, _, cx| dialog.remove(&id, cx)));
-        self.character_row(member)
-            .child(remove.debug_selector(move || selector))
+        self.character_row(member).child(remove)
     }
 
     fn joinable_row(&self, listed: &CastMember, cx: &Context<Self>) -> Div {
         let joining = listed.clone();
         let selector = edit_group_add_selector(listed.id.uuid());
-        let add = labelled_button(SharedString::from(selector.clone()), None, "Add", None)
+        let add = labelled_button(selector, None, "Add", None)
             .ghost()
             .accessibility_label(format!("Add {}", listed.name))
             .disabled(self.members.is_full())
             .on_click(cx.listener(move |dialog, _, _, cx| dialog.add(joining.clone(), cx)));
-        self.character_row(listed)
-            .child(add.debug_selector(move || selector))
+        self.character_row(listed).child(add)
     }
 
     fn character_row(&self, listed: &CastMember) -> Div {
@@ -498,13 +496,11 @@ impl EditGroupDialog {
             .ghost()
             .disabled(saving)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditGroupEvent::Discard(only_close()))))
-            .debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned())
             .into_any_element();
         let save = labelled_button(EDIT_GROUP_SAVE_SELECTOR, None, "Save", None)
             .primary()
             .disabled(saving || self.members.problem().is_some())
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(only_close(), window, cx)))
-            .debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned())
             .into_any_element();
         let failure = self.error().map(|reason| {
             CutLine {

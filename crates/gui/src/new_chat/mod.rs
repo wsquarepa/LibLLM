@@ -496,7 +496,6 @@ impl NewChatWizard {
             .on_click(cx.listener(move |wizard, _, window, cx| {
                 wizard.go_to(previous, window, cx);
             }))
-            .debug_selector(|| WIZARD_BACK_SELECTOR.to_owned())
             .into_any_element()
         });
         let (leading, label, trailing) = match self.step {
@@ -507,7 +506,6 @@ impl NewChatWizard {
             .primary()
             .disabled(!self.can_advance(cx))
             .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)))
-            .debug_selector(|| WIZARD_NEXT_SELECTOR.to_owned())
             .into_any_element();
         // An error takes the summary's place.
         let said = match self.error() {

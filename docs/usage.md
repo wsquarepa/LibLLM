@@ -16,6 +16,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Tab / Shift+Tab | Move between controls |
 | Enter / Space | Activate the focused control or open the selected session |
 | Escape | Close the drawer, menu, dialog or inline editor, or else stop the streaming reply |
+| Up / Down, then Enter | Choose in the command drawer or an open menu |
 | Shift+F10 / Menu | Open the menu of the focused session, message or Library item |
 | **Composer** | |
 | Enter or Ctrl+Enter | Send |
@@ -45,7 +46,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Ctrl+S | Save the open editor |
 | Ctrl+Shift+E | Expand or collapse a long text field |
 
-F2, Ctrl+D and Ctrl+N also edit, duplicate and create a preset in the Sampling preset chip's menu.
+In a chip's menu, F2 edits the highlighted character, cast member or sampling preset. Ctrl+D duplicates a sampling preset. Ctrl+N creates a sampling preset or, in the menu that replaces a deleted character, a character.
 
 With "Send with Enter" switched off in Settings › General, Enter inserts a newline in the composer, and Ctrl+Enter or Shift+Enter sends. The editor in a message's row keeps the keys above.
 
@@ -88,7 +89,7 @@ The chips beside it show the session's character, persona, sampling preset, Worl
 
 ### Commands
 
-Type `/` into an empty composer, or press Ctrl+K, to list the commands. Type to filter them by name, alias or description, then press Enter or click one to run it. To send a message that starts with a slash, begin it with two (`//`).
+Type `/` into an empty composer, or press Ctrl+K, to list the commands. Type to filter them by name, alias or description, then press Enter or click one to run it. Escape closes the list and puts back what you typed. To send a message that starts with a slash, begin it with two (`//`).
 
 | Command | What it does |
 |---|---|
@@ -125,7 +126,7 @@ When a reply breaks off, because the server reports an error or the connection i
 
 ### Sampling presets
 
-A sampling preset is a named set of sampling parameters. The Sampling preset chip chooses the one the session uses, from the next message on. **Edit**, **Duplicate** and **New preset…** in its menu open the preset's editor in the Library, and Save or Cancel brings you back to the session.
+A sampling preset is a named set of sampling parameters. The Sampling preset chip chooses the one the session uses, from the next message on. **Edit**, **Duplicate** and **New preset…** in its menu open the preset's editor in the Library, and Save or Cancel brings you back to the session. Duplicate opens an unsaved draft here, but stores the copy at once in the Library.
 
 The editor has a slider and a number box for each parameter, and **Reset to defaults** puts the built-in values back without saving them. Deleting a preset moves the sessions that use it to Default, after a confirmation that says how many there are. Default cannot be deleted.
 
@@ -137,7 +138,7 @@ A character's own system prompt replaces the linked prompt, or wraps it where it
 
 ### Author's note
 
-The Prompt chip's menu also holds the session's author's note, a steering instruction the model reads as a system message that many messages from the end of the conversation. It is stored when its field loses focus or the menu closes. Blank text removes it.
+The Prompt chip's menu also holds the session's author's note, a steering instruction the model reads as a system message at a depth you set, counted in messages from the end. It is stored when its field loses focus or the menu closes. Blank text removes it.
 
 **Insert at depth** takes a whole number from 0 to 999, where 0 puts the note at the top. **Pin above history** puts it at the top whatever the depth. The chip has a dot on its icon while there is a note, and its tooltip says where the note lands.
 
@@ -173,7 +174,7 @@ Regex rules apply in the order of their list. A rule has the message roles it ap
 
 Drop character cards, World books, personas, system prompts, presets, macros or themes anywhere on the window, or use **Import…** in a Library list, and the Library opens at the **Import view**. A drop on the composer attaches the files instead, and so does a drop elsewhere when no import reads any of them; the window says which of the two a drop would do. Sampling presets and regex rules have no Import… in their lists; drop a sampling preset file on the window.
 
-Each file is imported as what it holds, whichever list it was picked from, by the same rules as [`admc import`](cli.md#import). A `.txt` file, or a file no kind recognises, offers a choice of the kinds that read it. The view shows one row per item, with its kind, its name and a preview line, also for a SillyTavern master export or a theme file that holds several. A file that cannot be imported shows why on its row and is left out.
+Each file is imported as what it holds, whichever list it was picked from, by the same rules as [`admc import`](cli.md#import). Character cards may be JSON, or PNG with SillyTavern-compatible metadata. A `.txt` file picked from the Personas or System prompts list takes that list's kind. Any other `.txt`, or a file no kind recognises, offers a choice of the kinds that read it. The view shows one row per item, with its kind, its name and a preview line, also for a SillyTavern master export or a theme file that holds several. A file that cannot be imported shows why on its row and is left out.
 
 A name that is already taken offers **Rename** (the default, which adds " (2)", or "-2" to a macro's name), **Replace** or **Skip**. Replace asks first and says how many sessions use the item. **Import N** stores the rows, each on its own, and shows how each went. When any row replaces an item other than a theme, a backup point is taken first, and if that backup fails nothing is imported. Backups do not cover themes.
 
@@ -181,7 +182,7 @@ A name that is already taken offers **Rename** (the default, which adds " (2)", 
 
 Choose the theme in Settings › Appearance. The Library's **Themes** list holds the built-in Light and Dark, which are read-only, and every custom theme. **New** starts a theme in the window's current mode, and **Duplicate** copies any theme, Light and Dark included.
 
-The editor has the theme's name, its mode, the base colours and every other colour in collapsed groups. An empty field is derived from the base colours, and its resolved value shows as the placeholder. The whole window previews the draft as you edit, and leaving without saving puts the configured theme back. Saving keeps every key the form does not show, such as fonts and keys added by hand.
+The editor has the theme's name, its mode, the base colours and every other colour in collapsed groups. An empty field is derived from the base colours, and its resolved value shows as the placeholder. The whole window previews the draft as you edit, and leaving without saving puts the configured theme back. Saving keeps every key the form does not show, such as fonts and keys added by hand. Renaming the theme in use updates the setting, and deleting it resets the setting to Default.
 
 Each custom theme is a [file](configuration.md#custom-themes) in the data directory's `themes/` folder, which **Show in folder** opens. The window reloads a file you edit, add or remove by hand at once. When the file of the theme being edited changes on disk, the editor offers **Reload**, or **Keep editing**, after which Save writes the draft over the file. Importing a file that holds several themes stores each as a file of its own.
 
@@ -189,13 +190,15 @@ Each custom theme is a [file](configuration.md#custom-themes) in the data direct
 
 On first launch you choose a passkey, or go on without encryption. **There is no passkey recovery.**
 
-**Remember on this device**, on the unlock screen, stores the key set in the system credential store, so the next launch does not ask. Any program you run on Linux can read the entry from the keyring. Settings › Data & security forgets the device, and can require [OS sign-in](configuration.md#os-re-authentication) before the key is used.
+**Remember on this device**, on the unlock screen, stores the key set in the system credential store, so the next launch does not ask. Settings › Data & security forgets the device, and can require [OS sign-in](configuration.md#os-re-authentication) before the key is used.
 
-**Change passkey**, there too, takes a backup point first and forgets the remembered device. A change that was interrupted is finished after you next unlock. When its journal matches neither the current passkey nor the one before it, a notification that stays leads to Data & security, which shows the steps to fix it by hand. Until then Change passkey and everything under [Backups](#backups) are unavailable, and the hourly and closing backups are skipped.
+**Change passkey**, there too, takes a backup point first and forgets the remembered device. A change that was interrupted is finished after you next unlock. When its journal matches neither the current passkey nor the one before it, a notification that stays leads to Data & security, which shows the steps to fix it by hand. Until then Change passkey and everything under [Backups](#backups) except Export database are unavailable, and the hourly and closing backups are skipped.
 
 ## Backups
 
-The app takes a backup point when the window closes, every hour while the database changed since the last one, and before a passkey change, a database replace or an import that replaces an item. Those last three stop if the backup fails. **Automatic backups** in Settings › Data & security switches the others off; these three are always taken. How long points are kept is under [Backups in Configuration](configuration.md#backups).
+Automatic backups are taken when the window closes, every hour while the database changed since the last one, and after an `admc -m` run that saves. **Automatic backups** in Settings › Data & security switches them off.
+
+A backup is always taken before a passkey change, a database replace, `admc db import` and an import that replaces an item. If it fails, nothing is changed. How long points are kept is under [Backups in Configuration](configuration.md#backups).
 
 On macOS, quitting from the Dock or logging out with the app open skips the backup on closing, so quit with Cmd+Q or close the window to get one.
 
@@ -204,7 +207,7 @@ Settings › Data & security offers:
 - **Back up now**, also with automatic backups off.
 - **Backup points**, newest first, each with its age, its size, whether it is a Full backup or holds only the Changes since the last full one, and the passkey that opens it: Current passkey, Earlier passkey with that passkey's fingerprint when the index knows it, or Not encrypted. Full backup missing marks changes whose full backup is gone.
 - **Restore…** on a point replaces your data with it, after a confirmation. A point made under an earlier passkey asks for that passkey. The data it replaces is kept as a single safety copy, `pre_restore/pre-restore-<timestamp>.db`, until the next restore. A point older than data you have now (such as presets you made) asks again, naming what would be discarded.
-- **Verify** checks that every point's file is intact. With **Full check** it also rebuilds the database of every point that the current passkey opens or that is not encrypted. **Check with its passkey…** on a point made under an earlier passkey checks it with the passkey you type. If the passkey from that time does not open it, try one you were changing to when a passkey change was interrupted.
+- **Verify** checks that every point's file is intact. With **Full check** it also rebuilds the database of every point that the current passkey opens or that is not encrypted. **Check with its passkey…** on a point made under an earlier passkey checks it with the passkey you type. See also [backups under an earlier passkey](cli.md#backups-under-an-earlier-passkey).
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to `backups/index.json.<time>.bak`. It asks before it saves an index with fewer points than the old one, or an empty one when it can use none of the files; the files stay. When the directory's `.salt` is missing, it keeps the index and says to put that file back.
 - **Export database…** saves a **decrypted** SQLite copy of the whole database, after a confirmation when the directory is encrypted.
 - **Replace database from file…** loads a copy made by Export database or `admc db dump`, after a confirmation and a backup point of your current data. A copy whose schema version differs from this build's is refused.

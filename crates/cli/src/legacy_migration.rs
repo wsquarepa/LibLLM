@@ -9,6 +9,8 @@ use adamantine_app::update_check::{DEFAULT_API_BASE, REPO, build_client, fetch_r
 use anyhow::{Context, Result};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
+use tokio::process::Command;
+use tracing::Instrument as _;
 use zeroize::Zeroizing;
 
 pub async fn check_and_run_migration(
@@ -114,8 +116,7 @@ pub async fn check_and_run_migration(
             );
         }
 
-        let stdin = io::stdin();
-        if !stdin.is_terminal() {
+        if !io::stdin().is_terminal() {
             anyhow::bail!(
                 "Legacy data directory needs migration. Download the migration utility from\n\
                  https://github.com/{}/releases/tag/legacy-migrate or run in an interactive terminal.",
@@ -123,11 +124,7 @@ pub async fn check_and_run_migration(
             );
         }
 
-        eprint!("Download migration utility from GitHub? [Y/n] ");
-        io::stderr().flush()?;
-        let mut answer = String::new();
-        stdin.read_line(&mut answer)?;
-        let accepted = answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("y");
+        let accepted = tokio::task::spawn_blocking(confirm_download).await??;
         tracing::debug!(
             phase = "prompt_download",
             result = if accepted { "accepted" } else { "declined" },
@@ -144,7 +141,7 @@ pub async fn check_and_run_migration(
     };
 
     eprintln!("Running migration...");
-    let mut cmd = std::process::Command::new(&migrate_path);
+    let mut cmd = Command::new(&migrate_path);
     cmd.arg("-d").arg(&data_dir);
 
     if no_encrypt {
@@ -154,15 +151,16 @@ pub async fn check_and_run_migration(
         cmd.env("LIBLLM_PASSKEY", passkey);
     }
 
-    let migrate_path_str = migrate_path.display().to_string();
-    let status = adamantine_core::timed_result!(describe = crate::anyhow_chain;
-        tracing::Level::INFO,
-        "legacy.migration.run",
-        path = migrate_path_str.as_str(),
-        no_encrypt = no_encrypt,
-        has_passkey = passkey.is_some() ;
-        { cmd.status().context("failed to run migration utility") }
-    )?;
+    let status = cmd
+        .status()
+        .instrument(tracing::info_span!(
+            "legacy.migration.run",
+            path = %migrate_path.display(),
+            no_encrypt,
+            has_passkey = passkey.is_some()
+        ))
+        .await
+        .context("failed to run migration utility")?;
 
     if was_downloaded {
         let removed = std::fs::remove_file(&migrate_path).is_ok();
@@ -194,6 +192,14 @@ pub async fn check_and_run_migration(
 
     eprintln!("Migration complete.");
     Ok(())
+}
+
+fn confirm_download() -> Result<bool> {
+    eprint!("Download migration utility from GitHub? [Y/n] ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("y"))
 }
 
 async fn download_migrate_binary(dest: &Path, github_token: Option<&str>) -> Result<()> {

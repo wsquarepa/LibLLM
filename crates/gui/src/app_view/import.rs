@@ -444,8 +444,9 @@ impl AppView {
             "app_view.import_commit"
         );
         self.reload_themes(cx);
-        self.publish_roles(cx);
-        self.publish_world_book_chip(cx);
+        // This lists again what the composer's chips offer, too.
+        self.relist_sessions(cx);
+        self.reread_presets(cx);
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         self.relist_after_import(cx);

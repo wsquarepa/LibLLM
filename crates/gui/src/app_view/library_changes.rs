@@ -599,12 +599,10 @@ impl AppView {
             self.work.forget_read(&Read::LibraryList(request.list()));
             self.library_list_changed(listing, window, cx);
         }
-        match presets {
-            Some(Ok(presets)) => self.use_presets(Arc::new(presets), window, cx),
-            Some(Err(error)) => {
-                tracing::error!(error = %error_chain(&error), "app_view.reload_presets");
-            }
-            None => {}
+        if let Some(presets) = presets {
+            // A reading still under way may predate the change.
+            self.work.forget_read(&Read::Presets);
+            self.presets_read(presets.map_err(Into::into), window, cx);
         }
         let outcome = match outcome {
             Ok(outcome) => outcome,
@@ -671,6 +669,25 @@ impl AppView {
                 self.relist_sessions(cx);
             }
             Outcome::Listed => {}
+        }
+    }
+
+    /// Reads the presets turns are built from again, after an import, which may have stored some.
+    pub(super) fn reread_presets(&mut self, cx: &mut Context<Self>) {
+        self.read(Read::Presets, PresetLibrary::load, Self::presets_read, cx);
+    }
+
+    fn presets_read(
+        &mut self,
+        presets: anyhow::Result<PresetLibrary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match presets {
+            Ok(presets) => self.use_presets(Arc::new(presets), window, cx),
+            Err(error) => {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.reload_presets");
+            }
         }
     }
 

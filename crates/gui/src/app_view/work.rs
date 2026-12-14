@@ -66,6 +66,8 @@ pub(super) enum Read {
     WizardCast,
     /// The cards an open wizard refuses.
     UnreadableCards,
+    /// The presets turns are built from.
+    Presets,
     /// A list of the open Library again, and for the characters and personas the wizard's too.
     LibraryList(StoredList),
     /// What opens next, the last one asked for: the Library, an editor or question in it, the

@@ -25,7 +25,8 @@ pub(super) struct ChatLibrary {
 /// foreground never queries it, and the writer lock keeps `admc` from changing it as the app
 /// runs. Each change the Library stores to the regex rules reads them again off the foreground
 /// and hands them to [`AppView::use_regex_rules`], and each change it stores to the instruct,
-/// context and reasoning presets hands them to [`AppView::use_presets`]. The error is shared, as the chat, the sidebar and Settings each show it.
+/// context and reasoning presets, and each import, hands them to [`AppView::use_presets`]. The
+/// error is shared, as the chat, the sidebar and Settings each show it.
 pub(super) type StoredLibrary = Result<Arc<ChatLibrary>, Arc<DbError>>;
 
 pub(super) fn read_library(db: &Database) -> StoredLibrary {
@@ -56,7 +57,8 @@ impl AppView {
     }
 
     /// Builds turns, Settings and how messages are shown from `presets`, which a change in the
-    /// Library stored. A library that could not be read stays as it is, still saying why.
+    /// Library or an import stored. A library that could not be read stays as it is, still saying
+    /// why.
     pub(super) fn use_presets(
         &mut self,
         presets: Arc<PresetLibrary>,

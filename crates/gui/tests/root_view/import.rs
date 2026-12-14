@@ -12,6 +12,9 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, Reasoni
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
+use adamantine_gui::composer_chips::{
+    PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, prompt_option_selector,
+};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
 };
@@ -2326,6 +2329,87 @@ async fn replacing_a_stored_preset_with_a_dropped_file_keeps_its_identity(cx: &m
             .filter(|row| row.preset.name.eq_ignore_ascii_case("fixture chatml"))
             .count(),
         1
+    );
+}
+
+#[gpui::test]
+async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after_the_library_closed(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
+    let (_files, paths) = files_to_import(&[
+        ("master.json", MASTER_EXPORT),
+        ("sampling.json", SAMPLING_FILE),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+    settle_stored_work(&mut visual);
+
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+    settle_stored_work(&mut visual);
+
+    let db = stored_database();
+    let sampling = db
+        .list_sampling_presets()
+        .expect("the sampling presets are listed")
+        .into_iter()
+        .find(|stored| stored.name == "Fixture Creative")
+        .expect("the sampling preset is stored");
+    let prompt = db
+        .list_system_prompts()
+        .expect("the system prompts are listed")
+        .into_iter()
+        .find(|prompt| prompt.name == "Master Prompt")
+        .expect("the system prompt is stored");
+    let instruct = db
+        .list_presets::<InstructPreset>()
+        .expect("the instruct presets are listed")
+        .into_iter()
+        .find(|stored| stored.preset.name == "Master ChatML")
+        .expect("the instruct preset is stored");
+    let offered = [
+        (SAMPLING_CHIP_SELECTOR, sampling_option(sampling.id)),
+        (
+            PROMPT_CHIP_SELECTOR,
+            leak(prompt_option_selector(prompt.id)),
+        ),
+    ]
+    .map(|(chip, option)| {
+        click(&mut visual, chip);
+        let offered = rendered(&mut visual, option).is_some();
+        keys(&mut visual, "escape");
+        offered
+    });
+    adamantine_config::save(&Config {
+        instruct_preset: Some(instruct.id.to_string()),
+        ..saved_config()
+    })
+    .expect("config is saved");
+    send_message(&view, &mut visual, "hello");
+
+    let asked = completion_prompts(&runtime, &server).remove(0);
+    assert_eq!(
+        (offered, asked.contains("<|im_start|>")),
+        ([true, true], true),
+        "the Sampling preset chip, the Prompt chip, the next turn: {asked}"
     );
 }
 

@@ -138,8 +138,8 @@ impl Row {
             Row::ServerTemplateMatch => "Server template match",
             Row::DismissedTemplates => "Dismissed template suggestions",
             Row::FilesEnabled => "Allow attachments",
-            Row::Number(NumberSetting::PerFileBytes) => "Per-file limit",
-            Row::Number(NumberSetting::PerMessageBytes) => "Per-message limit",
+            Row::Number(NumberSetting::PerFileBytes) => "Per-file limit (KB)",
+            Row::Number(NumberSetting::PerMessageBytes) => "Per-message limit (KB)",
             Row::Prompt(PromptKind::File) => "File summary prompt",
             Row::Number(NumberSetting::ContextSize) => "Context size",
             Row::CondensingEnabled => "Condense long conversations",
@@ -239,10 +239,8 @@ impl Row {
             Row::ServerTemplateMatch => "Suggest or switch instruct presets",
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
             Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
-            Row::Number(NumberSetting::PerFileBytes) => "The largest single file, in bytes",
-            Row::Number(NumberSetting::PerMessageBytes) => {
-                "The most one message's files may total, in bytes"
-            }
+            Row::Number(NumberSetting::PerFileBytes) => "The largest single file",
+            Row::Number(NumberSetting::PerMessageBytes) => "The most one message's files may total",
             Row::Prompt(PromptKind::File) => {
                 "How a file is summarized when a conversation is condensed"
             }
@@ -593,8 +591,8 @@ mod tests {
             titles,
             [
                 "Allow attachments",
-                "Per-file limit",
-                "Per-message limit",
+                "Per-file limit (KB)",
+                "Per-message limit (KB)",
                 "File summary prompt",
                 "Context size",
                 "Condense long conversations",

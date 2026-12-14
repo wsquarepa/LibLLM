@@ -1506,20 +1506,18 @@ async fn the_attachments_switch_and_limits_are_saved_to_config(cx: &mut TestAppC
     assert!(saved_config().files.enabled);
 
     find_setting(&mut visual, "per-file");
-    type_into(
-        &mut visual,
-        number_selector(NumberSetting::PerFileBytes),
-        " 1048576 ",
-    );
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    assert_eq!(input_text(&mut visual, per_file), "512", "in KB");
+    type_into(&mut visual, per_file, " 1024 ");
     assert_eq!(saved_config().files.per_file_bytes, 1_048_576);
 
     find_setting(&mut visual, "per-message");
     type_into(
         &mut visual,
         number_selector(NumberSetting::PerMessageBytes),
-        "2000000",
+        "2000",
     );
-    assert_eq!(saved_config().files.per_message_bytes, 2_000_000);
+    assert_eq!(saved_config().files.per_message_bytes, 2_048_000);
 }
 
 #[gpui::test]
@@ -1609,25 +1607,25 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
             "per-file",
             NumberSetting::PerFileBytes,
             "0",
-            "Per-file limit",
+            "Per-file limit (KB)",
         ),
         (
             "per-file",
             NumberSetting::PerFileBytes,
             "-1",
-            "Per-file limit",
+            "Per-file limit (KB)",
         ),
         (
             "per-message",
             NumberSetting::PerMessageBytes,
             "0",
-            "Per-message limit",
+            "Per-message limit (KB)",
         ),
         (
             "per-message",
             NumberSetting::PerMessageBytes,
             "many",
-            "Per-message limit",
+            "Per-message limit (KB)",
         ),
     ];
     for (query, number, text, title) in refused {

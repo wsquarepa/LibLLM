@@ -2005,15 +2005,15 @@ async fn a_per_file_limit_changed_in_settings_holds_the_next_file_attached(
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
-    let (_files, paths) = files_on_disk(&[("notes.md", "zebra zebra")]);
+    let (_files, paths) = files_on_disk(&[("notes.md", &"zebra ".repeat(200))]);
 
-    set_limit(&mut visual, "per-file", NumberSetting::PerFileBytes, "10");
+    set_limit(&mut visual, "per-file", NumberSetting::PerFileBytes, "1");
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
     assert_eq!(
         refusals(&view, &visual),
-        ["notes.md is 11 B; the limit per file is 10 B"]
+        ["notes.md is 1.2 KB; the limit per file is 1.0 KB"]
     );
 }
 
@@ -2024,20 +2024,20 @@ async fn a_per_message_limit_changed_in_settings_holds_the_next_files_attached(
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
-    let (_files, paths) = files_on_disk(&[("one.md", "123456"), ("two.md", "78901")]);
+    let (_files, paths) = files_on_disk(&[("one.md", "123456"), ("two.md", &"zebra ".repeat(200))]);
 
     set_limit(
         &mut visual,
         "per-message",
         NumberSetting::PerMessageBytes,
-        "10",
+        "1",
     );
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
 
     assert_eq!(
         refusals(&view, &visual),
-        ["Attachments would total 11 B; the limit per message is 10 B"]
+        ["Attachments would total 1.2 KB; the limit per message is 1.0 KB"]
     );
     assert_eq!(
         thumbnails(&view, &visual),

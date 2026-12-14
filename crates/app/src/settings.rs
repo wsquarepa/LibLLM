@@ -194,6 +194,9 @@ struct NumberRow {
     set: fn(&mut Config, usize) -> Option<()>,
 }
 
+/// The file limits are stored in bytes, shown and typed in KB, a part of a KB rounded up.
+const BYTES_PER_KB: usize = 1024;
+
 fn store<T: TryFrom<usize>>(slot: &mut T, value: usize) -> Option<()> {
     *slot = value.try_into().ok()?;
     Some(())
@@ -256,15 +259,25 @@ impl NumberSetting {
                 field: "files.per_file_bytes",
                 min: 1,
                 max: None,
-                get: |config| config.files.per_file_bytes,
-                set: |config, value| store(&mut config.files.per_file_bytes, value),
+                get: |config| config.files.per_file_bytes.div_ceil(BYTES_PER_KB),
+                set: |config, value| {
+                    store(
+                        &mut config.files.per_file_bytes,
+                        value.checked_mul(BYTES_PER_KB)?,
+                    )
+                },
             },
             Self::PerMessageBytes => NumberRow {
                 field: "files.per_message_bytes",
                 min: 1,
                 max: None,
-                get: |config| config.files.per_message_bytes,
-                set: |config, value| store(&mut config.files.per_message_bytes, value),
+                get: |config| config.files.per_message_bytes.div_ceil(BYTES_PER_KB),
+                set: |config, value| {
+                    store(
+                        &mut config.files.per_message_bytes,
+                        value.checked_mul(BYTES_PER_KB)?,
+                    )
+                },
             },
             Self::ContextSize => NumberRow {
                 field: "summarization.context_size",
@@ -311,8 +324,8 @@ impl NumberSetting {
         }
     }
 
-    /// The value in effect: the consecutive replies cap as the turn chain clamps it, every other
-    /// number as stored.
+    /// The value in effect as Settings shows it: the consecutive replies cap as the turn chain
+    /// clamps it, the file limits in KB, every other number as stored.
     pub fn value(self, config: &Config) -> usize {
         (self.row().get)(config)
     }
@@ -1196,7 +1209,13 @@ mod tests {
             for text in [smallest, largest] {
                 let saved = apply(&format!(" {text} ")).unwrap();
                 assert_eq!(number.value(&saved).to_string(), text, "{number:?}");
-                assert_eq!(key(&saved, number), text, "{number:?}");
+                let stored = match number {
+                    NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes => {
+                        (text.parse::<usize>().unwrap() * 1024).to_string()
+                    }
+                    _ => text.to_owned(),
+                };
+                assert_eq!(key(&saved, number), stored, "{number:?}");
             }
             for text in [over, "-1", "2.5", "many", ""] {
                 assert_eq!(

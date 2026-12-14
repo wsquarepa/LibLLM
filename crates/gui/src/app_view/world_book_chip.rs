@@ -95,7 +95,7 @@ impl AppView {
         });
     }
 
-    /// Tells the user that a book was stored but not attached to the chat it was made from.
+    /// Tells the user that a book was stored but not attached to the session it was made for.
     pub(super) fn report_unattached_world_book(
         error: &adamantine_storage::DbError,
         window: &mut Window,
@@ -103,7 +103,7 @@ impl AppView {
     ) {
         tracing::warn!(error = %error_chain(error), "app_view.world_book_attach");
         feedback::failure(
-            "The World book was saved but not attached to this chat",
+            "The World book was saved but not attached to this session",
             format!("{error:#}"),
             window,
             cx,

@@ -2194,6 +2194,30 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
 }
 
 #[gpui::test]
+async fn a_new_book_from_the_chip_that_is_stored_but_not_attached_says_so(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, books) = world_books_startup();
+    let shown = capture_feedback(cx);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &books.without);
+    open_world_books_menu(&mut visual);
+    click(&mut visual, WORLD_BOOK_NEW_SELECTOR);
+    stored_database()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON session_worldbooks
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+        )
+        .expect("the trigger is created");
+
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+
+    assert_toast_text(
+        &shown,
+        "The World book was saved but not attached to this session",
+    );
+}
+
+#[gpui::test]
 async fn the_menu_filters_and_space_picks_unless_the_filter_needs_it_as_a_character(
     cx: &mut TestAppContext,
 ) {

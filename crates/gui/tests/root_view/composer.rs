@@ -9,8 +9,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    NO_SESSION_SELECTOR, PLACEHOLDER_HINTS_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STATUS_STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
+    NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR,
@@ -123,7 +123,7 @@ async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext
     assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
 }
 
-const COMPOSER_HINTS: &str = " / commands  \u{b7}  @ mention";
+const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 
 #[gpui::test]
 async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppContext) {
@@ -162,26 +162,29 @@ async fn the_composer_placeholder_names_no_one_in_a_group_chat(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn the_placeholder_ends_inside_the_field_and_hints_only_where_both_fit(
+async fn the_placeholder_ends_inside_the_field_and_its_hints_are_not_the_fields_name(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
-    for (width, hints) in [(MIN_WINDOW_WIDTH, false), (1200., true)] {
+    for width in [MIN_WINDOW_WIDTH, 1200.] {
         visual.simulate_resize(size(px(width), px(800.)));
         draw_again(&mut visual);
 
         let field = bounds_of(&mut visual, COMPOSER_SELECTOR);
-        let name = bounds_of(&mut visual, PLACEHOLDER_SELECTOR);
-        let shown = bounds_of(&mut visual, PLACEHOLDER_HINTS_SELECTOR);
+        let line = bounds_of(&mut visual, PLACEHOLDER_SELECTOR);
         assert!(
-            name.left() > field.left() && name.right() < field.right(),
-            "{name:?} {field:?}"
+            line.left() > field.left() && line.right() < field.right(),
+            "{line:?} {field:?}"
         );
-        assert_eq!(shown.top() < name.bottom(), hints, "{shown:?} {name:?}");
-        assert!(shown.right() < field.right() || !hints, "{shown:?}");
     }
+    visual.simulate_accessibility_activation();
+    draw_again(&mut visual);
+    let spoken = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    assert!(spoken.contains("\"Message Ada Lovelace\""), "{spoken}");
 
     focus_composer(&mut visual);
     visual.simulate_input("Hello");

@@ -19,10 +19,9 @@ use gpui_kit_assets::IconName;
 use super::dock::{floating_layer, note_element};
 use super::{
     Answerer, CHAT_ERROR_DETAILS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR,
-    COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_HINTS_SELECTOR,
-    PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_SELECTOR,
+    REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    STATUS_STOP_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use crate::dialog_controls::CutLine;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
@@ -72,9 +71,8 @@ const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
 const STATUS_SEPARATOR: &str = "\u{b7}";
-/// What the placeholder says after naming the character, where there is room for it.
-const PLACEHOLDER_HINTS: &str = "/ commands  \u{b7}  @ mention";
-const PLACEHOLDER_GAP: Pixels = px(12.);
+/// What the placeholder says after naming the character.
+const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 
 /// `number` with a comma before every group of three digits but the first.
 pub(super) fn thousands_separated(number: usize) -> String {
@@ -162,25 +160,23 @@ impl ChatView {
         self.drawn_status.as_deref()
     }
 
-    /// What the empty composer says in a session with a character, or in one without: whom the
-    /// message goes to, and what else can be typed.
-    fn placeholder(&self) -> (String, Option<&'static str>) {
-        let character = self
-            .shown()
-            .and_then(|shown| shown.authors.character_name());
-        match character {
-            Some(name) => (format!("Message {name}\u{2026}"), Some(PLACEHOLDER_HINTS)),
-            None => ("Message\u{2026}".to_owned(), None),
+    /// The character of the session now shown, whom the composer's messages go to.
+    fn addressee(&self) -> Option<&str> {
+        self.shown()?.authors.character_name()
+    }
+
+    /// What a screen reader calls the composer.
+    fn composer_name(&self) -> String {
+        match self.addressee() {
+            Some(character) => format!("Message {character}"),
+            None => "Message".to_owned(),
         }
     }
 
-    /// The whole of what the empty composer says, which a narrow chat shows in part and a screen
-    /// reader reads as the field's name.
+    /// What the empty composer says, in a session with a character or in one without.
     pub fn composer_placeholder(&self) -> String {
-        match self.placeholder() {
-            (message, Some(hints)) => format!("{message} {hints}"),
-            (message, None) => message,
-        }
+        let hints = self.addressee().map_or("", |_| PLACEHOLDER_HINTS);
+        format!("{}\u{2026}{hints}", self.composer_name())
     }
 
     /// Whether the composer's round button, Send or Stop, has the keyboard focus.
@@ -347,33 +343,17 @@ impl ChatView {
     /// The empty composer's text, over the line that typing starts on. The text area's own
     /// placeholder is cut in the middle of a letter where it is wider than the field.
     fn placeholder_line(&self, cx: &App) -> Div {
-        let (message, hints) = self.placeholder();
-        // Hints without room for all of them wrap to a second line, which is not shown.
-        h_flex()
+        div()
+            .debug_selector(|| PLACEHOLDER_SELECTOR.to_owned())
             .absolute()
             .top(BODY_PADDING_TOP)
             .left(BODY_PADDING_X)
             .right(BODY_PADDING_X)
-            .h(TYPED_LINE_HEIGHT)
-            .overflow_hidden()
-            .flex_wrap()
-            .gap_x(PLACEHOLDER_GAP)
+            .truncate()
             .text_size(cx.theme().font_size)
             .line_height(TYPED_LINE_HEIGHT)
             .text_color(cx.theme().muted_foreground)
-            .child(
-                div()
-                    .debug_selector(|| PLACEHOLDER_SELECTOR.to_owned())
-                    .max_w_full()
-                    .truncate()
-                    .child(message),
-            )
-            .children(hints.map(|hints| {
-                div()
-                    .debug_selector(|| PLACEHOLDER_HINTS_SELECTOR.to_owned())
-                    .whitespace_nowrap()
-                    .child(hints)
-            }))
+            .child(self.composer_placeholder())
     }
 
     fn composer_body(&self, cx: &mut Context<Self>) -> Div {
@@ -426,7 +406,7 @@ impl ChatView {
                     .with_size(FIELD_SIZE)
                     .text_size(cx.theme().font_size)
                     .line_height(TYPED_LINE_HEIGHT)
-                    .aria_label(self.composer_placeholder()),
+                    .aria_label(self.composer_name()),
             )
     }
 

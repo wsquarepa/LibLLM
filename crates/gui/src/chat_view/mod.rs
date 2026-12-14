@@ -129,9 +129,8 @@ pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
 /// Names the line shown in place of the messages while no session is open.
 pub const NO_SESSION_SELECTOR: &str = "chat-no-session";
-/// Names the empty composer's text up to its hints, then the hints.
+/// Names the empty composer's text.
 pub const PLACEHOLDER_SELECTOR: &str = "composer-placeholder";
-pub const PLACEHOLDER_HINTS_SELECTOR: &str = "composer-placeholder-hints";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
 pub const DOCKED_BANNER_SELECTOR: &str = "docked-banner";
 /// Names the close button of the docked banner.

@@ -15,6 +15,7 @@ use super::modals::Modal;
 use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::{AppView, feedback};
+use crate::cast::CastMember;
 use crate::edit_group::{EditGroupDialog, EditGroupEvent, Next, StoredGroup};
 use crate::group_settings::GroupChoices;
 
@@ -34,7 +35,9 @@ fn read_group(
             tracing::warn!(session_id = id, character_id = %member.id, "app_view.cast_member_deleted");
             continue;
         }
-        members.push((member.id.clone(), card.name, member.talkativeness));
+        let id = member.id.clone();
+        let name = card.name.into();
+        members.push((CastMember { id, name }, member.talkativeness));
     }
     let characters = characters::list_characters(db)?;
     let pictures = read_pictures(db, characters.iter().map(|entry| &entry.id), live);

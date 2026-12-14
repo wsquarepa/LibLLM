@@ -438,11 +438,10 @@ impl NewChatWizard {
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        let chosen = &self.character.cast;
-        let cast = match chosen.members() {
+        let cast = match self.character.cast.members() {
             [] => return,
             [character] => ChosenCast::Character(character.id.clone()),
-            _ => ChosenCast::Group(self.group_settings().read(cx).choices(chosen, cx)),
+            _ => ChosenCast::Group(self.group_settings().read(cx).choices(cx)),
         };
         let persona = match self.persona() {
             PersonaPick::Undecided => return,

@@ -83,7 +83,7 @@ pub fn edit_group_remove_selector(id: Uuid) -> String {
 /// A stored group as the dialog opens with it.
 pub(crate) struct StoredGroup {
     /// In cast order, each with its stored name and talkativeness.
-    pub(crate) members: Vec<(CharacterId, String, f32)>,
+    pub(crate) members: Vec<(CastMember, f32)>,
     pub(crate) chat_mode: ChatMode,
     /// Empty for none.
     pub(crate) scenario: String,
@@ -182,17 +182,15 @@ impl EditGroupDialog {
                 cx.notify();
             }
         });
-        let members = Cast::stored(stored.members.iter().map(|(id, name, _)| CastMember {
-            id: id.clone(),
-            name: name.clone().into(),
-        }));
-        let seeded = stored
-            .members
-            .into_iter()
-            .map(|(id, name, talkativeness)| (id, name.into(), talkativeness))
-            .collect();
+        let members = Cast::stored(stored.members.iter().map(|(member, _)| member.clone()));
         settings.update(cx, |settings, cx| {
-            settings.seed(seeded, stored.chat_mode, &stored.scenario, window, cx);
+            settings.seed(
+                stored.members,
+                stored.chat_mode,
+                &stored.scenario,
+                window,
+                cx,
+            );
         });
         let joinable = stored
             .characters
@@ -203,7 +201,7 @@ impl EditGroupDialog {
                 name: entry.name.into(),
             })
             .collect();
-        let opening = settings.read(cx).choices(&members, cx);
+        let opening = settings.read(cx).choices(cx);
         Self {
             tab: EditTab::Cast,
             members,
@@ -256,7 +254,7 @@ impl EditGroupDialog {
     }
 
     fn choices(&self, cx: &App) -> GroupChoices {
-        self.settings.read(cx).choices(&self.members, cx)
+        self.settings.read(cx).choices(cx)
     }
 
     /// Whether anything differs from what the dialog opened with.

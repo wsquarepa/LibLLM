@@ -28,7 +28,7 @@ use gpui::{
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 
-use crate::cast::{Cast, CastMember};
+use crate::cast::CastMember;
 use crate::detail_panel::section_label;
 use crate::dialog_controls::pointer_slider;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
@@ -151,7 +151,7 @@ impl GroupSettings {
     /// talkativeness as stored, `chat_mode` and `scenario`.
     pub(crate) fn seed(
         &mut self,
-        members: Vec<(CharacterId, SharedString, f32)>,
+        members: Vec<(CastMember, f32)>,
         chat_mode: ChatMode,
         scenario: &str,
         window: &mut Window,
@@ -173,25 +173,20 @@ impl GroupSettings {
             .collect();
         let members = members
             .iter()
-            .cloned()
-            .map(|CastMember { id, name }| {
-                let talkativeness = chosen.get(&id).copied().unwrap_or(DEFAULT_TALKATIVENESS);
-                (id, name, talkativeness)
+            .map(|member| {
+                let chosen = chosen.get(&member.id).copied();
+                (member.clone(), chosen.unwrap_or(DEFAULT_TALKATIVENESS))
             })
             .collect();
         self.show_members(members, cx);
     }
 
     /// Shows a slider for each of `members`, in order, at its talkativeness.
-    fn show_members(
-        &mut self,
-        members: Vec<(CharacterId, SharedString, f32)>,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_members(&mut self, members: Vec<(CastMember, f32)>, cx: &mut Context<Self>) {
         let notches = talkativeness_notches(members.len());
         self.members = members
             .into_iter()
-            .map(|(id, name, talkativeness)| {
+            .map(|(CastMember { id, name }, talkativeness)| {
                 let slider = cx.new(|_| {
                     SliderState::new()
                         .min(0.)
@@ -225,10 +220,11 @@ impl GroupSettings {
         }
     }
 
-    /// What is shown chosen, for a group of `cast`.
-    pub(crate) fn choices(&self, cast: &Cast, cx: &App) -> GroupChoices {
+    /// What is shown chosen.
+    pub(crate) fn choices(&self, cx: &App) -> GroupChoices {
+        let members = self.members.iter().map(|member| member.id.clone());
         GroupChoices {
-            members: cast.ids(),
+            members: members.collect(),
             talkativeness: self.talkativeness(),
             chat_mode: self.chat_mode(),
             scenario: self.scenario(cx),

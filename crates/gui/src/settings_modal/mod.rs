@@ -64,7 +64,8 @@ pub use self::row_operation::{
 };
 pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
-use self::text::{TextEntry, TextSetting};
+pub(crate) use self::text::write_failure_text;
+use self::text::{TextEntry, TextSetting, refusal_text};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{dialog_size, room, tab_stop_focus};
@@ -1162,7 +1163,7 @@ impl SettingsModal {
             if asked.contains(&name) {
                 let refusal = refusals.iter().find(|refusal| refusal.field() == name);
                 entry.typed = false;
-                entry.refusal = refusal.map(|refusal| refusal.to_string().into());
+                entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
             }
         }
         cx.notify();
@@ -1184,7 +1185,7 @@ impl SettingsModal {
             Err(error) => match error.downcast_ref() {
                 Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
-                    self.notice = Some(RowStatus::failed(format!("{error:#}")));
+                    self.notice = Some(RowStatus::failed(write_failure_text(error)));
                     return;
                 }
             },
@@ -1198,12 +1199,15 @@ impl SettingsModal {
                 entry.refusal = None;
                 let setting = entry.setting;
                 if setting.is_offered(auth_kind) && entry.text(cx) != setting.saved(settings) {
-                    entry.refusal = refusal.map(|refusal| refusal.to_string().into());
+                    entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
                     continue;
                 }
             }
             if let Some(refusal) = refusal {
-                self.notice = Some(RowStatus::failed(format!("Not saved: {refusal}")));
+                self.notice = Some(RowStatus::failed(format!(
+                    "Not saved: {}",
+                    refusal_text(refusal)
+                )));
             }
         }
     }

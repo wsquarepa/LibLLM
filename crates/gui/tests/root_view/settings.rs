@@ -1099,9 +1099,12 @@ async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved
     click(&mut visual, TEST_CONNECTION_SELECTOR);
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
-    assert!(error.contains("api_url"), "{error}");
+    assert_eq!(error, "API URL must start with http:// or https://");
     let not_run = settings_error(&view, &visual).expect("the header says the test did not run");
-    assert!(not_run.contains("api_url"), "{not_run}");
+    assert_eq!(
+        not_run,
+        "Not started: API URL must start with http:// or https://"
+    );
     let saved = saved_config();
     assert_eq!(saved.api_url, None);
     assert_eq!(
@@ -1122,7 +1125,7 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
     type_into(&mut visual, Field::ApiUrl.selector(), "not a url");
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
-    assert!(error.contains("api_url"), "{error}");
+    assert_eq!(error, "API URL must start with http:// or https://");
     assert_eq!(settings_error(&view, &visual), None);
     assert_eq!(saved_config().api_url, None);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
@@ -1466,7 +1469,7 @@ async fn an_invalid_header_name_is_refused_inline_and_not_saved(cx: &mut TestApp
 
     let error =
         refusal(&view, &visual, Row::AuthField(Field::HeaderName)).expect("the refusal is shown");
-    assert!(error.contains("auth.header_name"), "{error}");
+    assert!(error.starts_with("Header name must be "), "{error}");
     assert_eq!(saved_config_text(), before);
 }
 
@@ -1576,63 +1579,66 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
             "trigger",
             NumberSetting::TriggerPercent,
             "0",
-            "summarization.trigger_percent",
+            "Trigger at % of context",
         ),
         (
             "trigger",
             NumberSetting::TriggerPercent,
             "101",
-            "summarization.trigger_percent",
+            "Trigger at % of context",
         ),
         (
             "trigger",
             NumberSetting::TriggerPercent,
             "-5",
-            "summarization.trigger_percent",
+            "Trigger at % of context",
         ),
         (
             "kept verbatim",
             NumberSetting::KeptMessages,
             "0",
-            "summarization.keep_last",
+            "Messages kept verbatim",
         ),
         (
             "context size",
             NumberSetting::ContextSize,
             "0",
-            "summarization.context_size",
+            "Context size",
         ),
         (
             "per-file",
             NumberSetting::PerFileBytes,
             "0",
-            "files.per_file_bytes",
+            "Per-file limit",
         ),
         (
             "per-file",
             NumberSetting::PerFileBytes,
             "-1",
-            "files.per_file_bytes",
+            "Per-file limit",
         ),
         (
             "per-message",
             NumberSetting::PerMessageBytes,
             "0",
-            "files.per_message_bytes",
+            "Per-message limit",
         ),
         (
             "per-message",
             NumberSetting::PerMessageBytes,
             "many",
-            "files.per_message_bytes",
+            "Per-message limit",
         ),
     ];
-    for (query, number, text, field) in refused {
+    for (query, number, text, title) in refused {
         find_setting(&mut visual, query);
         type_into(&mut visual, number_selector(number), text);
 
         let error = refusal(&view, &visual, Row::Number(number)).expect("the refusal is shown");
-        assert!(error.contains(&format!("{field}: {text:?} ")), "{error}");
+        assert!(
+            error.starts_with(&format!("{title} must be a whole number ")),
+            "{error}"
+        );
         assert_eq!(config_file(), before, "{text:?} was saved");
     }
 }
@@ -1674,9 +1680,7 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
         .expect("the refusal is shown");
         assert_eq!(
             error,
-            format!(
-                "group_chat.max_consecutive_turns: {refused:?} is not a whole number from 1 to 50"
-            )
+            format!("Max consecutive replies must be a whole number from 1 to 50, not {refused:?}")
         );
         assert_eq!(saved_config().group_chat.max_consecutive_turns, 12);
     }
@@ -1758,7 +1762,7 @@ async fn an_invalid_summary_url_is_refused_inline_and_names_its_own_setting(
     type_into(&mut visual, SUMMARY_API_URL_SELECTOR, "not a url");
 
     let error = refusal(&view, &visual, Row::SummaryApiUrl).expect("the refusal is shown");
-    assert!(error.contains("summarization.api_url"), "{error}");
+    assert!(error.starts_with("Summary API URL must start "), "{error}");
     assert_eq!(saved_config().summarization.api_url, None);
 }
 
@@ -1821,7 +1825,10 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     keys(&mut visual, filter_shortcut());
     let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
         .expect("the refusal is shown");
-    assert!(error.contains("summarization.prompt"), "{error}");
+    assert!(
+        error.starts_with("Conversation summary prompt cannot be empty"),
+        "{error}"
+    );
     let status = leak(settings_status_selector(Row::Prompt(
         PromptKind::Conversation,
     )));
@@ -2803,7 +2810,10 @@ async fn a_refusal_for_a_row_no_longer_offered_shows_in_the_header(cx: &mut Test
     type_into(&mut visual, Field::BasicUsername.selector(), "ada");
 
     let error = settings_error(&view, &visual).expect("the header says why");
-    assert!(error.contains("auth.basic_username"), "{error}");
+    assert!(
+        error.starts_with("Not saved: Username does not apply to "),
+        "{error}"
+    );
 }
 
 #[gpui::test]
@@ -2823,11 +2833,14 @@ async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut 
 
         let (error, says) = if reopened {
             assert_eq!(refusal(&view, &visual, Row::ApiUrl), None);
-            (settings_error(&view, &visual), "Not saved: api_url")
+            (
+                settings_error(&view, &visual),
+                "Not saved: API URL must start",
+            )
         } else {
             (
                 sidebar_error(&view, &visual),
-                "A change in Settings was not saved: api_url",
+                "A change in Settings was not saved: API URL must start",
             )
         };
         let error = error.expect("the refusal is reported");

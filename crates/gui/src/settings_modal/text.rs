@@ -1,7 +1,9 @@
 //! The settings typed as text, as one list: what each is, what its input holds and why a change of
 //! it was refused.
 
-use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
+use adamantine_app::settings::{
+    NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
+};
 use adamantine_core::config::AuthKind;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString,
@@ -99,6 +101,25 @@ impl TextSetting {
             Self::SummaryUrl => SettingChange::SummaryApiUrl(text),
             Self::Prompt(kind) => SettingChange::Prompt(kind, text),
         }
+    }
+}
+
+/// Why a change was refused, naming the setting by the title of its row.
+pub(super) fn refusal_text(refusal: &SettingRefusal) -> String {
+    // Only a setting typed as text is ever refused.
+    let setting = TextSetting::all().find(|setting| setting.name() == refusal.field());
+    let title = setting.map_or(refusal.field(), |setting| setting.row().title());
+    format!("{title} {refusal}")
+}
+
+/// Why a write of settings left something unsaved, naming each refused setting by its title.
+pub(crate) fn write_failure_text(error: &anyhow::Error) -> String {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => {
+            let texts: Vec<_> = refusals.iter().map(refusal_text).collect();
+            texts.join("; ")
+        }
+        Some(SettingsWriteError::Config(_)) | None => format!("{error:#}"),
     }
 }
 

@@ -20,7 +20,7 @@ use crate::chat_view::ChatView;
 use crate::edit_group::Next;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
-use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
+use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal, write_failure_text};
 use crate::{theme, tokio_bridge};
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
@@ -343,7 +343,10 @@ impl AppView {
         if let Err(error) = &outcome {
             tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
             if self.settings_modal().is_none() {
-                let message = format!("A change in Settings was not saved: {error:#}");
+                let message = format!(
+                    "A change in Settings was not saved: {}",
+                    write_failure_text(error)
+                );
                 self.fail_in_sidebar(message, cx);
             }
         }
@@ -496,7 +499,7 @@ impl AppView {
             |view, written, window, cx| match written {
                 Ok(()) => then(view, window, cx),
                 Err(error) => {
-                    let message = format!("Not started: {error:#}");
+                    let message = format!("Not started: {}", write_failure_text(&error));
                     view.show_settings_error(message, cx);
                 }
             },

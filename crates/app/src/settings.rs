@@ -13,7 +13,6 @@ use adamantine_core::config::{
 };
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
-use adamantine_core::text::error_chain;
 use adamantine_protocol::client::{ApiClient, validate_header_name};
 use thiserror::Error;
 use uuid::Uuid;
@@ -336,8 +335,10 @@ impl NumberSetting {
             .ok_or_else(|| SettingRefusal::Invalid {
                 field,
                 reason: match max {
-                    None => format!("{text:?} is not a whole number of {min} or more"),
-                    Some(max) => format!("{text:?} is not a whole number from {min} to {max}"),
+                    None => format!("must be a whole number of {min} or more, not {text:?}"),
+                    Some(max) => {
+                        format!("must be a whole number from {min} to {max}, not {text:?}")
+                    }
                 },
             })
     }
@@ -479,22 +480,22 @@ impl SettingChange {
     }
 }
 
-/// Why one change was not made.
+/// Why one change was not made, in words that follow the setting's name, such as "must start with
+/// http:// or https://". The name is the reader's: [`SettingRefusal::field`] in a log, the title
+/// the setting has on screen in the app.
 #[derive(Debug, Error)]
 pub enum SettingRefusal {
-    #[error("{field} is not editable here: Set by {variable}")]
+    #[error("cannot be changed here, because {variable} sets it")]
     Overridden {
         field: &'static str,
         variable: &'static str,
     },
-    #[error(
-        "{field} does not apply to the saved authentication mode ({file_mode}); choose its mode first"
-    )]
+    #[error("does not apply to the saved authentication mode ({file_mode}); choose its mode first")]
     AuthModeMismatch {
         field: &'static str,
         file_mode: AuthKind,
     },
-    #[error("{field}: {reason}")]
+    #[error("{reason}")]
     Invalid { field: &'static str, reason: String },
 }
 
@@ -520,8 +521,11 @@ pub enum SettingsWriteError {
 }
 
 fn joined(refusals: &[SettingRefusal]) -> String {
-    let refusals: Vec<_> = refusals.iter().map(ToString::to_string).collect();
-    refusals.join("; ")
+    let refusals = refusals.iter();
+    let named: Vec<_> = refusals
+        .map(|refusal| format!("{} {refusal}", refusal.field()))
+        .collect();
+    named.join("; ")
 }
 
 fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, SettingRefusal> {
@@ -547,7 +551,7 @@ fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingRefus
     if required && text.trim().is_empty() {
         return Err(SettingRefusal::Invalid {
             field: kind.field(),
-            reason: "the prompt cannot be empty; use Reset to default to restore it".to_owned(),
+            reason: "cannot be empty; use Reset to default to restore it".to_owned(),
         });
     }
     Ok(text)
@@ -563,9 +567,9 @@ fn set_auth_field(auth: &mut Auth, change: SettingChange) -> Result<(), SettingR
         (Auth::Header { name, .. }, SettingChange::HeaderName(v)) => {
             // An empty name is an entry in progress; the request refuses it until it is filled.
             if !v.is_empty() {
-                validate_header_name(&v).map_err(|error| SettingRefusal::Invalid {
+                validate_header_name(&v).map_err(|_| SettingRefusal::Invalid {
                     field,
-                    reason: error_chain(&error),
+                    reason: "must be a name that HTTP allows, such as X-Api-Key".to_owned(),
                 })?;
             }
             *name = v;
@@ -964,9 +968,10 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "api_url is not editable here: Set by ADAMANTINE_API_URL; auth.basic_username does \
-             not apply to the saved authentication mode (Bearer); choose its mode first; \
-             summarization.keep_last: \"many\" is not a whole number of 1 or more"
+            "api_url cannot be changed here, because ADAMANTINE_API_URL sets it; \
+             auth.basic_username does not apply to the saved authentication mode (Bearer); choose \
+             its mode first; summarization.keep_last must be a whole number of 1 or more, not \
+             \"many\""
         );
         let saved = adamantine_config::load().unwrap();
         assert_eq!(saved.api_url, bearer_config().api_url);
@@ -1014,7 +1019,10 @@ mod tests {
             let env = environment(&[(variable, "environment")]);
             assert_eq!(env.variable_for(setting), Some(variable));
             assert_eq!(Environment::default().variable_for(setting), None);
-            let refusal = format!("{} is not editable here: Set by {variable}", change.field());
+            let refusal = format!(
+                "{} cannot be changed here, because {variable} sets it",
+                change.field()
+            );
 
             let error =
                 write_settings(&adamantine_config::config_path(), &env, &[change]).unwrap_err();
@@ -1105,19 +1113,19 @@ mod tests {
         let url = || "ann:hunter2@localhost:5001".to_owned();
         assert_eq!(
             write(SettingChange::ApiUrl(url())),
-            "api_url: must start with http:// or https://"
+            "api_url must start with http:// or https://"
         );
         assert_eq!(
             write(SettingChange::SummaryApiUrl(url())),
-            "summarization.api_url: must start with http:// or https://"
+            "summarization.api_url must start with http:// or https://"
         );
         assert!(!adamantine_config::config_path().exists());
     }
 
     #[test]
     fn each_number_is_kept_under_its_own_key_within_its_bounds() {
-        const FROM_0: &str = "is not a whole number of 0 or more";
-        const FROM_1: &str = "is not a whole number of 1 or more";
+        const FROM_0: &str = "must be a whole number of 0 or more";
+        const FROM_1: &str = "must be a whole number of 1 or more";
         let key = |config: &Config, number: NumberSetting| {
             serde_json::to_value(config)
                 .unwrap()
@@ -1169,7 +1177,7 @@ mod tests {
                 "1",
                 "100",
                 "101",
-                "is not a whole number from 1 to 100",
+                "must be a whole number from 1 to 100",
             ),
             (NumberSetting::KeptMessages, "1", "8388608", "0", FROM_1),
             (
@@ -1177,7 +1185,7 @@ mod tests {
                 "1",
                 "50",
                 "51",
-                "is not a whole number from 1 to 50",
+                "must be a whole number from 1 to 50",
             ),
         ] {
             let apply = |text: &str| {
@@ -1193,7 +1201,7 @@ mod tests {
             for text in [over, "-1", "2.5", "many", ""] {
                 assert_eq!(
                     apply(text).map(drop).unwrap_err().to_string(),
-                    format!("{}: {text:?} {reason}", number.field())
+                    format!("{reason}, not {text:?}")
                 );
             }
         }
@@ -1269,7 +1277,7 @@ mod tests {
         let error = write("bad name").unwrap_err();
 
         assert!(
-            error.to_string().starts_with("auth.header_name: "),
+            error.to_string().starts_with("auth.header_name must be "),
             "{error}"
         );
         assert_eq!(

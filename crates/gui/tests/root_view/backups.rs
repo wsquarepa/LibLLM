@@ -808,7 +808,10 @@ async fn the_backup_switch_and_a_retention_number_are_saved_to_config(cx: &mut T
     );
     let error = refusal(&view, &visual, Row::Number(NumberSetting::KeepAllDays))
         .expect("the refusal is shown");
-    assert!(error.contains("backup.keep_all_days"), "{error}");
+    assert_eq!(
+        error,
+        "Keep all (days) must be a whole number of 0 or more, not \"three\""
+    );
     assert_eq!(saved_config().backup.keep_all_days, 3);
 
     keys(&mut visual, filter_shortcut());
@@ -951,7 +954,7 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
     wait_for_restore(&view, &mut visual);
 
     let error = settings_error(&view, &visual).expect("the header says why");
-    assert!(error.contains("api_url"), "{error}");
+    assert!(error.starts_with("Not started: API URL "), "{error}");
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
 
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));

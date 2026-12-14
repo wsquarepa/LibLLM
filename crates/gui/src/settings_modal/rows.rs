@@ -496,13 +496,13 @@ impl SettingsModal {
             ),
             Row::BackUpNow => (
                 locked_note,
-                button(
+                self.operation_button(
+                    row,
                     BACK_UP_NOW_SELECTOR,
-                    Button::new(BACK_UP_NOW_SELECTOR)
-                        .label("Back up")
-                        .accessibility_label(title)
-                        .disabled(self.backups.actions_blocked())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::BackUpNow))),
+                    "Back up",
+                    self.backups.actions_blocked(),
+                    SettingsEvent::BackUpNow,
+                    cx,
                 ),
             ),
             Row::Verify => (locked_note, self.verify_control(cx)),
@@ -519,15 +519,13 @@ impl SettingsModal {
             ),
             Row::ReplaceDatabase => (
                 locked_note,
-                button(
+                self.operation_button(
+                    row,
                     REPLACE_DATABASE_SELECTOR,
-                    Button::new(REPLACE_DATABASE_SELECTOR)
-                        .label("Replace…")
-                        .accessibility_label(title)
-                        .disabled(self.backups.actions_blocked())
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ReplaceDatabase)),
-                        ),
+                    "Replace…",
+                    self.backups.actions_blocked(),
+                    SettingsEvent::ReplaceDatabase,
+                    cx,
                 ),
             ),
             Row::ExportDatabase => (
@@ -543,9 +541,11 @@ impl SettingsModal {
                 ),
             ),
             Row::BackupPoints => {
-                return self
-                    .backup_point_list(cx)
+                return v_flex()
+                    .w_full()
                     .debug_selector(move || settings_row_selector(row))
+                    .child(line(title, description, None, None, div(), cx))
+                    .child(self.backup_point_list(cx))
                     .into_any_element();
             }
             Row::BackupsEnabled => (

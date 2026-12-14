@@ -40,11 +40,12 @@ const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
 pub const INDEX_UNAVAILABLE_NOTE: &str =
     "Unavailable while the backup index cannot open; Backup points has the steps to fix it.";
 
-/// Two lines of text.
-const POINT_ROW_HEIGHT: Pixels = px(40.);
-/// Three lines of text.
-const NARROW_POINT_ROW_HEIGHT: Pixels = px(60.);
-/// Below this width of Settings a point's facts take two lines.
+/// Two lines of text, the first as tall as its buttons, and room between the rows.
+const POINT_ROW_HEIGHT: Pixels = px(48.);
+/// Three lines of text, a line of buttons, and room between the rows.
+const NARROW_POINT_ROW_HEIGHT: Pixels = px(88.);
+/// Below this width of Settings a point's facts take two lines and its buttons a line of their
+/// own.
 const NARROW_BELOW: Pixels = px(640.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
@@ -95,13 +96,6 @@ impl PointAction {
         }
     }
 
-    fn icon(self) -> IconName {
-        match self {
-            PointAction::Restore => IconName::RotateCcw,
-            PointAction::CheckWithPasskey => IconName::KeyRound,
-        }
-    }
-
     fn selector(self, id: &str) -> String {
         match self {
             PointAction::Restore => restore_selector(id),
@@ -125,7 +119,7 @@ impl PointAction {
 }
 
 /// The actions `point` offers, in the order [`PointAction::ALL`] gives.
-fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use<'_> {
+fn point_actions(point: &BackupPoint) -> impl DoubleEndedIterator<Item = PointAction> + use<'_> {
     PointAction::ALL
         .into_iter()
         .filter(|action| action.offered_for(point))
@@ -398,8 +392,14 @@ impl SettingsModal {
         ];
         let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
         let shown_facts = facts.join(" \u{b7} ");
+        let buttons = Some(self.point_action_buttons(point, cx));
+        let (beside, below) = if self.backups.row_height == NARROW_POINT_ROW_HEIGHT {
+            (None, buttons)
+        } else {
+            (buttons, None)
+        };
         Some(
-            h_flex()
+            v_flex()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
                 .role(Role::ListBoxOption)
@@ -408,34 +408,35 @@ impl SettingsModal {
                 .w_full()
                 .h(self.backups.row_height)
                 .px_1()
-                .gap(COLUMN_GAP)
+                .justify_center()
                 .rounded(cx.theme().radius)
                 .text_size(SECONDARY_SIZE)
                 .when(selected, |row| row.bg(cx.theme().accent))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
+                    h_flex()
+                        .gap(COLUMN_GAP)
                         .child(
                             div()
                                 .debug_selector({
                                     let date = backup_point_date_selector(&point.id);
                                     move || date
                                 })
+                                .flex_1()
                                 .truncate()
                                 .child(when),
                         )
-                        .child(
-                            div()
-                                .debug_selector({
-                                    let facts = backup_point_facts_selector(&point.id);
-                                    move || facts
-                                })
-                                .text_color(cx.theme().muted_foreground)
-                                .child(shown_facts),
-                        ),
+                        .children(beside),
                 )
-                .child(self.point_action_buttons(point, cx))
+                .child(
+                    div()
+                        .debug_selector({
+                            let facts = backup_point_facts_selector(&point.id);
+                            move || facts
+                        })
+                        .text_color(cx.theme().muted_foreground)
+                        .child(shown_facts),
+                )
+                .children(below)
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -448,33 +449,34 @@ impl SettingsModal {
         )
     }
 
-    /// A button for each action `point` offers, at the end of its row.
+    /// A button for each action `point` offers, at the end of its row: Restore, which every
+    /// point offers, last and in words, and the others as icons before it.
     fn point_action_buttons(&self, point: &BackupPoint, cx: &mut Context<Self>) -> gpui::Div {
         let blocked = self.backups.actions_blocked();
-        let buttons = point_actions(point).map(|action| {
+        let buttons = point_actions(point).rev().map(|action| {
             let selector = action.selector(&point.id);
             let event = action.event(point);
+            let button = Button::new(SharedString::from(selector.clone()));
             div()
                 .debug_selector({
                     let selector = selector.clone();
                     move || selector
                 })
                 .child(
-                    Button::new(SharedString::from(selector))
-                        .ghost()
-                        .size(ACTION_SIZE)
-                        .p_0()
-                        .child(Icon::new(action.icon()).with_size(ACTION_ICON_SIZE))
-                        .accessibility_label(action.label())
-                        .tooltip(action.label())
-                        .disabled(blocked)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
+                    match action {
+                        PointAction::Restore => button.small().label(action.label()),
+                        PointAction::CheckWithPasskey => button
+                            .ghost()
+                            .size(ACTION_SIZE)
+                            .p_0()
+                            .child(Icon::new(IconName::KeyRound).with_size(ACTION_ICON_SIZE))
+                            .accessibility_label(action.label())
+                            .tooltip(action.label()),
+                    }
+                    .disabled(blocked)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
                 )
         });
-        let stacked = self.backups.row_height == NARROW_POINT_ROW_HEIGHT;
-        h_flex()
-            .flex_shrink_0()
-            .when(stacked, gpui::Styled::flex_col)
-            .children(buttons)
+        h_flex().flex_shrink_0().gap(COLUMN_GAP).children(buttons)
     }
 }

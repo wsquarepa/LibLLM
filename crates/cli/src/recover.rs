@@ -166,7 +166,7 @@ impl Recovery<'_> {
             .iter()
             .map(|point| {
                 let row = format!(
-                    "{}  {}  {:>8}",
+                    "{}  {:<7}  {:>8}",
                     format_relative(now, point.created_at),
                     point.kind_label(),
                     plain_size(point)
@@ -566,12 +566,12 @@ fn print_menu_choice(point: &BackupPoint) {
         KeyStatus::Current => "current passkey".to_owned(),
         KeyStatus::Archived(fp) => format!("archived, passkey fingerprint: {fp}"),
         KeyStatus::ArchivedUnknown => "archived, fingerprint unknown".to_owned(),
-        KeyStatus::Unencrypted => "unencrypted chain".to_owned(),
+        KeyStatus::Unencrypted => "not encrypted".to_owned(),
         KeyStatus::BaseMissing => "base missing, key unknown".to_owned(),
     };
     println!();
     println!("Backup ID:        {}", point.id);
-    println!("Chain root:       {}", point.chain_root);
+    println!("Full backup:      {}", point.chain_root);
     println!("Type:             {}", point.kind_label());
     println!("Plaintext size:   {}", plain_size(point));
     println!("Stored size:      {}", point.size_label());

@@ -15,10 +15,11 @@ use adamantine_gui::app_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, Field,
-    INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
-    Row, Section, VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector,
-    section_selector, settings_row_selector,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR,
+    EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
+    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
+    backup_point_selector, number_selector, restore_selector, section_selector,
+    settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -28,7 +29,7 @@ use tokio::runtime::Runtime;
 use crate::support::*;
 
 #[gpui::test]
-async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_unencrypted(
+async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_not_encrypted(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -49,6 +50,35 @@ async fn data_and_security_lists_a_plaintext_directorys_points_newest_first_as_u
     assert_eq!(listed_points(&view, &visual), expected);
     assert!(rendered(&mut visual, "settings-heading-Backups").is_some());
     assert!(rendered(&mut visual, leak(backup_point_selector(&expected[0].0))).is_some());
+}
+
+#[gpui::test]
+async fn the_point_list_has_a_heading_a_labelled_restore_and_buttons_of_one_width(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = data_and_security_with_one_point(cx);
+
+    let heading = bounds_of(&mut visual, "settings-title-Backup points");
+    let [point] = &indexed_points_newest_first()[..] else {
+        panic!("one point is taken");
+    };
+    let row = bounds_of(&mut visual, leak(backup_point_selector(point)));
+    assert!(heading.bottom() <= row.top(), "{heading:?} {row:?}");
+    let restore = bounds_of(&mut visual, leak(restore_selector(point)));
+    assert!(
+        restore.size.width > restore.size.height * 2.,
+        "{restore:?} has room for its word"
+    );
+    let buttons = [
+        BACK_UP_NOW_SELECTOR,
+        VERIFY_SELECTOR,
+        REBUILD_INDEX_SELECTOR,
+        REPLACE_DATABASE_SELECTOR,
+        EXPORT_DATABASE_SELECTOR,
+    ]
+    .map(|button| bounds_of(&mut visual, button).size.width);
+    assert_eq!(buttons, [buttons[0]; 5]);
 }
 
 #[gpui::test]
@@ -219,6 +249,7 @@ fn back_up_now_succeeds_then_fails_and_moves_no_row(
     visual: &mut VisualTestContext,
 ) {
     wait_for_listed_points(view, visual, 1);
+    scroll_settings_to(visual, BACK_UP_NOW_SELECTOR);
     let idle = reporting_rows(visual);
 
     click(visual, BACK_UP_NOW_SELECTOR);
@@ -245,7 +276,7 @@ async fn what_back_up_now_says_in_its_row_moves_no_row_at_the_smallest_window(
     let startup = plaintext_startup();
     take_points(1);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.simulate_resize(size(px(480.), px(360.)));
     open_settings_at(&mut visual, Section::DataSecurity);
 
     back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
@@ -836,7 +867,7 @@ async fn back_up_now_and_a_retention_number_work_from_the_keyboard(cx: &mut Test
 
     keys(&mut visual, "shift-tab shift-tab shift-tab");
     keys(&mut visual, "ctrl-a");
-    type_text(&mut visual, "rebase ceiling");
+    type_text(&mut visual, "between full backups");
     keys(&mut visual, "tab tab tab");
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "4");

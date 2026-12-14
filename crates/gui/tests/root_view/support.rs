@@ -1619,6 +1619,12 @@ const SETTINGS_HEADER_HEIGHT: Pixels = px(56.);
 /// Scrolls the rows of Settings until `selector` is inside the dialog, then clicks it. Scrolling
 /// leaves the focus where it was.
 pub(crate) fn click_in_settings(visual: &mut VisualTestContext, selector: &'static str) {
+    scroll_settings_to(visual, selector);
+    click(visual, selector);
+}
+
+/// Scrolls Settings until all of the control named `selector` is in view.
+pub(crate) fn scroll_settings_to(visual: &mut VisualTestContext, selector: &'static str) {
     let dialog = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
     let rows = point(dialog.right() - px(40.), dialog.center().y);
     for _ in 0..WAIT_STEPS {
@@ -1628,7 +1634,7 @@ pub(crate) fn click_in_settings(visual: &mut VisualTestContext, selector: &'stat
         } else if control.top() < dialog.top() + SETTINGS_HEADER_HEIGHT {
             px(40.)
         } else {
-            return click(visual, selector);
+            return;
         };
         visual.simulate_event(ScrollEvent {
             position: rows,

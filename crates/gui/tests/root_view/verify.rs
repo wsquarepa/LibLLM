@@ -174,10 +174,10 @@ async fn a_full_check_replays_the_current_chain_and_reports_the_archived_one_wit
     let lines: Vec<&str> = result.lines().collect();
     assert_eq!(lines.len(), 2, "{result}");
     assert_eq!(lines[0], "Checked 3 backup points. No errors found.");
-    assert!(lines[1].starts_with("Chain from "), "{result}");
-    assert!(lines[1].contains("Archived key "), "{result}");
+    assert!(lines[1].starts_with("Backup from "), "{result}");
+    assert!(lines[1].contains("Earlier passkey ("), "{result}");
     assert!(
-        lines[1].ends_with(": Not replayed: needs the passkey it was made with"),
+        lines[1].ends_with(": not checked in full, which needs the passkey it was made with"),
         "{result}"
     );
     assert_eq!(
@@ -222,7 +222,7 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     submit_passkey_question(&mut visual);
     assert_eq!(
         question_error(&shown).as_deref(),
-        Some("That passkey does not open this chain.")
+        Some("That passkey does not open this backup.")
     );
     assert_eq!(verify_result(&view, &visual), None);
 
@@ -462,7 +462,7 @@ async fn a_full_check_that_ends_after_settings_closed_tells_what_it_did_not_repl
     assert_report_text(
         &shown,
         "The backup check finished",
-        &["Not replayed: needs the passkey it was made with"],
+        &["not checked in full, which needs the passkey it was made with"],
     );
 }
 
@@ -505,7 +505,7 @@ async fn closing_while_a_chains_passkey_is_checked_leaves_the_chain_unchecked(
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(
         question_error(&shown).as_deref(),
-        Some("The window is closing, so the chain was not checked.")
+        Some("The window is closing, so the backup was not checked.")
     );
     assert!(
         !shown.borrow().iter().any(|text| matches!(

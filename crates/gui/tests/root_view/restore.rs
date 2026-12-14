@@ -423,7 +423,11 @@ async fn a_backup_points_row_shows_its_key_whole_in_every_window(cx: &mut TestAp
         let facts = bounds_of(&mut visual, leak(backup_point_facts_selector(&archived)));
 
         assert_eq!((facts.size.height / px(19.)).round(), lines, "{facts:?}");
-        assert!(facts.bottom() <= row.bottom(), "{facts:?} in {row:?}");
+        for button in [restore_selector, check_with_passkey_selector] {
+            let button = bounds_of(&mut visual, leak(button(&archived)));
+            assert!(button.bottom() <= row.bottom(), "{button:?} in {row:?}");
+            assert!(!button.intersects(&facts), "{button:?} on {facts:?}");
+        }
     }
 }
 
@@ -444,12 +448,12 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         rendered(&mut visual, leak(backup_point_selector(&archived))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 1);
-    assert!(last_question(&shown).1.contains("Archived key "));
+    assert!(last_question(&shown).1.contains("Earlier passkey ("));
 
     submit_passkey_question(&mut visual);
     assert_eq!(
         question_error(&shown).as_deref(),
-        Some("Enter the passkey this chain was made with.")
+        Some("Enter the passkey this backup was made with.")
     );
 
     click(&mut visual, CONFIRM_PASSKEY_SELECTOR);
@@ -457,7 +461,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
     submit_passkey_question(&mut visual);
     assert_eq!(
         question_error(&shown).as_deref(),
-        Some("That passkey does not open this chain.")
+        Some("That passkey does not open this backup.")
     );
     assert_eq!(
         safety_copies(),

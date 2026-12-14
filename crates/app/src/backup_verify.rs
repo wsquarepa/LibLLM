@@ -25,7 +25,7 @@ use crate::operation_progress::OperationProgress;
 use adamantine_core::crypto::{KeySet, derive_key_set};
 
 /// What a Full check says of an archived chain it leaves out.
-const NOT_REPLAYED: &str = "Not replayed: needs the passkey it was made with";
+const NOT_REPLAYED: &str = "not checked in full, which needs the passkey it was made with";
 
 /// How much Verify checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +86,14 @@ impl VerifyReport {
         format!("{checked} {found}")
     }
 
-    /// The summary, then every archived chain left out ("Chain from 2026-11-30 11:05 · 3h,
-    /// Archived key 1a2b3c4d: Not replayed: needs the passkey it was made with") and every
-    /// error, one per line.
+    /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05 · 3h,
+    /// Earlier passkey (1a2b3c4d): not checked in full, which needs the passkey it was made
+    /// with") and every error, one per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
             .chain(self.not_replayed.iter().map(|root| {
                 format!(
-                    "Chain from {}, {}: {NOT_REPLAYED}",
+                    "Backup from {}, {}: {NOT_REPLAYED}",
                     root.when_label(),
                     root.key_status_label()
                 )
@@ -111,7 +111,7 @@ fn points(count: usize) -> &'static str {
 /// Why "Check with its passkey…" did not accept a passkey.
 #[derive(Debug, Error)]
 pub enum ChainPasskeyError {
-    #[error("That passkey does not open this chain.")]
+    #[error("That passkey does not open this backup.")]
     WrongPasskey,
     #[error("The backup point {id} is no longer in the backup index.")]
     UnknownPoint { id: String },
@@ -462,10 +462,9 @@ mod tests {
         );
         let archived_line = full.details().lines().nth(1).map(str::to_owned);
         assert!(
-            archived_line
-                .as_deref()
-                .is_some_and(|line| line.starts_with("Chain from ")
-                    && line.ends_with(": Not replayed: needs the passkey it was made with")),
+            archived_line.as_deref().is_some_and(
+                |line| line.starts_with("Backup from ") && line.ends_with(super::NOT_REPLAYED)
+            ),
             "{archived_line:?}"
         );
     }

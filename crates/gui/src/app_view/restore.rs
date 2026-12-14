@@ -29,7 +29,7 @@ const DISCARD_VERB: &str = "Restore and discard";
 const SAFETY_COPY_NOTE: &str = "Your current data is kept as a safety copy until the next restore.";
 const RESTORE_TITLE: &str = "Restore backup point";
 const RESTORE_VERB: &str = "Restore";
-const PASSKEY_NOTE: &str = "Enter the passkey this chain was made with. It is used for this \
+const PASSKEY_NOTE: &str = "Enter the passkey this backup was made with. It is used for this \
                             restore only and is not kept.";
 
 /// A restore the lost data guard refused, while the question about discarding is open.

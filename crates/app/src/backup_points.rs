@@ -62,10 +62,10 @@ impl BackupPoint {
         )
     }
 
-    /// "Base" for a point that holds the whole database, "Diff" for one that holds the changes
-    /// since its base.
+    /// "Full" for a point that holds the whole database, "Changes" for one that holds what
+    /// changed since its base.
     pub fn kind_label(&self) -> &'static str {
-        if self.is_base { "Base" } else { "Diff" }
+        if self.is_base { "Full" } else { "Changes" }
     }
 
     /// The size of the point's file, as [`format_size`] writes it.
@@ -73,21 +73,21 @@ impl BackupPoint {
         format_size(self.stored_size)
     }
 
-    /// Which key the chain is encrypted with: "Current key", "Archived key 1a2b3c4d" or
-    /// "Archived, unknown key". "Not encrypted" without one, and "Base missing" for an encrypted
-    /// diff whose base is gone.
+    /// What opens the point: "Current passkey", "Earlier passkey (1a2b3c4d)" with the start of
+    /// the key's fingerprint, "Earlier passkey" when the fingerprint is not known, "Not
+    /// encrypted", or "Full backup missing" for an encrypted diff whose base is gone.
     pub fn key_status_label(&self) -> String {
         match &self.key_status {
-            KeyStatus::Current => "Current key".to_owned(),
+            KeyStatus::Current => "Current passkey".to_owned(),
             KeyStatus::Archived(fingerprint) => {
                 let shown = fingerprint
                     .get(..SHOWN_FINGERPRINT_DIGITS)
                     .unwrap_or(fingerprint);
-                format!("Archived key {shown}")
+                format!("Earlier passkey ({shown})")
             }
-            KeyStatus::ArchivedUnknown => "Archived, unknown key".to_owned(),
+            KeyStatus::ArchivedUnknown => "Earlier passkey".to_owned(),
             KeyStatus::Unencrypted => "Not encrypted".to_owned(),
-            KeyStatus::BaseMissing => "Base missing".to_owned(),
+            KeyStatus::BaseMissing => "Full backup missing".to_owned(),
         }
     }
 }
@@ -292,8 +292,8 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Diff", "Not encrypted".to_owned()),
-                ("Base", "Not encrypted".to_owned()),
+                ("Changes", "Not encrypted".to_owned()),
+                ("Full", "Not encrypted".to_owned()),
             ]
         );
         assert!(points[0].created_at >= points[1].created_at);
@@ -309,6 +309,7 @@ mod tests {
         let points = list_backup_points(dir.path(), Some(&keys)).expect("the points are listed");
 
         assert_eq!(points.len(), 1);
+        assert!(points[0].encrypted);
         assert_eq!(points[0].key_status, KeyStatus::Current);
     }
 
@@ -388,13 +389,16 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("old".to_owned(), "Archived, unknown key".to_owned()),
-                ("archived".to_owned(), "Archived key 99887766".to_owned()),
+                ("old".to_owned(), "Earlier passkey".to_owned()),
+                (
+                    "archived".to_owned(),
+                    "Earlier passkey (99887766)".to_owned()
+                ),
                 (
                     "archived-diff".to_owned(),
-                    "Archived key 99887766".to_owned()
+                    "Earlier passkey (99887766)".to_owned()
                 ),
-                ("now".to_owned(), "Current key".to_owned()),
+                ("now".to_owned(), "Current passkey".to_owned()),
             ]
         );
     }
@@ -430,7 +434,10 @@ mod tests {
             shown,
             [
                 ("plain-diff".to_owned(), "Not encrypted".to_owned()),
-                ("encrypted-diff".to_owned(), "Base missing".to_owned()),
+                (
+                    "encrypted-diff".to_owned(),
+                    "Full backup missing".to_owned()
+                ),
             ]
         );
     }

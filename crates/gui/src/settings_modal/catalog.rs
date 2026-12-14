@@ -143,7 +143,7 @@ impl Row {
             Row::Prompt(PromptKind::File) => "File summary prompt",
             Row::Number(NumberSetting::ContextSize) => "Context size",
             Row::CondensingEnabled => "Condense long conversations",
-            Row::Number(NumberSetting::TriggerPercent) => "Trigger at % of context",
+            Row::Number(NumberSetting::TriggerPercent) => "Condense at % of context",
             Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
             Row::SummaryApiUrl => "Summary API URL",
@@ -158,12 +158,12 @@ impl Row {
             Row::ReplaceDatabase => "Replace database from file…",
             Row::ExportDatabase => "Export database…",
             Row::BackupPoints => "Backup points",
-            Row::BackupsEnabled => "Enabled",
+            Row::BackupsEnabled => "Automatic backups",
             Row::Number(NumberSetting::KeepAllDays) => "Keep all (days)",
             Row::Number(NumberSetting::KeepDailyDays) => "Keep daily (days)",
             Row::Number(NumberSetting::KeepWeeklyDays) => "Keep weekly (days)",
-            Row::Number(NumberSetting::RebaseThresholdPercent) => "Rebase threshold (%)",
-            Row::Number(NumberSetting::RebaseHardCeiling) => "Rebase ceiling",
+            Row::Number(NumberSetting::RebaseThresholdPercent) => "New full backup at (%)",
+            Row::Number(NumberSetting::RebaseHardCeiling) => "Changes between full backups",
             Row::Version => "Version",
             Row::UpdateChannel => "Update channel",
         }
@@ -225,9 +225,9 @@ impl Row {
                 }
             },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
-            Row::DefaultPersona => "The persona new chats start with",
+            Row::DefaultPersona => "The persona new sessions start with",
             Row::Theme => "Default follows the OS appearance",
-            Row::ChatWidth => "How much of the chat pane the messages and composer take",
+            Row::ChatWidth => "How much of the width the messages and composer take",
             Row::ApiUrl => Field::ApiUrl.description(),
             Row::Authentication => "How requests sign in to the server",
             Row::AuthField(field) => field.description(),
@@ -277,7 +277,7 @@ impl Row {
             Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
             Row::BackUpNow => "Takes a backup point, even with automatic backups off",
             Row::Verify => {
-                "Checks that every backup file is intact; a full check also replays every chain"
+                "Checks that every backup file is intact; a full check also rebuilds every point"
             }
             Row::RebuildIndex => {
                 "Reconstructs the backup index from the backup files, after copying it aside"
@@ -287,7 +287,7 @@ impl Row {
             }
             Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
             Row::BackupPoints => "Newest first",
-            Row::BackupsEnabled => "Back up automatically on closing and while the app runs",
+            Row::BackupsEnabled => "On closing, and every hour while the app runs",
             Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
             }
@@ -298,10 +298,10 @@ impl Row {
                 "Until this age the newest of each week, then of each month"
             }
             Row::Number(NumberSetting::RebaseThresholdPercent) => {
-                "A diff this large, against its base, starts a new base"
+                "Once the changes are this large, against the last full backup"
             }
             Row::Number(NumberSetting::RebaseHardCeiling) => {
-                "A new base is taken after this many diffs"
+                "A full backup is taken after this many"
             }
             Row::Version => "The release of this app you are running",
             Row::UpdateChannel => "Which releases update checks look at",
@@ -315,8 +315,6 @@ impl Row {
             // "Password" or "Token" alone does not say what it belongs to.
             Row::AuthField(_) => Row::Authentication.title(),
             Row::RememberedDevice => "Forget this device",
-            // "Enabled" alone does not say what it switches on.
-            Row::BackupsEnabled => "Automatic backups",
             _ => "",
         }
     }
@@ -600,7 +598,7 @@ mod tests {
                 "File summary prompt",
                 "Context size",
                 "Condense long conversations",
-                "Trigger at % of context",
+                "Condense at % of context",
                 "Messages kept verbatim",
                 "Summary API URL",
                 "Conversation summary prompt",

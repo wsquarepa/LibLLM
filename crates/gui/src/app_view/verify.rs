@@ -18,9 +18,9 @@ use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 
 const VERIFY_PROGRESS: &str = "Checking backup points";
-const CHAIN_PROGRESS: &str = "Checking the chain";
-const CLOSING_NOTE: &str = "The window is closing, so the chain was not checked.";
-const CHAIN_QUESTION: &str = "This chain was made under an earlier passkey. The passkey is used \
+const CHAIN_PROGRESS: &str = "Checking the backup";
+const CLOSING_NOTE: &str = "The window is closing, so the backup was not checked.";
+const CHAIN_QUESTION: &str = "This backup was made under an earlier passkey. The passkey is used \
                               for this check only and is not kept.";
 
 impl AppView {

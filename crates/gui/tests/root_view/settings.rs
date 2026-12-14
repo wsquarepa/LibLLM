@@ -1536,7 +1536,7 @@ async fn the_context_values_are_saved_to_config(cx: &mut TestAppContext) {
     );
     find_setting(&mut visual, "condense");
     click(&mut visual, CONDENSING_ENABLED_SELECTOR);
-    find_setting(&mut visual, "trigger");
+    find_setting(&mut visual, "condense at");
     type_into(
         &mut visual,
         number_selector(NumberSetting::TriggerPercent),
@@ -1576,22 +1576,22 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
 
     let refused = [
         (
-            "trigger",
+            "condense at",
             NumberSetting::TriggerPercent,
             "0",
-            "Trigger at % of context",
+            "Condense at % of context",
         ),
         (
-            "trigger",
+            "condense at",
             NumberSetting::TriggerPercent,
             "101",
-            "Trigger at % of context",
+            "Condense at % of context",
         ),
         (
-            "trigger",
+            "condense at",
             NumberSetting::TriggerPercent,
             "-5",
-            "Trigger at % of context",
+            "Condense at % of context",
         ),
         (
             "kept verbatim",
@@ -1908,13 +1908,23 @@ async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &m
         ],
     );
 
-    set_limit(&mut visual, "trigger", NumberSetting::TriggerPercent, "100");
+    set_limit(
+        &mut visual,
+        "condense at",
+        NumberSetting::TriggerPercent,
+        "100",
+    );
     send(&mut visual, "Go on");
     wait_for_idle_chat(&view, &mut visual);
     assert!(stored_summaries(&id).is_empty(), "100% is not reached");
     assert!(prompts(&runtime, &server, false).is_empty());
 
-    set_limit(&mut visual, "trigger", NumberSetting::TriggerPercent, "30");
+    set_limit(
+        &mut visual,
+        "condense at",
+        NumberSetting::TriggerPercent,
+        "30",
+    );
     send(&mut visual, "And then");
     wait_until(&mut visual, |_| !stored_summaries(&id).is_empty());
     wait_for_idle_chat(&view, &mut visual);

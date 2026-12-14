@@ -44,7 +44,7 @@ const WIDTH: Pixels = px(420.);
 /// The room the dialog leaves beside its contents, which the scrollbar stands in.
 const PADDING: Pixels = px(16.);
 
-const EMPTY_PASSKEY: &str = "Enter the passkey this chain was made with.";
+const EMPTY_PASSKEY: &str = "Enter the passkey this backup was made with.";
 const CHECKING_PASSKEY: &str = "Checking the passkey…";
 
 /// The user's answer to [`unsaved_changes`].
@@ -513,7 +513,7 @@ impl Render for Question {
                 .child(
                     Input::new(passkey)
                         .disabled(!matches!(self.stage, Stage::Asking { .. }))
-                        .aria_label("Passkey of the chain"),
+                        .aria_label("Passkey of the backup"),
                 )
         });
         let scroll = self.scroll.clone();

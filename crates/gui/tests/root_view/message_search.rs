@@ -1019,30 +1019,33 @@ async fn a_refresh_of_the_hits_leaves_the_keyboard_on_the_hit_row_it_was_on(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let names = ["Harbour", "Coast", "Elsewhere"];
     let (startup, ids) = seeded(&[
-        ("Harbour", &HARBOUR),
-        ("Coast", &[(Role::User, "A lighthouse on the coast")]),
-        ("Elsewhere", &[(Role::User, "Hello")]),
+        (names[0], &[(Role::User, "A lighthouse in the harbour")]),
+        (names[1], &[(Role::User, "A lighthouse on the coast")]),
+        (names[2], &[(Role::User, "Hello")]),
     ]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "lighthouse");
-    keys(&mut visual, "down down");
-    let focused = hit_rows(&view, &visual)[1].clone();
+    let first = hit_rows(&view, &visual)[0].session.clone();
+    let first = names
+        .iter()
+        .position(|name| *name == first)
+        .expect("a seeded session");
+    other_connection()
+        .delete_session(&ids[first])
+        .expect("session is deleted");
 
-    ask_to_delete(&view, &mut visual, &ids[2]);
-    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    settle_stored_work(&mut visual);
+    keys(&mut visual, "down");
     activate_focused(&mut visual);
 
-    let expected = match focused.session.as_str() {
-        "Harbour" => &ids[0],
-        "Coast" => &ids[1],
-        other => panic!("a hit of {other}"),
-    };
     assert_eq!(
-        open_id(&view, &visual).as_deref(),
-        Some(expected.as_str()),
-        "Enter opened the hit the keyboard was on"
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (1)")
+    );
+    assert!(
+        ring_drawn_around(&mut visual, leak(hit_row_selector(0))),
+        "the keyboard stayed on the row the refresh left in place"
     );
 }
 

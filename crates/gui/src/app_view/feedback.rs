@@ -9,7 +9,7 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Anchor, AnyWindowHandle, App, ClipboardItem, Context, FocusHandle, Global,
+    Anchor, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, FocusHandle, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
 };
@@ -297,7 +297,10 @@ impl Toast {
         let stays = matches!(self.level, Level::Error | Level::Warning);
         let counts_down = !stays && self.action.is_some();
         let attention = Attention::new(cx);
-        let mut notification = Notification::new().p_0().autohide(!stays && !counts_down);
+        let mut notification = Notification::new()
+            .p_0()
+            .border_0()
+            .autohide(!stays && !counts_down);
         if let Some(id) = self.id {
             notification = notification.id1::<Self>(id);
         }
@@ -311,8 +314,10 @@ impl Toast {
         }
     }
 
-    /// What the toast shows, over the whole of the toolkit's card: the toolkit shows its own close
-    /// button only under the pointer, at the place where this one always is.
+    /// What the toast shows, over the whole of the toolkit's card, border included. It keeps the
+    /// pointer from that card, which would show a second close button while it is pointed at, and
+    /// so closes on a middle click itself. A screen reader still finds the toolkit's hidden button,
+    /// which no setting of the toolkit removes.
     fn card(&self, attention: &Attention, cx: &Context<Notification>) -> impl IntoElement + use<> {
         let icon = match self.level {
             Level::Info => Icon::new(IconName::Info).text_color(cx.theme().info),
@@ -332,7 +337,16 @@ impl Toast {
             .id("toast")
             .track_focus(&attention.focus)
             .on_hover(move |inside, _, _| hovered.set(*inside))
+            .on_aux_click(cx.listener(|toast, click: &ClickEvent, window, cx| {
+                if click.is_middle_click() {
+                    toast.dismiss(window, cx);
+                }
+            }))
+            .occlude()
             .w_full()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius_lg)
             .py_3p5()
             .pl_4()
             .pr_8()
@@ -631,38 +645,78 @@ pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mu
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, Empty, Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui::{
+        AppContext as _, Empty, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, size,
+    };
     use gpui_component::Root;
 
     use super::*;
 
-    #[gpui::test]
-    fn a_notification_closed_by_mouse_leaves_nothing_running(cx: &mut TestAppContext) {
+    /// A window with a toast that has an action, fully shown.
+    fn window_with_toast(cx: &mut TestAppContext) -> VisualTestContext {
         cx.update(gpui_component::init);
         let window = cx.open_window(size(px(600.), px(400.)), |window, cx| {
             let nothing = cx.new(|_| Empty);
             Root::new(nothing, window, cx)
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let step = |visual: &VisualTestContext| {
-            visual.executor().advance_clock(ATTENTION_CHECK);
-            visual.run_until_parked();
-        };
         visual.update(|window, cx| {
             Toast::reported(Level::Success, "Done", "All of it").show(window, cx);
         });
         step(&visual);
+        visual
+    }
 
+    fn step(visual: &VisualTestContext) {
+        visual.executor().advance_clock(ATTENTION_CHECK);
+        visual.run_until_parked();
+    }
+
+    /// Moves the pointer onto the close button and returns where that is.
+    fn point_at_close(visual: &mut VisualTestContext) -> Point<Pixels> {
         let close = visual
             .debug_bounds(FEEDBACK_CLOSE_SELECTOR)
             .expect("the close button is drawn")
             .center();
         visual.simulate_mouse_move(close, None, Modifiers::none());
+        close
+    }
+
+    #[gpui::test]
+    fn a_notification_closed_by_mouse_leaves_nothing_running(cx: &mut TestAppContext) {
+        let mut visual = window_with_toast(cx);
+
+        let close = point_at_close(&mut visual);
         visual.simulate_click(close, Modifiers::none());
         step(&visual);
         step(&visual);
 
         assert!(visual.update(|window, cx| window.notifications(cx).is_empty()));
         assert!(!visual.dispatcher.advance_clock_to_next_timer());
+    }
+
+    #[gpui::test]
+    fn the_pointer_over_a_notification_adds_no_second_close_button(cx: &mut TestAppContext) {
+        let mut visual = window_with_toast(cx);
+        let tab_stops = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                let mut stops = Vec::new();
+                loop {
+                    window.focus_next(cx);
+                    let reached = window.focused(cx).expect("the toast has tab stops");
+                    if stops.contains(&reached) {
+                        return stops.len();
+                    }
+                    stops.push(reached);
+                }
+            })
+        };
+        let unattended = tab_stops(&mut visual);
+
+        point_at_close(&mut visual);
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+
+        assert_eq!(tab_stops(&mut visual), unattended);
     }
 }

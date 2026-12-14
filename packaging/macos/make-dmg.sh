@@ -53,5 +53,11 @@ install -m 755 "$BIN_DIR/admc" "$DMG_ROOT/admc"
 ln -s /Applications "$DMG_ROOT/Applications"
 
 mkdir -p "$OUT_DIR"
-hdiutil create -volname "Adamantine Chat" -srcfolder "$DMG_ROOT" -ov -format UDZO \
+# hdiutil's own estimate for -srcfolder can leave the image too small for its files. The spare room
+# is empty and compresses away.
+FILES_MB=$(du -sm "$DMG_ROOT" | cut -f1)
+IMAGE_MB=$((FILES_MB * 5 / 4 + 64))
+echo "disk image: $FILES_MB MB of files in an image of $IMAGE_MB MB"
+df -h "$STAGE" "$OUT_DIR"
+hdiutil create -volname "Adamantine Chat" -srcfolder "$DMG_ROOT" -size "${IMAGE_MB}m" -ov -format UDZO \
     "$OUT_DIR/Adamantine_Chat-$VERSION-$TARGET.dmg"

@@ -1326,8 +1326,27 @@ async fn cancelling_create_returns_to_starting_without_a_character(cx: &mut Test
     assert!(!wizard_is_open(&view, &visual));
 }
 
+/// Opens the Library at the cards of `kind` over the wizard's last step, whose "New preset" leads
+/// to it.
+fn open_cards_over_the_last_step(visual: &mut VisualTestContext, kind: Kind) {
+    pick(
+        visual,
+        WIZARD_PRESET_SELECTOR,
+        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
+    );
+    click(visual, EDITOR_BACK_SELECTOR);
+    click(visual, leak(rail_selector(kind)));
+}
+
+/// Deletes the card of `kind` named `name` in the open Library.
+fn delete_card(visual: &mut VisualTestContext, kind: Kind, name: &str) {
+    click(visual, leak(library_card(kind, name)));
+    press(visual, "delete");
+    click(visual, CONFIRM_ACCEPT_SELECTOR);
+}
+
 /// The wizard fixture with Bob's card unreadable, taken to its last step with Ada chosen and on
-/// to the Library's characters, which its "New preset" leads to.
+/// to the Library's characters.
 fn open_characters_over_the_last_step(
     cx: &mut TestAppContext,
 ) -> (Entity<AppView>, VisualTestContext) {
@@ -1335,18 +1354,19 @@ fn open_characters_over_the_last_step(
     corrupt_stored_card(BOB_NAME);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_wizard(&view, &mut visual);
-    click(&mut visual, leak(new_chat_card(ADA_NAME)));
-    click(&mut visual, WIZARD_NEXT_SELECTOR);
-    click(&mut visual, leak(new_chat_persona(None)));
-    click(&mut visual, WIZARD_NEXT_SELECTOR);
-    pick(
-        &mut visual,
-        WIZARD_PRESET_SELECTOR,
-        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
-    );
-    click(&mut visual, EDITOR_BACK_SELECTOR);
-    click(&mut visual, leak(rail_selector(Kind::Character)));
+    finalize_with(&mut visual, &[ADA_NAME], None);
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
     (view, visual)
+}
+
+/// Takes the open wizard to its last step with the characters and the persona named.
+fn finalize_with(visual: &mut VisualTestContext, characters: &[&str], persona: Option<&str>) {
+    for name in characters {
+        click(visual, leak(new_chat_card(name)));
+    }
+    click(visual, WIZARD_NEXT_SELECTOR);
+    click(visual, leak(new_chat_persona(persona)));
+    click(visual, WIZARD_NEXT_SELECTOR);
 }
 
 /// Closes the Library over the wizard's last step and goes back to its first.
@@ -1364,9 +1384,7 @@ async fn characters_changed_over_a_later_step_are_the_ones_back_leads_to(cx: &mu
     click(&mut visual, NEW_SELECTOR);
     type_into_focus(&mut visual, "Grace");
     save(&mut visual);
-    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
-    press(&mut visual, "delete");
-    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    delete_card(&mut visual, Kind::Character, ADA_NAME);
 
     close_library_and_go_back(&view, &mut visual);
 
@@ -1375,6 +1393,75 @@ async fn characters_changed_over_a_later_step_are_the_ones_back_leads_to(cx: &mu
         ["Bob Builder, In 0 sessions", "Grace, In 0 sessions"]
     );
     assert_eq!(chosen_character(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_member_deleted_over_the_last_step_leaves_the_session_create_makes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME, BOB_NAME], None);
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
+    delete_card(&mut visual, Kind::Character, ADA_NAME);
+    press(&mut visual, "escape");
+
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Creating a session with Bob Builder without a persona")
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    assert!(!wizard_is_open(&view, &visual), "the session is created");
+    let created = open_id(&view, &visual).expect("the new session is open");
+    assert_eq!(stored_roles(&created), (Some(BOB_NAME.to_owned()), None));
+}
+
+#[gpui::test]
+async fn the_last_step_without_its_only_character_asks_for_one_and_creates_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME], None);
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
+    delete_card(&mut visual, Kind::Character, ADA_NAME);
+    press(&mut visual, "escape");
+
+    assert_eq!(
+        wizard_summary(&view, &visual).as_deref(),
+        Some("Choose a character to continue")
+    );
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert_eq!(wizard_error(&view, &visual), None, "nothing is asked for");
+    assert!(wizard_is_open(&view, &visual));
+    assert_eq!(open_id(&view, &visual), Some(first));
+}
+
+#[gpui::test]
+async fn a_member_renamed_over_the_last_step_joins_the_group_under_the_new_name(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, first, _) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME, BOB_NAME], None);
+
+    open_cards_over_the_last_step(&mut visual, Kind::Character);
+    click(&mut visual, leak(library_card(Kind::Character, BOB_NAME)));
+    press(&mut visual, "f2");
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "Robert");
+    save(&mut visual);
+    press(&mut visual, "escape");
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    if wizard_is_open(&view, &visual) {
+        panic!("no group: {:?}", wizard_error(&view, &visual));
+    }
+    assert_ne!(open_id(&view, &visual), Some(first));
 }
 
 #[gpui::test]

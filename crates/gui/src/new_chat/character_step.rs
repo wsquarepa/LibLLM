@@ -123,10 +123,9 @@ impl NewChatWizard {
         cx.notify();
     }
 
-    /// Lists `characters`, which the store holds by now. While the step that chooses among them
-    /// shows, a chosen one that is gone is dropped, and the focus stays in the step when its
-    /// ways on give way to the grid or the other way round. A later step keeps its choices, so
-    /// that creating the chat says what is missing, until Back leads to the first one.
+    /// Lists `characters`, which the store holds by now, and drops the chosen ones that are gone.
+    /// On the first step the focus stays in it when its ways on give way to the grid or the other
+    /// way round.
     pub(crate) fn list_characters(
         &mut self,
         characters: Vec<LibraryEntry<CharacterId>>,
@@ -134,21 +133,20 @@ impl NewChatWizard {
         cx: &mut Context<Self>,
     ) {
         let was_empty = self.offer.characters.is_empty();
+        self.character.cast.relist(&characters);
         self.offer.characters = characters;
         self.refilter(cx);
-        if self.step != Step::Character {
-            return;
+        match self.step {
+            Step::Character => {
+                if was_empty != self.offer.characters.is_empty()
+                    && self.focus.contains_focused(window, cx)
+                {
+                    window.focus(&self.step_focus(cx), cx);
+                }
+            }
+            Step::Persona => {}
+            Step::Finalize => self.prepare_finalize(cx),
         }
-        self.drop_deleted_choices();
-        if was_empty != self.offer.characters.is_empty() && self.focus.contains_focused(window, cx)
-        {
-            window.focus(&self.step_focus(cx), cx);
-        }
-    }
-
-    /// Drops the chosen characters that are no longer stored.
-    pub(super) fn drop_deleted_choices(&mut self) {
-        self.character.cast.relist(&self.offer.characters);
     }
 
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {

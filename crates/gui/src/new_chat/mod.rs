@@ -341,8 +341,11 @@ impl NewChatWizard {
                 PersonaPick::Persona(_) => self.persona.chosen_name(self.personas())?.to_owned(),
             }),
             Step::Finalize => {
+                let Some(subject) = self.subject() else {
+                    return Some(CHOOSE_A_CHARACTER.to_owned());
+                };
                 let persona = self.persona.chosen_name(self.personas());
-                Some(finalize_step::summary(self.subject()?, persona))
+                Some(finalize_step::summary(subject, persona))
             }
         }
     }
@@ -396,10 +399,8 @@ impl NewChatWizard {
         self.step = step;
         self.failure = None;
         self.note = None;
-        match step {
-            Step::Character => self.drop_deleted_choices(),
-            Step::Persona => {}
-            Step::Finalize => self.prepare_finalize(cx),
+        if step == Step::Finalize {
+            self.prepare_finalize(cx);
         }
         window.focus(&self.step_focus(cx), cx);
         cx.notify();
@@ -412,7 +413,7 @@ impl NewChatWizard {
                 !cast.members().is_empty() && cast.problem().is_none()
             }
             Step::Persona => *self.persona() != PersonaPick::Undecided,
-            Step::Finalize => !self.creating,
+            Step::Finalize => !self.creating && self.subject().is_some(),
         }
     }
 
@@ -500,8 +501,11 @@ impl NewChatWizard {
                 Some(SharedString::from(self.summary()?).into_any_element())
             }
             Step::Finalize => {
+                let Some(subject) = self.subject() else {
+                    return Some(CHOOSE_A_CHARACTER.into_any_element());
+                };
                 let persona = self.persona.chosen_name(self.personas());
-                let summary = finalize_step::styled_summary(self.subject()?, persona, cx);
+                let summary = finalize_step::styled_summary(subject, persona, cx);
                 Some(summary.into_any_element())
             }
         }

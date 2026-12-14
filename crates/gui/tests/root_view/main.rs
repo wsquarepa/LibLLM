@@ -21,6 +21,7 @@ mod condensing;
 mod conversation_export;
 mod database_export;
 mod edit_group;
+mod enter;
 mod group_branches;
 mod group_chat;
 mod import;

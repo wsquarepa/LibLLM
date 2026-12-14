@@ -288,6 +288,7 @@ const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
 const COMPOSER_MAX_ROWS: usize = 8;
 const RAW_MAX_ROWS: usize = 30;
+const NOTHING_TO_RETRY: &str = "There is no reply to retry.";
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
@@ -594,9 +595,17 @@ struct Request {
     mention: Option<Range<usize>>,
 }
 
-impl From<Ask> for Request {
+/// What to ask the model for once nothing is under way and all that is stored is on screen.
+enum Asked {
+    Request(Request),
+    /// The last reply again. Which one that is shows only then, as a reply that is stopped for this
+    /// leaves what had arrived of it as the last one.
+    LastReply,
+}
+
+impl From<Ask> for Asked {
     fn from(ask: Ask) -> Self {
-        Self { ask, mention: None }
+        Self::Request(Request { ask, mention: None })
     }
 }
 
@@ -612,7 +621,7 @@ enum TurnState {
     /// nothing new is started from what is on screen.
     Reloading {
         draft: Option<Draft>,
-        next: Option<Request>,
+        next: Option<Asked>,
     },
     /// The reply arrived but could not be stored. It stays on screen, so the user keeps what they
     /// read, until a Save has stored it, or the next request or session takes its place.
@@ -621,7 +630,7 @@ enum TurnState {
         reply: Box<UnsavedReply>,
         progress: Progress,
         /// What the user asked for before the reply was lost, until the owner has shown the session.
-        next: Option<Request>,
+        next: Option<Asked>,
     },
 }
 
@@ -695,7 +704,7 @@ struct Running {
     draft: Option<Draft>,
     /// What the user asked for meanwhile, which starts once this has ended and the owner has shown
     /// what it stored.
-    next: Option<Request>,
+    next: Option<Asked>,
     /// Held until the view has followed the request to its end.
     _in_flight: InFlightGuard,
     events: Task<()>,
@@ -1345,8 +1354,8 @@ impl ChatView {
         }
         self.recount_prompt(cx);
         cx.notify();
-        if let Some(request) = next {
-            self.begin(request, window, cx);
+        if let Some(asked) = next {
+            self.begin(asked, window, cx);
         }
     }
 
@@ -1385,7 +1394,7 @@ impl ChatView {
     /// Ends the wait for the owner to show what a turn or a Save stored, and with it the reply shown
     /// as it streamed. Returns the request that waited too. A reply that is not stored yet stays:
     /// what the owner shows was stored before it.
-    fn reloaded(&mut self) -> Option<Request> {
+    fn reloaded(&mut self) -> Option<Asked> {
         let (next, stored) = match &mut self.open.turn {
             TurnState::Idle | TurnState::Running(_) => return None,
             TurnState::Reloading { next, .. } => (next.take(), true),
@@ -1403,8 +1412,8 @@ impl ChatView {
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_stored_edit(window, cx);
-        if let Some(request) = self.reloaded() {
-            self.begin(request, window, cx);
+        if let Some(asked) = self.reloaded() {
+            self.begin(asked, window, cx);
         }
         cx.notify();
     }
@@ -1571,28 +1580,31 @@ impl ChatView {
         })
     }
 
-    /// Asks again for the last reply, or for the answer to the last message when it has none
-    /// (the /retry command).
-    fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = match self.messages().last() {
-            Some(ChatMessage {
+    /// What asks again for the last reply, or for the answer to the last message when it has none.
+    /// `None` when there is neither.
+    fn last_reply_again(&self) -> Option<Ask> {
+        match self.messages().last()? {
+            ChatMessage {
                 role: Role::Assistant,
                 node_id: Some(node_id),
                 ..
-            }) => Ask::RetryReply(*node_id),
-            Some(ChatMessage {
+            } => Some(Ask::RetryReply(*node_id)),
+            ChatMessage {
                 role: Role::User, ..
-            }) => Ask::Answer { speaker: None },
-            _ => {
-                self.show_note("There is no reply to retry.", cx);
-                return;
-            }
-        };
-        if self.connection.is_none() {
-            self.show_note("The app is not connected, so nothing can be retried.", cx);
-            return;
+            } => Some(Ask::Answer { speaker: None }),
+            _ => None,
         }
-        self.begin(ask.into(), window, cx);
+    }
+
+    /// Asks again for the reply under way, or for the last one (the /retry command).
+    fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_generating() && self.last_reply_again().is_none() {
+            self.show_note(NOTHING_TO_RETRY, cx);
+        } else if self.connection.is_none() {
+            self.show_note("The app is not connected, so nothing can be retried.", cx);
+        } else {
+            self.begin(Asked::LastReply, window, cx);
+        }
     }
 
     /// Who answers in the open session: its group's cast, or one reply.
@@ -1662,20 +1674,31 @@ impl ChatView {
         reason.is_some()
     }
 
-    /// Runs `request`, after ending the generation in progress. What that one posted stays stored,
-    /// and so does what it had received, as a branch. Nothing runs during a Save, or takes the place
-    /// of an open edit.
-    fn begin(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the model for what `asked` says, after ending the generation in progress. What that one
+    /// posted stays stored, and so does what it had received, as a branch. Nothing runs during a
+    /// Save, or takes the place of an open edit.
+    fn begin(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         if self.waits_for_save(cx) || self.keeps_open_edit(cx) {
             return;
         }
         match &mut self.open.turn {
             TurnState::Running(running) => {
                 running.stop.stop();
-                running.next = Some(request);
+                running.next = Some(asked);
             }
-            TurnState::Reloading { next, .. } => *next = Some(request),
-            TurnState::Idle | TurnState::Unsaved { .. } => self.start(request, window, cx),
+            TurnState::Reloading { next, .. } => *next = Some(asked),
+            TurnState::Idle | TurnState::Unsaved { .. } => {
+                let request = match asked {
+                    Asked::Request(request) => Some(request),
+                    Asked::LastReply => self
+                        .last_reply_again()
+                        .map(|ask| Request { ask, mention: None }),
+                };
+                match request {
+                    Some(request) => self.start(request, window, cx),
+                    None => self.show_note(NOTHING_TO_RETRY, cx),
+                }
+            }
         }
     }
 

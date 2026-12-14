@@ -14,7 +14,8 @@ use gpui::{App, AsyncWindowContext, Context, SharedString, WeakEntity, Window};
 use tokio::sync::mpsc;
 
 use super::{
-    Answerer, ChatMessage, ChatView, ChatViewEvent, Draft, Failure, Progress, Thought, TurnState,
+    Answerer, Asked, ChatMessage, ChatView, ChatViewEvent, Draft, Failure, Progress, Thought,
+    TurnState,
 };
 use crate::app_view::feedback;
 use crate::composer_chips::ChainTurn;
@@ -227,7 +228,16 @@ impl ChatView {
                 self.finish_generation(cx);
                 self.start_condensing(Wanted::IfDue, window, cx);
             }
-            TurnEnd::Stopped { .. } => self.finish_generation(cx),
+            TurnEnd::Stopped { node_id } => {
+                // The last reply stored is then not the one that was asked for again.
+                if node_id.is_none()
+                    && let Some(running) = self.open.turn.running_mut()
+                    && let Some(next @ Asked::LastReply) = &mut running.next
+                {
+                    *next = running.request.ask.after_failure(None).into();
+                }
+                self.finish_generation(cx);
+            }
             TurnEnd::Failed { failure, node_id } => self.reply_failed(&failure, node_id, cx),
             TurnEnd::EmptyReply => self.generation_failed(EMPTY_REPLY, cx),
             TurnEnd::ReplyRemovedByRules => self.generation_failed(REPLY_REMOVED_BY_RULES, cx),

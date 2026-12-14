@@ -68,7 +68,7 @@ impl ChatView {
                 .into_iter()
                 .map(|(_, name)| name.to_owned())
                 .collect(),
-            next: shown.new_round_speaks,
+            next: shown.next_likely.is_some(),
         })
     }
 

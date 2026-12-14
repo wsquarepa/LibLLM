@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use adamantine_app::chat::turn::Ask;
+use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, Action, Input};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
@@ -363,7 +364,8 @@ impl ChatView {
             MODIFIER_ENTER
         };
         let effect = match self.enter_does(cx) {
-            Ok(Does::Send(_)) | Err(Blocked::Empty) => self.sending_hint().into(),
+            Ok(Does::Send(body)) => self.sending_hint(&body, cx),
+            Err(Blocked::Empty) => self.sending_hint("", cx),
             Err(blocked) => return blocked.hint(),
             Ok(Does::RunMacro(_)) => "to run the macro".into(),
             Ok(Does::NewChat) => "to open a new chat".into(),
@@ -377,14 +379,38 @@ impl ChatView {
         format!("{key} {effect}").into()
     }
 
-    /// What follows the key that sends in the hint while it sends.
-    fn sending_hint(&self) -> &'static str {
+    /// What follows the key that sends in the hint while it sends `body`. A group's names who replies
+    /// first, last of all, so that a name too long for the line is all that is cut.
+    fn sending_hint(&self, body: &str, cx: &App) -> String {
+        let group = self
+            .open
+            .session
+            .as_ref()
+            .filter(|shown| shown.speaker_mode.is_some());
+        let mention = self.draft_mention(&self.composer.read(cx).value(), body, cx);
         if self.composer_edit.is_some() {
-            "to send the edit \u{b7} Esc to cancel"
-        } else if self.send_with_enter {
-            "to send \u{b7} Shift+Enter for a new line"
-        } else {
-            "to send \u{b7} Enter for a new line"
+            return "to send the edit \u{b7} Esc to cancel".to_owned();
+        }
+        let Some(group) = group else {
+            let new_line = if self.send_with_enter {
+                "Shift+Enter"
+            } else {
+                "Enter"
+            };
+            return format!("to send \u{b7} {new_line} for a new line");
+        };
+        let cast = group.authors.cast_members();
+        let name = |speaker: &CharacterId| {
+            let member = cast.iter().find(|(id, _)| *id == speaker);
+            member.map_or("", |(_, name)| *name)
+        };
+        match (&mention, &group.next_likely) {
+            (Some(mention), _) if mention.posts => {
+                format!("to send \u{b7} next: {}", name(&mention.speaker))
+            }
+            (Some(mention), _) => format!("for a reply by {}", name(&mention.speaker)),
+            (None, Some(likely)) => format!("to send \u{b7} likely next: {}", name(likely)),
+            (None, None) => "to send, then choose who speaks".to_owned(),
         }
     }
 }

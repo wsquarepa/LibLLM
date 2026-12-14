@@ -517,8 +517,14 @@ async fn the_mention_drawer_announces_each_row_and_which_one_enter_takes(cx: &mu
 
     let options = |selected_ada: bool| {
         vec![
-            ("Ada Lovelace, Replies next".to_owned(), selected_ada),
-            ("Bob Builder, Replies next".to_owned(), !selected_ada),
+            (
+                "Ada Lovelace, Asks them to reply next".to_owned(),
+                selected_ada,
+            ),
+            (
+                "Bob Builder, Asks them to reply next".to_owned(),
+                !selected_ada,
+            ),
         ]
     };
     assert_eq!(drawer_options(&view, &visual), options(true));

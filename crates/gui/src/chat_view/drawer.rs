@@ -27,7 +27,7 @@ const NEW_MACRO_HINT: &str = "Write a reusable prompt in the Library";
 const COMMAND_DRAWER: &str = "Command drawer";
 const MENTION_SIGN: char = '@';
 /// What a cast member's row says choosing it does.
-const CHIP_DETAIL: &str = "Replies next";
+const CHIP_DETAIL: &str = "Asks them to reply next";
 /// What the one character's row of a one-character chat says choosing it does.
 const NAME_DETAIL: &str = "Inserts the name";
 

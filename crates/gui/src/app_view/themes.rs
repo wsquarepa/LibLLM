@@ -221,9 +221,9 @@ impl AppView {
         let invalid = self.themes.invalid();
         if invalid.len() != previous_invalid {
             if invalid.is_empty() {
-                feedback::withdraw_themes_not_loaded(window, cx);
+                feedback::ToastId::ThemesNotLoaded.withdraw(window, cx);
             } else {
-                feedback::themes_not_loaded(invalid, window, cx);
+                feedback::themes_not_loaded(invalid, cx.weak_entity()).show(window, cx);
             }
         }
     }
@@ -396,7 +396,7 @@ impl AppView {
                 error = %error_chain(&error),
                 "theme.save.leftover"
             );
-            feedback::theme_file_left_over(path, window, cx);
+            feedback::theme_file_left_over(path).show(window, cx);
         }
     }
 

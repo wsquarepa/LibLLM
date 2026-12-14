@@ -459,7 +459,7 @@ impl AppView {
             let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.show_import(import.clone(), Arrival::Outside, window, cx);
             };
-            feedback::import_ended(ended, reopen, window, cx);
+            feedback::import_ended(ended, reopen, cx.weak_entity()).show(window, cx);
         }
     }
 

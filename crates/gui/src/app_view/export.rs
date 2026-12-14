@@ -128,7 +128,7 @@ impl AppView {
                         }
                         None => (NotificationType::Success, exported),
                     };
-                    feedback::file_written(level, message, path, window, cx);
+                    feedback::Toast::file_written(level, message, path).show(window, cx);
                 }
                 Err(error) => report_export_failure(failure_title, &error, window, cx),
             })

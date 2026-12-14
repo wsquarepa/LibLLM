@@ -442,13 +442,13 @@ impl AppView {
                 macro_migration,
             } = report;
             if !rejected_presets.is_empty() {
-                feedback::presets_not_imported(&rejected_presets, window, cx);
+                feedback::presets_not_imported(&rejected_presets).show(window, cx);
             }
             if let Some(unimported) = unimported_regex_rules {
-                feedback::regex_rules_not_imported(&unimported, window, cx);
+                feedback::regex_rules_not_imported(&unimported).show(window, cx);
             }
             if let Some(migration) = macro_migration {
-                feedback::macros_migrated(&migration, window, cx);
+                feedback::macros_migrated(&migration, cx.weak_entity()).show(window, cx);
             }
         }
     }
@@ -465,7 +465,7 @@ impl AppView {
             .filter(|rule| rule.enabled && rule.pattern_error().is_some())
             .count();
         if skipped > 0 {
-            feedback::regex_rules_skipped(skipped, window, cx);
+            feedback::regex_rules_skipped(skipped, cx.weak_entity()).show(window, cx);
         }
     }
 
@@ -536,7 +536,8 @@ impl AppView {
             Some(store) => self.remember_this_device(store, problem, window, cx),
             None => {
                 if let Some(problem) = problem {
-                    feedback::remembered_device_problem(problem.into_message(), window, cx);
+                    feedback::remembered_device_problem(problem.into_message(), cx.weak_entity())
+                        .show(window, cx);
                 }
             }
         }

@@ -93,8 +93,8 @@ impl AppView {
             return;
         }
         match &fallback {
-            Some(fallback) => feedback::theme_fallback(fallback, window, cx),
-            None => feedback::withdraw_theme_fallback(window, cx),
+            Some(fallback) => feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx),
+            None => feedback::ToastId::ThemeFallback.withdraw(window, cx),
         }
         self.theme_fallback = fallback;
     }
@@ -103,10 +103,10 @@ impl AppView {
     /// loaded, if any, and the fallback, if the window shows one.
     pub(super) fn raise_startup_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.themes.invalid().is_empty() {
-            feedback::themes_not_loaded(self.themes.invalid(), window, cx);
+            feedback::themes_not_loaded(self.themes.invalid(), cx.weak_entity()).show(window, cx);
         }
         if let Some(fallback) = &self.theme_fallback {
-            feedback::theme_fallback(fallback, window, cx);
+            feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx);
         }
     }
 

@@ -179,7 +179,11 @@ impl AppView {
                     let report = error_chain(error.as_ref());
                     feedback::failure(COULD_NOT_REMEMBER, report, window, cx);
                     if let Some(problem) = problem {
-                        feedback::remembered_device_problem(problem.into_message(), window, cx);
+                        feedback::remembered_device_problem(
+                            problem.into_message(),
+                            cx.weak_entity(),
+                        )
+                        .show(window, cx);
                     }
                     return;
                 }
@@ -196,7 +200,8 @@ impl AppView {
                     |_, recorded, window, cx| match recorded {
                         Ok(()) => {
                             if let Some(RememberedProblem::OsCheckUnavailable(message)) = problem {
-                                feedback::remembered_device_problem(message, window, cx);
+                                feedback::remembered_device_problem(message, cx.weak_entity())
+                                    .show(window, cx);
                             }
                         }
                         Err(error) => take_back_remembered_keys(store, path, error, window, cx),

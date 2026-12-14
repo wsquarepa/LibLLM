@@ -7,12 +7,12 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Anchor, AnyWindowHandle, App, ClipboardItem, Context, Global, InteractiveElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, px,
+    Anchor, AnyWindowHandle, App, ClipboardItem, Context, ElementId, Global,
+    InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div, px,
 };
 use gpui_component::button::Button;
-use gpui_component::notification::{Notification, NotificationType};
+use gpui_component::notification::{Notification, NotificationType as Level};
 use gpui_component::{Theme, WindowExt as _};
 
 use super::AppView;
@@ -102,10 +102,207 @@ pub(crate) fn configure(cx: &mut App) {
     settings.width = px(360.);
 }
 
+/// Names a toast that a later toast of the same name replaces, and that can be withdrawn.
+#[derive(Clone, Copy)]
+pub(super) enum ToastId {
+    ThemesNotLoaded,
+    ThemeFallback,
+    WaitForTheScreen,
+    BackupIndexUnavailable,
+}
+
+impl ToastId {
+    fn key(self) -> ElementId {
+        ElementId::from(self as usize)
+    }
+
+    /// Withdraws the toast of this name from `window`, if it is shown.
+    pub(super) fn withdraw(self, window: &mut Window, cx: &mut App) {
+        window.remove_notification1::<Self>(self.key(), cx);
+    }
+}
+
+/// The one button a toast carries.
+pub(crate) enum ToastAction {
+    /// Shows `report` under the heading `title`.
+    Details {
+        title: &'static str,
+        report: SharedString,
+    },
+    /// Reveals the file at the path in the platform's file manager.
+    ShowInFolder(PathBuf),
+    /// Runs `act` on `view` once the unsaved-changes guard has asked about a change in Edit
+    /// group…. `act` opens a modal, so while none can open the button says what to wait for
+    /// instead.
+    Opens {
+        view: WeakEntity<AppView>,
+        selector: &'static str,
+        label: &'static str,
+        act: Next,
+    },
+}
+
+impl ToastAction {
+    fn opens(
+        view: WeakEntity<AppView>,
+        selector: &'static str,
+        label: &'static str,
+        act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    ) -> Self {
+        Self::Opens {
+            view,
+            selector,
+            label,
+            act: Rc::new(act),
+        }
+    }
+
+    fn opens_themes(view: WeakEntity<AppView>, selector: &'static str) -> Self {
+        Self::opens(view, selector, "Open Themes", AppView::open_themes)
+    }
+
+    fn opens_data_security(view: WeakEntity<AppView>, selector: &'static str) -> Self {
+        Self::opens(view, selector, "Open Settings", |view, window, cx| {
+            view.open_settings(Section::DataSecurity, window, cx);
+        })
+    }
+
+    fn button(&self) -> Button {
+        match self {
+            Self::Details { title, report } => {
+                let (title, report) = (*title, report.clone());
+                Button::new(FEEDBACK_DETAILS_SELECTOR)
+                    .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())
+                    .label("Details")
+                    .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx))
+            }
+            Self::ShowInFolder(path) => show_in_folder_button(path),
+            Self::Opens {
+                view,
+                selector,
+                label,
+                act,
+            } => {
+                let (view, act, selector) = (view.clone(), act.clone(), *selector);
+                Button::new(selector)
+                    .debug_selector(move || selector.to_owned())
+                    .label(*label)
+                    .on_click(move |_, window, cx| {
+                        view.update(cx, |view, cx| {
+                            if view.holds_screen(cx) {
+                                Toast::wait_for_the_screen().show(window, cx);
+                            } else {
+                                view.after_edit_group(act.clone(), window, cx);
+                            }
+                        })
+                        .ok();
+                    })
+            }
+        }
+    }
+}
+
+/// A toast as plain data, which [`Toast::show`] raises. Its `level` picks the icon, `heading`
+/// goes above `message`, and a toast with an `id` replaces the one of that name already shown.
+/// A toast with an action stays until dismissed, as does one that is `sticky`; any other
+/// disappears by itself.
+#[derive(Default)]
+pub(crate) struct Toast {
+    level: Level,
+    heading: Option<&'static str>,
+    message: SharedString,
+    sticky: bool,
+    id: Option<ToastId>,
+    action: Option<ToastAction>,
+}
+
+impl Toast {
+    /// Raises the toast in `window`, top right, above the ones shown before it.
+    pub(crate) fn show(self, window: &mut Window, cx: &mut App) {
+        let Self {
+            level,
+            heading,
+            message,
+            sticky,
+            id,
+            action,
+        } = self;
+        observe(cx, || FeedbackText::Toast(message.clone()));
+        let mut notification = Notification::new()
+            .message(message)
+            .with_type(level)
+            .autohide(!sticky);
+        if let Some(heading) = heading {
+            notification = notification.title(heading);
+        }
+        if let Some(id) = id {
+            notification = notification.id1::<ToastId>(id.key());
+        }
+        if let Some(action) = action {
+            notification = notification.action(move |_, _, _| action.button());
+        }
+        window.push_notification(notification, cx);
+    }
+
+    pub(crate) fn success(message: impl Into<SharedString>) -> Self {
+        Self {
+            level: Level::Success,
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+
+    /// An error named `title` whose Details shows `report`.
+    pub(crate) fn failure(title: &'static str, report: impl Into<SharedString>) -> Self {
+        Self {
+            level: Level::Error,
+            message: title.into(),
+            action: Some(ToastAction::Details {
+                title,
+                report: report.into(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// A success named `title` whose Details shows `report`.
+    pub(super) fn success_with_details(
+        title: &'static str,
+        report: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            level: Level::Success,
+            ..Self::failure(title, report)
+        }
+    }
+
+    /// A finished file output: `message`, which names the full `path`, and Show in folder.
+    /// `level` is [`Level::Warning`] when the message says what is wrong with the written file.
+    pub(super) fn file_written(
+        level: Level,
+        message: impl Into<SharedString>,
+        path: PathBuf,
+    ) -> Self {
+        Self {
+            level,
+            message: message.into(),
+            action: Some(ToastAction::ShowInFolder(path)),
+            ..Self::default()
+        }
+    }
+
+    fn wait_for_the_screen() -> Self {
+        Self {
+            level: Level::Info,
+            message: "Wait for the work on screen to finish, then try again.".into(),
+            id: Some(ToastId::WaitForTheScreen),
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn success(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    let message = message.into();
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    window.push_notification(Notification::success(message), cx);
+    Toast::success(message).show(window, cx);
 }
 
 pub(crate) fn failure(
@@ -114,27 +311,7 @@ pub(crate) fn failure(
     window: &mut Window,
     cx: &mut App,
 ) {
-    observe(cx, || FeedbackText::Toast(title.into()));
-    push_with_details(Notification::error(title), title, report.into(), window, cx);
-}
-
-/// The toast for a finished file output: `message`, which names the full `path`, and Show in
-/// folder, which reveals the file in the platform's file manager. `level` is
-/// [`NotificationType::Warning`] when the message says what is wrong with the written file.
-pub(super) fn file_written(
-    level: NotificationType,
-    message: impl Into<SharedString>,
-    path: PathBuf,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let message = message.into();
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::new()
-        .message(message)
-        .with_type(level)
-        .action(move |_, _, _| show_in_folder_button(&path));
-    window.push_notification(notification, cx);
+    Toast::failure(title, report).show(window, cx);
 }
 
 /// The toast action that reveals `path` in the platform's file manager.
@@ -148,35 +325,20 @@ pub(crate) fn show_in_folder_button(path: &Path) -> Button {
 
 /// The sticky warning for a renamed theme whose old file at `path` could not be removed: the
 /// file still holds the theme under its old name, so it stays in the folder as a theme of its
-/// own. Show in folder reveals it.
-pub(super) fn theme_file_left_over(path: PathBuf, window: &mut Window, cx: &mut App) {
-    let message = SharedString::from(format!(
-        "The theme was renamed, but its old file {} could not be removed and stays as a theme \
-         of its own",
-        path.display()
-    ));
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::warning(message)
-        .autohide(false)
-        .action(move |_, _, _| show_in_folder_button(&path));
-    window.push_notification(notification, cx);
-}
-
-/// A success toast that also carries Details, for an outcome whose report is worth reading.
-pub(super) fn success_with_details(
-    title: &'static str,
-    report: impl Into<SharedString>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    observe(cx, || FeedbackText::Toast(title.into()));
-    push_with_details(
-        Notification::success(title),
-        title,
-        report.into(),
-        window,
-        cx,
-    );
+/// own.
+pub(super) fn theme_file_left_over(path: PathBuf) -> Toast {
+    Toast {
+        level: Level::Warning,
+        message: format!(
+            "The theme was renamed, but its old file {} could not be removed and stays as a theme \
+             of its own",
+            path.display()
+        )
+        .into(),
+        sticky: true,
+        action: Some(ToastAction::ShowInFolder(path)),
+        ..Toast::default()
+    }
 }
 
 /// The toast for a commit that `ended` after the Library closed: what it did, as an error when a
@@ -185,52 +347,50 @@ pub(super) fn success_with_details(
 pub(super) fn import_ended(
     ended: Result<String, String>,
     details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
-    let (Ok(message) | Err(message)) = &ended;
-    let message = SharedString::from(message.clone());
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = match ended {
-        Ok(_) => Notification::success(message),
-        Err(_) => Notification::error(message),
+    view: WeakEntity<AppView>,
+) -> Toast {
+    let (level, message) = match ended {
+        Ok(message) => (Level::Success, message),
+        Err(message) => (Level::Error, message),
     };
-    let notification = with_view_action(
-        notification,
-        FEEDBACK_DETAILS_SELECTOR,
-        "Details",
-        details,
-        cx,
-    );
-    window.push_notification(notification, cx);
+    Toast {
+        level,
+        message: message.into(),
+        action: Some(ToastAction::opens(
+            view,
+            FEEDBACK_DETAILS_SELECTOR,
+            "Details",
+            details,
+        )),
+        ..Toast::default()
+    }
 }
 
 /// One sticky failure toast that names every preset file the import left on disk, and why.
-pub(super) fn presets_not_imported(
-    rejected: &[RejectedPresetFile],
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(super) fn presets_not_imported(rejected: &[RejectedPresetFile]) -> Toast {
     const TITLE: &str = "Preset files were not imported";
     let files: Vec<String> = rejected
         .iter()
         .map(|file| format!("{}: {}", file.path.display(), error_chain(&file.reason)))
         .collect();
     let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
-    observe(cx, || FeedbackText::Toast(report.clone()));
-    let notification = Notification::error(report.clone()).title(TITLE);
-    push_with_details(notification, TITLE, report, window, cx);
+    Toast {
+        level: Level::Error,
+        heading: Some(TITLE),
+        message: report.clone(),
+        action: Some(ToastAction::Details {
+            title: TITLE,
+            report,
+        }),
+        ..Toast::default()
+    }
 }
 
 /// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
 /// being imported, with what it takes to add it again. When their text was saved to a file, the
 /// toast names it and offers Show in folder; when it could not be, the entries stay in
 /// `config.toml` and the toast says why.
-pub(super) fn regex_rules_not_imported(
-    report: &UnimportedRegexRules,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
     const TITLE: &str = "Regex rules were removed from config.toml";
     const KEPT_TITLE: &str = "Regex rules could not be saved";
     let listing = |rules: &[RegexRule]| {
@@ -240,7 +400,7 @@ pub(super) fn regex_rules_not_imported(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let (title, message, saved_file) = match report {
+    let (heading, message, saved_file) = match report {
         UnimportedRegexRules::Saved { rules, file } => (
             TITLE,
             format!(
@@ -264,84 +424,73 @@ pub(super) fn regex_rules_not_imported(
             None,
         ),
     };
-    let message: SharedString = message.into();
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::error(message).title(title).autohide(false);
-    let notification = match saved_file {
-        Some(file) => notification.action(move |_, _, _| show_in_folder_button(&file)),
-        None => notification,
-    };
-    window.push_notification(notification, cx);
+    Toast {
+        level: Level::Error,
+        heading: Some(heading),
+        message: message.into(),
+        sticky: true,
+        action: saved_file.map(ToastAction::ShowInFolder),
+        ..Toast::default()
+    }
 }
 
 /// One sticky toast that names every `[macros]` entry the import renamed and every entry removed
 /// from `config.toml` without being imported, with an action that opens Library › Macros.
-pub(super) fn macros_migrated(
-    report: &MacroMigrationReport,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
-    const TITLE: &str = "Macros were renamed or not imported";
-    let message = SharedString::from(report.lines().join("\n"));
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = with_view_action(
-        Notification::warning(message).title(TITLE).autohide(false),
-        MACROS_MIGRATED_SELECTOR,
-        "Open Macros",
-        AppView::open_macros,
-        cx,
-    );
-    window.push_notification(notification, cx);
+pub(super) fn macros_migrated(report: &MacroMigrationReport, view: WeakEntity<AppView>) -> Toast {
+    Toast {
+        level: Level::Warning,
+        heading: Some("Macros were renamed or not imported"),
+        message: report.lines().join("\n").into(),
+        sticky: true,
+        action: Some(ToastAction::opens(
+            view,
+            MACROS_MIGRATED_SELECTOR,
+            "Open Macros",
+            AppView::open_macros,
+        )),
+        ..Toast::default()
+    }
 }
 
-/// The sticky toast for `count` enabled regex rules whose patterns do not compile and so are
-/// skipped, with an action that opens Library › Regex rules where they carry the Invalid
-/// marker (ADR-0012).
-pub(super) fn regex_rules_skipped(count: usize, window: &mut Window, cx: &mut Context<AppView>) {
+/// The toast for `count` enabled regex rules whose patterns do not compile and so are skipped,
+/// with an action that opens Library › Regex rules where they carry the Invalid marker
+/// (ADR-0012).
+pub(super) fn regex_rules_skipped(count: usize, view: WeakEntity<AppView>) -> Toast {
     let noun = if count == 1 { "rule" } else { "rules" };
-    let message = SharedString::from(format!("{count} regex {noun} skipped"));
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = with_view_action(
-        Notification::warning(message),
-        REGEX_RULES_SKIPPED_SELECTOR,
-        "Open Regex rules",
-        AppView::open_regex_rules,
-        cx,
-    );
-    window.push_notification(notification, cx);
+    Toast {
+        level: Level::Warning,
+        message: format!("{count} regex {noun} skipped").into(),
+        action: Some(ToastAction::opens(
+            view,
+            REGEX_RULES_SKIPPED_SELECTOR,
+            "Open Regex rules",
+            AppView::open_regex_rules,
+        )),
+        ..Toast::default()
+    }
 }
-
-/// Names the toast of [`themes_not_loaded`], so raising it again replaces it.
-struct ThemesNotLoadedToast;
 
 /// The sticky toast for the `invalid` files of the themes folder; raise it only when there is at
 /// least one (ADR-0012).
-pub(super) fn themes_not_loaded(
-    invalid: &[Rc<InvalidTheme>],
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
+pub(super) fn themes_not_loaded(invalid: &[Rc<InvalidTheme>], view: WeakEntity<AppView>) -> Toast {
     let count = invalid.len();
     let noun = if count == 1 { "theme" } else { "themes" };
-    let message = SharedString::from(format!("{count} {noun} could not be loaded"));
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::warning(message)
-        .id::<ThemesNotLoadedToast>()
-        .autohide(false);
-    let notification = opens_themes(notification, "themes-not-loaded-open-themes", cx);
-    window.push_notification(notification, cx);
+    Toast {
+        level: Level::Warning,
+        message: format!("{count} {noun} could not be loaded").into(),
+        sticky: true,
+        id: Some(ToastId::ThemesNotLoaded),
+        action: Some(ToastAction::opens_themes(
+            view,
+            "themes-not-loaded-open-themes",
+        )),
+        ..Toast::default()
+    }
 }
-
-pub(super) fn withdraw_themes_not_loaded(window: &mut Window, cx: &mut App) {
-    window.remove_notification::<ThemesNotLoadedToast>(cx);
-}
-
-/// Names the toast of [`theme_fallback`], so it can be replaced and withdrawn.
-struct ThemeFallbackToast;
 
 /// The sticky toast for a configured theme that is missing or invalid, naming it and the
 /// built-in shown instead (ADR-0012).
-pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut Context<AppView>) {
+pub(super) fn theme_fallback(fallback: &Fallback, view: WeakEntity<AppView>) -> Toast {
     let Fallback {
         configured,
         built_in,
@@ -351,96 +500,17 @@ pub(super) fn theme_fallback(fallback: &Fallback, window: &mut Window, cx: &mut 
         FallbackCause::Missing => "is missing",
         FallbackCause::Invalid => "could not be loaded",
     };
-    let message = SharedString::from(format!(
-        "The theme \"{configured}\" {reason}, so {built_in} is shown"
-    ));
-    observe(cx, || FeedbackText::Toast(message.clone()));
-    let notification = Notification::warning(message)
-        .id::<ThemeFallbackToast>()
-        .autohide(false);
-    let notification = opens_themes(notification, "theme-fallback-open-themes", cx);
-    window.push_notification(notification, cx);
-}
-
-fn opens_themes(
-    notification: Notification,
-    selector: &'static str,
-    cx: &Context<AppView>,
-) -> Notification {
-    with_view_action(
-        notification,
-        selector,
-        "Open Themes",
-        AppView::open_themes,
-        cx,
-    )
-}
-
-/// Gives `notification` an action button named `selector` and labelled `label`, which runs
-/// `act` on the view, once the unsaved-changes guard has asked about a change in Edit group….
-/// `act` opens a modal, so while none can open the button says what to wait for instead.
-fn with_view_action(
-    notification: Notification,
-    selector: &'static str,
-    label: &'static str,
-    act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
-    cx: &Context<AppView>,
-) -> Notification {
-    let view = cx.weak_entity();
-    let act: Next = Rc::new(act);
-    notification.action(move |_, _, _| {
-        let view = view.clone();
-        let act = act.clone();
-        Button::new(selector)
-            .debug_selector(move || selector.to_owned())
-            .label(label)
-            .on_click(move |_, window, cx| {
-                view.update(cx, |view, cx| {
-                    if view.holds_screen(cx) {
-                        wait_for_the_screen(window, cx);
-                    } else {
-                        view.after_edit_group(act.clone(), window, cx);
-                    }
-                })
-                .ok();
-            })
-    })
-}
-
-/// Names the toast of [`wait_for_the_screen`], so raising it again replaces it.
-struct WaitForTheScreenToast;
-
-fn wait_for_the_screen(window: &mut Window, cx: &mut App) {
-    const MESSAGE: &str = "Wait for the work on screen to finish, then try again.";
-    observe(cx, || FeedbackText::Toast(MESSAGE.into()));
-    window.push_notification(
-        Notification::info(MESSAGE).id::<WaitForTheScreenToast>(),
-        cx,
-    );
-}
-
-/// Withdraws the toast of [`theme_fallback`], if it is shown.
-pub(super) fn withdraw_theme_fallback(window: &mut Window, cx: &mut App) {
-    window.remove_notification::<ThemeFallbackToast>(cx);
-}
-
-/// Gives `notification` the Details button that shows `report`, which also keeps it on screen
-/// until it is dismissed.
-fn push_with_details(
-    notification: Notification,
-    title: &'static str,
-    report: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let notification = notification.action(move |_, _, _| {
-        let report = report.clone();
-        Button::new(FEEDBACK_DETAILS_SELECTOR)
-            .debug_selector(|| FEEDBACK_DETAILS_SELECTOR.to_owned())
-            .label("Details")
-            .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx))
-    });
-    window.push_notification(notification, cx);
+    Toast {
+        level: Level::Warning,
+        message: format!("The theme \"{configured}\" {reason}, so {built_in} is shown").into(),
+        sticky: true,
+        id: Some(ToastId::ThemeFallback),
+        action: Some(ToastAction::opens_themes(
+            view,
+            "theme-fallback-open-themes",
+        )),
+        ..Toast::default()
+    }
 }
 
 /// Shows `report` in a dialog under the heading `title`, with a button that copies it.
@@ -481,34 +551,30 @@ pub(crate) fn show_report(
     });
 }
 
-pub(super) fn remembered_device_problem(
-    message: String,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
-    let message = SharedString::from(message);
-    data_security_condition(
-        Notification::warning(message.clone()),
-        message,
-        REMEMBERED_DEVICE_SETTINGS_SELECTOR,
-        window,
-        cx,
-    );
+pub(super) fn remembered_device_problem(message: String, view: WeakEntity<AppView>) -> Toast {
+    Toast {
+        level: Level::Warning,
+        message: message.into(),
+        action: Some(ToastAction::opens_data_security(
+            view,
+            REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+        )),
+        ..Toast::default()
+    }
 }
 
-/// Names the toast of [`backup_index_unavailable`], so it can be withdrawn.
-struct BackupIndexUnavailableToast;
-
 /// The sticky toast for a backup index that cannot open, leading to the steps that fix it.
-pub(super) fn backup_index_unavailable(window: &mut Window, cx: &mut Context<AppView>) {
-    let message = SharedString::from(BACKUP_INDEX_UNAVAILABLE);
-    data_security_condition(
-        Notification::warning(message.clone()).id::<BackupIndexUnavailableToast>(),
-        message,
-        BACKUP_INDEX_SETTINGS_SELECTOR,
-        window,
-        cx,
-    );
+fn backup_index_unavailable(view: WeakEntity<AppView>) -> Toast {
+    Toast {
+        level: Level::Warning,
+        message: BACKUP_INDEX_UNAVAILABLE.into(),
+        id: Some(ToastId::BackupIndexUnavailable),
+        action: Some(ToastAction::opens_data_security(
+            view,
+            BACKUP_INDEX_SETTINGS_SELECTOR,
+        )),
+        ..Toast::default()
+    }
 }
 
 /// Raises the toast of [`backup_index_unavailable`] in `window` once the update of `view` that
@@ -521,8 +587,7 @@ pub(super) fn raise_backup_index_unavailable(
     cx.defer(move |cx| {
         window
             .update(cx, |_, window, cx| {
-                view.update(cx, |_, cx| backup_index_unavailable(window, cx))
-                    .ok();
+                backup_index_unavailable(view).show(window, cx);
             })
             .ok();
     });
@@ -535,30 +600,143 @@ pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mu
     cx.defer(move |cx| {
         window
             .update(cx, |_, window, cx| {
-                window.remove_notification::<BackupIndexUnavailableToast>(cx);
+                ToastId::BackupIndexUnavailable.withdraw(window, cx);
             })
             .ok();
     });
 }
 
-/// A sticky toast for an app-level condition that is fixed in Data & security, which its Open
-/// Settings action, named `selector`, opens (ADR-0012).
-fn data_security_condition(
-    notification: Notification,
-    message: SharedString,
-    selector: &'static str,
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) {
-    observe(cx, || FeedbackText::Toast(message));
-    let notification = with_view_action(
-        notification,
-        selector,
-        "Open Settings",
-        |view, window, cx| {
-            view.open_settings(Section::DataSecurity, window, cx);
-        },
-        cx,
-    );
-    window.push_notification(notification, cx);
+#[cfg(test)]
+mod tests {
+    use adamantine_app::unimported_regex::SaveRegexRulesError;
+    use adamantine_core::preset::PresetFileError;
+
+    use super::*;
+
+    fn action_of(action: &Option<ToastAction>) -> String {
+        match action {
+            None => "none".into(),
+            Some(ToastAction::Details { title, .. }) => format!("details({title})"),
+            Some(ToastAction::ShowInFolder(_)) => "folder".into(),
+            Some(ToastAction::Opens {
+                selector, label, ..
+            }) => format!("opens({selector}, {label})"),
+        }
+    }
+
+    /// `level, heading, whether it stays without an action, its name, its action`.
+    fn shape(toast: &Toast) -> String {
+        format!(
+            "{:?}, {:?}, {}, {:?}, {}",
+            toast.level,
+            toast.heading,
+            toast.sticky,
+            toast.id.map(|id| id as usize),
+            action_of(&toast.action)
+        )
+    }
+
+    /// Pins each toast's level, heading, stickiness, name and action, which no rendered test
+    /// can read back from the toolkit's notification.
+    #[test]
+    fn every_toast_keeps_its_level_heading_stickiness_name_and_action() {
+        let view = WeakEntity::<AppView>::new_invalid();
+        let fallback = Fallback {
+            configured: "Dusk".into(),
+            built_in: "Light".into(),
+            cause: FallbackCause::Missing,
+        };
+        let rejected = RejectedPresetFile {
+            path: "a.json".into(),
+            reason: PresetFileError::NameNotUtf8,
+        };
+        let saved = UnimportedRegexRules::Saved {
+            rules: Vec::new(),
+            file: "rules.toml".into(),
+        };
+        let kept = UnimportedRegexRules::Kept {
+            rules: Vec::new(),
+            error: SaveRegexRulesError {
+                directory: "d".into(),
+                source: std::io::Error::other("full"),
+            },
+        };
+        let macros = MacroMigrationReport {
+            renamed: Vec::new(),
+            unheld: Vec::new(),
+        };
+        let cases = [
+            (Toast::success("Done"), "Success, None, false, None, none"),
+            (
+                Toast::failure("Failed", "why"),
+                "Error, None, false, None, details(Failed)",
+            ),
+            (
+                Toast::success_with_details("Done", "report"),
+                "Success, None, false, None, details(Done)",
+            ),
+            (
+                Toast::file_written(Level::Warning, "Exported", "a".into()),
+                "Warning, None, false, None, folder",
+            ),
+            (
+                theme_file_left_over("a".into()),
+                "Warning, None, true, None, folder",
+            ),
+            (
+                import_ended(Ok("ok".into()), |_, _, _| {}, view.clone()),
+                "Success, None, false, None, opens(feedback-details, Details)",
+            ),
+            (
+                import_ended(Err("no".into()), |_, _, _| {}, view.clone()),
+                "Error, None, false, None, opens(feedback-details, Details)",
+            ),
+            (
+                presets_not_imported(&[rejected]),
+                "Error, Some(\"Preset files were not imported\"), false, None, \
+                 details(Preset files were not imported)",
+            ),
+            (
+                regex_rules_not_imported(&saved),
+                "Error, Some(\"Regex rules were removed from config.toml\"), true, None, folder",
+            ),
+            (
+                regex_rules_not_imported(&kept),
+                "Error, Some(\"Regex rules could not be saved\"), true, None, none",
+            ),
+            (
+                macros_migrated(&macros, view.clone()),
+                "Warning, Some(\"Macros were renamed or not imported\"), true, None, \
+                 opens(macros-migrated, Open Macros)",
+            ),
+            (
+                regex_rules_skipped(2, view.clone()),
+                "Warning, None, false, None, opens(regex-rules-skipped, Open Regex rules)",
+            ),
+            (
+                themes_not_loaded(&[], view.clone()),
+                "Warning, None, true, Some(0), opens(themes-not-loaded-open-themes, Open Themes)",
+            ),
+            (
+                theme_fallback(&fallback, view.clone()),
+                "Warning, None, true, Some(1), opens(theme-fallback-open-themes, Open Themes)",
+            ),
+            (
+                remembered_device_problem("m".into(), view.clone()),
+                "Warning, None, false, None, \
+                 opens(remembered-device-settings, Open Settings)",
+            ),
+            (
+                backup_index_unavailable(view),
+                "Warning, None, false, Some(3), opens(backup-index-settings, Open Settings)",
+            ),
+            (
+                Toast::wait_for_the_screen(),
+                "Info, None, false, Some(2), none",
+            ),
+        ];
+        for (toast, expected) in cases {
+            assert_eq!(shape(&toast), expected, "{}", toast.message);
+        }
+    }
 }

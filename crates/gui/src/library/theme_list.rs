@@ -657,7 +657,7 @@ impl Library {
                 let swatches = h_flex().flex_wrap().gap_2().children(
                     COLOUR_LABELS
                         .into_iter()
-                        .zip(preview.swatches)
+                        .zip(preview.swatches())
                         .map(|(label, colour)| {
                             let selector = format!("{selector}-{}", label.to_lowercase());
                             h_flex()

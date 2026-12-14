@@ -50,27 +50,13 @@ pub(crate) struct LoadedTheme {
     /// when it is a built-in: a custom theme's as its file holds it, and a built-in's with every
     /// colour it shows pinned, so a copy of it looks the same.
     pub(crate) theme: Rc<Map<String, Value>>,
-    /// The name, mode and resolved base colours shown in the Library.
-    pub(crate) swatches: [ThemeToken; 4],
     built: BuiltTheme,
 }
 
 impl LoadedTheme {
-    fn new(
-        name: String,
-        mode: Mode,
-        source: ThemeSource,
-        theme: Map<String, Value>,
-        built: BuiltTheme,
-    ) -> Self {
-        Self {
-            name,
-            mode,
-            source,
-            theme: Rc::new(theme),
-            swatches: built.swatches(),
-            built,
-        }
+    /// The resolved base colours the Library shows next to the name and mode.
+    pub(crate) fn swatches(&self) -> [ThemeToken; 4] {
+        self.built.swatches()
     }
 
     fn file(&self) -> Option<&Path> {
@@ -343,13 +329,13 @@ fn built_in(bundled: &BundledTheme, cx: &App) -> Result<LoadedTheme, BuiltInThem
     theme.insert(COLORS_KEY.to_owned(), colors);
     let built = build(&theme).map_err(fault)?;
     let mode = app_mode(mode);
-    Ok(LoadedTheme::new(
+    Ok(LoadedTheme {
         name,
         mode,
-        ThemeSource::BuiltIn(mode),
-        theme,
+        source: ThemeSource::BuiltIn(mode),
+        theme: Rc::new(theme),
         built,
-    ))
+    })
 }
 
 /// Builds each custom theme of `listing`, the themes folder as the store just listed it, over
@@ -388,13 +374,13 @@ pub(crate) fn load_custom(
     let mut themes = Vec::new();
     for stored in listing.themes {
         match build_custom(&stored.theme, &built_ins.get(stored.mode).theme) {
-            Ok(built) => themes.push(LoadedTheme::new(
-                stored.name,
-                stored.mode,
-                ThemeSource::File(stored.path),
-                stored.theme,
+            Ok(built) => themes.push(LoadedTheme {
+                name: stored.name,
+                mode: stored.mode,
+                source: ThemeSource::File(stored.path),
+                theme: Rc::new(stored.theme),
                 built,
-            )),
+            }),
             Err(source) => invalid.push(Rc::new(InvalidTheme::Build {
                 path: stored.path,
                 name: stored.name,

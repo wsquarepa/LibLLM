@@ -33,7 +33,7 @@ impl Library {
         match row {
             ListedTheme::Valid { preview, .. } => {
                 contents.push(detail_panel::hint(mode_label(preview.mode), cx).into_any_element());
-                contents.extend(COLOUR_LABELS.into_iter().zip(preview.swatches).map(
+                contents.extend(COLOUR_LABELS.into_iter().zip(preview.swatches()).map(
                     |(label, colour)| {
                         let selector = format!("library-theme-preview-{}", label.to_lowercase());
                         v_flex()

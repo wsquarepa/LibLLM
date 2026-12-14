@@ -313,6 +313,17 @@ async fn the_character_and_persona_chips_show_the_chats_choice_and_open_no_menu(
         stored_roles(&id),
         (Some("Ada Lovelace".to_owned()), Some("Charles".to_owned()))
     );
+
+    let chosen = chosen_roles(&view, &visual);
+    composer_chips(&view, &visual).update(&mut visual, |chips, cx| {
+        chips.show_unavailable(chosen, "The list cannot be read", cx);
+    });
+    for kind in [ChipKind::Character, ChipKind::Persona] {
+        assert_eq!(
+            ask_for_menu(&view, &mut visual, kind).as_deref(),
+            Some("The characters and personas cannot be listed")
+        );
+    }
 }
 
 #[gpui::test]

@@ -862,13 +862,14 @@ impl ComposerChips {
     }
 
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
-        if let Some(locked) = self.locked_reason(kind) {
-            return Some(locked);
+        if self.chosen.is_none() {
+            return Some(NO_OPEN_CHAT);
         }
         match kind {
-            ChipKind::Character | ChipKind::Persona => {
-                self.roles.is_err().then_some(CHOICES_UNLISTED)
+            ChipKind::Character | ChipKind::Persona if self.roles.is_err() => {
+                Some(CHOICES_UNLISTED)
             }
+            ChipKind::Character | ChipKind::Persona => self.locked_reason(kind),
             ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
             ChipKind::WorldBooks => self
                 .world_books

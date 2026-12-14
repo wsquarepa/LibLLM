@@ -18,7 +18,6 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
-use thiserror::Error;
 
 use super::unlock::{OpenedDatabase, fatal_failure};
 use super::work::in_window;
@@ -30,11 +29,6 @@ use crate::tokio_bridge;
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
 
 const BLOCKING_DIALOG_WIDTH: gpui::Pixels = px(380.);
-
-/// Why the database could not be lent: the session has no data directory or no open database.
-#[derive(Debug, Error)]
-#[error("no database is open")]
-pub(super) struct NothingToLend;
 
 impl AppView {
     /// Whether the window takes no input because the database is lent to a worker.
@@ -101,15 +95,13 @@ impl AppView {
     /// window taking input again.
     ///
     /// A database that cannot be reopened, or a worker that never returns it, leaves the app
-    /// with no database: the error screen says so and `finished` does not run. `finished` gets
-    /// [`NothingToLend`], with nothing changed, when the session has no open database.
+    /// with no database: the error screen says so and `finished` does not run.
     pub(super) fn lend_database<T: Send + 'static>(
         &mut self,
         operation: DataOperationGuard,
         progress: &'static str,
         work: impl FnOnce(&Path, Option<&KeySet>) -> T + Send + 'static,
-        finished: impl FnOnce(&mut Self, Result<T, NothingToLend>, &mut Window, &mut Context<Self>)
-        + 'static,
+        finished: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -128,15 +120,15 @@ impl AppView {
         operation: DataOperationGuard,
         progress: &'static str,
         work: impl FnOnce(&Path, Option<&KeySet>) -> T + Send + 'static,
-        finished: impl FnOnce(&mut Self, Result<T, NothingToLend>, &mut Window, &mut Context<Self>)
-        + 'static,
+        finished: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(open) = self.session.open.take() else {
+            // Only another data operation takes the database away, and `operation` keeps those out.
+            tracing::error!(reason = "no_database_open", "app_view.database_loan");
             drop(operation);
             self.unblock_input(window, cx);
-            finished(self, Err(NothingToLend), window, cx);
             self.release_held_close(window, cx);
             return;
         };
@@ -163,7 +155,7 @@ impl AppView {
                 Ok((opened, outcome)) => {
                     view.take_in(opened);
                     view.reload_after_loan(window, cx);
-                    finished(view, Ok(outcome), window, cx);
+                    finished(view, outcome, window, cx);
                 }
                 Err(error) => view.lose_database(
                     format!("The database could not be opened again: {error}"),

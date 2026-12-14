@@ -16,7 +16,6 @@ use gpui::{App, Context, Window};
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::database_loan::NothingToLend;
 use super::row_operation::{Place, RowReport};
 use crate::confirm::{self, Reported, Weight};
 
@@ -204,19 +203,10 @@ impl AppView {
     /// Says how the restore went, or asks whether to discard what the guard counted.
     fn finish_restore(
         &mut self,
-        restored: Result<Restored, NothingToLend>,
+        (point_id, archived, outcome): Restored,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (point_id, archived, outcome) = match restored {
-            Ok(restored) => restored,
-            Err(nothing) => {
-                tracing::error!(error = %nothing, "app_view.restore");
-                let reason = nothing.to_string();
-                self.report_restore_problem(NOT_RUN, reason, window, cx);
-                return;
-            }
-        };
         let question = match outcome {
             Ok(()) => {
                 tracing::info!(point_id = %point_id, result = "restored", "app_view.restore");

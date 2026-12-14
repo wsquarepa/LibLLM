@@ -18,7 +18,6 @@ use gpui::{Context, PathPromptOptions, Window};
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::database_loan::NothingToLend;
 use super::row_operation::{Place, RowReport};
 use crate::confirm;
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -193,12 +192,12 @@ impl AppView {
 
     fn finish_replace(
         &mut self,
-        outcome: Result<Result<(), ReplaceError>, NothingToLend>,
+        outcome: Result<(), ReplaceError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(Ok(())) => {
+            Ok(()) => {
                 tracing::info!(result = "replaced", "app_view.replace_database");
                 self.finish_row_operation(
                     Place::Header,
@@ -207,12 +206,7 @@ impl AppView {
                     cx,
                 );
             }
-            Err(nothing) => {
-                tracing::error!(error = %nothing, "app_view.replace_database");
-                let message = format!("The database was not replaced: {nothing}");
-                self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
-            }
-            Ok(Err(error)) => {
+            Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.replace_database");
                 if let ReplaceError::Replace(DatabaseReplaceError::IndexUnavailable(unavailable)) =
                     &error

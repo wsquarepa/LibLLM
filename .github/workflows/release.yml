@@ -275,6 +275,14 @@ jobs:
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
           fi
 
+          # GitHub refuses release notes of more than 125000 characters.
+          MAX_NOTES=120000
+          if (( $(wc -c < notes.md) > MAX_NOTES )); then
+            head -c "$MAX_NOTES" notes.md | sed '$d' > shortened.md
+            printf '\nOlder changes are left out: [all commits](%s/commits/%s)\n' "$REPO_URL" "$GITHUB_SHA" >> shortened.md
+            mv shortened.md notes.md
+          fi
+
       - name: Delete existing prerelease
         if: steps.params.outputs.prerelease == 'true'
         env:

@@ -583,6 +583,17 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
     click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
 
     assert_toast_mentions(&feedback, &["Wait for the work on screen to finish"]);
+    assert_eq!(
+        toast_count(&mut visual),
+        2,
+        "the skipped rules and the wait"
+    );
+    click_unsettled(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
+    assert_eq!(
+        toast_count(&mut visual),
+        2,
+        "asking again replaces the wait toast"
+    );
     let covered = rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some();
     let open = view.read_with(&visual, |view, _| {
         (view.library().is_some(), view.settings_modal().is_some())

@@ -7,10 +7,12 @@ use std::process::{Command, Output};
 use adamantine_app::data_dir::cli_command;
 use adamantine_backup::index::{BackupIndex, save_index};
 use adamantine_backup::rekey::settle_rekey;
+use adamantine_backup::snapshot::create_snapshot;
+use adamantine_core::config::BackupConfig;
 use adamantine_storage::db::Database;
 
 use crate::common::{self, client_bin};
-use crate::recover_subcommand::{self, PAGE, directory_with_a_pending_passkey_change};
+use crate::recover_subcommand::{self, CHAT, PAGE, directory_with_a_pending_passkey_change};
 
 /// What can have happened to the database of a directory.
 #[derive(Clone, Copy, Debug)]
@@ -143,6 +145,30 @@ fn the_messages_lead_back_from_a_database_cut_short() {
 #[test]
 fn the_messages_lead_back_from_a_damaged_first_page() {
     assert_the_messages_lead_back_to_the_chat(Damage::FirstPage);
+}
+
+#[test]
+fn the_messages_lead_back_from_a_damaged_plaintext_database() {
+    for damage in [Damage::CutShort, Damage::FirstPage] {
+        let dir = common::temp_dir();
+        Database::open(&dir.path().join("data.db"), None)
+            .unwrap()
+            .insert_session(
+                "chat",
+                &common::linear_session(vec![common::user_msg(CHAT)]),
+                None,
+            )
+            .unwrap();
+        create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        damage.inflict(dir.path());
+        let directory = dir.path().display();
+
+        follow_the_messages(
+            &format!("admc --data '{directory}' --no-encrypt search lighthouse"),
+            dir.path(),
+            "",
+        );
+    }
 }
 
 /// What can have happened to the index of a directory whose backup files are all there.

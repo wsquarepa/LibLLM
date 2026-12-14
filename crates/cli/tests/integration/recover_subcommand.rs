@@ -200,7 +200,7 @@ pub(crate) fn set_up_interrupted_passkey_change(data_dir: &Path, rekeyed: bool) 
 }
 
 pub(crate) const PAGE: usize = 4096;
-const CHAT: &str = "The lighthouse keeper waits for the boat.";
+pub(crate) const CHAT: &str = "The lighthouse keeper waits for the boat.";
 
 /// Cuts the database short after its second page, so that its first page still shows its passkey.
 #[expect(

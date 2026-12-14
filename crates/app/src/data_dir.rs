@@ -138,7 +138,10 @@ impl DatabaseLost {
     /// Whether the directory `path` lost its database: `data.db` is missing or empty. Files of 3.x
     /// awaiting migration never had one.
     pub fn find(path: &Path) -> io::Result<Option<Self>> {
-        if holds_database(&path.join(DATABASE_FILE))? || has_legacy_data(path) {
+        if holds_database(&path.join(DATABASE_FILE))?
+            || has_legacy_data(path)
+            || !path.join(SALT_FILE).try_exists()?
+        {
             return Ok(None);
         }
         Ok(way_back(path)?.map(|way_back| Self {
@@ -158,13 +161,69 @@ pub(crate) fn holds_database(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// The `admc` commands that bring the chats of the encrypted directory `path` back from its
-/// backups, or `None` when it is not encrypted or has no backup files.
-pub fn way_back(path: &Path) -> io::Result<Option<String>> {
-    if backup_file_ids(&path.join("backups"))?.is_empty() || !path.join(SALT_FILE).try_exists()? {
+/// What an error of opening a database says about the file, when there are backups to go back to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Damage {
+    pub certainty: Certainty,
+    /// The `admc` commands that bring the chats back, or why the backups could not be listed.
+    pub way_back: String,
+}
+
+/// How sure it is that a database is damaged. Damage to its first page looks like a wrong key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Certainty {
+    Damaged,
+    /// The passkey may be wrong instead.
+    OrWrongPasskey,
+    /// The directory has no `.salt`, which it may have lost.
+    OrEncrypted,
+}
+
+impl Damage {
+    /// What `error`, of opening the database of `path`, says about it. `None` for an error with
+    /// another cause, and when there are no backups.
+    pub fn find(path: &Path, error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let certainty = error_causes(error).find_map(|cause| {
+            let code = cause
+                .downcast_ref()
+                .and_then(rusqlite::Error::sqlite_error_code);
+            match (cause.downcast_ref(), code) {
+                (Some(UnlockError::WrongPasskey), _) => Some(Certainty::OrWrongPasskey),
+                (_, Some(ErrorCode::DatabaseCorrupt)) => Some(Certainty::Damaged),
+                (_, Some(ErrorCode::NotADatabase)) if path.join(SALT_FILE).exists() => {
+                    Some(Certainty::OrWrongPasskey)
+                }
+                (_, Some(ErrorCode::NotADatabase)) => Some(Certainty::OrEncrypted),
+                _ => None,
+            }
+        })?;
+        let way_back = match way_back(path) {
+            Ok(way_back) => way_back?,
+            Err(error) => format!("failed to look for backups: {error}"),
+        };
+        Some(Self {
+            certainty,
+            way_back,
+        })
+    }
+}
+
+fn error_causes<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(error), |error| error.source())
+}
+
+/// The `admc` commands that bring the chats of the directory `path` back from its backups, or
+/// `None` when it has no backup files.
+fn way_back(path: &Path) -> io::Result<Option<String>> {
+    if backup_file_ids(&path.join("backups"))?.is_empty() {
         return Ok(None);
     }
-    let command = cli_command(path);
+    let mut command = cli_command(path);
+    if !path.join(SALT_FILE).try_exists()? {
+        command.push_str(" --no-encrypt");
+    }
     Ok(Some(format!(
         "`{command} recover list` shows the backups and `{command} recover restore <id>` brings \
          one back"

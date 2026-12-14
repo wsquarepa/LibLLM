@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DatabaseLost, OpeningReport, way_back};
+use adamantine_app::data_dir::{Certainty, Damage, DatabaseLost, OpeningReport};
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
@@ -11,7 +11,6 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use anyhow::{Context, Result};
-use rusqlite::ErrorCode;
 use zeroize::Zeroizing;
 
 use crate::cli::Args;
@@ -53,25 +52,24 @@ pub(crate) fn require_database(data_dir: &Path) -> Result<()> {
 /// backups when the cause is a damaged database. Damage to the first page looks like a wrong
 /// passkey, so the line for either says to check that first.
 pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> anyhow::Error {
-    let code = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
-        .and_then(rusqlite::Error::sqlite_error_code);
-    let problem = match code {
-        Some(ErrorCode::DatabaseCorrupt) => "the database is damaged",
-        Some(ErrorCode::NotADatabase) => {
+    let Some(Damage {
+        certainty,
+        way_back,
+    }) = Damage::find(data_dir, error.as_ref())
+    else {
+        return error;
+    };
+    let problem = match certainty {
+        Certainty::Damaged => "the database is damaged",
+        Certainty::OrWrongPasskey => {
             "this passkey does not open the database; check it first. If it is the right one, \
              the database is damaged"
         }
-        _ => return error,
+        Certainty::OrEncrypted => {
+            "the database is damaged, or it is encrypted and the .salt file is missing"
+        }
     };
-    match way_back(data_dir) {
-        Ok(Some(way_back)) => error.context(format!("{problem}: {way_back}")),
-        Ok(None) => error,
-        Err(unreadable) => error.context(format!(
-            "{problem}; failed to look for backups: {unreadable}"
-        )),
-    }
+    error.context(format!("{problem}: {way_back}"))
 }
 
 /// Names on stderr each preset file the import left on disk, each `[[regex]]` entry removed

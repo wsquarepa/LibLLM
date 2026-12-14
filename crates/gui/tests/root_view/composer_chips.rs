@@ -598,15 +598,16 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     let server = chat_server(&runtime);
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
-    let ghost = PersonaId::generate();
-    save_chat_config(&server, Some(&ghost));
+    save_chat_config(&server, Some(&PersonaId::generate()));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     new_blank_chat(&mut visual);
     let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
 
-    assert!(plain.contains(&ghost.to_string()), "{plain}");
-    assert!(plain.contains("default_persona"), "{plain}");
+    assert!(
+        plain.contains("Default persona in Settings › General"),
+        "{plain}"
+    );
     assert_eq!(stored_sessions().len(), 1);
     assert_eq!(open_id(&view, &visual), Some(first));
 }

@@ -1080,19 +1080,20 @@ async fn a_new_chat_opens_on_the_first_message_with_the_alternate_greetings_as_i
 }
 
 #[gpui::test]
-async fn a_default_persona_that_is_not_stored_is_named_and_a_persona_must_be_chosen(
+async fn a_default_persona_that_is_not_stored_names_its_setting_and_a_persona_must_be_chosen(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let ghost = PersonaId::generate();
-    let (view, mut visual, _, _) = open_wizard_app_with(cx, || Some(ghost.clone()));
+    let (view, mut visual, _, _) = open_wizard_app_with(cx, || Some(PersonaId::generate()));
     open_wizard(&view, &mut visual);
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     keys(&mut visual, primary_enter());
 
     let error = wizard_error(&view, &visual).expect("the problem is shown");
-    assert!(error.contains(&ghost.to_string()), "{error}");
-    assert!(error.contains("default_persona"), "{error}");
+    assert!(
+        error.contains("Default persona in Settings › General"),
+        "{error}"
+    );
     assert!(rendered(&mut visual, WIZARD_ERROR_SELECTOR).is_some());
     assert_eq!(chosen_persona(&view, &visual), PersonaPick::Undecided);
     keys(&mut visual, primary_enter());

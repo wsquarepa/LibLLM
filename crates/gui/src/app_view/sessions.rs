@@ -15,7 +15,6 @@ use adamantine_config::ConfigError;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::session::{NodeId, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
@@ -29,7 +28,7 @@ use crate::chat_view::{ChatMessage, Save, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::confirm;
 use crate::group_settings::GroupChoices;
-use crate::new_chat::missing_default_persona;
+use crate::new_chat::MISSING_DEFAULT_PERSONA;
 use crate::portrait::PortraitId;
 
 /// Reads the stored session `id` and renders its visible branch as the chat shows it. A card or
@@ -283,8 +282,8 @@ pub(super) enum SessionWrite {
 enum CreateError {
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("{}", missing_default_persona(.persona))]
-    DefaultPersonaMissing { persona: PersonaId },
+    #[error("{MISSING_DEFAULT_PERSONA}")]
+    DefaultPersonaMissing,
     #[error(transparent)]
     Store(#[from] SessionStoreError),
 }
@@ -300,7 +299,7 @@ fn create_session_from_config(
     sessions_store::create_session_with(db, default.as_ref()).map_err(|error| {
         match (error, default) {
             (SessionStoreError::PersonaNotFound { id }, Some(persona)) if persona == id => {
-                CreateError::DefaultPersonaMissing { persona }
+                CreateError::DefaultPersonaMissing
             }
             (other, _) => CreateError::Store(other),
         }

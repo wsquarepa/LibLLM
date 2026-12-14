@@ -41,12 +41,9 @@ impl PersonaPick {
 }
 
 /// What to say when the config's `default_persona` names no stored persona.
-pub(crate) fn missing_default_persona(default: &PersonaId) -> String {
-    format!(
-        "default_persona \"{default}\" in config.toml names no stored persona; \
-         import it or change the setting"
-    )
-}
+pub(crate) const MISSING_DEFAULT_PERSONA: &str = "The default persona is not in the Library; \
+                                                  choose another Default persona in Settings › \
+                                                  General";
 
 /// What the step starts on: the default persona, or none without a default. A default that is
 /// not stored, whose `name` is then `None`, or that cannot be read for the reason in `problem`
@@ -59,7 +56,7 @@ fn preselected(
     let problem = match (default, name, problem) {
         (None, _, _) => return (PersonaPick::Without, None),
         (Some(default), Some(_), None) => return (PersonaPick::Persona(default.clone()), None),
-        (Some(default), None, _) => missing_default_persona(default),
+        (Some(_), None, _) => MISSING_DEFAULT_PERSONA.to_owned(),
         (Some(_), Some(name), Some(problem)) => {
             format!("The default persona \"{name}\" cannot be read: {problem}")
         }
@@ -165,7 +162,7 @@ impl NewChatWizard {
 mod tests {
     use adamantine_core::persona::PersonaId;
 
-    use super::{PersonaPick, preselected};
+    use super::{MISSING_DEFAULT_PERSONA, PersonaPick, preselected};
 
     #[test]
     fn only_a_readable_default_is_preselected_and_any_other_default_says_why() {
@@ -187,6 +184,6 @@ mod tests {
         );
         let (pick, problem) = preselected(Some(&ada), None, None);
         assert_eq!(pick, PersonaPick::Undecided);
-        assert!(problem.is_some_and(|problem| problem.contains(&ada.to_string())));
+        assert_eq!(problem.as_deref(), Some(MISSING_DEFAULT_PERSONA));
     }
 }

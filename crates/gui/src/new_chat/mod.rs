@@ -31,7 +31,7 @@ use self::character_step::CharacterStep;
 use self::finalize_step::{FinalizeStep, Subject};
 pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
-pub(crate) use self::persona_step::missing_default_persona;
+pub(crate) use self::persona_step::MISSING_DEFAULT_PERSONA;
 pub use self::picker::CardPicker;
 use self::picker::PickerEvent;
 use crate::dialog_controls::{CutLine, close_button, footer_bar, header_bar, labelled_button};

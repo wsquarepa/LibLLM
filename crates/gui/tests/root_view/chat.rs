@@ -337,7 +337,10 @@ async fn a_first_message_whose_session_cannot_be_created_stays_in_the_composer(
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     let error = chat_error(&view, &visual).expect("an error is shown");
-    assert!(error.contains("default_persona"), "{error}");
+    assert!(
+        error.contains("Default persona in Settings › General"),
+        "{error}"
+    );
     assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
     assert_eq!(composer_text(&view, &visual), "Anyone home?");
     assert!(stored_sessions().is_empty());

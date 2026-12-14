@@ -128,9 +128,11 @@ impl AppView {
                 return;
             }
         };
-        let keys = self.keys().cloned();
-        let Some((keys, open)) = keys.and_then(|keys| Some((keys, self.session.open.take()?)))
-        else {
+        let encrypted = self.session.open.take_if(|open| open.keys.is_some());
+        let Some((open, keys)) = encrypted.and_then(|mut open| {
+            let keys = open.keys.take()?;
+            Some((open, keys))
+        }) else {
             form.update(cx, |form, cx| {
                 form.fail("An encrypted data directory must be open.", window, cx);
             });
@@ -160,11 +162,12 @@ impl AppView {
                             &backup,
                             store.as_deref(),
                         )
-                    })
-                    .map(|change| {
-                        open.keys = Some(change.keys);
-                        change.cleanup_failures
                     });
+                let (keys, changed) = match changed {
+                    Ok(change) => (change.keys, Ok(change.cleanup_failures)),
+                    Err(error) => (keys, Err(error)),
+                };
+                open.keys = Some(keys);
                 (open, changed)
             },
             |view, (open, changed), window, cx| {

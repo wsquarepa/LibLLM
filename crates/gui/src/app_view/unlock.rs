@@ -17,7 +17,7 @@ use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
 
 use super::presets::{StoredLibrary, read_library};
-use super::remembered_device::{NO_STORE, Remembering, remember_if_asked};
+use super::remembered_device::NO_STORE;
 use super::{AppView, OpenDirectory, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
 use crate::screens::{
@@ -30,18 +30,12 @@ use crate::tokio_bridge;
 enum Unlock {
     /// With the first of these sources that has its keys.
     Sources(Vec<KeySource>),
-    Passkey(TypedPasskey),
+    Passkey(Zeroizing<String>),
     /// A first run, which sets the directory up with this passkey.
-    NewPasskey(TypedPasskey),
+    NewPasskey(Zeroizing<String>),
     Plaintext,
     /// A first run, which sets the directory up without encryption.
     NewPlaintext,
-}
-
-struct TypedPasskey {
-    passkey: Zeroizing<String>,
-    /// Where to remember the keys, if the user asked for it.
-    remember_in: Option<Arc<dyn CredentialStore>>,
 }
 
 /// An attempt to open the directory, which lasts as long as [`AppView`] holds it. Its worker only
@@ -91,7 +85,6 @@ struct Unlocked {
     /// `config.toml`, read once the database is open: opening it may have rewritten the preset
     /// names the file held into identities.
     settings: Result<Config, ConfigError>,
-    remembering: Remembering,
     remembered_problem: Option<RememberedProblem>,
 }
 
@@ -123,7 +116,6 @@ impl Unlock {
         let refused = |error: UnlockError| unlock_failure(path, &error);
         let not_set_up = |error: DataDirError| error_chain(&error);
         let mut remembered_problem = None;
-        let mut remember_in = None;
         let (held, opened, keys) = match self {
             Self::Sources(sources) => {
                 let unlocked = passkey_sources::unlock_automatically(path, &sources, hold)
@@ -134,18 +126,15 @@ impl Unlock {
                 remembered_problem = remembered_device_problem(&unlocked.skipped);
                 (unlocked.held, unlocked.database, Some(unlocked.keys))
             }
-            Self::Passkey(typed) => {
-                remember_in = typed.remember_in;
-                let keys = data_dir::derive_keys(path, typed.passkey).map_err(refused)?;
+            Self::Passkey(passkey) => {
+                let keys = data_dir::derive_keys(path, passkey).map_err(refused)?;
                 let held = held()?;
                 let (opened, keys) = data_dir::unlock_with_keys(path, keys).map_err(refused)?;
                 (held, opened, Some(keys))
             }
-            Self::NewPasskey(typed) => {
-                remember_in = typed.remember_in;
+            Self::NewPasskey(passkey) => {
                 let held = held()?;
-                let (opened, keys) =
-                    data_dir::set_up_passkey(path, typed.passkey).map_err(not_set_up)?;
+                let (opened, keys) = data_dir::set_up_passkey(path, passkey).map_err(not_set_up)?;
                 (held, opened, Some(keys))
             }
             Self::Plaintext => {
@@ -160,13 +149,9 @@ impl Unlock {
                 (held, opened, None)
             }
         };
-        let remembering = keys.as_ref().map_or(Remembering::NotAsked, |keys| {
-            remember_if_asked(remember_in.as_deref(), path, keys)
-        });
         Ok(Unlocked {
             opened: OpenedDatabase::read(held.directory, opened, keys),
             settings: adamantine_config::load_at(config_path),
-            remembering,
             remembered_problem,
         })
     }
@@ -222,7 +207,7 @@ pub(super) enum RememberedProblem {
 }
 
 impl RememberedProblem {
-    fn into_message(self) -> String {
+    pub(super) fn into_message(self) -> String {
         match self {
             Self::Entry(message) | Self::OsCheckUnavailable(message) => message,
         }
@@ -350,6 +335,8 @@ impl AppView {
         let Some(directory) = self.session.opening.clone() else {
             return;
         };
+        // Taken now, since the choice can change while the attempt runs.
+        let remember_in = self.remember_in(cx);
         let path = directory.path().to_path_buf();
         let config_path = self.config_path(cx);
         let attempt = Arc::new(Attempt { directory });
@@ -384,7 +371,7 @@ impl AppView {
                 }
                 view.attempt = None;
                 match outcome {
-                    Ok(unlocked) => view.open_unlocked(unlocked, window, cx),
+                    Ok(unlocked) => view.open_unlocked(unlocked, remember_in, window, cx),
                     Err(failure) => view.unlock_failed(failure, window, cx),
                 }
                 view.release_held_close(window, cx);
@@ -536,13 +523,14 @@ impl AppView {
         .detach();
     }
 
-    /// `passkey` as its screen took it, whose "Remember on this device" is `remember`.
-    fn typed(&self, passkey: Zeroizing<String>, remember: bool) -> TypedPasskey {
-        let store = self.process.credential_store.clone();
-        TypedPasskey {
-            passkey,
-            remember_in: store.filter(|_| remember),
-        }
+    /// Where to remember the keys, if the user asked for it on the screen.
+    fn remember_in(&self, cx: &App) -> Option<Arc<dyn CredentialStore>> {
+        let asked = match &self.screen {
+            Screen::FirstRun(screen) => screen.read(cx).remember(),
+            Screen::Unlock(screen) => screen.read(cx).remember(),
+            Screen::Opening | Screen::Error(_) | Screen::Main => false,
+        };
+        self.process.credential_store.clone().filter(|_| asked)
     }
 
     fn submit_unlock(
@@ -555,53 +543,33 @@ impl AppView {
             return;
         }
         let passkey = screen.update(cx, |screen, cx| screen.take_passkey(window, cx));
-        let typed = self.typed(passkey, screen.read(cx).remember());
-        self.open_directory(Unlock::Passkey(typed), window, cx);
+        self.open_directory(Unlock::Passkey(passkey), window, cx);
     }
 
-    fn open_unlocked(&mut self, unlocked: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_unlocked(
+        &mut self,
+        unlocked: Unlocked,
+        remember_in: Option<Arc<dyn CredentialStore>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Unlocked {
             opened,
             settings,
-            remembering,
             remembered_problem,
         } = unlocked;
         if remembered_problem.is_some() {
             self.remembered_device_problem = remembered_problem;
         }
         self.show_layout(opened, settings, window, cx);
-        let remembered_problem = self.remembered_device_problem.take();
-        match remembering {
-            Remembering::NotAsked => {
-                if let Some(problem) = remembered_problem {
+        let problem = self.remembered_device_problem.take();
+        match remember_in {
+            Some(store) => self.remember_this_device(store, problem, window, cx),
+            None => {
+                if let Some(problem) = problem {
                     feedback::remembered_device_problem(problem.into_message(), window, cx);
                 }
             }
-            Remembering::Failed(error) => {
-                feedback::failure(
-                    "Could not remember this device",
-                    error_chain(&error),
-                    window,
-                    cx,
-                );
-                if let Some(problem) = remembered_problem {
-                    feedback::remembered_device_problem(problem.into_message(), window, cx);
-                }
-            }
-            Remembering::Stored => self.record_remembered(
-                true,
-                |view, recorded, window, cx| match recorded {
-                    Ok(()) => {
-                        if let Some(RememberedProblem::OsCheckUnavailable(message)) =
-                            remembered_problem
-                        {
-                            feedback::remembered_device_problem(message, window, cx);
-                        }
-                    }
-                    Err(error) => view.take_back_remembered_keys(error, window, cx),
-                },
-                cx,
-            ),
         }
         cx.notify();
     }
@@ -633,8 +601,7 @@ impl AppView {
         else {
             return;
         };
-        let typed = self.typed(passkey, screen.read(cx).remember());
-        self.open_directory(Unlock::NewPasskey(typed), window, cx);
+        self.open_directory(Unlock::NewPasskey(passkey), window, cx);
     }
 
     /// Whether the directory is being opened with nothing left to type, or set up on a first run,

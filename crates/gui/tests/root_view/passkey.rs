@@ -23,7 +23,7 @@ use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
 };
-use adamantine_gui::screens::{UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE};
+use adamantine_gui::screens::{REMEMBER_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE};
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
     SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, Section,
@@ -765,6 +765,43 @@ async fn changing_the_passkey_removes_the_os_sign_in_gate_with_the_entry(cx: &mu
     wait_until(&mut visual, |visual| is_idle(&view, visual));
     assert!(rendered(&mut visual, UNLOCK_SELECTOR).is_some());
     assert_eq!(passing.checks(), 0, "no gate is left to check");
+}
+
+#[gpui::test]
+async fn keys_the_keyring_takes_after_the_passkey_changed_are_not_remembered(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (store, unlock_keyring) = LockedStore::new();
+    let (window, view) = open_app_configured(
+        cx,
+        Config::default(),
+        encrypted_dir_startup(),
+        dev_update_check(),
+        None,
+        Environment::default(),
+        Some(store.clone()),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    click(&mut visual, REMEMBER_SELECTOR);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    wait_until(&mut visual, |_| store.has_asked());
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+    keys(&mut visual, "escape");
+
+    unlock_keyring.send(()).expect("the store is waiting");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_toast_text(&feedback, "Could not remember this device");
+    assert_eq!(
+        store.get(&remembered_account()).expect("the store answers"),
+        None
+    );
+    assert!(!saved_config().unlock.remember_device);
 }
 
 #[gpui::test]

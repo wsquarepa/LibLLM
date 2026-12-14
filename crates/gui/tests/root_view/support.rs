@@ -23,7 +23,9 @@ use adamantine_app::import::CollisionChoice;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
 use adamantine_app::os_reauth::{AppWindowSlot, OsAuthenticator, UnsupportedOsAuthenticator};
 use adamantine_app::regex_rules;
-use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
+use adamantine_app::remembered_device::{
+    self, CredentialStore, CredentialStoreError, InMemoryCredentialStore,
+};
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self, NewChat, SessionSummary};
@@ -1362,6 +1364,51 @@ pub(crate) fn in_memory_store() -> Arc<InMemoryCredentialStore> {
     Arc::new(InMemoryCredentialStore::new())
 }
 
+/// A credential store that stores nothing until the user has answered its prompt, as a locked
+/// keyring does.
+#[derive(Debug)]
+pub(crate) struct LockedStore {
+    entries: InMemoryCredentialStore,
+    asked: AtomicBool,
+    answer: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl LockedStore {
+    pub(crate) fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let (unlock, answer) = std::sync::mpsc::channel();
+        let store = Self {
+            entries: InMemoryCredentialStore::new(),
+            asked: AtomicBool::new(false),
+            answer: std::sync::Mutex::new(answer),
+        };
+        (Arc::new(store), unlock)
+    }
+
+    pub(crate) fn has_asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl CredentialStore for LockedStore {
+    fn get(
+        &self,
+        account: &str,
+    ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, CredentialStoreError> {
+        self.entries.get(account)
+    }
+
+    fn set(&self, account: &str, secret: &[u8]) -> Result<(), CredentialStoreError> {
+        self.asked.store(true, Ordering::SeqCst);
+        // A dropped sender answers too, so a failing test does not leave the thread waiting.
+        let _answered = self.answer.lock().expect("one prompt at a time").recv();
+        self.entries.set(account, secret)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), CredentialStoreError> {
+        self.entries.delete(account)
+    }
+}
+
 /// A config whose directory has a remembered device, which is when the credential store is used.
 pub(crate) fn remembering_config() -> Config {
     let mut config = Config::default();
@@ -1458,13 +1505,19 @@ pub(crate) fn remembered_entry_exists(store: &InMemoryCredentialStore) -> bool {
         .is_some()
 }
 
-/// Unlocks with the typed passkey while "Remember on this device" is checked.
+/// Unlocks with the typed passkey while "Remember on this device" is checked, and waits until the
+/// device is remembered or the app says why not.
 pub(crate) fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     click(visual, REMEMBER_SELECTOR);
     assert!(unlock_screen(view, visual).read_with(visual, |screen, _| screen.remember()));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| showing_layout(view, visual));
+    wait_until(visual, |visual| {
+        adamantine_config::load().is_ok_and(|config| config.unlock.remember_device)
+            || toast_count(visual) > 0
+    });
+    settle_stored_work(visual);
 }
 
 /// The ids of the backup points `index.json` holds, newest first.

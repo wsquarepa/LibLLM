@@ -1,40 +1,16 @@
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
-use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
 use gpui::{App, Context, Window};
 
+use super::unlock::RememberedProblem;
 use super::work::{DATABASE_CLOSED, EveryTime, run_blocking};
 use super::{AppView, feedback};
 use crate::tokio_bridge::{self, TokioBridgeError};
-
-/// What happened to the remembered device while unlocking.
-pub(super) enum Remembering {
-    /// The user did not ask to remember it.
-    NotAsked,
-    /// The keys are in the credential store; the opt-in still has to be recorded.
-    Stored,
-    Failed(RememberedDeviceError),
-}
-
-/// Stores `keys` in `store` when the user asked for it (`store` is then `Some`), keeping an
-/// existing entry's OS re-authentication: the app never turns it off on its own.
-pub(super) fn remember_if_asked(
-    store: Option<&dyn CredentialStore>,
-    path: &Path,
-    keys: &KeySet,
-) -> Remembering {
-    let Some(store) = store else {
-        return Remembering::NotAsked;
-    };
-    match remembered_device::remember_directory_keeping_gate(store, path, keys) {
-        Ok(()) => Remembering::Stored,
-        Err(error) => Remembering::Failed(error),
-    }
-}
 
 pub(super) const NO_STORE: &str =
     "This app has no credential store, so no device can be remembered.";
@@ -43,6 +19,9 @@ const FORGOTTEN_WITHOUT_STORE: &str = "This device is no longer remembered. This
     credential store, so an entry saved earlier could not be deleted.";
 
 const COULD_NOT_FORGET: &str = "Could not forget this device";
+const COULD_NOT_REMEMBER: &str = "Could not remember this device";
+const KEYS_OUT_OF_USE: &str =
+    "The passkey changed, or the database was in use, when the credential store answered.";
 const KEY_NOT_REMOVED: &str = "Could not remove the stored key";
 
 /// The failure toast about forgetting this device: its title and the report behind "Details".
@@ -111,6 +90,27 @@ fn take_back_report(recording_error: &dyn Error, deleted: anyhow::Result<()>) ->
     }
 }
 
+/// The keys of the directory `path` are in `store` but `[unlock] remember_device` could not be
+/// turned on, so nothing would ever use them: deletes the entry and reports both steps.
+fn take_back_remembered_keys(
+    store: Arc<dyn CredentialStore>,
+    path: PathBuf,
+    recording_error: anyhow::Error,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) {
+    let work = run_blocking(cx, move || remembered_device::forget(store.as_ref(), &path));
+    cx.spawn_in(window, async move |this, cx| {
+        let deleted = work.await;
+        this.update_in(cx, |_, window, cx| {
+            let report = take_back_report(recording_error.as_ref(), deleted);
+            feedback::failure(COULD_NOT_REMEMBER, report, window, cx);
+        })
+        .ok();
+    })
+    .detach();
+}
+
 impl AppView {
     /// Records in `config.toml` whether this device is remembered, then gives `done` the outcome.
     /// On an error neither the file nor the app changes.
@@ -139,34 +139,68 @@ impl AppView {
         );
     }
 
-    /// The keys are in the credential store but `[unlock] remember_device` could not be turned
-    /// on, so nothing would ever use them: delete the entry and report both steps.
-    pub(super) fn take_back_remembered_keys(
+    /// Remembers the open directory in `store`, keeping an existing entry's OS re-authentication:
+    /// the app never turns it off on its own. Says `problem`, why an earlier entry was not used,
+    /// unless this put it right.
+    ///
+    /// The store can wait for the user without a limit, as a locked keyring does. So it is asked
+    /// beside the queue of writes, which would hold up every chat, and without the writer lock.
+    /// Keys it takes once they are out of use, since the passkey changed or the window closed
+    /// meanwhile, are removed from it again.
+    pub(super) fn remember_this_device(
         &mut self,
-        recording_error: anyhow::Error,
+        store: Arc<dyn CredentialStore>,
+        problem: Option<RememberedProblem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(store), Some(path)) = (
-            self.process.credential_store.clone(),
-            self.data_dir().map(Path::to_path_buf),
-        ) else {
-            feedback::failure(
-                "Could not remember this device",
-                take_back_report(recording_error.as_ref(), Err(anyhow::Error::msg(NO_STORE))),
-                window,
-                cx,
-            );
+        let Some(open) = &self.session.open else {
             return;
         };
-        let work = run_blocking(cx, move || remembered_device::forget(store.as_ref(), &path));
+        let Some(keys) = open.keys.clone() else {
+            return;
+        };
+        let path = open.directory.path().to_path_buf();
+        let directory = Arc::downgrade(&open.directory);
+        let work = run_blocking(cx, {
+            let (store, path, keys) = (store.clone(), path.clone(), keys.clone());
+            move || {
+                remembered_device::remember_directory_keeping_gate(store.as_ref(), &path, &keys)?;
+                if directory.strong_count() == 0 {
+                    remembered_device::forget(store.as_ref(), &path)?;
+                }
+                Ok::<_, RememberedDeviceError>(())
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let deleted = work.await;
-            this.update_in(cx, |_, window, cx| {
-                feedback::failure(
-                    "Could not remember this device",
-                    take_back_report(recording_error.as_ref(), deleted),
-                    window,
+            let stored = work.await;
+            this.update_in(cx, |view, window, cx| {
+                if let Err(error) = stored {
+                    let report = error_chain(error.as_ref());
+                    feedback::failure(COULD_NOT_REMEMBER, report, window, cx);
+                    if let Some(problem) = problem {
+                        feedback::remembered_device_problem(problem.into_message(), window, cx);
+                    }
+                    return;
+                }
+                let in_use = view
+                    .keys()
+                    .is_some_and(|open| open.to_bytes() == keys.to_bytes());
+                if !in_use {
+                    let error = anyhow::Error::msg(KEYS_OUT_OF_USE);
+                    take_back_remembered_keys(store, path, error, window, cx);
+                    return;
+                }
+                view.record_remembered(
+                    true,
+                    |_, recorded, window, cx| match recorded {
+                        Ok(()) => {
+                            if let Some(RememberedProblem::OsCheckUnavailable(message)) = problem {
+                                feedback::remembered_device_problem(message, window, cx);
+                            }
+                        }
+                        Err(error) => take_back_remembered_keys(store, path, error, window, cx),
+                    },
                     cx,
                 );
             })

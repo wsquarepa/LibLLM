@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::remembered_device::{self, CredentialStore, InMemoryCredentialStore};
-use adamantine_app::settings::NumberSetting;
+use adamantine_app::settings::{Environment, NumberSetting};
+use adamantine_app::writer_lock::WriterLock;
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
@@ -161,6 +162,66 @@ async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_la
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
+}
+
+#[gpui::test]
+async fn a_keyring_that_waits_for_the_user_holds_up_neither_the_chats_nor_the_close(
+    cx: &mut TestAppContext,
+) {
+    for first_run in [true, false] {
+        let data_dir = isolated_data_dir();
+        let (store, unlock_keyring) = LockedStore::new();
+        let startup = if first_run {
+            first_run_startup()
+        } else {
+            encrypted_dir_startup()
+        };
+        let (window, view) = open_app_configured(
+            cx,
+            Config::default(),
+            startup,
+            dev_update_check(),
+            None,
+            Environment::default(),
+            Some(store.clone()),
+        );
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        click(&mut visual, REMEMBER_SELECTOR);
+        if first_run {
+            let screen = first_run_screen(&view, &visual);
+            for field in [
+                screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx)),
+                screen.read_with(&visual, |screen, cx| screen.confirmation_focus(cx)),
+            ] {
+                visual.update(|window, cx| field.focus(window, cx));
+                visual.simulate_input(PASSKEY);
+            }
+        } else {
+            visual.simulate_input(PASSKEY);
+        }
+        visual.simulate_keystrokes("enter");
+        wait_until(&mut visual, |_| store.has_asked());
+
+        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        settle_stored_work(&mut visual);
+        open_settings(&mut visual);
+        assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
+        drop(view);
+        visual.simulate_close();
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+        WriterLock::acquire(data_dir.path()).expect("the lock is free again");
+
+        unlock_keyring.send(()).expect("the store is waiting");
+        let alone = || Arc::strong_count(&store) == 1;
+        wait_until(&mut visual, |_| alone());
+        assert_eq!(
+            store.get(&remembered_account()).expect("the store answers"),
+            None,
+            "no keys stay behind that nothing would use"
+        );
+        assert!(!saved_config().unlock.remember_device);
+    }
 }
 
 #[gpui::test]

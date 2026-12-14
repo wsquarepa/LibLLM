@@ -141,10 +141,9 @@ pub fn is_statement_complete(buf: &str) -> bool {
     first_statement_end(buf).is_some()
 }
 
-/// True iff the slice contains only ASCII whitespace, SQL line comments (`--`),
-/// and SQL block comments (`/* ... */`). Any code-mode byte that is not
-/// whitespace or a comment-start sequence causes an early false.
-fn is_whitespace_or_comment_only(buf: &str) -> bool {
+/// `buf` from its first byte that is neither whitespace nor part of a comment; empty when there is
+/// none.
+fn skip_blank(buf: &str) -> &str {
     let mut cursor = Cursor::new(buf);
     while cursor.idx < cursor.bytes.len() {
         if cursor.state == LexState::Code {
@@ -163,26 +162,22 @@ fn is_whitespace_or_comment_only(buf: &str) -> bool {
                 cursor.idx += 2;
                 continue;
             }
-            return false;
+            return &buf[cursor.idx..];
         }
         cursor.step();
     }
-    true
+    ""
 }
 
-/// True iff `buf` attempts to set the `query_only` pragma.
-///
-/// Matches any form of `PRAGMA query_only ...` or `PRAGMA schema.query_only ...`,
-/// case-insensitively, ignoring leading whitespace. Used to prevent raw SQL from
-/// bypassing the shell write-gate that is managed via `--write` / `.write on`.
+/// True iff `buf` reads or sets the `query_only` pragma, with or without a schema name, in any
+/// case and behind any comment. Keeps raw SQL from lifting the read-only mode that `--write` and
+/// `.write on` govern.
 pub fn touches_query_only_pragma(buf: &str) -> bool {
-    let lower = buf.trim_start().to_ascii_lowercase();
-    lower.starts_with("pragma")
-        && lower
-            .trim_start_matches("pragma")
-            .split('.')
-            .next_back()
-            .is_some_and(|tail| tail.trim_start().starts_with("query_only"))
+    let statement = skip_blank(buf).to_ascii_lowercase();
+    statement.strip_prefix("pragma").is_some_and(|name| {
+        let name = skip_blank(name);
+        skip_blank(name.split_once('.').map_or(name, |(_, name)| name)).starts_with("query_only")
+    })
 }
 
 /// Accepts `buf` when it holds one statement, with or without its `;`, and nothing after it but
@@ -192,9 +187,9 @@ pub fn single_statement(buf: &str) -> Result<(), NotOneStatement> {
         Some(end) => (&buf[..end - 1], &buf[end..]),
         None => (buf, ""),
     };
-    if !is_whitespace_or_comment_only(rest) {
+    if !skip_blank(rest).is_empty() {
         Err(NotOneStatement::Several)
-    } else if is_whitespace_or_comment_only(statement) {
+    } else if skip_blank(statement).is_empty() {
         Err(NotOneStatement::Blank)
     } else {
         Ok(())
@@ -244,33 +239,18 @@ mod tests {
     }
 
     #[test]
-    fn query_only_pragma_detected_basic() {
-        assert!(touches_query_only_pragma("PRAGMA query_only = OFF;"));
-    }
-
-    #[test]
-    fn query_only_pragma_detected_case_insensitive() {
-        assert!(touches_query_only_pragma("pragma QUERY_ONLY = off;"));
-    }
-
-    #[test]
-    fn query_only_pragma_detected_with_schema() {
-        assert!(touches_query_only_pragma("PRAGMA main.query_only = OFF;"));
-    }
-
-    #[test]
-    fn query_only_pragma_detected_read_form() {
-        assert!(touches_query_only_pragma("PRAGMA query_only;"));
-    }
-
-    #[test]
-    fn query_only_pragma_not_matched_for_other_pragmas() {
-        assert!(!touches_query_only_pragma("PRAGMA journal_mode = WAL;"));
-        assert!(!touches_query_only_pragma("PRAGMA cache_size;"));
-    }
-
-    #[test]
-    fn query_only_pragma_not_matched_for_regular_sql() {
-        assert!(!touches_query_only_pragma("SELECT * FROM query_only;"));
+    fn the_query_only_pragma_is_found_in_every_form() {
+        for (sql, found) in [
+            ("PRAGMA query_only = OFF;", true),
+            ("pragma QUERY_ONLY = off;", true),
+            ("PRAGMA main.query_only = OFF;", true),
+            ("PRAGMA query_only;", true),
+            ("/* c */ PRAGMA query_only = OFF", true),
+            ("-- c\nPRAGMA/**/query_only = OFF", true),
+            ("PRAGMA journal_mode = WAL;", false),
+            ("SELECT * FROM query_only;", false),
+        ] {
+            assert_eq!(touches_query_only_pragma(sql), found, "{sql:?}");
+        }
     }
 }

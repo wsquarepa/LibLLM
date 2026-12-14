@@ -196,8 +196,8 @@ pub fn verify_chain_with_index(
 
     if full_replay && keys.is_none() && index.entries.iter().any(|entry| entry.encrypted) {
         errors.push(match require_salt(backups_dir) {
-            Ok(()) => "cannot replay encrypted backup chain without a passkey: \
-                       re-run the verify command with --passkey (or set ADAMANTINE_PASSKEY)"
+            Ok(()) => "the encrypted backups cannot be checked in full without the passkey: \
+                       give it with --passkey or ADAMANTINE_PASSKEY"
                 .to_owned(),
             Err(missing) => error_chain(&missing),
         });
@@ -237,13 +237,13 @@ pub fn verify_chain_with_index(
 fn needs_archived_passkey(base: &BackupEntry, made_with: &FingerprintField) -> String {
     match made_with {
         FingerprintField::Known(fingerprint) => format!(
-            "chain {} is archived under passkey fingerprint {fingerprint}; \
-             provide --archived-passkey to verify",
+            "backup {} was made under an earlier passkey, with the fingerprint {fingerprint}; \
+             give that passkey with --archived-passkey",
             base.id
         ),
         FingerprintField::Unknown => format!(
-            "chain {} has no recorded passkey fingerprint; \
-             provide --archived-passkey to verify",
+            "backup {} was made under an earlier passkey, and the index does not say which; \
+             give that passkey with --archived-passkey",
             base.id
         ),
     }

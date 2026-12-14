@@ -372,7 +372,7 @@ impl Recovery<'_> {
                 copied_aside = report.copy.is_some(),
                 "recover.rebuild_index"
             );
-            println!("Rebuilt index with {points} entry/entries.");
+            println!("{}", report.summary());
             Ok(())
         })
     }
@@ -500,7 +500,7 @@ fn needs_maintenance(data_dir: &Path, reason: &str) -> anyhow::Error {
 fn confirm_replacing(rebuilt: &RebuiltIndex) -> Result<bool> {
     let question = if rebuilt.loses_known_points() {
         format!(
-            "Existing index has {} entries; rebuild found {}. Replace anyway?",
+            "The index lists {} backup points, and the rebuild found {}. Replace the index anyway?",
             rebuilt.previous_points().unwrap_or_default(),
             rebuilt.points()
         )
@@ -525,15 +525,14 @@ fn refuse_replacing(rebuilt: &RebuiltIndex, copy: Option<&Path>) -> String {
     );
     let refusal = if rebuilt.loses_known_points() {
         format!(
-            "refusing to overwrite index ({} entries) with fewer ({points})",
+            "the index was not changed: it lists {} backup points, and the rebuild found {points}",
             previous.unwrap_or_default()
         )
     } else {
-        "refusing to replace the index with an empty one, because no backup file could be used"
-            .to_owned()
+        "the index was not changed: no backup file could be used".to_owned()
     };
     match copy {
-        Some(copy) => format!("{refusal}; a backup was saved to {}", copy.display()),
+        Some(copy) => format!("{refusal}; a copy of it was saved to {}", copy.display()),
         None => refusal,
     }
 }

@@ -128,8 +128,8 @@ pub enum BackupError {
 
     /// The backup chain is archived under a different passkey.
     #[error(
-        "backup chain {target_id} is archived under passkey fingerprint {fingerprint}. \
-         Provide that passkey with --archived-passkey (or ADAMANTINE_ARCHIVED_PASSKEY) to restore."
+        "backup {target_id} was made under an earlier passkey, with the fingerprint {fingerprint}. \
+         Give that passkey with --archived-passkey or ADAMANTINE_ARCHIVED_PASSKEY"
     )]
     ArchivedChainKnown {
         target_id: String,
@@ -138,17 +138,15 @@ pub enum BackupError {
 
     /// The backup chain has no recorded passkey fingerprint and is likely from a different passkey.
     #[error(
-        "backup chain {target_id} has no recorded passkey fingerprint \
-         (likely produced by `rebuild index` on a blob from a different passkey). \
-         Provide the originating passkey with --archived-passkey to restore."
+        "backup {target_id} was made under an earlier passkey, and the index does not say which. \
+         Give that passkey with --archived-passkey or ADAMANTINE_ARCHIVED_PASSKEY"
     )]
     ArchivedChainUnknown { target_id: String },
 
     /// The archived passkey given is another one than the chain was made under.
     #[error(
-        "the archived passkey given is not the one for backup chain {target_id}: the chain is \
-         archived under passkey fingerprint {needed}, and the passkey given has {given}. \
-         {PASSKEYS_TO_TRY}"
+        "the archived passkey given is not the one backup {target_id} was made with: that one has \
+         the fingerprint {needed}, and the one given has {given}. {PASSKEYS_TO_TRY}"
     )]
     WrongArchivedPasskey {
         target_id: String,
@@ -159,15 +157,15 @@ pub enum BackupError {
     /// The archived passkey given does not open a chain that records no passkey fingerprint, so
     /// nothing says whether the passkey is wrong or the stored key is damaged.
     #[error(
-        "the archived passkey given does not open backup chain {target_id}. The chain has no \
-         recorded passkey fingerprint, so this can be a wrong passkey or a damaged backup file. \
+        "the archived passkey given does not open backup {target_id}. The index does not say which \
+         passkey it was made with, so this can be a wrong passkey or a damaged backup file. \
          {PASSKEYS_TO_TRY}"
     )]
     ArchivedPasskeyRefused { target_id: String },
 
     /// No stored copy of the chain's key opens with the passkey that was tried, or, for a chain
     /// without one, the base itself does not.
-    #[error("the passkey does not open backup chain {id}")]
+    #[error("the passkey does not open backup {id}")]
     ChainLocked {
         id: String,
         #[source]
@@ -175,7 +173,9 @@ pub enum BackupError {
     },
 
     /// The chain's key is the right one, but the file does not decrypt with it.
-    #[error("the backup file {path} is damaged: the passkey opens its chain, but not this file")]
+    #[error(
+        "the backup file {path} is damaged: the passkey is the right one, but this file does not open"
+    )]
     DamagedFile {
         path: PathBuf,
         #[source]

@@ -63,41 +63,44 @@ impl From<ChatModeArg> for adamantine_core::group_chat::ChatMode {
     }
 }
 
+const ARCHIVED_PASSKEY_HELP: &str = "Passkey the backup was made with, when it is an earlier one";
+
 #[derive(Subcommand)]
 pub enum RecoverCommand {
     /// List all backup points
     List,
-    /// Verify backup chain integrity
+    /// Check every backup file for damage
     Verify {
-        /// Run full content verification (slower)
+        /// Also rebuild the database of every backup, which is slower
         #[arg(long)]
         full: bool,
         #[arg(
             long = "archived-passkey",
             env = "ADAMANTINE_ARCHIVED_PASSKEY",
-            hide_env_values = true
+            hide_env_values = true,
+            help = ARCHIVED_PASSKEY_HELP
         )]
         archived_passkey: Option<String>,
     },
-    /// Restore database to a specific backup point
+    /// Replace the database with the data of a backup point
     Restore {
-        /// Backup ID to restore to
+        /// ID of the backup point, as `recover list` prints it
         id: String,
         /// Skip confirmation prompt
         #[arg(long, short = 'y')]
         yes: bool,
-        /// Restore a backup that predates data the live database holds, discarding that data
+        /// Restore even a backup older than some of your data, and lose that data
         #[arg(long, alias = "discard-presets")]
         discard_newer_data: bool,
         #[arg(
             long = "archived-passkey",
             env = "ADAMANTINE_ARCHIVED_PASSKEY",
             hide_env_values = true,
-            help = "Passkey that was active when an archived backup chain was created"
+            help = ARCHIVED_PASSKEY_HELP
         )]
         archived_passkey: Option<String>,
     },
-    /// Rebuild backup index from backup files on disk
+    /// Rebuild the backup index from the backup files
     RebuildIndex,
 }
 
@@ -266,14 +269,14 @@ pub enum PresetCommand {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Edit a character card or worldbook in $EDITOR
+    /// Edit a character card or world book in $EDITOR
     Edit {
         /// Type of content to edit: "character" or "worldbook"
         kind: String,
-        /// Name of the character or worldbook
+        /// Name of the character or world book
         name: String,
     },
-    /// Import characters, worldbooks, personas, system prompts, presets, or macros from files
+    /// Import characters, world books, personas, system prompts, presets, or macros from files
     Import {
         /// File(s) to import (.json, .png, or .txt)
         files: Vec<std::path::PathBuf>,
@@ -298,9 +301,9 @@ pub enum Command {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Search every stored message for a query string.
+    /// Search every stored message.
     Search {
-        /// Query string (terms, "phrase", scope filters, m: raw mode)
+        /// Words, "a phrase", role:, before:, after: and session: filters, or m: and a raw FTS5 query
         query: String,
         /// Maximum number of results to print
         #[arg(long, default_value_t = 200)]
@@ -308,7 +311,7 @@ pub enum Command {
         /// Emit a JSON array instead of human-readable text
         #[arg(long)]
         json: bool,
-        /// Print full message content (with match highlighting) instead of snippet
+        /// Print full message content (with match highlighting) instead of a snippet
         #[arg(long)]
         full: bool,
     },
@@ -377,7 +380,7 @@ pub struct Args {
     #[arg(short = 'V', long, action = clap::ArgAction::SetTrue)]
     pub version: bool,
 
-    /// Data directory path (initializes Adamantine Chat structure at this path)
+    /// Data directory, created when there is none at this path
     #[arg(short = 'd', long)]
     pub data: Option<PathBuf>,
 
@@ -385,11 +388,11 @@ pub struct Args {
     #[arg(long = "continue", requires = "data", requires = "message")]
     pub continue_session: Option<String>,
 
-    /// Passkey for session encryption (requires -d, or set ADAMANTINE_PASSKEY)
+    /// Passkey of the data directory (requires -d)
     #[arg(long, env = "ADAMANTINE_PASSKEY", hide_env_values = true)]
     pub passkey: Option<String>,
 
-    /// Disable session encryption (requires -d)
+    /// Use or create a data directory without encryption (requires -d)
     #[arg(long, requires = "data")]
     pub no_encrypt: bool,
 
@@ -401,7 +404,7 @@ pub struct Args {
     #[arg(short = 'r', long)]
     pub system_prompt: Option<String>,
 
-    /// User persona to use
+    /// Persona to use
     #[arg(short = 'p', long)]
     pub persona: Option<String>,
 
@@ -409,11 +412,11 @@ pub struct Args {
     #[arg(long)]
     pub note: Option<String>,
 
-    /// Author's note depth: messages from end to inject at (requires --note)
+    /// Messages that follow the author's note, counted from the end (requires --note)
     #[arg(long, requires = "note")]
     pub note_depth: Option<u32>,
 
-    /// Pin author's note just below the system prompt (requires --note)
+    /// Put the author's note just below the system prompt (requires --note)
     #[arg(long, requires = "note")]
     pub note_top: bool,
 
@@ -441,7 +444,7 @@ pub struct Args {
     #[arg(long)]
     pub min_p: Option<f64>,
 
-    /// Repeat penalty window size
+    /// How many of the last tokens the repeat penalty looks at
     #[arg(long)]
     pub repeat_last_n: Option<i64>,
 
@@ -457,7 +460,7 @@ pub struct Args {
     #[arg(short = 'c', long, requires = "persona", num_args = 1)]
     pub character: Vec<String>,
 
-    /// Turn-order mode for group chats (>= 2 characters)
+    /// Speaker mode of a group chat: how the next speaker is picked
     #[arg(long, value_enum, default_value_t = ChatModeArg::ActionValue)]
     pub chat_mode: ChatModeArg,
 
@@ -477,7 +480,7 @@ pub struct Args {
     #[arg(long)]
     pub tls_skip_verify: bool,
 
-    /// Do not condense the conversation for this run, even when summarization is enabled
+    /// Do not condense the conversation for this run, even when condensing is on
     #[arg(long)]
     pub no_summarize: bool,
 
@@ -501,7 +504,7 @@ pub struct Args {
     #[arg(long)]
     pub debug: Option<PathBuf>,
 
-    /// EnvFilter directive for the debug log (e.g. "info,adamantine_storage::db=debug"). Requires --debug.
+    /// What the debug log records (e.g. "info,adamantine_storage::db=debug"). Requires --debug.
     #[arg(long, requires = "debug")]
     pub log_filter: Option<String>,
 

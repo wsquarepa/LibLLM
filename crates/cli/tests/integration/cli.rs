@@ -456,7 +456,10 @@ fn search_query_parse_error_exits_two() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("\"bogus\" is not a role"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"bogus\" is not a role"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

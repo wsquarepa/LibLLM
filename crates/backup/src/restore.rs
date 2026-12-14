@@ -1211,9 +1211,9 @@ mod archived_tests {
         let damaged = vec![0; intact.len()];
         let known = || FingerprintField::Known(fingerprint.clone());
 
-        let needs_known = format!("is archived under passkey fingerprint {fingerprint}. Provide");
+        let needs_known = format!("earlier passkey, with the fingerprint {fingerprint}. Give");
         let wrong = format!(
-            "is archived under passkey fingerprint {fingerprint}, and the passkey given has {}",
+            "that one has the fingerprint {fingerprint}, and the one given has {}",
             compute_kek_fingerprint(other.backup_key())
         );
         let either = "this can be a wrong passkey or a damaged backup file";
@@ -1226,7 +1226,7 @@ mod archived_tests {
                 FingerprintField::Unknown,
                 &intact,
                 None,
-                "has no recorded passkey fingerprint (likely",
+                "earlier passkey, and the index does not say which. Give",
             ),
             (FingerprintField::Unknown, &intact, Some(&other), either),
             (

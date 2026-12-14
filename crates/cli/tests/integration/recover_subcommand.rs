@@ -316,7 +316,7 @@ fn a_rebuild_replaces_an_index_that_does_not_parse_after_copying_it_aside() {
         stderr.starts_with("Warning: failed to parse index file"),
         "{stderr}"
     );
-    assert_eq!(output.stdout, b"Rebuilt index with 1 entry/entries.\n");
+    assert_eq!(output.stdout, b"Rebuilt the index with 1 backup point.\n");
     assert_eq!(load_index(&index).unwrap().entries.len(), 1);
     let copies: Vec<_> = backup_files(&backups_dir)
         .into_iter()
@@ -351,7 +351,7 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
     assert_eq!(wrong.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "the archived passkey given does not open backup chain {point}"
+            "the archived passkey given does not open backup {point}"
         )) && stderr.contains("the new passkey of a change that was interrupted")
             && !stderr.contains("aead"),
         "{stderr}"
@@ -361,7 +361,7 @@ fn a_wrong_archived_passkey_is_named_and_the_one_it_names_restores() {
     assert_eq!(checked.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.starts_with(&format!(
-            "error: the archived passkey given does not open backup chain {point}"
+            "error: the archived passkey given does not open backup {point}"
         )) && !stderr.contains("aead"),
         "{stderr}"
     );
@@ -1042,7 +1042,7 @@ fn recover_rebuild_index_refuses_regression_and_backs_up() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("refusing to overwrite"),
+        stderr.contains("it lists 2 backup points, and the rebuild found 1"),
         "stderr should explain the refusal, got: {stderr}"
     );
 

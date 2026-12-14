@@ -6,42 +6,42 @@
 //! [`AppView`](crate::app_view::AppView) opens it in a dialog, does the work and hands the result
 //! back. Pictures are asked for only for the cards the grid draws.
 
-mod actions;
+pub mod actions;
 mod answers;
 mod browser;
-mod cards;
-mod character_editor;
-mod colour_field;
-mod context_editor;
-mod detail;
-mod draft_identity;
-mod editing;
-mod editor;
-mod grid;
-mod importing;
-mod instruct_editor;
-mod item_details;
+pub(crate) mod cards;
+pub mod character_editor;
+pub mod colour_field;
+pub mod context_editor;
+pub(crate) mod detail;
+pub(crate) mod draft_identity;
+pub mod editing;
+pub mod editor;
+pub(crate) mod grid;
+pub mod importing;
+pub mod instruct_editor;
+pub mod item_details;
 mod items;
-mod macro_editor;
+pub mod macro_editor;
 mod opening;
-mod persona_editor;
-mod preset_form;
+pub mod persona_editor;
+pub(crate) mod preset_form;
 mod rail;
-mod reasoning_editor;
-mod regex_editor;
-mod regex_list;
-mod request;
-mod row_list;
-mod sampling_editor;
-mod system_prompt_editor;
-mod theme_colours;
-mod theme_editor;
-mod theme_list;
-mod toolbar;
+pub mod reasoning_editor;
+pub mod regex_editor;
+pub mod regex_list;
+pub(crate) mod request;
+pub mod row_list;
+pub mod sampling_editor;
+pub mod system_prompt_editor;
+pub mod theme_colours;
+pub mod theme_editor;
+pub(crate) mod theme_list;
+pub mod toolbar;
 mod toolkit_colour;
-mod turn_prompt_preview;
-mod world_book_draft;
-mod world_book_editor;
+pub mod turn_prompt_preview;
+pub(crate) mod world_book_draft;
+pub mod world_book_editor;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -61,101 +61,24 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
-pub use self::actions::{Act, action_selector};
+use self::actions::Act;
 use self::browser::Browser;
-pub(crate) use self::cards::{CardSource, CardStart};
-pub use self::character_editor::{
-    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
-    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
-    CHARACTER_EDITOR_GREETINGS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CHARACTER_EDITOR_SELECTOR,
-    CharacterEditor, CharacterField, alternate_greeting_selector, remove_greeting_selector,
+use self::cards::CardSource;
+use self::detail::DetailText;
+use self::editing::{Arrival, Leave, OpenEditor};
+use self::editor::EditorId;
+use self::grid::{
+    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, render_card_grid,
 };
-pub use self::colour_field::{
-    colour_derived_selector, colour_error_selector, colour_field_selector,
-};
-pub use self::context_editor::{
-    CONTEXT_EDITOR_EXPAND_SELECTOR, CONTEXT_EDITOR_SELECTOR, CONTEXT_EDITOR_STORY_SELECTOR,
-    ContextEditor,
-};
-pub(crate) use self::detail::{DetailText, NO_DESCRIPTION, written};
-pub(crate) use self::draft_identity::{RoleSave, RoleStart};
-pub use self::editing::OnSaved;
-use self::editing::OpenEditor;
-pub(crate) use self::editing::{Arrival, DRAFT_NOT_SAVED, EditorRefused, EditorStart, Leave};
-pub use self::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
-pub(crate) use self::editor::{BadName, EditorId, Refusal};
-pub use self::editor::{
-    DraftHead, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
-    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR, editor_diagnostic_selector,
-};
-pub(crate) use self::grid::{
-    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, name_matches,
-    picture_request, render_card_grid, request_pictures,
-};
-pub use self::importing::IMPORT_BACK_SELECTOR;
 use self::importing::{HeldImport, OpenImport};
-pub use self::instruct_editor::{
-    INSTRUCT_EDITOR_SELECTOR, INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR,
-    INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
-    InstructField, instruct_field_selector, instruct_stop_remove_selector, instruct_stop_selector,
-};
-pub use self::item_details::{
-    GLOBAL_PRESET_BADGES_SELECTOR, WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR,
-};
-pub use self::macro_editor::MacroEditor;
-pub use self::persona_editor::{
-    PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_SELECTOR, PERSONA_EDITOR_SELECTOR, PersonaEditor,
-};
-pub(crate) use self::preset_form::GlobalDraft;
-pub use self::reasoning_editor::{
-    REASONING_EDITOR_PREFIX_SELECTOR, REASONING_EDITOR_SELECTOR, REASONING_EDITOR_SUFFIX_SELECTOR,
-    ReasoningEditor,
-};
-pub(crate) use self::regex_editor::RegexDraft;
-pub use self::regex_editor::{
-    REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
-    REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
-    REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_EDITOR_SELECTOR,
-    RegexEditor, regex_scope_selector, regex_target_selector,
-};
+use self::regex_editor::RegexDraft;
 use self::regex_list::RegexList;
-pub use self::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
-pub(crate) use self::request::{
-    AnyPreset, Draft, ExportRequest, ItemId, LibraryRequest, Listing, Relists, RowItem, StoredList,
-    with_preset_kind,
-};
-pub use self::row_list::RENAME_ERROR_SELECTOR;
-pub(crate) use self::sampling_editor::PresetDraft;
-pub use self::sampling_editor::{
-    EDITOR_RESET_SELECTOR, EDITOR_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
-};
-pub(crate) use self::system_prompt_editor::SystemPromptDraft;
-pub use self::system_prompt_editor::SystemPromptEditorStart;
-pub use self::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
-pub(crate) use self::theme_editor::{StoredThemeDraft, ThemeDraft};
-pub use self::theme_editor::{
-    THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR, THEME_EDITOR_SELECTOR,
-    THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
-    ThemeEditor, theme_mode_selector,
-};
-pub(crate) use self::theme_list::{ThemeEditorStart, ThemeRequest};
-pub use self::toolbar::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
-pub(crate) use self::turn_prompt_preview::{Pace, PreviewOutcome, PreviewWanted};
-pub use self::turn_prompt_preview::{
-    PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_SOURCE_SELECTOR,
-    TURN_PROMPT_PREVIEW_TOKENS_SELECTOR, TurnPromptPreviewPane, source_option_selector,
-};
-pub(crate) use self::world_book_draft::{WorldBookDraft, entry_name};
-pub use self::world_book_editor::{
-    ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
-    ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
-    ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
-    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
-    WorldBookEditor, entry_row_selector, key_chip_selector,
-};
+use self::request::{ExportRequest, LibraryRequest};
+use self::sampling_editor::PresetDraft;
+use self::theme_editor::ThemeDraft;
+use self::theme_list::ThemeRequest;
+use self::turn_prompt_preview::{PreviewWanted, TurnPromptPreviewPane};
+use self::world_book_editor::WorldBookEditor;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
@@ -163,9 +86,6 @@ use crate::dialog_controls::{
 };
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
-pub use crate::ordered_list::{
-    handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
-};
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
 use crate::settings::SettingsStore;

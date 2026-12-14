@@ -8,7 +8,8 @@ use gpui::{Context, Window};
 
 use super::work::Read;
 use super::{AppView, Screen};
-use crate::library::{Arrival, Kind};
+use crate::library::Kind;
+use crate::library::editing::Arrival;
 
 /// What a Macro submission's lookup waits on before it reads: it goes on once the paired
 /// [`MacroLookupHold`] is dropped.

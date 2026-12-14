@@ -6,9 +6,10 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 use gpui_component::input::{InputEvent, TextareaState};
 use uuid::Uuid;
 
+use super::LibraryEvent;
 use super::editor::{DraftHead, EditorId, LibraryEditor};
+use super::request::{AnyPreset, Draft, ItemId, LibraryRequest, RowItem};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
-use super::{AnyPreset, Draft, ItemId, LibraryEvent, LibraryRequest, RowItem};
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.

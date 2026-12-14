@@ -22,11 +22,12 @@ use super::{
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape, section_label};
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, search_field};
-use crate::library::{
-    CardGrid, CardGridHost, CardKind, DetailText, GRID_RING, Layout, NO_DESCRIPTION,
-    PictureRequest, card_label, matching_positions, picture_request, render_card_grid,
-    request_pictures, written,
+use crate::library::detail::{DetailText, NO_DESCRIPTION, written};
+use crate::library::grid::{
+    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, picture_request,
+    render_card_grid, request_pictures,
 };
+use crate::library::{CardKind, PictureRequest, card_label};
 use crate::portrait::PortraitId;
 use crate::portrait_card::CardState;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};

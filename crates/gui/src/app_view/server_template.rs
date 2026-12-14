@@ -16,7 +16,8 @@ use super::backend::ModelStatus;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
-use crate::library::{Arrival, Kind};
+use crate::library::Kind;
+use crate::library::editing::Arrival;
 use crate::tokio_bridge;
 
 /// A change to the dismissed templates.

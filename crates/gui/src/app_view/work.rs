@@ -42,7 +42,8 @@ use gpui::{AnyWindowHandle, App, AppContext, Context, EntityId, Task, WeakEntity
 
 use super::AppView;
 use crate::chat_view::PendingWrite;
-use crate::library::{ExportRequest, PictureRequest, StoredList};
+use crate::library::PictureRequest;
+use crate::library::request::{ExportRequest, StoredList};
 use crate::portrait::PortraitId;
 use crate::tokio_bridge;
 

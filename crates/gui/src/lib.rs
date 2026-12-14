@@ -29,7 +29,7 @@ pub mod links;
 mod long_text;
 mod markdown;
 pub mod new_chat;
-pub(crate) mod ordered_list;
+pub mod ordered_list;
 pub mod panes;
 pub mod panic_hook;
 pub mod passkey_dialog;

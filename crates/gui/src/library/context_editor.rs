@@ -11,8 +11,9 @@ use super::editor::{
     long_text,
 };
 use super::preset_form::{GlobalDraft, PresetForm};
+use super::request::Draft;
 use super::turn_prompt_preview::beside_preview;
-use super::{Draft, Kind, LibraryEvent};
+use super::{Kind, LibraryEvent};
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";

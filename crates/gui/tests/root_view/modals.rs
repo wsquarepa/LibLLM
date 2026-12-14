@@ -22,9 +22,9 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::edit_group::EDIT_GROUP_CLOSE_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{
-    Act, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, Kind, rail_selector,
-};
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::{CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, rail_selector};
 use adamantine_gui::new_chat::{
     WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
 };

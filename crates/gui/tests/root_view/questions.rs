@@ -20,9 +20,9 @@ use adamantine_gui::confirm::{
 use adamantine_gui::edit_group::EDIT_GROUP_SETTINGS_TAB_SELECTOR;
 use adamantine_gui::group_settings::speaker_mode_selector;
 use adamantine_gui::keyboard::NEW_ITEM_KEYS;
-use adamantine_gui::library::{
-    Act, Kind, THEME_EDITOR_RESET_COLOURS_SELECTOR, object_selector, rail_selector,
-};
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::theme_editor::THEME_EDITOR_RESET_COLOURS_SELECTOR;
+use adamantine_gui::library::{Kind, object_selector, rail_selector};
 use adamantine_gui::passkey_dialog::PASSKEY_DIALOG_ERROR_SELECTOR;
 use adamantine_gui::screens::{FIRST_RUN_ERROR_SELECTOR, UNLOCK_ERROR_SELECTOR};
 use adamantine_gui::settings_modal::{

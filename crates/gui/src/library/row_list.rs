@@ -11,8 +11,9 @@ use gpui_component::input::{Escape, Input};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
 
 use super::actions::Act;
+use super::grid::Layout;
 use super::items::{Item, RowId};
-use super::{EMPTY_SELECTOR, Kind, Layout, Library, OpenCard, ShowItemMenu};
+use super::{EMPTY_SELECTOR, Kind, Library, OpenCard, ShowItemMenu};
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
 use crate::theme;

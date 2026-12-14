@@ -21,7 +21,9 @@ use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 #[cfg(unix)]
 use adamantine_gui::launch::Startup;
-use adamantine_gui::library::{Act, EDITOR_NAME_SELECTOR, Kind, object_selector, rail_selector};
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;
+use adamantine_gui::library::{Kind, object_selector, rail_selector};
 #[cfg(unix)]
 use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
 use adamantine_gui::settings_modal::{

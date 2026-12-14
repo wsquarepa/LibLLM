@@ -24,7 +24,8 @@ use crate::confirm;
 use crate::edit_group::Next;
 use crate::file_dialog::after_dialog;
 use crate::import_view::{self, CommitItem, DropAction, ImportView, ImportViewEvent, ItemId};
-use crate::library::{Arrival, Library, usage_label};
+use crate::library::editing::Arrival;
+use crate::library::{Library, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.

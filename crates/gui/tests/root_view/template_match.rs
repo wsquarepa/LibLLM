@@ -16,7 +16,9 @@ use adamantine_gui::chat_view::{
     TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
 };
 use adamantine_gui::launch::{self, Target};
-use adamantine_gui::library::{InstructEditor, Kind, PreviewSourceKind, object_selector};
+use adamantine_gui::library::instruct_editor::InstructEditor;
+use adamantine_gui::library::turn_prompt_preview::PreviewSourceKind;
+use adamantine_gui::library::{Kind, object_selector};
 use adamantine_gui::settings_modal::{
     FORGET_DISMISSED_TEMPLATES_SELECTOR, Row, SERVER_TEMPLATE_MATCH_SELECTOR, Section,
     preset_option_selector, preset_select_selector, server_template_match_option_selector,

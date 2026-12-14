@@ -68,9 +68,12 @@ use adamantine_gui::import_view::{
 };
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::actions::{Act, action_selector};
+use adamantine_gui::library::editor::DraftHead;
+use adamantine_gui::library::sampling_editor::parameter_selector;
+use adamantine_gui::library::turn_prompt_preview::{PreviewSourceKind, TurnPromptPreviewPane};
 use adamantine_gui::library::{
-    Act, CHANGE_PICTURE_SELECTOR, DraftHead, Kind, Library, PreviewSourceKind,
-    TurnPromptPreviewPane, action_selector, object_selector, parameter_selector, rail_selector,
+    CHANGE_PICTURE_SELECTOR, Kind, Library, object_selector, rail_selector,
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -4080,7 +4083,10 @@ pub(crate) enum Route {
 /// Leaves the open editor by `route`, where Cancel is the button named `cancel`.
 pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &'static str) {
     match route {
-        Route::Back => click(visual, adamantine_gui::library::EDITOR_BACK_SELECTOR),
+        Route::Back => click(
+            visual,
+            adamantine_gui::library::editing::EDITOR_BACK_SELECTOR,
+        ),
         Route::Cancel => click(visual, cancel),
         Route::Escape => press(visual, "escape"),
         Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),

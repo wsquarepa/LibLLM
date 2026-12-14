@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::library::PRESET_EDITOR;
 use super::{AppView, feedback};
-use crate::library::Arrival;
+use crate::library::editing::Arrival;
 use crate::settings_modal::Section;
 
 const PRESETS_UNREAD: &str = "The presets are still being read. Try again in a moment.";

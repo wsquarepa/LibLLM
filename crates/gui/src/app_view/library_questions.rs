@@ -11,7 +11,8 @@ use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use uuid::Uuid;
 
-use crate::library::{ItemId, RowItem, session_count, usage_label, with_preset_kind};
+use crate::library::request::{ItemId, RowItem, with_preset_kind};
+use crate::library::{session_count, usage_label};
 use crate::portrait::PortraitId;
 
 const NOT_STORED: &str = "It is no longer stored";

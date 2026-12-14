@@ -16,13 +16,17 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
-use adamantine_gui::library::{
-    Act, BACK_SELECTOR, CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::character_editor::{
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
     CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CLOSE_SELECTOR,
-    CharacterEditor, CharacterField, DETAIL_SELECTOR, EDITOR_CANCEL_SELECTOR,
-    EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
-    alternate_greeting_selector, rail_selector, remove_greeting_selector,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor,
+    CharacterField, alternate_greeting_selector, remove_greeting_selector,
+};
+use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
+use adamantine_gui::library::{
+    BACK_SELECTOR, CLOSE_SELECTOR, DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
+    rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;

@@ -15,8 +15,10 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextViewState;
 use uuid::Uuid;
 
+use super::grid::name_matches;
 use super::items::{Item, RowId};
-use super::{Kind, Library, LibraryRequest, RowItem, name_matches, with_preset_kind};
+use super::request::{LibraryRequest, RowItem, with_preset_kind};
+use super::{Kind, Library};
 use crate::keyboard::{CursorDirection, cursor_index};
 use crate::markdown::prepare;
 use crate::row_menu::RowMenu;

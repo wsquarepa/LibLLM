@@ -12,15 +12,23 @@ use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{
-    Act, BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
-    EDITOR_NAME_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind, NEW_SELECTOR,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
+use adamantine_gui::library::regex_editor::{
     REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
     REGEX_EDITOR_PATTERN_SELECTOR, REGEX_EDITOR_PREVIEW_SELECTOR,
-    REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, REGEX_ERROR_SELECTOR,
-    RegexEditor, object_selector, ordered_handle_selector, ordered_row_selector, rail_selector,
-    regex_rule_switch_selector, regex_scope_selector, regex_target_selector,
+    REGEX_EDITOR_REPLACEMENT_SELECTOR, REGEX_EDITOR_SAMPLE_SELECTOR, RegexEditor,
+    regex_scope_selector, regex_target_selector,
+};
+use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
+use adamantine_gui::library::{
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR,
+    IMPORT_SELECTOR, Kind, NEW_SELECTOR, object_selector, rail_selector,
+};
+use adamantine_gui::ordered_list::{
+    handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
 };
 use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
@@ -837,7 +845,7 @@ fn type_in_field(visual: &mut VisualTestContext, selector: &'static str, text: &
 fn editor_value<T>(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
-    read: impl FnOnce(&adamantine_gui::library::RegexEditor, &gpui::App) -> T,
+    read: impl FnOnce(&RegexEditor, &gpui::App) -> T,
 ) -> T {
     library(view, visual).read_with(visual, |library, cx| {
         let editor = library

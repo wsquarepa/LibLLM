@@ -4,11 +4,13 @@ use adamantine_core::persona::{PersonaFile, PersonaId};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
-use adamantine_gui::library::{
-    Act, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EMPTY_NEW_SELECTOR, Kind,
-    NEW_SELECTOR, PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
-    PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor, rail_selector,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
+use adamantine_gui::library::persona_editor::{
+    PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
+    PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
 };
+use adamantine_gui::library::{EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use gpui::{App, Entity, TestAppContext, VisualTestContext};

@@ -30,18 +30,28 @@ use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
 };
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::{
-    Act, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR,
-    EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
+    EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
+};
+use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
+use adamantine_gui::library::item_details::{WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR};
+use adamantine_gui::library::row_list::RENAME_ERROR_SELECTOR;
+use adamantine_gui::library::world_book_editor::{
     ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
     ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, IMPORT_BACK_SELECTOR, Kind,
-    NEW_ENTRY_SELECTOR, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, RENAME_ERROR_SELECTOR,
-    WORLD_BOOK_GLOBAL_SELECTOR, WORLD_BOOK_NOTE_SELECTOR, WorldBookEditor, entry_row_selector,
-    key_chip_selector, object_selector, ordered_row_selector, rail_selector,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
+    WorldBookEditor, entry_row_selector, key_chip_selector,
 };
+use adamantine_gui::library::{
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
+    object_selector, rail_selector,
+};
+use adamantine_gui::ordered_list::row_selector as ordered_row_selector;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;

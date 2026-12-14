@@ -13,7 +13,8 @@ use super::AppView;
 use super::library::SYSTEM_PROMPT_EDITOR;
 use super::sessions::SessionWrite;
 use super::work::Read;
-use crate::library::{OnSaved, SystemPromptEditorStart};
+use crate::library::editing::OnSaved;
+use crate::library::system_prompt_editor::SystemPromptEditorStart;
 
 impl AppView {
     /// Gives the Prompt chip the stored prompts and the open session's link, read off the

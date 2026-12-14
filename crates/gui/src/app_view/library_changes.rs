@@ -27,11 +27,19 @@ use super::library_questions::{deletion_question, restoration_question};
 use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{
-    AnyPreset, DRAFT_NOT_SAVED, Draft, EditorId, ExportRequest, GlobalDraft, ItemId, Kind, Library,
-    LibraryRequest, Listing, PresetDraft, RegexDraft, Relists, RoleSave, RowItem, StoredList,
-    SystemPromptDraft, WorldBookDraft, with_preset_kind,
+use crate::library::draft_identity::RoleSave;
+use crate::library::editing::DRAFT_NOT_SAVED;
+use crate::library::editor::EditorId;
+use crate::library::preset_form::GlobalDraft;
+use crate::library::regex_editor::RegexDraft;
+use crate::library::request::{
+    AnyPreset, Draft, ExportRequest, ItemId, LibraryRequest, Listing, Relists, RowItem, StoredList,
+    with_preset_kind,
 };
+use crate::library::sampling_editor::PresetDraft;
+use crate::library::system_prompt_editor::SystemPromptDraft;
+use crate::library::world_book_draft::WorldBookDraft;
+use crate::library::{Kind, Library};
 use crate::portrait::PortraitId;
 
 const INVALID_TEMPLATE_EXPORTED: &str =

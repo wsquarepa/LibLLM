@@ -28,9 +28,8 @@ use tokio::runtime::Runtime;
 
 use crate::support::*;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
-use adamantine_gui::library::{
-    EDITOR_NAME_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, rail_selector,
-};
+use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;
+use adamantine_gui::library::{Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, rail_selector};
 
 /// Replaces the whole of the focused composer's text with `text`, as selecting it and typing does.
 fn replace_composer_text(visual: &mut VisualTestContext, text: &str) {

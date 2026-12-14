@@ -21,7 +21,7 @@ use super::menu::{
     divider, row_action, section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
-use crate::library::entry_name;
+use crate::library::world_book_draft::entry_name;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const WORLD_BOOK_NEW_SELECTOR: &str = "world-book-new";

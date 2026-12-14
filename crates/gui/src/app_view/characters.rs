@@ -9,7 +9,10 @@ use gpui::{Context, Entity, EntityId};
 
 use super::AppView;
 use super::work::Read;
-use crate::library::{Arrival, CardSource, CardStart, Library, RoleStart};
+use crate::library::Library;
+use crate::library::cards::{CardSource, CardStart};
+use crate::library::draft_identity::RoleStart;
+use crate::library::editing::Arrival;
 use crate::portrait::PortraitId;
 
 fn read_card(db: &Database, source: &CardSource) -> Result<CardStart, SessionStoreError> {

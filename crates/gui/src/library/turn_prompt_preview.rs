@@ -2,9 +2,9 @@
 //! for the sample conversation: the prompt with whitespace drawn and the preset's text tinted,
 //! its token count, and for a reasoning draft how the sample reply splits.
 //!
-//! The pane owns what it shows and asks for each render with [`PreviewWanted`];
+//! The pane owns what it shows and asks for each render with `PreviewWanted`;
 //! [`AppView`](crate::app_view::AppView) reads and counts the prompt and hands the result to
-//! [`TurnPromptPreviewPane::show`].
+//! `TurnPromptPreviewPane::show`.
 
 use std::ops::Range;
 

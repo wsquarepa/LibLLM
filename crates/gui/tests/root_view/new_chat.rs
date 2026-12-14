@@ -18,9 +18,9 @@ use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::keyboard::{NEXT_STEP_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::{
-    EDITOR_BACK_SELECTOR, Kind, NEW_SELECTOR, SamplingEditor, rail_selector,
-};
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::sampling_editor::SamplingEditor;
+use adamantine_gui::library::{Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::new_chat::{
     NEW_CHAT_WIZARD_SELECTOR, NewChatWizard, PersonaPick, WIZARD_BACK_SELECTOR,
     WIZARD_CLOSE_SELECTOR, WIZARD_CREATE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,

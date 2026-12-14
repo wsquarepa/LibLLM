@@ -11,9 +11,11 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use super::browser::Browser;
+use super::grid::Layout;
 use super::items::{Item, ROW_HEIGHT, RowId};
+use super::request::LibraryRequest;
 use super::row_list::invalid_mark;
-use super::{Kind, Layout, Library, LibraryRequest, ToggleItem, object_selector};
+use super::{Kind, Library, ToggleItem, object_selector};
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 

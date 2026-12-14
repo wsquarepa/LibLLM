@@ -1,6 +1,6 @@
 //! What the Library asks to be changed, asked about or written to a file, as one request for every
 //! kind the database stores, and the lists that show what a change left. Themes are files, which
-//! [`ThemeRequest`](super::ThemeRequest) and [`ThemeDraftRequest`](super::ThemeDraftRequest) change.
+//! [`ThemeRequest`](super::theme_list::ThemeRequest) and [`ThemeDraftRequest`](super::ThemeDraftRequest) change.
 
 use adamantine_app::characters::LibraryEntries;
 use adamantine_app::preset_store::PresetEntry;

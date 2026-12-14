@@ -1,4 +1,4 @@
-//! What can be done with the object at the cursor. Each kind supplies one list of [`Action`]s,
+//! What can be done with the object at the cursor. Each kind supplies one list of `Action`s,
 //! which its row menu, the buttons under its details and its keys all run.
 
 use std::rc::Rc;
@@ -10,9 +10,9 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon};
 use gpui_kit_assets::IconName;
 
 use super::cards::card_actions;
-use super::{
-    CardGridHost as _, ItemId, Kind, Library, LibraryEvent, LibraryRequest, OpenFromRow, RowItem,
-};
+use super::grid::CardGridHost as _;
+use super::request::{ItemId, LibraryRequest, RowItem};
+use super::{Kind, Library, LibraryEvent, OpenFromRow};
 use crate::detail_panel;
 use crate::dialog_controls::{icon_button, labelled_button};
 use crate::tooltip::tooltipped;

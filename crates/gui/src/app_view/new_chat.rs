@@ -14,7 +14,9 @@ use super::modals::Modal;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{EditorStart, Listing, OnSaved, PresetDraft};
+use crate::library::editing::{EditorStart, OnSaved};
+use crate::library::request::Listing;
+use crate::library::sampling_editor::PresetDraft;
 use crate::new_chat::{
     ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, UnreadableCards, WizardEvent,
 };

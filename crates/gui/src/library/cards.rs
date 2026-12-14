@@ -8,8 +8,11 @@ use gpui::{Context, EntityId, Pixels, Point, Window};
 use super::actions::{Act, Action};
 use super::character_editor::CharacterEditor;
 use super::draft_identity::RoleStart;
+use super::editing::Arrival;
+use super::grid::CardGridHost as _;
 use super::persona_editor::PersonaEditor;
-use super::{Arrival, CardGridHost as _, ItemId, Library, LibraryEvent};
+use super::request::ItemId;
+use super::{Library, LibraryEvent};
 use crate::portrait::PortraitId;
 
 /// The stored card an editor is filled from.

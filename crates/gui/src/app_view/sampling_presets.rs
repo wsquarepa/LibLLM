@@ -12,7 +12,8 @@ use super::library::{PRESET_EDITOR, say_if_refused};
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::SamplingChoices;
-use crate::library::{EditorStart, OnSaved, PresetDraft};
+use crate::library::editing::{EditorStart, OnSaved};
+use crate::library::sampling_editor::PresetDraft;
 
 /// What the chip offers: every preset, and the one `session_id` is linked to.
 fn read_choices(db: &Database, session_id: Option<&str>) -> Result<SamplingChoices, DbError> {

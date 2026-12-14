@@ -10,15 +10,20 @@ use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR}
 #[cfg(unix)]
 use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{
-    Act, CLOSE_SELECTOR, EDITOR_BACK_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
-    EDITOR_SAVE_SELECTOR, EMPTY_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    NEW_SELECTOR, rail_selector,
-};
+use adamantine_gui::library::actions::Act;
 #[cfg(unix)]
+use adamantine_gui::library::character_editor::{
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor,
+};
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editor::{
+    EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_SAVE_SELECTOR,
+};
+use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::library::persona_editor::{PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor};
 use adamantine_gui::library::{
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, PERSONA_EDITOR_PICTURE_SELECTOR,
-    PersonaEditor,
+    CLOSE_SELECTOR, EMPTY_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
 use gpui::Image;

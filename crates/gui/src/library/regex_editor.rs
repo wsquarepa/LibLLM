@@ -18,7 +18,8 @@ use super::editor::{
     BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
 };
 use super::regex_list::{scope_label, target_label};
-use super::{Draft, Kind, LibraryEvent, LibraryRequest};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent};
 use crate::feedback_line::{Tone, beside, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 

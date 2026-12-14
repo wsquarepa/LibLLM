@@ -21,10 +21,12 @@ use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
 use super::{AppView, feedback};
 use crate::file_dialog::answer;
-use crate::library::{
-    Arrival, BadName, CardGridHost, EditorRefused, Kind, Library, LibraryEvent, LibraryRequest,
-    PictureRequest, Refusal, StoredList, WorldBookDraft,
-};
+use crate::library::editing::{Arrival, EditorRefused};
+use crate::library::editor::{BadName, Refusal};
+use crate::library::grid::CardGridHost;
+use crate::library::request::{LibraryRequest, StoredList};
+use crate::library::world_book_draft::WorldBookDraft;
+use crate::library::{Kind, Library, LibraryEvent, PictureRequest};
 use crate::portrait::PortraitId;
 
 pub(super) const PICTURE_NOT_CHANGED: &str = "Could not change the picture";

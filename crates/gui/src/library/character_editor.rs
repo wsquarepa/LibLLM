@@ -26,7 +26,8 @@ use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_error, editor_footer,
     long_text,
 };
-use super::{Draft, Kind, LibraryEvent, LibraryRequest};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent};
 use crate::dialog_controls::icon_button;
 use crate::long_text::{LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};

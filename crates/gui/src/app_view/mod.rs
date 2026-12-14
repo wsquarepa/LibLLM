@@ -98,7 +98,7 @@ use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
-use crate::library::TurnPromptPreviewPane;
+use crate::library::turn_prompt_preview::TurnPromptPreviewPane;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;

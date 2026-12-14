@@ -7,7 +7,7 @@ use gpui::{Context, Window};
 
 use super::AppView;
 use crate::chat_view::COUNT_DEBOUNCE;
-use crate::library::{Pace, PreviewOutcome, PreviewSourceKind, PreviewWanted};
+use crate::library::turn_prompt_preview::{Pace, PreviewOutcome, PreviewSourceKind, PreviewWanted};
 use crate::tokio_bridge;
 
 const NO_CONNECTION: &str = "No preview while the chat has no connection.";

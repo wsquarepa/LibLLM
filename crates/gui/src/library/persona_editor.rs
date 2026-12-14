@@ -16,7 +16,8 @@ use super::draft_identity::{
 use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer, long_text,
 };
-use super::{Draft, Kind, LibraryEvent, LibraryRequest};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent};
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const PERSONA_EDITOR_SELECTOR: &str = "persona-editor";

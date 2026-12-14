@@ -17,14 +17,22 @@ use adamantine_gui::confirm::{
     UNSAVED_DISCARD_SELECTOR,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{
-    Act, EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR,
-    EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, Kind, NEW_SELECTOR, SystemPromptEditorStart,
-    THEME_COLOUR_FILTER_SELECTOR, THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
-    THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
-    ThemeEditor, colour_derived_selector, colour_error_selector, colour_field_selector,
-    rail_selector, theme_mode_selector,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::colour_field::{
+    colour_derived_selector, colour_error_selector, colour_field_selector,
 };
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
+};
+use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
+use adamantine_gui::library::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
+use adamantine_gui::library::theme_editor::{
+    THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
+    THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
+    ThemeEditor, theme_mode_selector,
+};
+use adamantine_gui::library::{Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};

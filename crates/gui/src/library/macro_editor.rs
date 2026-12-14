@@ -12,7 +12,8 @@ use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::{Draft, Kind, LibraryEvent, LibraryRequest};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent};
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 

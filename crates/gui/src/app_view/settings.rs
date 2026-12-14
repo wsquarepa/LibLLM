@@ -18,7 +18,8 @@ use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::edit_group::Next;
-use crate::library::{Arrival, CardSource, Leave};
+use crate::library::cards::CardSource;
+use crate::library::editing::{Arrival, Leave};
 use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal};
 use crate::{theme, tokio_bridge};
 

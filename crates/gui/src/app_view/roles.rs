@@ -18,7 +18,10 @@ use super::AppView;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
-use crate::library::{Arrival, CardSource, EditorStart, PresetDraft, SystemPromptEditorStart};
+use crate::library::cards::CardSource;
+use crate::library::editing::{Arrival, EditorStart};
+use crate::library::sampling_editor::PresetDraft;
+use crate::library::system_prompt_editor::SystemPromptEditorStart;
 use crate::portrait::PortraitId;
 
 /// A stored picture read off the foreground: what it is shown for (a character, a persona, or a

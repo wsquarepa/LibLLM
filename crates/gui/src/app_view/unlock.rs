@@ -19,7 +19,7 @@ use super::presets::{StoredLibrary, read_library};
 use super::remembered_device::NO_STORE;
 use super::{AppView, OpenDirectory, Screen, feedback};
 use crate::launch::{self, Failure, Opened, Startup};
-use crate::library::StoredList;
+use crate::library::request::StoredList;
 use crate::screens::{
     ErrorScreen, FirstRunScreen, ScreenEvent, UnlockScreen, WRONG_PASSKEY_MESSAGE,
 };

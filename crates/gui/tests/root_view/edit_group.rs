@@ -25,7 +25,7 @@ use adamantine_gui::group_settings::{
     SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
 };
 use adamantine_gui::launch::{self, Target};
-use adamantine_gui::library::EDITOR_CANCEL_SELECTOR;
+use adamantine_gui::library::editor::EDITOR_CANCEL_SELECTOR;
 use gpui::{
     Bounds, Entity, Hsla, Keystroke, Modifiers, MouseButton, Pixels, ScaledPixels, TestAppContext,
     VisualTestContext, point, px,

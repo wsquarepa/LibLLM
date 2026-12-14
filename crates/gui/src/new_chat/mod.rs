@@ -37,7 +37,8 @@ use self::picker::PickerEvent;
 use crate::dialog_controls::{CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
-use crate::library::{CardGridHost as _, FocusFilter, PictureRequest};
+use crate::library::grid::CardGridHost as _;
+use crate::library::{FocusFilter, PictureRequest};
 use crate::portrait::PortraitId;
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
 

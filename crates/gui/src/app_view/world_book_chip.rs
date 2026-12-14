@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{Arrival, OnSaved};
+use crate::library::editing::{Arrival, OnSaved};
 
 impl AppView {
     /// Gives the World books chip the stored books and what the open session attaches, read off

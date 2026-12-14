@@ -25,9 +25,10 @@ use adamantine_gui::import_view::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
+use adamantine_gui::library::sampling_editor::SamplingEditor;
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
-    SamplingEditor, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, LIBRARY_SELECTOR, rail_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::new_chat::{

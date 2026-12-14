@@ -15,13 +15,14 @@ use super::macro_editor::{MacroDraft, MacroEditor};
 use super::preset_form::GlobalDraft;
 use super::reasoning_editor::ReasoningEditor;
 use super::regex_editor::{RegexDraft, RegexEditor};
+use super::request::{AnyPreset, with_preset_kind};
 use super::sampling_editor::{PresetDraft, SamplingEditor};
 use super::system_prompt_editor::{
     EditorDraft, SystemPromptDraft, SystemPromptEditor, SystemPromptEditorStart,
 };
 use super::world_book_draft::WorldBookDraft;
 use super::world_book_editor::WorldBookEditor;
-use super::{AnyPreset, Kind, Library, LibraryEvent, with_preset_kind};
+use super::{Kind, Library, LibraryEvent};
 
 impl Library {
     /// The stored object `id` of the kind on show.

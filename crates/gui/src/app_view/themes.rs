@@ -20,10 +20,11 @@ use super::export::report_export_failure;
 use super::work::{DATABASE_CLOSED, Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
-use crate::library::{
-    Arrival, EditorId, Kind, Library, Refusal, StoredThemeDraft, ThemeDraft, ThemeDraftRequest,
-    ThemeEditor, ThemeEditorStart, ThemeRequest,
-};
+use crate::library::editing::Arrival;
+use crate::library::editor::{EditorId, Refusal};
+use crate::library::theme_editor::{StoredThemeDraft, ThemeDraft, ThemeEditor};
+use crate::library::theme_list::{ThemeEditorStart, ThemeRequest};
+use crate::library::{Kind, Library, ThemeDraftRequest};
 use crate::settings_modal::Section;
 use crate::theme::{self, ThemeSource};
 

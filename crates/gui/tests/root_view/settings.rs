@@ -17,10 +17,13 @@ use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FeedbackText, OPEN_SE
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
-use adamantine_gui::library::{
-    ContextEditor, EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
-    InstructEditor, PersonaEditor, ReasoningEditor,
+use adamantine_gui::library::context_editor::ContextEditor;
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
 };
+use adamantine_gui::library::instruct_editor::InstructEditor;
+use adamantine_gui::library::persona_editor::PersonaEditor;
+use adamantine_gui::library::reasoning_editor::ReasoningEditor;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
     BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,

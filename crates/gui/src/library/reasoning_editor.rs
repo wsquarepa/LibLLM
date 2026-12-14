@@ -10,8 +10,9 @@ use super::editor::{
     DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
 };
 use super::preset_form::{GlobalDraft, PresetForm, text_input};
+use super::request::Draft;
 use super::turn_prompt_preview::beside_preview;
-use super::{Draft, Kind, LibraryEvent};
+use super::{Kind, LibraryEvent};
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_PREFIX_SELECTOR: &str = "reasoning-editor-prefix";

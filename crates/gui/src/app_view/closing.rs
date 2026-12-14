@@ -11,7 +11,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::work::EveryTime;
 use super::{AppView, feedback};
-use crate::library::Leave;
+use crate::library::editing::Leave;
 
 const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the chat. Closing the window \
     again does not save it.";

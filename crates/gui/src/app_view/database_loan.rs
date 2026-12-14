@@ -24,7 +24,7 @@ use super::work::in_window;
 use super::{AppView, OpenDirectory, feedback};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
-use crate::library::StoredList;
+use crate::library::request::StoredList;
 use crate::tokio_bridge;
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";

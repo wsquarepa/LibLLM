@@ -28,16 +28,30 @@ use adamantine_gui::confirm::{
     UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
-use adamantine_gui::library::{
-    Act, BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
-    EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
-    EDITOR_RESET_SELECTOR, EDITOR_SAVE_SELECTOR, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::context_editor::{CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor};
+use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
+    editor_diagnostic_selector,
+};
+use adamantine_gui::library::instruct_editor::{
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
-    InstructField, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, PreviewSourceKind,
-    REASONING_EDITOR_SUFFIX_SELECTOR, RENAME_ERROR_SELECTOR, ReasoningEditor, SamplingEditor,
-    TurnPromptPreviewPane, editor_diagnostic_selector, instruct_field_selector, object_selector,
-    rail_selector, slider_selector,
+    InstructField, instruct_field_selector,
+};
+use adamantine_gui::library::reasoning_editor::{
+    REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor,
+};
+use adamantine_gui::library::row_list::RENAME_ERROR_SELECTOR;
+use adamantine_gui::library::sampling_editor::{
+    EDITOR_RESET_SELECTOR, SamplingEditor, slider_selector,
+};
+use adamantine_gui::library::toolbar::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
+use adamantine_gui::library::turn_prompt_preview::{PreviewSourceKind, TurnPromptPreviewPane};
+use adamantine_gui::library::{
+    BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
+    object_selector, rail_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};

@@ -17,7 +17,8 @@ use gpui_component::{h_flex, v_flex};
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::{Draft, Kind, LibraryEvent, LibraryRequest};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent};
 use crate::dialog_controls::pointer_slider;
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";

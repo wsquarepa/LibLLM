@@ -31,10 +31,13 @@ use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 #[cfg(unix)]
-use adamantine_gui::library::{
-    CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR, CHARACTER_EDITOR_PICTURE_SELECTOR,
-    CharacterEditor, EDITOR_NAME_ERROR_SELECTOR,
+use adamantine_gui::library::CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::library::character_editor::{
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor,
 };
+#[cfg(unix)]
+use adamantine_gui::library::editor::EDITOR_NAME_ERROR_SELECTOR;
 use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, object_selector, rail_selector,
 };

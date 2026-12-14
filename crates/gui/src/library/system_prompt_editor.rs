@@ -12,7 +12,8 @@ use super::editor::{
     DraftHead, EDITOR_ERROR_SELECTOR, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer,
     long_text,
 };
-use super::{Draft, Kind, LibraryEvent, LibraryRequest, usage_label};
+use super::request::{Draft, LibraryRequest};
+use super::{Kind, LibraryEvent, usage_label};
 use crate::feedback_line::{Tone, feedback_line};
 use crate::long_text::{LongTextField, LongTextSelectors};
 

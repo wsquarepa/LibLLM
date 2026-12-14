@@ -732,6 +732,22 @@ async fn the_wizard_is_laid_out_header_picker_detail_panel_and_footer(cx: &mut T
 }
 
 #[gpui::test]
+async fn a_narrow_window_gives_the_cards_the_room_of_the_detail_panel(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    visual.simulate_resize(size(px(800.), px(600.)));
+    open_wizard(&view, &mut visual);
+
+    assert_eq!(rendered(&mut visual, WIZARD_DETAIL_SELECTOR), None);
+    let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
+    let search = bounds_of(&mut visual, WIZARD_FILTER_SELECTOR);
+    assert_eq!(search.right(), dialog.right() - px(16.));
+    let first = bounds_of(&mut visual, leak(new_chat_card(ADA_NAME)));
+    let second = bounds_of(&mut visual, leak(new_chat_card(BOB_NAME)));
+    assert_eq!(first.top(), second.top());
+}
+
+#[gpui::test]
 async fn the_persona_step_shows_cards_with_a_search_and_a_description(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_NAME));

@@ -1,5 +1,5 @@
 //! The picker of the wizard's first two steps: a grid of cards with its filter, and beside it the
-//! texts of one of them, the one at the cursor.
+//! texts of one of them, the one at the cursor. A narrow window has the cards alone.
 //!
 //! The wizard decides what choosing a card does, and tells the picker which cards are chosen.
 
@@ -421,7 +421,12 @@ impl Render for CardPicker {
         let content = dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width - DIALOG_BORDER * 2.;
         // The grid's focus ring reserves space on each side, which a negative margin gives back
         // so that the cards line up with the filter.
-        let grid = (content - DETAIL_WIDTH - PADDING * 2. + GRID_RING * 2.).max(px(0.));
+        let layout = Layout::of(window, cx);
+        let panel = match layout {
+            Layout::Wide => DETAIL_WIDTH,
+            Layout::Narrow => px(0.),
+        };
+        let grid = (content - panel - PADDING * 2. + GRID_RING * 2.).max(px(0.));
         let note = self.note.clone().map(|note| {
             div()
                 .id("new-chat-note")
@@ -453,16 +458,12 @@ impl Render for CardPicker {
                             .flex_1()
                             .min_h_0()
                             .m(-GRID_RING)
-                            .child(render_card_grid(
-                                self,
-                                self.words.kind,
-                                grid,
-                                Layout::Wide,
-                                cx,
-                            )),
+                            .child(render_card_grid(self, self.words.kind, grid, layout, cx)),
                     )
                     .children(note),
             )
-            .child(self.detail_panel(window, cx))
+            .when(layout == Layout::Wide, |step| {
+                step.child(self.detail_panel(window, cx))
+            })
     }
 }

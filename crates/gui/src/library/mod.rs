@@ -108,12 +108,13 @@ pub const FILTER_SELECTOR: &str = "library-filter";
 
 /// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
 pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(1000.), px(640.));
-/// A modal narrower than this shows the detail panel as a view of its own.
+/// A Library narrower than this has no room for the detail panel beside its list.
 const NARROW_BELOW: Pixels = px(820.);
 
 impl Layout {
-    /// How the Library lays out what it shows in `window`.
-    fn of(window: &Window, cx: &App) -> Self {
+    /// How the Library, and with it the picker of a new session, lays out what it shows in
+    /// `window`.
+    pub(crate) fn of(window: &Window, cx: &App) -> Self {
         if dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width < NARROW_BELOW {
             Self::Narrow
         } else {

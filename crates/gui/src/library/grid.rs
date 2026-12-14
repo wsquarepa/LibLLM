@@ -26,7 +26,8 @@ use crate::theme;
 pub(crate) enum Layout {
     /// The details stand beside the list.
     Wide,
-    /// The details are a view of their own, shown in place of the list.
+    /// The list stands alone. The Library shows the details in its place, the picker of a new
+    /// session not at all.
     Narrow,
 }
 

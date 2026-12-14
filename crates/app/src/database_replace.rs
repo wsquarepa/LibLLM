@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use adamantine_backup::BackupError;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
-use adamantine_core::crypto::{DerivedKey, KeySet, with_suffix};
+use adamantine_core::crypto::{DerivedKey, KeySet, chmod_0600, with_suffix};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::CURRENT_VERSION;
 use rusqlite::{Connection, OpenFlags};
@@ -58,6 +58,12 @@ pub enum DatabaseReplaceError {
         action: &'static str,
         #[source]
         source: rusqlite::Error,
+    },
+    #[error("failed to make the new database {} private", .path.display())]
+    Restrict {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
     },
     #[error("failed to move {} into place", .from.display())]
     MoveIntoPlace {
@@ -159,6 +165,11 @@ fn build_replacement(
 ) -> Result<(), DatabaseReplaceError> {
     let step = |action| move |source| DatabaseReplaceError::BuildReplacement { action, source };
     let connection = Connection::open(replacement).map_err(step("create the new database"))?;
+    // SQLite creates the file with the umask's mode, and its WAL with the mode of the file.
+    chmod_0600(replacement).map_err(|source| DatabaseReplaceError::Restrict {
+        path: replacement.to_path_buf(),
+        source,
+    })?;
     if let Some(key) = key {
         connection
             .execute_batch(&key.key_pragma())
@@ -259,6 +270,22 @@ mod tests {
         let replaced = Database::open(&dir.path().join(DATABASE_FILE), None).expect("it opens");
         let personas = replaced.list_personas().expect("personas are listed");
         assert_eq!(personas.len(), 1, "{personas:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_new_database_is_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = tempfile::tempdir().expect("temp dir");
+        let copy = plaintext_copy(source.path(), "from-the-copy");
+
+        replace_database(dir.path(), None, &copy, &BackupConfig::default())
+            .expect("the database is replaced");
+
+        let live = std::fs::metadata(dir.path().join(DATABASE_FILE)).expect("the live database");
+        assert_eq!(live.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

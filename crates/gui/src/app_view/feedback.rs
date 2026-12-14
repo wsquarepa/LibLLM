@@ -213,34 +213,13 @@ const ATTENTION_CHECK: Duration = Duration::from_secs(1);
 /// The line height of a toast's text, as the toolkit's own.
 const LINE_HEIGHT: Rems = rems(1.25);
 
-/// Whether the user is at a toast, with the pointer or the focus.
-#[derive(Clone)]
-struct Attention {
-    hovered: Rc<Cell<bool>>,
-    focus: FocusHandle,
-}
-
-impl Attention {
-    fn new(cx: &App) -> Self {
-        Self {
-            hovered: Rc::default(),
-            focus: cx.focus_handle(),
-        }
-    }
-
-    /// The focus may also be on the stack of toasts as a whole, which Tab reaches first.
-    fn is_given(&self, window: &Window, cx: &mut App) -> bool {
-        self.hovered.get()
-            || self.focus.contains_focused(window, cx)
-            || self.focus.within_focused(window, cx)
-    }
-}
-
-/// Hides `toast` after [`ACTION_STAYS`] without `attention`, which the toolkit cannot do: it has
-/// one fixed time for every toast.
+/// Hides `toast` after [`ACTION_STAYS`] without the pointer, as `hovered` says, or the focus on it,
+/// which the toolkit cannot do: it has one fixed time for every toast. `focus` is of its card; the
+/// focus may also be on the stack of toasts as a whole, which Tab reaches first.
 fn hide_unattended(
     toast: WeakEntity<Notification>,
-    attention: Attention,
+    hovered: Rc<Cell<bool>>,
+    focus: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -250,7 +229,12 @@ fn hide_unattended(
             while !left.is_zero() {
                 cx.background_executor().timer(ATTENTION_CHECK).await;
                 // A toast closed meanwhile is gone, which ends this.
-                if !toast.update_in(cx, |_, window, cx| attention.is_given(window, cx))? {
+                let attended = toast.update_in(cx, |_, window, cx| {
+                    hovered.get()
+                        || focus.contains_focused(window, cx)
+                        || focus.within_focused(window, cx)
+                })?;
+                if !attended {
                     left = left.saturating_sub(ATTENTION_CHECK);
                 }
             }
@@ -296,7 +280,8 @@ impl Toast {
         observe(cx, || FeedbackText::Toast(self.message.clone()));
         let stays = matches!(self.level, Level::Error | Level::Warning);
         let counts_down = !stays && self.action.is_some();
-        let attention = Attention::new(cx);
+        let hovered = Rc::new(Cell::new(false));
+        let focus = cx.focus_handle();
         let mut notification = Notification::new()
             .p_0()
             .border_0()
@@ -304,13 +289,16 @@ impl Toast {
         if let Some(id) = self.id {
             notification = notification.id1::<Self>(id);
         }
-        let on_card = attention.clone();
+        let (card_hovered, card_focus) = (hovered.clone(), focus.clone());
         window.push_notification(
-            notification.content(move |_, _, cx| self.card(&on_card, cx).into_any_element()),
+            notification.content(move |_, _, cx| {
+                self.card(card_hovered.clone(), &card_focus, cx)
+                    .into_any_element()
+            }),
             cx,
         );
         if counts_down && let Some(raised) = window.notifications(cx).last() {
-            hide_unattended(raised.downgrade(), attention, window, cx);
+            hide_unattended(raised.downgrade(), hovered, focus, window, cx);
         }
     }
 
@@ -318,7 +306,12 @@ impl Toast {
     /// pointer from that card, which would show a second close button while it is pointed at, and
     /// so closes on a middle click itself. A screen reader still finds the toolkit's hidden button,
     /// which no setting of the toolkit removes.
-    fn card(&self, attention: &Attention, cx: &Context<Notification>) -> impl IntoElement + use<> {
+    fn card(
+        &self,
+        hovered: Rc<Cell<bool>>,
+        focus: &FocusHandle,
+        cx: &Context<Notification>,
+    ) -> impl IntoElement + use<> {
         let icon = match self.level {
             Level::Info => Icon::new(IconName::Info).text_color(cx.theme().info),
             Level::Success => Icon::new(IconName::CircleCheck).text_color(cx.theme().success),
@@ -332,10 +325,9 @@ impl Toast {
             .ghost()
             .xsmall()
             .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx)));
-        let hovered = attention.hovered.clone();
         h_flex()
             .id("toast")
-            .track_focus(&attention.focus)
+            .track_focus(focus)
             .on_hover(move |inside, _, _| hovered.set(*inside))
             .on_aux_click(cx.listener(|toast, click: &ClickEvent, window, cx| {
                 if click.is_middle_click() {

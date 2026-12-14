@@ -307,10 +307,8 @@ impl AppView {
             |view, library, event: &LibraryEvent, window, cx| match event {
                 LibraryEvent::OnceStored(open) => {
                     let open = Rc::clone(open);
-                    view.open_library_on(
-                        "Could not open the editor",
-                        |_| Ok::<_, DbError>(()),
-                        move |library, (), window, cx| library.open_stored(&*open, window, cx),
+                    view.open_library(
+                        move |library, window, cx| library.open_stored(&*open, window, cx),
                         cx,
                     );
                 }

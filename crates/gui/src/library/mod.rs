@@ -783,7 +783,9 @@ impl Library {
         match self.kind {
             Kind::Character => self.new_character(Arrival::List, window, cx),
             Kind::Persona => self.new_persona(window, cx),
-            Kind::WorldBook => self.new_world_book(Arrival::List, window, cx),
+            Kind::WorldBook => {
+                self.new_world_book(Arrival::List, window, cx);
+            }
             Kind::SamplingPreset => self.new_preset(window, cx),
             Kind::InstructPreset => self.new_global_preset::<InstructPreset>(window, cx),
             Kind::ContextPreset => self.new_global_preset::<ContextPreset>(window, cx),

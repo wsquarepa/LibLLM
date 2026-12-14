@@ -96,8 +96,9 @@ impl AppView {
         });
         self.open_library(
             |library, window, cx| {
-                library.new_world_book(Arrival::Outside, window, cx);
-                library.tell_when_saved(Some(on_saved));
+                if library.new_world_book(Arrival::Outside, window, cx) {
+                    library.tell_when_saved(Some(on_saved));
+                }
             },
             cx,
         );

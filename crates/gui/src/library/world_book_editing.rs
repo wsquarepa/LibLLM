@@ -14,13 +14,13 @@ impl Library {
     }
 
     /// Opens an editor on an unsaved empty book, which only a save stores. Finishing it leads
-    /// where `arrival` says.
+    /// where `arrival` says. Returns whether it opened: see [`Self::open_editor`].
     pub(crate) fn new_world_book(
         &mut self,
         arrival: Arrival,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let draft = WorldBookDraft::blank(
             self.world_books
                 .rows
@@ -28,12 +28,12 @@ impl Library {
                 .iter()
                 .map(|book| book.name.as_str()),
         );
-        self.open_world_book_editor(draft, arrival, None, window, cx);
+        self.open_world_book_editor(draft, arrival, None, window, cx)
     }
 
     /// Shows the World books and opens the editor on `draft` with the entry at `entry` selected,
     /// or the first. Finishing leads where `arrival` says: back to the list, or out of the
-    /// Library. Does nothing while another editor or an import is open.
+    /// Library. Returns whether it opened: see [`Self::open_editor`].
     pub(crate) fn open_world_book_editor(
         &mut self,
         draft: WorldBookDraft,
@@ -41,9 +41,9 @@ impl Library {
         entry: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.open_editor(arrival, window, cx, |window, cx| {
             WorldBookEditor::new(draft, entry, window, cx)
-        });
+        })
     }
 }

@@ -1183,17 +1183,24 @@ async fn the_chat_width_chosen_in_settings_resizes_the_column_live_and_is_saved(
 }
 
 #[gpui::test]
-async fn the_column_never_narrows_below_the_narrowest_chat_pane(cx: &mut TestAppContext) {
+async fn the_column_takes_what_a_narrow_pane_has_up_to_a_readable_width(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();
     config.appearance.chat_width = ChatWidth::Thin;
     let (_view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
-    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    visual.run_until_parked();
+    let mut dock_in_pane = |window_width: f32| {
+        visual.simulate_resize(size(px(window_width), px(MIN_WINDOW_HEIGHT)));
+        visual.run_until_parked();
+        let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
+        let dock = rendered(&mut visual, DOCK_SELECTOR).expect("the dock renders");
+        (dock.size.width, chat.size.width - px(4.))
+    };
 
-    let chat = rendered(&mut visual, CHAT_SELECTOR).expect("the chat renders");
-    let dock = rendered(&mut visual, DOCK_SELECTOR).expect("the dock renders");
-    assert_eq!(dock.size.width, chat.size.width - px(4.));
+    let (dock, pane) = dock_in_pane(MIN_WINDOW_WIDTH);
+    assert_eq!(dock, pane, "all of the narrowest pane");
+    let (dock, pane) = dock_in_pane(900.);
+    assert!(px(480.) < pane);
+    assert_eq!(dock, px(480.), "more than Thin's share of {pane}");
 }
 
 #[gpui::test]

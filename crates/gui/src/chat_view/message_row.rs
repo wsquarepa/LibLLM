@@ -28,7 +28,6 @@ use super::{
     thought_chevron_selector, timestamp_selector,
 };
 use crate::markdown::read_only_markdown;
-use crate::panes::CHAT_MIN_WIDTH;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{
@@ -55,6 +54,9 @@ const THINKING_PADDING_Y: Pixels = px(4.);
 const NORMAL_LINE_HEIGHT: f32 = 1.362;
 /// The space between the edges of the message lane and what a message draws.
 const LANE_PADDING_X: Pixels = px(20.);
+/// The column's width below which a share of the pane would make its lines too short to read and
+/// its composer too cramped to use: about 60 characters of a message.
+const READABLE_WIDTH: Pixels = px(480.);
 const LANE_PADDING_TOP: Pixels = px(16.);
 const MESSAGE_GAP: Pixels = px(24.);
 const ROW_PADDING_X: Pixels = px(4.);
@@ -70,13 +72,13 @@ fn row_padding_top() -> Pixels {
 
 /// Sizes and centers `element` as the message column or the dock under it, in a container as
 /// wide as the message list's content: `width`'s share of the chat pane's width less the
-/// list's focus ring, so a window resize and the sidebar change it with the pane. Never
-/// narrower than the narrowest pane the layout allows, or the composer and its chips would be
-/// too cramped to use.
+/// list's focus ring, so a window resize and the sidebar change it with the pane. A share below
+/// [`READABLE_WIDTH`] gives way to that, or to all of a pane that is narrower still.
 pub(super) fn centered_column<E: Styled>(element: E, width: ChatWidth) -> E {
     element
-        .w(relative(f32::from(width.percent()) / 100.))
-        .min_w(px(CHAT_MIN_WIDTH) - theme::FOCUS_RING_WIDTH * 2.)
+        .w(READABLE_WIDTH)
+        .max_w_full()
+        .min_w(relative(f32::from(width.percent()) / 100.))
         .mx_auto()
 }
 

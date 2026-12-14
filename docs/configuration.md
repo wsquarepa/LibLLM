@@ -213,7 +213,7 @@ chat_width = "medium"   # or "thin", "wide"
 
 `"default"` shows the built-in Light or Dark to match the operating system's preference and follows it live. `"light"` and `"dark"` always show that built-in. Any other value names a custom theme, matched without regard to case.
 
-`chat_width` is the share of the chat pane the message column and the composer take: 40% (`"thin"`), 60% (`"medium"`) or 80% (`"wide"`), though never less than the narrowest chat pane the window allows.
+`chat_width` is the share of the chat pane the message column and the composer take: 40% (`"thin"`), 60% (`"medium"`) or 80% (`"wide"`), but at least 480 px, or the whole pane where it is narrower than that.
 
 ### Custom themes
 

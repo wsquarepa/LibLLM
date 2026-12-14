@@ -258,6 +258,17 @@ impl NewChatWizard {
         wizard
     }
 
+    /// Lists `presets` again, which the Library changed.
+    pub(crate) fn list_presets(
+        &mut self,
+        presets: &[SamplingPreset],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finalize.load(presets, window, cx);
+        cx.notify();
+    }
+
     /// Lists `presets`, which the preset just saved under `id` is among, and chooses it.
     pub(crate) fn preset_saved(
         &mut self,

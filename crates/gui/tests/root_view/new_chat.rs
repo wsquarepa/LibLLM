@@ -1376,6 +1376,43 @@ async fn characters_changed_over_a_later_step_are_the_ones_back_leads_to(cx: &mu
 }
 
 #[gpui::test]
+async fn a_preset_deleted_over_the_wizard_gives_way_to_default(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, warm) = open_wizard_app(cx, None);
+    open_wizard(&view, &mut visual);
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    click(&mut visual, leak(new_chat_persona(None)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    pick(
+        &mut visual,
+        WIZARD_PRESET_SELECTOR,
+        new_chat_preset_selector(warm),
+    );
+    pick(
+        &mut visual,
+        WIZARD_PRESET_SELECTOR,
+        WIZARD_NEW_PRESET_SELECTOR.to_owned(),
+    );
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, preset_row(warm));
+    press(&mut visual, "delete");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    press(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+
+    assert_eq!(
+        wizard_value(&view, &visual, NewChatWizard::sampling_preset),
+        DEFAULT_SAMPLING_PRESET_ID
+    );
+    click(&mut visual, WIZARD_PRESET_SELECTOR);
+    assert!(rendered(&mut visual, leak(new_chat_preset_selector(warm))).is_none());
+    press(&mut visual, "escape");
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    assert!(!wizard_is_open(&view, &visual), "the session is created");
+}
+
+#[gpui::test]
 async fn an_unreadable_card_that_an_import_replaced_can_be_chosen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_characters_over_the_last_step(cx);

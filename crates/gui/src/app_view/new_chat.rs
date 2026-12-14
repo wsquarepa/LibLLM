@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use adamantine_app::characters::{self, LibraryEntries};
+use adamantine_app::characters;
 use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_config::ConfigError;
@@ -18,7 +18,7 @@ use super::roles::read_pictures;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
-use crate::library::{EditorStart, PresetDraft};
+use crate::library::{EditorStart, Listing, PresetDraft};
 use crate::new_chat::{ChosenCast, ChosenChat, NewChatOffer, NewChatWizard, WizardEvent};
 
 const NOT_STARTED: &str = "Could not start a new session";
@@ -300,19 +300,25 @@ impl AppView {
         );
     }
 
-    /// Lists the characters among `entries` in an open wizard, which the Library covers while it
-    /// changes them.
+    /// Offers the characters or sampling presets of `listing` in an open wizard, which the Library
+    /// covers while it changes them.
     pub(super) fn relist_new_chat(
         &self,
-        entries: &anyhow::Result<LibraryEntries>,
+        listing: &Listing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(wizard), Ok(entries)) = (self.new_chat_wizard(), entries) {
-            let characters = entries.characters.clone();
-            wizard.update(cx, |wizard, cx| {
-                wizard.list_characters(characters, window, cx);
-            });
+        let Some(wizard) = self.new_chat_wizard() else {
+            return;
+        };
+        match listing {
+            Listing::Cards(Ok(entries)) => wizard.update(cx, |wizard, cx| {
+                wizard.list_characters(entries.characters.clone(), window, cx);
+            }),
+            Listing::SamplingPresets(Ok(presets)) => wizard.update(cx, |wizard, cx| {
+                wizard.list_presets(presets, window, cx);
+            }),
+            _ => {}
         }
     }
 }

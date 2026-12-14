@@ -146,8 +146,11 @@ impl FinalizeStep {
     }
 
     /// Lists `presets` followed by the option that opens the editor for a new one, and shows the
-    /// chosen preset.
+    /// chosen preset, which is Default once the one chosen is no longer stored.
     pub(super) fn load(&mut self, presets: &[SamplingPreset], window: &mut Window, cx: &mut App) {
+        if !presets.iter().any(|preset| preset.id == self.chosen) {
+            self.chosen = DEFAULT_SAMPLING_PRESET_ID;
+        }
         let options: Vec<_> = presets
             .iter()
             .map(|preset| {

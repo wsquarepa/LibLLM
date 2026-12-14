@@ -432,16 +432,14 @@ impl AppView {
         );
     }
 
-    /// Shows `listing` in the open Library, and its characters in the new-chat wizard.
+    /// Shows `listing` in the open Library and in the new-chat wizard.
     pub(super) fn show_listing(
         &mut self,
         listing: Listing,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Listing::Cards(entries) = &listing {
-            self.relist_new_chat(entries, window, cx);
-        }
+        self.relist_new_chat(&listing, window, cx);
         if let Some(library) = self.library().cloned() {
             library.update(cx, |library, cx| library.show(listing, window, cx));
         }

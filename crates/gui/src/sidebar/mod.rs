@@ -509,7 +509,9 @@ impl Sidebar {
         };
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |state, cx| {
+            let all = 0..name.len();
             state.set_value(name, window, cx);
+            state.set_selected_range(all, cx);
             state.focus(window, cx);
         });
         let commit_on_enter = cx.subscribe_in(

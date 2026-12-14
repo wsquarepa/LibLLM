@@ -33,7 +33,8 @@ const PORTRAIT_WIDTH: Pixels = px(32.);
 const MEMBER_OVERLAP: Pixels = px(16.);
 const MORE_MEMBERS_GAP: Pixels = px(4.);
 const TITLE_PREVIEW_GAP: Pixels = px(1.);
-const RENAME_TINT_PADDING: Pixels = px(4.);
+const RENAME_PADDING: Pixels = px(4.);
+const RENAME_BORDER: Pixels = px(1.);
 const PREVIEW_AGE_GAP: Pixels = px(6.);
 
 /// The open row stands on `sidebar_accent`, so its text takes the accent's foreground.
@@ -50,13 +51,16 @@ fn row_text_colors(is_open: bool, cx: &Context<Sidebar>) -> (Hsla, Hsla) {
 }
 
 /// The name field of a row being renamed: the title's own size, weight and line, so that the
-/// row neither changes height nor changes what its name looks like. The field's tint stands
-/// outside the line, in a margin that cancels its padding, to show that the name can be typed in.
+/// row neither changes height nor changes what its name looks like. The field's tint and its
+/// border, that of a focused field, stand outside the line, in margins that cancel them.
 fn rename_field(input: &Entity<InputState>, cx: &Context<Sidebar>) -> Div {
     div()
         .debug_selector(|| RENAME_INPUT_SELECTOR.to_owned())
-        .mx(-RENAME_TINT_PADDING)
-        .px(RENAME_TINT_PADDING)
+        .mx(-RENAME_PADDING)
+        .my(-RENAME_BORDER)
+        .px(RENAME_PADDING - RENAME_BORDER)
+        .border(RENAME_BORDER)
+        .border_color(cx.theme().ring)
         .rounded(cx.theme().radius)
         .bg(cx.theme().background)
         .child(

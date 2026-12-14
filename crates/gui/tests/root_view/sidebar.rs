@@ -975,7 +975,6 @@ async fn delete_chosen_from_the_menu_asks_and_cancelling_returns_to_the_row(
     assert_eq!(stored_sessions().len(), 3);
     keys(&mut visual, "f2");
     assert!(is_renaming(&view, &visual), "the row has the focus again");
-    keys(&mut visual, "ctrl-a");
     visual.simulate_input("Still second");
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
@@ -1363,7 +1362,7 @@ async fn keyboard_rename_keeps_focus_and_delete_asks_before_removing_the_session
 }
 
 #[gpui::test]
-async fn the_rename_field_takes_the_place_and_size_of_the_title_without_changing_the_row(
+async fn the_rename_field_is_outlined_in_the_titles_place_with_the_name_selected(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -1375,14 +1374,19 @@ async fn the_rename_field_takes_the_place_and_size_of_the_title_without_changing
 
     begin_rename_by_double_click(&view, &mut visual, &ids[0]);
 
+    assert!(outlined(&mut visual, RENAME_INPUT_SELECTOR));
     let field = bounds_of(&mut visual, RENAME_INPUT_SELECTOR);
-    let tint_padding = px(4.);
+    let (border, tint_padding) = (px(1.), px(4.));
     assert_near(
-        field.size.height,
+        field.size.height - border * 2.,
         title.size.height.into(),
-        "the field's height",
+        "the height the name has",
     );
-    assert_near(field.origin.y, title.origin.y.into(), "the field's top");
+    assert_near(
+        field.origin.y + border,
+        title.origin.y.into(),
+        "the name's top",
+    );
     assert_near(
         field.origin.x + tint_padding,
         title.origin.x.into(),
@@ -1401,6 +1405,11 @@ async fn the_rename_field_takes_the_place_and_size_of_the_title_without_changing
         bounds_of(&mut visual, leak(row_selector(&ids[1]))).origin,
         next_row.origin
     );
+
+    type_into_focus(&mut visual, "Gamma");
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(stored_name(&ids[0]), "Gamma", "typing replaces the name");
 }
 
 /// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.

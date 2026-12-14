@@ -16,7 +16,8 @@ use uuid::Uuid;
 pub use adamantine_storage::db::LibraryEntry;
 
 use crate::import::{
-    ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, ReadAs, read_file,
+    ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, ReadAs, kinds_reading_file,
+    read_file,
 };
 pub use crate::pictures::{PictureError, encode_picture};
 use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
@@ -42,7 +43,13 @@ pub(crate) fn read_character_card(
     path: &Path,
 ) -> Result<(CharacterCard, Option<Vec<u8>>), ImportError> {
     let wanted = ImportKind::Object(ObjectKind::Character);
-    let item = read_file(path, ReadAs::DetectedOr(wanted), ImportSurface::Admc)?
+    let read_as = if kinds_reading_file(path, ImportSurface::Admc).contains(&wanted) {
+        ReadAs::DetectedOr(wanted)
+    } else {
+        // Refused with the extensions a card is read from, since no other kind can be chosen here.
+        ReadAs::Chosen(wanted)
+    };
+    let item = read_file(path, read_as, ImportSurface::Admc)?
         .into_items()
         .into_iter()
         .next();

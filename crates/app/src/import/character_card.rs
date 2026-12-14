@@ -21,6 +21,11 @@ const V1_CARD_FIELDS: [&str; 5] = [
     "mes_example",
 ];
 
+/// Whether a file whose `spec` is `spec` says it is a card, as V2 and V3 cards do.
+pub(super) fn is_card_spec(spec: &str) -> bool {
+    spec.starts_with("chara_card")
+}
+
 pub(super) fn size_cap(extension: &str) -> u64 {
     match extension {
         "png" => PNG_SIZE_CAP,
@@ -28,18 +33,22 @@ pub(super) fn size_cap(extension: &str) -> u64 {
     }
 }
 
-/// A PNG is a card by extension. A JSON object is one when it has a `spec` field, a `data`
-/// object, or a V1 card field.
+/// A PNG is a card by extension. A JSON object is one when its `spec` says so or, without a
+/// `spec`, when it has a `data` object or a V1 card field.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
     if file.extension == "png" {
         return true;
     }
     file.json_object.as_ref().is_some_and(|object| {
-        object.contains_key("spec")
-            || object.get("data").is_some_and(|data| data.is_object())
-            || V1_CARD_FIELDS
-                .iter()
-                .any(|field| object.contains_key(*field))
+        file.spec().map_or_else(
+            || {
+                object.get("data").is_some_and(|data| data.is_object())
+                    || V1_CARD_FIELDS
+                        .iter()
+                        .any(|field| object.contains_key(*field))
+            },
+            is_card_spec,
+        )
     })
 }
 

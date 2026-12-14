@@ -23,10 +23,13 @@ const OTHER_KEYS: [&str; 6] = [
     "max_tokens",
 ];
 
-/// A JSON object with a `temperature` and at least one other sampling key.
+/// A JSON object with a `temperature` and at least one other sampling key, but without the first
+/// message of a V1 card, which can carry such keys too.
 pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
     file.json_object.as_ref().is_some_and(|object| {
-        object.contains_key("temperature") && OTHER_KEYS.iter().any(|key| object.contains_key(*key))
+        object.contains_key("temperature")
+            && OTHER_KEYS.iter().any(|key| object.contains_key(*key))
+            && !object.contains_key("first_mes")
     })
 }
 

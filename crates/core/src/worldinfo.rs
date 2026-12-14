@@ -199,7 +199,7 @@ impl From<serde_json::Error> for ParseWorldBookError {
 }
 
 /// A World book read from a file, and what of the file it leaves out.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ParsedWorldBook {
     pub book: WorldBook,
     pub left_out: LeftOutEntries,

@@ -20,10 +20,7 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
 /// their stem do.
 pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError> {
     parse_worldbook_json(file.text()?, file.stem()?)
-        .map(|parsed| ImportObject::WorldBook {
-            book: parsed.book,
-            left_out: parsed.left_out,
-        })
+        .map(ImportObject::WorldBook)
         .map_err(|source| ImportError::WorldBook {
             path: file.path.to_owned(),
             source,

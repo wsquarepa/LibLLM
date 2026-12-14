@@ -236,7 +236,27 @@ fn the_list_a_file_comes_from_decides_only_where_its_content_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let book = br#"{"name": "Lore", "description": "d", "entries": {}}"#.as_slice();
     let bare = br#"{"name": "Bare"}"#.as_slice();
+    let lorebook =
+        br#"{"spec": "lorebook_v3", "data": {"name": "Deep Lore", "entries": []}}"#.as_slice();
+    let card_with_entries =
+        br#"{"spec": "chara_card_v2", "data": {"name": "Ada"}, "entries": {}}"#.as_slice();
+    let card_with_sampling =
+        br#"{"name": "Ada", "first_mes": "Hi", "temperature": 1, "top_p": 1}"#.as_slice();
     let cases = [
+        ("deep.json", lorebook, WORLD_BOOK, None),
+        ("deep.json", lorebook, CHARACTER_CARD, None),
+        (
+            "ada.json",
+            card_with_entries,
+            WORLD_BOOK,
+            Some(CHARACTER_CARD),
+        ),
+        (
+            "ada.json",
+            card_with_sampling,
+            CHARACTER_CARD,
+            Some(CHARACTER_CARD),
+        ),
         ("lore.json", book, CHARACTER_CARD, Some(WORLD_BOOK)),
         ("bare.json", bare, CHARACTER_CARD, Some(CHARACTER_CARD)),
         ("dana.txt", b"text", PERSONA, Some(PERSONA)),
@@ -259,6 +279,12 @@ fn the_list_a_file_comes_from_decides_only_where_its_content_does_not() {
                 assert_eq!(parsed.items()[0].kind(), kind, "{file_name} from {list}");
             }
             (Err(ImportError::KindNotDetected { .. }), None) => {}
+            (Err(error @ ImportError::UnknownSpec { .. }), None) => assert!(
+                error
+                    .to_string()
+                    .ends_with("the file says it is a \"lorebook_v3\", which no import reads"),
+                "{error}"
+            ),
             (read, _) => panic!("{file_name} from {list}: {read:?}"),
         }
     }
@@ -267,16 +293,24 @@ fn the_list_a_file_comes_from_decides_only_where_its_content_does_not() {
 #[test]
 fn a_character_file_that_holds_something_else_is_refused_and_stores_nothing() {
     let (dir, db) = database();
-    let book = write(&dir, "lore.json", br#"{"name": "Lore", "entries": {}}"#);
+    let files = [
+        (
+            "lore.json",
+            r#"{"name": "Lore", "entries": {}}"#,
+            "this file holds a World book, not a Character card",
+        ),
+        (
+            "notes.txt",
+            "text",
+            "a Character card cannot be read from a '.txt' file; supported: .json, .png",
+        ),
+    ];
 
-    let error = import_character(&db, &book).unwrap_err();
-
-    assert!(
-        error
-            .to_string()
-            .ends_with("lore.json: this file holds a World book, not a Character card"),
-        "{error}"
-    );
+    for (name, contents, reason) in files {
+        let path = write(&dir, name, contents.as_bytes());
+        let error = import_character(&db, &path).unwrap_err().to_string();
+        assert!(error.ends_with(&format!("{name}: {reason}")), "{error}");
+    }
     assert!(db.list_characters().unwrap().is_empty());
 }
 

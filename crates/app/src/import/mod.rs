@@ -33,7 +33,7 @@ use adamantine_core::persona::PersonaFile;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::system_prompt::SystemPromptFile;
 use adamantine_core::text::folded_name;
-use adamantine_core::worldinfo::{LeftOutEntries, ParseWorldBookError, WorldBook};
+use adamantine_core::worldinfo::{ParseWorldBookError, ParsedWorldBook};
 use adamantine_storage::db::Database;
 use adamantine_storage::{DbError, ObjectKind};
 use serde_json::{Map, Value};
@@ -300,11 +300,7 @@ pub enum ImportObject {
         /// The recognised card fields the file held that the card does not keep.
         dropped: Vec<String>,
     },
-    WorldBook {
-        book: WorldBook,
-        /// The entries the file held that the book does not.
-        left_out: LeftOutEntries,
-    },
+    WorldBook(ParsedWorldBook),
     Persona(PersonaFile),
     SystemPrompt(SystemPromptFile),
     Instruct(Box<InstructPreset>),
@@ -355,7 +351,7 @@ impl ImportObject {
     fn kind(&self) -> ObjectKind {
         match self {
             Self::CharacterCard { .. } => ObjectKind::Character,
-            Self::WorldBook { .. } => ObjectKind::Worldbook,
+            Self::WorldBook(_) => ObjectKind::Worldbook,
             Self::Persona(_) => ObjectKind::Persona,
             Self::SystemPrompt(_) | Self::ExportedSystemPrompt(_) => ObjectKind::SystemPrompt,
             Self::Instruct(_) => ObjectKind::Preset(PresetKind::Instruct),
@@ -369,7 +365,7 @@ impl ImportObject {
     fn name(&self) -> &str {
         match self {
             Self::CharacterCard { card, .. } => &card.name,
-            Self::WorldBook { book, .. } => &book.name,
+            Self::WorldBook(parsed) => &parsed.book.name,
             Self::Persona(persona) => &persona.name,
             Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &prompt.name,
             Self::Instruct(preset) => &preset.name,
@@ -383,7 +379,7 @@ impl ImportObject {
     fn set_name(&mut self, name: String) {
         *match self {
             Self::CharacterCard { card, .. } => &mut card.name,
-            Self::WorldBook { book, .. } => &mut book.name,
+            Self::WorldBook(parsed) => &mut parsed.book.name,
             Self::Persona(persona) => &mut persona.name,
             Self::SystemPrompt(prompt) | Self::ExportedSystemPrompt(prompt) => &mut prompt.name,
             Self::Instruct(preset) => &mut preset.name,
@@ -400,15 +396,8 @@ impl ImportObject {
             Self::CharacterCard { dropped, .. } => {
                 (!dropped.is_empty()).then(|| format!("drops: {}", dropped.join(", ")))
             }
-            Self::WorldBook { left_out, .. } => world_book::left_out(*left_out),
-            Self::Persona(_)
-            | Self::SystemPrompt(_)
-            | Self::Instruct(_)
-            | Self::Context(_)
-            | Self::Reasoning(_)
-            | Self::Sampling(_)
-            | Self::ExportedSystemPrompt(_)
-            | Self::Macro(_) => None,
+            Self::WorldBook(parsed) => world_book::left_out(parsed.left_out),
+            _ => None,
         }
     }
 
@@ -417,7 +406,7 @@ impl ImportObject {
             Self::CharacterCard { card, picture, .. } => {
                 character_card::preview(card, picture.is_some())
             }
-            Self::WorldBook { book, .. } => world_book::preview(book),
+            Self::WorldBook(parsed) => world_book::preview(&parsed.book),
             Self::Persona(persona) => first_line(&persona.persona),
             Self::SystemPrompt(prompt) => first_line(&prompt.content),
             Self::Instruct(preset) => instruct::preview(preset),
@@ -492,6 +481,11 @@ struct FileContent<'a> {
 }
 
 impl FileContent<'_> {
+    /// The format the file says it is, as Character cards and some lorebooks do.
+    fn spec(&self) -> Option<&str> {
+        self.json_object.as_ref()?.get("spec")?.as_str()
+    }
+
     fn text(&self) -> Result<&str, ImportError> {
         std::str::from_utf8(self.bytes).map_err(|source| ImportError::NotUtf8 {
             path: self.path.to_owned(),
@@ -551,7 +545,10 @@ pub enum ImportError {
         supported: String,
     },
 
-    #[error("{path}: a {kind} cannot be read from a '.{extension}' file")]
+    #[error(
+        "{path}: {} cannot be read from a '.{extension}' file; supported: {}",
+        with_article(.kind), extension_list(.kind.extensions())
+    )]
     ExtensionNotAccepted {
         path: PathBuf,
         kind: ImportKind,
@@ -596,6 +593,10 @@ pub enum ImportError {
         path: PathBuf,
         candidates: Vec<ImportKind>,
     },
+
+    /// The file's `spec` names a format other than a Character card, and no signature matched.
+    #[error("{path}: the file says it is a \"{spec}\", which no import reads")]
+    UnknownSpec { path: PathBuf, spec: String },
 
     #[error("failed to read character card {path}")]
     Card {
@@ -714,6 +715,14 @@ fn with_article(kind: &ImportKind) -> String {
     }
 }
 
+fn extension_list(extensions: &[&str]) -> String {
+    extensions
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn kind_list(kinds: &[ImportKind]) -> String {
     kinds
         .iter()
@@ -726,16 +735,17 @@ fn kind_list(kinds: &[ImportKind]) -> String {
 ///
 /// The file is opened first, so a missing file or a folder says so whatever its name.
 /// Detection tries the kinds `surface` offers that read the file's extension in the fixed
-/// detection order and takes the first whose signature matches; a kind `read_as` names is read
-/// whether or not `surface` offers it. A chosen kind skips the signature check and the engine's
+/// detection order and takes the first whose signature matches, except that a file whose `spec`
+/// says it is a Character card is one; a kind `read_as` names is read whether or not `surface`
+/// offers it. A chosen kind skips the signature check and the engine's
 /// own reading of JSON, so the parser's reason is reported when the file is not of that kind.
 /// The file's length is checked before it is read against the largest cap among the kinds it may
 /// be, and once its kind is known, against that kind's cap. The file's length and kind are
 /// recorded in the `bytes` and `kind` fields of the caller's tracing span, where it declares them.
 ///
 /// Errors when the file is missing or unreadable, its extension is unsupported or not read by
-/// the chosen kind, it exceeds the cap, its kind is not settled, it does not parse, or an item's
-/// name is empty or not one its adapter can store.
+/// the chosen kind, it exceeds the cap, its kind is not settled, its `spec` names a format no
+/// import reads, it does not parse, or an item's name is empty or not one its adapter can store.
 pub fn read_file(
     path: &Path,
     read_as: ReadAs,
@@ -748,10 +758,7 @@ pub fn read_file(
     let opened = open_regular_file(path)?;
     span.record("bytes", opened.length);
     let extension = lowercase_extension(path);
-    let Candidates {
-        detectable,
-        otherwise,
-    } = candidates(path, &extension, read_as, surface)?;
+    let (detectable, otherwise) = candidates(path, &extension, read_as, surface)?;
     let not_detected = || ImportError::KindNotDetected {
         path: path.to_owned(),
         candidates: kinds_reading(&extension, surface),
@@ -774,11 +781,24 @@ pub fn read_file(
         bytes: &bytes,
         json_object,
     };
-    let format = detectable
-        .into_iter()
-        .find(|format| format.signature_matches(&file))
-        .or(otherwise)
-        .ok_or_else(not_detected)?;
+    let recognised = match file.spec() {
+        Some(spec) if character_card::is_card_spec(spec) => {
+            Some(Format::Kind(ImportKind::Object(ObjectKind::Character)))
+        }
+        _ => detectable
+            .into_iter()
+            .find(|format| format.signature_matches(&file)),
+    };
+    let format = match (recognised, file.spec()) {
+        (Some(format), _) => format,
+        (None, Some(spec)) => {
+            return Err(ImportError::UnknownSpec {
+                path: path.to_owned(),
+                spec: spec.to_owned(),
+            });
+        }
+        (None, None) => otherwise.ok_or_else(not_detected)?,
+    };
     span.record("kind", tracing::field::display(format));
     let cap = format.size_cap(&extension);
     let length = bytes.len() as u64;
@@ -796,45 +816,19 @@ pub fn read_file(
     Ok(ParsedFile { format, items })
 }
 
-/// The formats a file may be parsed as.
-struct Candidates {
-    /// Those its content is checked against, in detection order.
-    detectable: Vec<Format>,
-    /// What it is read as when its content matches none of them.
-    otherwise: Option<Format>,
-}
-
-/// Errors when no kind `surface` offers reads `extension` or the chosen kind does not.
+/// The formats a file's content is checked against, in detection order, and what it is read as
+/// when it matches none of them.
+///
+/// Errors when the chosen kind does not read `extension`, or no kind `surface` offers does.
 fn candidates(
     path: &Path,
     extension: &str,
     read_as: ReadAs,
     surface: ImportSurface,
-) -> Result<Candidates, ImportError> {
-    if kinds_reading(extension, surface).is_empty() {
-        let mut supported: Vec<&str> = ALL_KINDS
-            .iter()
-            .filter(|kind| surface.offers(**kind))
-            .flat_map(|kind| kind.extensions().iter().copied())
-            .collect();
-        supported.sort_unstable();
-        supported.dedup();
-        return Err(ImportError::UnsupportedExtension {
-            path: path.to_owned(),
-            extension: extension.to_owned(),
-            supported: supported
-                .iter()
-                .map(|extension| format!(".{extension}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        });
-    }
+) -> Result<(Vec<Format>, Option<Format>), ImportError> {
     let otherwise = match read_as {
         ReadAs::Chosen(kind) if kind.accepts(extension) => {
-            return Ok(Candidates {
-                detectable: Vec::new(),
-                otherwise: Some(Format::Kind(kind)),
-            });
+            return Ok((Vec::new(), Some(Format::Kind(kind))));
         }
         ReadAs::Chosen(kind) => {
             return Err(ImportError::ExtensionNotAccepted {
@@ -846,13 +840,25 @@ fn candidates(
         ReadAs::DetectedOr(kind) if kind.accepts(extension) => Some(Format::Kind(kind)),
         ReadAs::DetectedOr(_) | ReadAs::Detected => None,
     };
-    Ok(Candidates {
-        detectable: DETECTION_ORDER
-            .into_iter()
-            .filter(|format| format.offered_by(surface) && format.accepts(extension))
-            .collect(),
-        otherwise,
-    })
+    if kinds_reading(extension, surface).is_empty() {
+        let mut supported: Vec<&str> = ALL_KINDS
+            .iter()
+            .filter(|kind| surface.offers(**kind))
+            .flat_map(|kind| kind.extensions().iter().copied())
+            .collect();
+        supported.sort_unstable();
+        supported.dedup();
+        return Err(ImportError::UnsupportedExtension {
+            path: path.to_owned(),
+            extension: extension.to_owned(),
+            supported: extension_list(&supported),
+        });
+    }
+    let detectable = DETECTION_ORDER
+        .into_iter()
+        .filter(|format| format.offered_by(surface) && format.accepts(extension))
+        .collect();
+    Ok((detectable, otherwise))
 }
 
 /// The kinds `surface` offers whose parser reads `path`'s extension, in a fixed order: Character
@@ -991,7 +997,9 @@ pub fn insert(db: &Database, object: &ImportObject) -> Result<StoredId, ImportEr
         ImportObject::CharacterCard { card, picture, .. } => db
             .insert_character_with_picture(card, picture.as_deref())
             .map(StoredId::Character),
-        ImportObject::WorldBook { book, .. } => db.insert_worldbook(book).map(StoredId::Worldbook),
+        ImportObject::WorldBook(parsed) => {
+            db.insert_worldbook(&parsed.book).map(StoredId::Worldbook)
+        }
         ImportObject::Persona(persona) => db.insert_persona(persona).map(StoredId::Persona),
         ImportObject::SystemPrompt(prompt) | ImportObject::ExportedSystemPrompt(prompt) => {
             system_prompts::create(db, &prompt.name, &prompt.content).map(StoredId::SystemPrompt)
@@ -1025,8 +1033,8 @@ pub fn replace(db: &mut Database, id: &StoredId, object: &ImportObject) -> Resul
         (StoredId::Character(id), ImportObject::CharacterCard { card, picture, .. }) => {
             db.replace_character(id, card, picture.as_deref())
         }
-        (StoredId::Worldbook(id), ImportObject::WorldBook { book, .. }) => {
-            db.save_worldbook(*id, book)
+        (StoredId::Worldbook(id), ImportObject::WorldBook(parsed)) => {
+            db.save_worldbook(*id, &parsed.book)
         }
         (StoredId::Persona(id), ImportObject::Persona(persona)) => db.replace_persona(id, persona),
         (

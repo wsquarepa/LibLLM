@@ -268,7 +268,9 @@ is a character card. A JSON file is recognised by what it holds, so a file that 
 `name` is not taken for a card. A `.txt` file, or a file no kind recognises ("Not a recognised
 file; choose its kind"), offers a choice of the kinds that read its extension. A `.txt` item is
 named by its file name as written, without the extension and surrounding spaces. A file that is
-missing, is a folder, is too large or does not parse shows why on its row and is left out.
+missing, is a folder, is too large or does not parse shows why on its row and is left out, and
+so does a JSON file whose `spec` names a format no import reads, such as a `lorebook_v3`. A line
+that does not fit its row ends in an ellipsis, and **Details** beside it shows it whole.
 
 A name that is already taken, by a stored item or an earlier row, offers **Rename**, which is
 the default and adds " (2)", " (3)" and so on (a Macro, whose name cannot hold a space, gets

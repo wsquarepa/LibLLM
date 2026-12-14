@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
@@ -36,8 +37,8 @@ use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECT
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{
-    Decorations, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, Tiling,
-    VisualTestContext, point, px, size,
+    Decorations, Entity, Keystroke, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    Tiling, VisualTestContext, point, px, size,
 };
 use gpui_component::window_paddings;
 use tokio::runtime::Runtime;
@@ -1940,16 +1941,16 @@ async fn a_note_open_when_another_chip_menu_opens_is_stored_first(cx: &mut TestA
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
 }
 
+const REFUSE_NOTES: &str = "CREATE TRIGGER refuse_note BEFORE UPDATE OF author_note ON sessions
+     BEGIN SELECT RAISE(ABORT, 'refused by test'); END;";
+
 #[gpui::test]
 async fn a_note_that_was_not_stored_is_stored_again_when_the_menu_closes(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     stored_database()
-        .execute_batch(
-            "CREATE TRIGGER refuse_note BEFORE UPDATE OF author_note ON sessions
-             BEGIN SELECT RAISE(ABORT, 'refused by test'); END;",
-        )
+        .execute_batch(REFUSE_NOTES)
         .expect("the trigger is created");
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
@@ -2133,6 +2134,57 @@ async fn a_note_typed_when_the_window_is_closed_is_stored_before_the_window_goes
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 
     assert_eq!(stored_note(&id).text, NOTE_TEXT);
+}
+
+/// The close took the note with it already, and its backup runs as more is typed.
+#[gpui::test]
+async fn a_note_typed_while_the_closing_backup_runs_is_stored_before_the_window_goes(
+    cx: &mut TestAppContext,
+) {
+    for typed in ["!", "! escape"] {
+        let _data_dir = isolated_data_dir();
+        let (startup, id, _) = startup_with_prompts();
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        click(&mut visual, PROMPT_CHIP_SELECTOR);
+        write_note(&mut visual, NOTE_TEXT);
+        assert!(!visual.simulate_close(), "the window waits for the backup");
+        wait_for_the_closing_backup_to_begin(&view, &mut visual);
+
+        visual.update(|window, cx| {
+            for key in typed.split(' ') {
+                window.dispatch_keystroke(Keystroke::parse(key).expect("the key parses"), cx);
+            }
+        });
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+        assert_eq!(stored_note(&id).text, format!("{NOTE_TEXT}!"), "{typed}");
+    }
+}
+
+/// Lets the app run until the closing backup holds its data operation, and not until it is taken.
+fn wait_for_the_closing_backup_to_begin(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    while view.read_with(visual, |view, _| view.data_operations().running())
+        != Some(DataOperation::Backup)
+    {
+        assert!(visual.executor().tick(), "the backup begins");
+    }
+}
+
+#[gpui::test]
+async fn a_note_refused_on_closing_does_not_hold_the_window_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id, _) = startup_with_prompts();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    stored_database()
+        .execute_batch(REFUSE_NOTES)
+        .expect("the trigger is created");
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+
+    assert_eq!(stored_note(&id).text, "");
 }
 
 #[gpui::test]

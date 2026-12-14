@@ -169,6 +169,21 @@ impl AppView {
         }
     }
 
+    /// Whether something came up since [`Self::hand_over_unstored`] was last called that it would
+    /// store: a reply asked for, or text typed in Settings or the author's note. Each is found
+    /// once, so a value that is refused does not hold the window open.
+    fn holds_unstored(&self, cx: &Context<Self>) -> bool {
+        if self.chat.read(cx).is_generating() {
+            return true;
+        }
+        // Without an open directory nothing typed can be saved, so it would be asked for forever.
+        self.session.open.is_some()
+            && (self.composer_chips(cx).read(cx).holds_new_note(cx)
+                || self
+                    .settings_modal()
+                    .is_some_and(|settings| settings.read(cx).holds_uncommitted_text()))
+    }
+
     /// Refuses `request` once for each edit or reply that is not stored, whose title it returns for
     /// [`Self::stay_open_for`].
     fn refused_for(
@@ -280,8 +295,7 @@ impl AppView {
     }
 
     /// Finishes `request` once the writes under way are over, so that quitting never drops what the
-    /// user just changed, or holds it when the database went on loan meanwhile. A further request
-    /// closes at once.
+    /// user just changed. A further request closes at once.
     fn finish_after_writes(&mut self, request: CloseRequest, cx: &mut Context<Self>) {
         self.close_progress = CloseProgress::FinishingWrites;
         self.after_writes(
@@ -289,11 +303,7 @@ impl AppView {
                 // The writes are over, so a request held for a loan is answered as one that
                 // follows an attempted backup, and not as a second request that closes at once.
                 view.close_progress = CloseProgress::BackupAttempted;
-                if view.input_blocked() {
-                    view.hold_close(request);
-                } else {
-                    view.finish_close(request, window, cx);
-                }
+                view.finish_close(request, window, cx);
             },
             cx,
         );
@@ -304,19 +314,20 @@ impl AppView {
         self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
     }
 
-    /// Ends `request`, unless it was asked for interactively and a draft changed meanwhile: then
-    /// the unsaved-changes guard asks about it, and discarding or saving it asks for the close
-    /// again. A reply asked for meanwhile is stored first, and so is what was typed in Settings
-    /// since the close began. That is asked for once: a value that is refused does not hold the
-    /// window open.
+    /// Ends `request`, or holds it when the database went on loan meanwhile. What
+    /// [`Self::holds_unstored`] finds is stored first, and every write under way is waited for. A
+    /// draft changed meanwhile keeps an interactive request from ending: the unsaved-changes guard
+    /// asks about it, and discarding or saving it asks for the close again.
     fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
-        // Without an open directory nothing typed can be saved, so it would be asked for forever.
-        let typed = self.session.open.is_some()
-            && self
-                .settings_modal()
-                .is_some_and(|settings| settings.read(cx).holds_uncommitted_text());
-        if typed || self.chat.read(cx).is_generating() {
+        if self.input_blocked() {
+            self.hold_close(request);
+            return;
+        }
+        let unstored = self.holds_unstored(cx);
+        if unstored {
             self.hand_over_unstored(window, cx);
+        }
+        if unstored || self.work.is_writing() {
             self.finish_after_writes(request, cx);
             return;
         }
@@ -401,19 +412,19 @@ impl AppView {
             self.finish_close(request, window, cx);
             return;
         }
-        let Some(open) = self.session.open.take() else {
+        let Some(directory) = self.session.directory().cloned() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
             self.close_progress = CloseProgress::BackupAttempted;
             self.finish_close(request, window, cx);
             return;
         };
-        let data_dir = open.directory.path().to_path_buf();
+        let data_dir = directory.path().to_path_buf();
+        // The directory stays open meanwhile, so that what the window still changes is stored.
         self.back_up_in_background(
-            (open.directory.clone(), open.keys.clone()),
+            (directory, self.keys().cloned()),
             operation,
             session_backup::snapshot_session,
             move |view, outcome, window, cx| {
-                view.session.open = Some(open);
                 view.finish_close_backup(request, &data_dir, outcome, window, cx);
             },
             cx,

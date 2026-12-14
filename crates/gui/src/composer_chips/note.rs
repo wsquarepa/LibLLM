@@ -174,6 +174,15 @@ impl ComposerChips {
         Some((session_id, note))
     }
 
+    /// Whether the open menu's fields hold a note the owner was not handed yet. One it was handed
+    /// and could not store does not count.
+    pub fn holds_new_note(&self, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .and_then(|menu| menu.note.as_ref())
+            .is_some_and(|editor| editor.current(cx) != editor.handed)
+    }
+
     /// Records that `note`, handed over for the session `session_id`, was not stored, so that the
     /// next blur or close of a menu still editing it hands it over again.
     pub fn note_not_stored(&mut self, session_id: &str, note: &AuthorNote) {

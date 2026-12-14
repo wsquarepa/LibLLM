@@ -539,7 +539,6 @@ impl ThemeEditor {
         let label = self.file_notice()?;
         let on_disk = self.on_disk.as_ref()?;
         let reloadable = matches!(on_disk, ThemeFile::Theme { .. });
-        let wrapped = |selector: &'static str| div().debug_selector(move || selector.to_owned());
         Some(
             v_flex()
                 .id(THEME_FILE_NOTICE_SELECTOR)
@@ -559,38 +558,29 @@ impl ThemeEditor {
                     h_flex()
                         .gap_2()
                         .child(
-                            wrapped(THEME_FILE_RELOAD_SELECTOR).child(
-                                Button::new(THEME_FILE_RELOAD_SELECTOR)
-                                    .label("Reload")
-                                    .disabled(!reloadable)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Reload)),
-                                    ),
-                            ),
+                            Button::new(THEME_FILE_RELOAD_SELECTOR)
+                                .debug_selector(|| THEME_FILE_RELOAD_SELECTOR.to_owned())
+                                .label("Reload")
+                                .disabled(!reloadable)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Reload))),
                         )
                         .child(
-                            wrapped(THEME_FILE_KEEP_EDITING_SELECTOR).child(
-                                Button::new(THEME_FILE_KEEP_EDITING_SELECTOR)
-                                    .label("Keep editing")
-                                    .on_click(
-                                        cx.listener(|editor, _, _, cx| editor.keep_editing(cx)),
-                                    ),
-                            ),
+                            Button::new(THEME_FILE_KEEP_EDITING_SELECTOR)
+                                .debug_selector(|| THEME_FILE_KEEP_EDITING_SELECTOR.to_owned())
+                                .label("Keep editing")
+                                .on_click(cx.listener(|editor, _, _, cx| editor.keep_editing(cx))),
                         ),
                 ),
         )
     }
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let reset = div()
+        let reset = Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
             .debug_selector(|| THEME_EDITOR_RESET_COLOURS_SELECTOR.to_owned())
-            .child(
-                Button::new(THEME_EDITOR_RESET_COLOURS_SELECTOR)
-                    .label(RESET_COLOURS)
-                    .on_click(cx.listener(|editor, _, window, cx| {
-                        editor.confirm_reset_colours(window, cx);
-                    })),
-            )
+            .label(RESET_COLOURS)
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.confirm_reset_colours(window, cx);
+            }))
             .into_any_element();
         editor_footer(Some(reset), cx)
     }

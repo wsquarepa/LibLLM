@@ -100,7 +100,8 @@ pub(crate) type UnreadableCards = HashMap<PortraitId, String>;
 pub(crate) struct NewChatOffer {
     pub(crate) cards: LibraryEntries,
     pub(crate) unreadable: UnreadableCards,
-    pub(crate) presets: Vec<SamplingPreset>,
+    /// Or why they cannot be listed. A chat starts with Default then.
+    pub(crate) presets: Result<Vec<SamplingPreset>, String>,
 }
 
 /// The chat the user asked for on the last step.
@@ -209,7 +210,10 @@ impl NewChatWizard {
             presets,
         } = offer;
         let mut finalize = FinalizeStep::new(window, cx);
-        finalize.load(&presets, window, cx);
+        match presets {
+            Ok(presets) => finalize.load(&presets, window, cx),
+            Err(reason) => finalize.fail(reason, window, cx),
+        }
         let mut wizard = Self {
             step: Step::Character,
             character: CharacterStep::new(window, cx),
@@ -311,12 +315,12 @@ impl NewChatWizard {
 
     /// The error shown in the footer: why the chat could not be stored, or else on the character
     /// step, why the characters cannot make a group, and on the persona step, why the default
-    /// persona is not preselected.
+    /// persona is not preselected, and on the last step, why no sampling presets are listed.
     pub fn error(&self) -> Option<SharedString> {
         self.failure.clone().or_else(|| match self.step {
             Step::Character => self.character.cast.problem(),
             Step::Persona => self.persona.problem.clone(),
-            Step::Finalize => None,
+            Step::Finalize => self.finalize.problem.clone(),
         })
     }
 

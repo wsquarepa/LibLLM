@@ -11,7 +11,7 @@ use super::AppView;
 use super::library::{PRESET_EDITOR, say_if_refused};
 use super::sessions::SessionWrite;
 use super::work::Read;
-use crate::composer_chips::SamplingChoices;
+use crate::composer_chips::{PRESETS_UNLISTED, SamplingChoices};
 use crate::library::editing::{EditorStart, OnSaved};
 use crate::library::sampling_editor::PresetDraft;
 
@@ -45,7 +45,7 @@ impl AppView {
             |view, listed, _, cx| {
                 let listed = listed.map_err(|error| {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_sampling_presets");
-                    error.context("The sampling presets cannot be listed")
+                    error.context(PRESETS_UNLISTED)
                 });
                 view.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_sampling(listed, cx));

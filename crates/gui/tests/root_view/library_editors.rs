@@ -305,9 +305,11 @@ async fn a_failed_save_leaves_the_text_caret_and_footer_of_every_form_in_place(
 /// so that the change goes through and the list read after it does not.
 fn spoil_the_list_after_storing(stored: &str) {
     let spoil = STORED_KINDS.map(|(_, table)| {
+        // A list shows a damaged name of some kinds, but none can do without the row's key.
+        let key = if table == "macros" { "name" } else { "id" };
         format!(
             "CREATE TRIGGER spoil_{table} AFTER INSERT ON {table} WHEN NEW.name LIKE '{stored}'
-             BEGIN UPDATE {table} SET name = x'ff' WHERE name = 'Old'; END;"
+             BEGIN UPDATE {table} SET {key} = x'ff' WHERE name = 'Old'; END;"
         )
     });
     stored_database()

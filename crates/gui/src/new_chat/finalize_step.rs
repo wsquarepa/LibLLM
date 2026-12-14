@@ -7,7 +7,8 @@ use std::ops::Range;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight,
-    HighlightStyle, Pixels, ScrollHandle, StyledText, Subscription, Window, div, prelude::*, px,
+    HighlightStyle, Pixels, ScrollHandle, SharedString, StyledText, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::select::Select;
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
@@ -114,6 +115,8 @@ enum PresetOption {
 pub(super) struct FinalizeStep {
     select: ChoiceSelect<PresetOption>,
     chosen: Uuid,
+    /// Why the presets cannot be listed, until they are.
+    pub(super) problem: Option<SharedString>,
     group: Entity<GroupSettings>,
     scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
@@ -140,6 +143,7 @@ impl FinalizeStep {
         Self {
             select,
             chosen: DEFAULT_SAMPLING_PRESET_ID,
+            problem: None,
             group,
             scroll: ScrollHandle::new(),
             _subscriptions: [subscription, group_changed],
@@ -149,6 +153,7 @@ impl FinalizeStep {
     /// Lists `presets` followed by the option that opens the editor for a new one, and shows the
     /// chosen preset, which is Default once the one chosen is no longer stored.
     pub(super) fn load(&mut self, presets: &[SamplingPreset], window: &mut Window, cx: &mut App) {
+        self.problem = None;
         if !presets.iter().any(|preset| preset.id == self.chosen) {
             self.chosen = DEFAULT_SAMPLING_PRESET_ID;
         }
@@ -170,6 +175,12 @@ impl FinalizeStep {
         self.select
             .update(cx, |select, cx| select.set_items(options, window, cx));
         self.choose(self.chosen, window, cx);
+    }
+
+    /// Says why the presets cannot be listed, which leaves the option for a new one.
+    pub(super) fn fail(&mut self, reason: String, window: &mut Window, cx: &mut App) {
+        self.load(&[], window, cx);
+        self.problem = Some(reason.into());
     }
 
     /// Shows the preset `id` as the chosen one.

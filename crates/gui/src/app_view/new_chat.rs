@@ -14,6 +14,7 @@ use super::modals::Modal;
 use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
+use crate::composer_chips::PRESETS_UNLISTED;
 use crate::library::editing::{EditorStart, OnSaved};
 use crate::library::request::Listing;
 use crate::library::sampling_editor::PresetDraft;
@@ -28,7 +29,10 @@ fn read_offer(db: &Database) -> Result<NewChatOffer, SessionStoreError> {
     Ok(NewChatOffer {
         cards: characters::list_library(db)?,
         unreadable: unreadable_cards(db)?,
-        presets: db.list_sampling_presets()?,
+        presets: db.list_sampling_presets().map_err(|error| {
+            tracing::error!(error = %error_chain(&error), "app_view.new_chat_presets");
+            format!("{PRESETS_UNLISTED}: {}", error_chain(&error))
+        }),
     })
 }
 

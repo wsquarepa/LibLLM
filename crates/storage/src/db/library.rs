@@ -5,11 +5,12 @@ use adamantine_core::persona::PersonaId;
 use rusqlite::Connection;
 use uuid::Uuid;
 
+use super::named_rows::ListedText;
 use super::{Database, read_uuid};
 use crate::error::{Result, query_error};
 
-/// The stored fields the Library displays, read without parsing the prompt definition. `Id` is
-/// the id type of the object's kind.
+/// The stored fields the Library displays, read without parsing the prompt definition, so that an
+/// object that cannot be loaded is listed too. `Id` is the id type of the object's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryEntry<Id> {
     pub id: Id,
@@ -71,13 +72,17 @@ fn entries<Id>(
     let query = || {
         conn.prepare(sql)?
             .query_map([], |row| {
+                let optional = |column| -> rusqlite::Result<Option<String>> {
+                    let text: Option<ListedText> = row.get(column)?;
+                    Ok(text.map(|ListedText(text)| text))
+                };
                 Ok(LibraryEntry {
                     id: id(read_uuid(row, 0)?),
-                    name: row.get(1)?,
+                    name: row.get::<_, ListedText>(1)?.0,
                     chat_count: row.get(2)?,
-                    about: row.get(3)?,
-                    first_message: row.get(4)?,
-                    picture_key: row.get(5)?,
+                    about: optional(3)?,
+                    first_message: optional(4)?,
+                    picture_key: optional(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()

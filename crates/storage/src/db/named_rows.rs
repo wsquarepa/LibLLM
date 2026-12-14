@@ -3,6 +3,7 @@
 //! Macros follow a name rule of their own and share only the index.
 
 use adamantine_core::text::folded_name;
+use rusqlite::types::{FromSql, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, ffi};
 use uuid::Uuid;
 
@@ -36,6 +37,18 @@ pub(super) fn named_write_error(
                 "failed to {operation} {kind} {id} named {name:?}"
             ))(source)
         }
+    }
+}
+
+/// Stored text as a list shows it: bytes that are not UTF-8 appear as replacement characters, so
+/// that one damaged row does not hide the others. Loading the row itself says what is wrong.
+pub(super) struct ListedText(pub(super) String);
+
+impl FromSql for ListedText {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Ok(Self(
+            String::from_utf8_lossy(value.as_bytes()?).into_owned(),
+        ))
     }
 }
 
@@ -87,7 +100,10 @@ impl<T> NamedTable<T> {
             conn.prepare(&format!(
                 "SELECT id, name FROM {table} WHERE {live} ORDER BY name_key, name"
             ))?
-            .query_map([], |row| Ok((self.entry)(read_uuid(row, 0)?, row.get(1)?)))?
+            .query_map([], |row| {
+                let ListedText(name) = row.get(1)?;
+                Ok((self.entry)(read_uuid(row, 0)?, name))
+            })?
             .collect::<rusqlite::Result<_>>()
         };
         query().map_err(query_error(format_args!("failed to list {kind}s")))

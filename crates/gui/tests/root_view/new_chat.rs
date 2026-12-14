@@ -27,7 +27,8 @@ use adamantine_gui::new_chat::{
     WIZARD_FILTER_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR,
     WIZARD_HEADER_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEW_PRESET_SELECTOR,
     WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
-    WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_preset_selector,
+    WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_card_selector, new_chat_persona_selector,
+    new_chat_preset_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
@@ -1126,6 +1127,48 @@ async fn the_wizard_refuses_an_unreadable_card_and_says_why(cx: &mut TestAppCont
     assert_eq!(chosen_character(&view, &visual), None);
     let note = wizard_note(&view, &visual).expect("the reason is shown");
     assert!(note.starts_with("This card cannot be read:"), "{note}");
+}
+
+#[gpui::test]
+async fn the_wizard_opens_past_stored_text_that_cannot_be_read(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, warm) = wizard_startup();
+    let (ada, bob) = (character_id(ADA_NAME), character_id(BOB_NAME));
+    let (charles, dana) = (persona_id(CHARLES_NAME), persona_id(DANA_NAME));
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch(&format!(
+            "UPDATE characters SET first_mes = CAST(x'ff' AS TEXT) WHERE id = '{bob}';
+             UPDATE personas SET persona = CAST(x'ff' AS TEXT) WHERE id = '{charles}';
+             UPDATE personas SET name = CAST(x'44ff' AS TEXT) WHERE id = '{dana}';
+             UPDATE sampling_presets SET name = CAST(x'ff' AS TEXT) WHERE id = '{warm}';"
+        ))
+        .expect("the rows are damaged");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    open_wizard(&view, &mut visual);
+
+    let refused = |visual: &mut VisualTestContext, card: String| {
+        click(visual, leak(card));
+        let note = wizard_note(&view, visual).expect("the reason is shown");
+        assert!(note.contains("cannot be read:"), "{note}");
+    };
+    refused(&mut visual, new_chat_card_selector(&bob));
+    assert_eq!(chosen_character(&view, &visual), None);
+    click(&mut visual, leak(new_chat_card_selector(&ada)));
+    keys(&mut visual, primary_enter());
+    for persona in [&charles, &dana] {
+        refused(&mut visual, new_chat_persona_selector(Some(persona)));
+        assert_eq!(chosen_persona(&view, &visual), PersonaPick::Without);
+    }
+    keys(&mut visual, primary_enter());
+    let error = wizard_error(&view, &visual).expect("the last step says what it cannot offer");
+    assert!(
+        error.starts_with("The sampling presets cannot be listed:"),
+        "{error}"
+    );
+    keys(&mut visual, primary_enter());
+    assert!(!wizard_is_open(&view, &visual), "the chat starts");
 }
 
 #[gpui::test]

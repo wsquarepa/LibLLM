@@ -176,6 +176,11 @@ impl Work {
         !self.writes.is_empty() || self.reads.keys().any(Read::is_stored_next)
     }
 
+    /// The last write asked for, which is over only once every write asked for before it is.
+    pub(super) fn last_write(&self) -> Option<PendingWrite> {
+        self.last_write.clone()
+    }
+
     /// What the writes asked for as a `W` that are still under way were asked for, oldest first.
     pub(super) fn asked<W: 'static>(&self) -> impl DoubleEndedIterator<Item = &W> {
         self.writes.iter().filter_map(|asked| asked.downcast_ref())
@@ -249,7 +254,7 @@ impl AppView {
             (None, None)
         } else {
             (
-                self.work.last_write.clone(),
+                self.work.last_write(),
                 self.work.last_handed_over.clone(),
             )
         };

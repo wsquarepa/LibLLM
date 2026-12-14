@@ -247,8 +247,8 @@ impl AppView {
     /// Saves the window geometry not written yet. A quit that comes from the platform (Dock Quit,
     /// logging out) arrives here without a close request and skips the closing backup: GPUI waits
     /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
-    /// backup here needs a GPUI that can. What arrived of a reply is stored in that time: the
-    /// returned future ends once it is.
+    /// backup here needs a GPUI that can. What arrived of a reply is stored in that time, and so
+    /// are the writes under way: the returned future ends once they are.
     pub(super) fn app_quitting(
         &mut self,
         cx: &mut Context<Self>,
@@ -266,9 +266,15 @@ impl AppView {
                 "app_view.close_backup"
             );
         }
-        self.chat
-            .update(cx, |chat, _| chat.finish_for_quit())
-            .over()
+        let turn = self.chat.update(cx, |chat, _| chat.finish_for_quit());
+        // A close asked for before has handed the reply over to a write that waits for it.
+        let last_write = self.work.last_write();
+        async move {
+            turn.over().await;
+            if let Some(last_write) = last_write {
+                last_write.over().await;
+            }
+        }
     }
 
     /// Whether the data directory is unlocked. A passkey change or a restore has the database on

@@ -667,6 +667,42 @@ async fn a_quit_from_the_platform_stores_what_arrived_of_the_reply(cx: &mut Test
     );
 }
 
+/// The second close closes the window while the write lock still holds back what the first one had
+/// asked to store.
+#[gpui::test]
+async fn a_second_close_right_after_the_first_still_stores_what_arrived_of_the_reply(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Hello");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Half a");
+    let (release, holder) = hold_write_lock();
+    assert!(!visual.simulate_close(), "the window waits for the reply");
+    visual.run_until_parked();
+    assert!(visual.simulate_close(), "asking again closes at once");
+
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(gpui::SHUTDOWN_TIMEOUT / 4);
+        release.send(()).expect("the lock holder is waiting");
+    });
+    cx.quit();
+
+    assert_eq!(
+        stored_messages(&id),
+        [
+            (Role::User, "Hello".to_owned()),
+            (Role::Assistant, "Half a".to_owned()),
+        ]
+    );
+    releasing.join().expect("the lock is let go");
+    holder.join().expect("the lock holder ends");
+}
+
 #[gpui::test]
 async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_save(
     cx: &mut TestAppContext,

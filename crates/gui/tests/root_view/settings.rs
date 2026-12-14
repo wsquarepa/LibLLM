@@ -380,7 +380,11 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
     let on = "settings-description-Shift+Enter inserts a new line";
-    let off = "settings-description-Shift+Enter sends, and Enter inserts a new line";
+    let off = if cfg!(target_os = "macos") {
+        "settings-description-Cmd+Enter sends, and Enter inserts a new line"
+    } else {
+        "settings-description-Ctrl+Enter sends, and Enter inserts a new line"
+    };
     assert!(rendered(&mut visual, on).is_some());
     assert!(rendered(&mut visual, off).is_none());
 

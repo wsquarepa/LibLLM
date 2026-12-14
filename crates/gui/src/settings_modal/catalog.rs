@@ -6,6 +6,7 @@ use adamantine_core::preset::PresetKind;
 use gpui::SharedString;
 
 use super::field::Field;
+use crate::keyboard::MODIFIER_ENTER_LABEL;
 
 /// The key that sends a message from the composer, as the "Send with Enter" switch sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +219,10 @@ impl Row {
         let text = match self {
             Row::SendWithEnter => match send_key {
                 SendKey::Enter => "Shift+Enter inserts a new line",
-                SendKey::ShiftEnter => "Shift+Enter sends, and Enter inserts a new line",
+                SendKey::ShiftEnter => {
+                    return format!("{MODIFIER_ENTER_LABEL} sends, and Enter inserts a new line")
+                        .into();
+                }
             },
             Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
             Row::DefaultPersona => "The persona new chats start with",

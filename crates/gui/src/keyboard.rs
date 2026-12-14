@@ -82,6 +82,14 @@ pub const NEXT_STEP_KEYS: &str = if cfg!(target_os = "macos") {
     "ctrl-enter"
 };
 
+/// What the app calls the key that sends while "Send with Enter" is off. Shift+Enter sends then too,
+/// but this one sends whatever the setting.
+pub(crate) const MODIFIER_ENTER_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter"
+} else {
+    "Ctrl+Enter"
+};
+
 const FILTER_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-f"
 } else {

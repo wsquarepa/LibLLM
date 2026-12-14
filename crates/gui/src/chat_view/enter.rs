@@ -18,15 +18,9 @@ use gpui::{App, Context, SharedString, Window};
 use super::drawer::{Accept, Mention};
 use super::row_edit::Editing;
 use super::{Asked, ChatView, ChatViewEvent, EDIT_IS_OPEN, TurnState};
+use crate::keyboard::MODIFIER_ENTER_LABEL;
 
 const NOT_CONNECTED: &str = "The app is not connected to a server.";
-/// With "Send with Enter" off Shift+Enter sends too, but the platform's primary modifier with Enter
-/// sends whatever the setting, so it is the one named.
-const MODIFIER_ENTER: &str = if cfg!(target_os = "macos") {
-    "Cmd+Enter"
-} else {
-    "Ctrl+Enter"
-};
 
 /// What Enter does.
 pub(super) enum Does {
@@ -361,7 +355,7 @@ impl ChatView {
         let key = if self.send_with_enter {
             "Enter"
         } else {
-            MODIFIER_ENTER
+            MODIFIER_ENTER_LABEL
         };
         let effect = match self.enter_does(cx) {
             Ok(Does::Send(body)) => self.sending_hint(&body, cx),

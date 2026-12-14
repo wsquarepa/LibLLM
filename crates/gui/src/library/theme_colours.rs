@@ -81,7 +81,7 @@ impl ThemeColours {
                 label,
                 resolved,
             };
-            cx.new(|cx| ColourField::new(&colour, value, window, cx))
+            cx.new(|cx| ColourField::new(colour, value, window, cx))
         };
         let base_fields = base
             .iter()

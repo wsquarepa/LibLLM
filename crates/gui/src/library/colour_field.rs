@@ -40,7 +40,6 @@ fn colour_swatch_selector(key: &str) -> String {
 
 /// A toolkit colour the editor offers: the key a theme file sets it under, the label the form
 /// shows, and where the resolved colour is in the active theme.
-#[derive(Clone, Copy)]
 pub(super) struct ColourKey {
     pub(super) key: &'static str,
     pub(super) label: &'static str,
@@ -66,7 +65,7 @@ impl EventEmitter<ColourFieldEvent> for ColourField {}
 impl ColourField {
     /// A field for `colour` holding `value`, empty for a derived colour.
     pub(super) fn new(
-        colour: &ColourKey,
+        colour: ColourKey,
         value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -109,7 +108,7 @@ impl ColourField {
             field.follow_theme(window, cx);
         });
         Self {
-            colour: *colour,
+            colour,
             input,
             picker,
             error: None,

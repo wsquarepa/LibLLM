@@ -45,7 +45,7 @@ Every Linux package needs a Wayland or X11 session and these libraries from the 
 
 Fontconfig and FreeType are not needed at run time. Release binaries are built on Ubuntu and need a glibc at least as new as the build runner's.
 
-**Tarball** (`adamantine-<version>-<target>.tar.gz`): holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font) and `install.sh`, which installs under your home directory and never needs root.
+**Tarball** (`adamantine-<version>-<target>.tar.gz`): holds both binaries, the desktop entry, the icons, `LICENSE`, `README.md`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font), the polkit policy file for [OS sign-in](configuration.md#linux-polkit), and `install.sh`, which installs under your home directory and never needs root.
 
 ```sh
 tar -xzf adamantine-<version>-<target>.tar.gz
@@ -89,7 +89,7 @@ cargo build --release --workspace
 
 On Linux the desktop app additionally needs development packages. `packaging/linux/install-build-deps.sh` installs them on Debian and Ubuntu (`pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`), and CI calls the same script.
 
-The local Cargo binaries are `target/release/admc` (CLI) and `target/release/adamantine` (desktop app). Local builds require an explicit data directory. Use a separate directory while testing so your usual sessions stay untouched.
+The binaries are `target/release/admc` and `target/release/adamantine`. A local build refuses to use the default data directory, so that testing leaves your usual sessions untouched:
 
 ```sh
 ./target/release/adamantine --data ./test-data
@@ -97,18 +97,6 @@ The local Cargo binaries are `target/release/admc` (CLI) and `target/release/ada
 ./target/release/admc --data ./test-data -m "hello"
 ```
 
-To run it as `admc` from anywhere, copy it somewhere on your `PATH`.
-
 ## Updating
 
-```sh
-admc update
-admc update stable
-admc update preview
-admc update feature/branch
-admc update -y feature/branch
-```
-
-`admc update` opens a channel picker when run from an interactive terminal. In non-interactive shells it updates to stable.
-
-Switching channels may change application behavior or data expectations. Use `--yes` / `-y` only when you already know you want that channel.
+`admc update` replaces `admc` itself with a build of the channel you pick; see the [CLI Reference](cli.md#update). The desktop app shows a notice when a newer release is out; install its package over the old one.

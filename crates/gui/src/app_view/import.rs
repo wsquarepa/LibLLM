@@ -22,6 +22,7 @@ use super::work::Read;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
 use crate::edit_group::Next;
+use crate::file_dialog::after_dialog;
 use crate::import_view::{self, CommitItem, DropAction, ImportView, ImportViewEvent, ItemId};
 use crate::library::{Arrival, Library, usage_label};
 use crate::tokio_bridge::{self, TokioBridgeError};
@@ -156,42 +157,30 @@ impl AppView {
             multiple: true,
             prompt: Some("Import".into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = match chosen.await {
-                Ok(Ok(Some(paths))) => Ok(paths),
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(anyhow::Error::new(error)),
-            };
-            let paths = match answer {
-                Ok(paths) => paths,
-                Err(error) => {
-                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_dialog");
-                    this.update_in(cx, |_, window, cx| {
-                        feedback::failure(
-                            "Could not open the file dialog",
-                            format!("{error:#}"),
-                            window,
-                            cx,
-                        );
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let import: Next = Rc::new(move |view, window, cx| {
-                let arrival = match view.library() {
-                    Some(_) => Arrival::List,
-                    None => Arrival::Outside,
-                };
-                view.import_files(paths.clone(), list, arrival, window, cx);
-            });
-            this.update_in(cx, |view, window, cx| {
+        after_dialog(
+            chosen,
+            window,
+            cx,
+            |_, error, window, cx| {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.import_dialog");
+                feedback::failure(
+                    "Could not open the file dialog",
+                    format!("{error:#}"),
+                    window,
+                    cx,
+                );
+            },
+            move |view, paths, window, cx| {
+                let import: Next = Rc::new(move |view, window, cx| {
+                    let arrival = match view.library() {
+                        Some(_) => Arrival::List,
+                        None => Arrival::Outside,
+                    };
+                    view.import_files(paths.clone(), list, arrival, window, cx);
+                });
                 view.after_edit_group(import, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Opens the Library at a new Import view of `paths`, each read as what it holds, or as

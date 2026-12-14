@@ -17,6 +17,7 @@ mod detail_panel;
 mod dialog_controls;
 pub mod edit_group;
 mod feedback_line;
+mod file_dialog;
 pub mod group_settings;
 pub mod import_view;
 pub mod keyboard;

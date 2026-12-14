@@ -20,6 +20,7 @@ use super::AppView;
 use super::closing::CloseProgress;
 use super::row_operation::{Place, RowReport};
 use crate::confirm;
+use crate::file_dialog::after_dialog;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 const REPLACE_TITLE: &str = "Replace database";
@@ -81,23 +82,21 @@ impl AppView {
             multiple: false,
             prompt: Some(REPLACE_VERB.into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(chosen) => chosen.map(|paths| paths.and_then(|paths| paths.into_iter().next())),
-                Err(error) => Err(error.into()),
-            };
-            this.update_in(cx, |view, window, cx| match chosen {
-                Ok(Some(copy)) => view.check_replacement(copy, window, cx),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!(error = %error_chain(error.as_ref()), "app_view.replace_database_dialog");
-                    let message = format!("The file dialog did not open: {error:#}");
-                    view.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+        after_dialog(
+            chosen,
+            window,
+            cx,
+            |view, error, window, cx| {
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.replace_database_dialog");
+                let message = format!("The file dialog did not open: {error:#}");
+                view.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+            },
+            |view, paths, window, cx| {
+                if let Some(copy) = paths.into_iter().next() {
+                    view.check_replacement(copy, window, cx);
                 }
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Checks the schema version of `copy` off the foreground, then asks whether to replace the

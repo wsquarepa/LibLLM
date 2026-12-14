@@ -21,6 +21,7 @@ use super::file_rows::AttachedFile;
 use super::pending_attachments::{PendingEntry, ReadOutcome};
 use super::viewer_summary::Holding;
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
+use crate::file_dialog::after_dialog;
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
@@ -153,26 +154,19 @@ impl ChatView {
             multiple: true,
             prompt: Some(DIALOG_PROMPT.into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let paths = match chosen.await {
-                Ok(Ok(Some(paths))) => Ok(paths),
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(anyhow::Error::new(error)),
-            };
-            this.update(cx, |view, cx| match paths {
-                Ok(paths) => view.attach_paths(paths, cx),
-                Err(error) => {
-                    tracing::error!(error = %error_chain(error.as_ref()), "chat_view.attach_dialog");
-                    view.attachments.clear_refusals();
-                    view.attachments
-                        .refuse(format!("Could not open the file dialog: {error:#}"));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+        after_dialog(
+            chosen,
+            window,
+            cx,
+            |view, error, _, cx| {
+                tracing::error!(error = %error_chain(error.as_ref()), "chat_view.attach_dialog");
+                view.attachments.clear_refusals();
+                view.attachments
+                    .refuse(format!("Could not open the file dialog: {error:#}"));
+                cx.notify();
+            },
+            |view, paths, _, cx| view.attach_paths(paths, cx),
+        );
     }
 
     /// Attaches the files at `paths` after those already attached, each read off the UI thread

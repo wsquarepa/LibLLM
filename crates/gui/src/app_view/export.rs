@@ -13,6 +13,7 @@ use gpui_component::notification::NotificationType;
 use super::backend::ModelStatus;
 use super::work::{Exported, Read, run_blocking};
 use super::{AppView, feedback};
+use crate::file_dialog::after_dialog;
 
 const CONVERSATION_EXPORT_FAILED: &str = "Could not export the conversation";
 
@@ -85,55 +86,40 @@ impl AppView {
     ) {
         let directory = self.export_folder();
         let chosen = cx.prompt_for_new_path(&directory, Some(&export.file_name));
-        cx.spawn_in(window, async move |this, cx| {
-            let path = match chosen.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                Ok(Err(error)) => {
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(failure_title, &error, window, cx);
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    let error = anyhow::Error::new(error);
-                    this.update_in(cx, |_, window, cx| {
-                        report_export_failure(failure_title, &error, window, cx);
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let ExportFile {
-                name,
-                contents,
-                mode,
-                ..
-            } = export;
-            let target = path.clone();
-            let Ok(writing) = this.update(cx, |_, cx| {
-                run_blocking(cx, move || write_export(&target, &contents, mode))
-            }) else {
-                return;
-            };
-            let written = writing.await;
-            this.update_in(cx, |view, window, cx| match written {
-                Ok(()) => {
-                    view.exported_to(&path);
-                    let exported = format!("Exported \"{name}\" to {}", path.display());
-                    let (level, message) = match caveat {
-                        Some(caveat) => {
-                            (NotificationType::Warning, format!("{exported}. {caveat}"))
+        after_dialog(
+            chosen,
+            window,
+            cx,
+            move |_, error, window, cx| report_export_failure(failure_title, &error, window, cx),
+            move |_, path, window, cx| {
+                let ExportFile {
+                    name,
+                    contents,
+                    mode,
+                    ..
+                } = export;
+                let target = path.clone();
+                let writing = run_blocking(cx, move || write_export(&target, &contents, mode));
+                cx.spawn_in(window, async move |this, cx| {
+                    let written = writing.await;
+                    this.update_in(cx, |view, window, cx| match written {
+                        Ok(()) => {
+                            view.exported_to(&path);
+                            let exported = format!("Exported \"{name}\" to {}", path.display());
+                            let (level, message) = match caveat {
+                                Some(caveat) => {
+                                    (NotificationType::Warning, format!("{exported}. {caveat}"))
+                                }
+                                None => (NotificationType::Success, exported),
+                            };
+                            feedback::Toast::file_written(level, message, path).show(window, cx);
                         }
-                        None => (NotificationType::Success, exported),
-                    };
-                    feedback::Toast::file_written(level, message, path).show(window, cx);
-                }
-                Err(error) => report_export_failure(failure_title, &error, window, cx),
-            })
-            .ok();
-        })
-        .detach();
+                        Err(error) => report_export_failure(failure_title, &error, window, cx),
+                    })
+                    .ok();
+                })
+                .detach();
+            },
+        );
     }
 }

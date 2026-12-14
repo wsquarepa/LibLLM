@@ -20,6 +20,7 @@ use super::library_changes::read_list;
 use super::modals::{Modal, Newcomer};
 use super::work::{Read, in_window};
 use super::{AppView, feedback};
+use crate::file_dialog::answer;
 use crate::library::{
     Arrival, BadName, CardGridHost, EditorRefused, Kind, Library, LibraryEvent, LibraryRequest,
     PictureRequest, Refusal, StoredList, WorldBookDraft,
@@ -177,11 +178,9 @@ fn prompt_for_picture(
         prompt: Some("Change picture".into()),
     });
     async move {
-        let paths = match chosen.await {
-            Ok(chosen) => chosen,
-            Err(error) => Err(error.into()),
-        }
-        .context("The file dialog could not be opened")?;
+        let paths = answer(chosen)
+            .await
+            .context("The file dialog could not be opened")?;
         Ok(paths.and_then(|paths| paths.into_iter().next()))
     }
 }

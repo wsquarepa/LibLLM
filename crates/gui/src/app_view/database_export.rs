@@ -22,6 +22,7 @@ use super::AppView;
 use super::row_operation::{Place, RowReport};
 use super::work::{DATABASE_CLOSED, run_blocking};
 use crate::confirm;
+use crate::file_dialog::after_dialog;
 use crate::settings_modal::Row;
 
 const EXPORT_PROGRESS: &str = "Exporting";
@@ -45,22 +46,16 @@ impl AppView {
     pub(super) fn choose_database_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen =
             cx.prompt_for_new_path(&self.export_folder(), Some(&database_export_file_name()));
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = match chosen.await {
-                Ok(chosen) => chosen,
-                Err(error) => Err(error.into()),
-            };
-            this.update_in(cx, |view, window, cx| match chosen {
-                Ok(Some(destination)) => view.confirm_database_export(destination, window, cx),
-                Ok(None) => {}
-                Err(error) => {
-                    let message = format!("The save dialog did not open: {error:#}");
-                    view.fail_database_export(message, window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        after_dialog(
+            chosen,
+            window,
+            cx,
+            |view, error, window, cx| {
+                let message = format!("The save dialog did not open: {error:#}");
+                view.fail_database_export(message, window, cx);
+            },
+            Self::confirm_database_export,
+        );
     }
 
     /// Refuses a `destination` that is the live database, checked off the foreground, then asks

@@ -197,6 +197,15 @@ struct NumberRow {
 /// The file limits are stored in bytes, shown and typed in KB, a part of a KB rounded up.
 const BYTES_PER_KB: usize = 1024;
 
+/// Sets the limit `bytes` to `kb`. One that is shown as `kb` already stays as it is, with the part
+/// of a KB that is not shown.
+fn store_kb(bytes: &mut usize, kb: usize) -> Option<()> {
+    if bytes.div_ceil(BYTES_PER_KB) != kb {
+        *bytes = kb.checked_mul(BYTES_PER_KB)?;
+    }
+    Some(())
+}
+
 fn store<T: TryFrom<usize>>(slot: &mut T, value: usize) -> Option<()> {
     *slot = value.try_into().ok()?;
     Some(())
@@ -260,24 +269,14 @@ impl NumberSetting {
                 min: 1,
                 max: None,
                 get: |config| config.files.per_file_bytes.div_ceil(BYTES_PER_KB),
-                set: |config, value| {
-                    store(
-                        &mut config.files.per_file_bytes,
-                        value.checked_mul(BYTES_PER_KB)?,
-                    )
-                },
+                set: |config, value| store_kb(&mut config.files.per_file_bytes, value),
             },
             Self::PerMessageBytes => NumberRow {
                 field: "files.per_message_bytes",
                 min: 1,
                 max: None,
                 get: |config| config.files.per_message_bytes.div_ceil(BYTES_PER_KB),
-                set: |config, value| {
-                    store(
-                        &mut config.files.per_message_bytes,
-                        value.checked_mul(BYTES_PER_KB)?,
-                    )
-                },
+                set: |config, value| store_kb(&mut config.files.per_message_bytes, value),
             },
             Self::ContextSize => NumberRow {
                 field: "summarization.context_size",
@@ -1223,6 +1222,21 @@ mod tests {
                     format!("{reason}, not {text:?}")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_file_limit_typed_as_it_is_shown_keeps_its_bytes() {
+        for number in [NumberSetting::PerFileBytes, NumberSetting::PerMessageBytes] {
+            let mut config = Config::default();
+            config.files.per_file_bytes = 50_000;
+            config.files.per_message_bytes = 50_000;
+
+            let change = SettingChange::Number(number, "49".to_owned());
+            apply_change(&mut config, &Environment::default(), change).unwrap();
+
+            let limits = (config.files.per_file_bytes, config.files.per_message_bytes);
+            assert_eq!(limits, (50_000, 50_000), "{number:?}");
         }
     }
 

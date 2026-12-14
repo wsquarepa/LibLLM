@@ -15,6 +15,7 @@ use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -46,6 +47,24 @@ fn open_menu_by_key(visual: &mut VisualTestContext, position: usize) {
     keys(visual, &vec!["down"; position].join(" "));
     keys(visual, "shift-f10");
     assert!(menu_is_open(visual));
+}
+
+/// Exports the first session by key into `out` and waits for its toast.
+fn export_to_toast(visual: &mut VisualTestContext, out: &TempDir) {
+    open_menu_by_key(visual, 1);
+    keys(visual, INTO_EXPORT_AS);
+    keys(visual, "enter");
+    answer_export_dialog(visual, Some(out.path().join("alpha.html")));
+    wait_until(visual, |visual| toast_count(visual) == 1);
+    // A toast takes its clicks once it has finished appearing.
+    advance_feedback_clock(visual, Duration::from_secs(1));
+}
+
+/// Lets `seconds` go by one at a time, as a timer that starts the next one needs.
+fn wait_seconds(visual: &VisualTestContext, seconds: u32) {
+    for _ in 0..seconds {
+        advance_feedback_clock(visual, Duration::from_secs(1));
+    }
 }
 
 fn written(path: &Path) -> String {
@@ -213,36 +232,45 @@ async fn the_toast_of_an_export_can_be_closed_at_sight_and_hides_once_it_is_left
     let (startup, _) = seeded_startup(&[("Alpha", 1)]);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
     let out = tempfile::tempdir().expect("a directory to save in");
-    let export = |visual: &mut VisualTestContext| {
-        open_menu_by_key(visual, 1);
-        keys(visual, INTO_EXPORT_AS);
-        keys(visual, "enter");
-        answer_export_dialog(visual, Some(out.path().join("alpha.html")));
-        wait_until(visual, |visual| toast_count(visual) == 1);
-        // A toast takes its clicks once it has finished appearing.
-        advance_feedback_clock(visual, Duration::from_secs(1));
-    };
-    let wait = |visual: &VisualTestContext, seconds| {
-        for _ in 0..seconds {
-            advance_feedback_clock(visual, Duration::from_secs(1));
-        }
-    };
 
-    export(&mut visual);
+    export_to_toast(&mut visual, &out);
     click(&mut visual, FEEDBACK_CLOSE_SELECTOR);
-    wait(&visual, 1);
+    wait_seconds(&visual, 1);
     assert_eq!(toast_count(&mut visual), 0, "it was closed");
 
     visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
-    export(&mut visual);
-    wait(&visual, 6);
+    export_to_toast(&mut visual, &out);
+    wait_seconds(&visual, 6);
     assert_eq!(toast_count(&mut visual), 1, "it outlasts a plain toast");
     hover(&mut visual, FEEDBACK_REVEAL_SELECTOR);
-    wait(&visual, 60);
+    wait_seconds(&visual, 60);
     assert_eq!(toast_count(&mut visual), 1, "the pointer holds it");
     visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
-    wait(&visual, 20);
+    wait_seconds(&visual, 20);
     assert_eq!(toast_count(&mut visual), 0, "it hides once left alone");
+}
+
+#[gpui::test]
+async fn the_focus_holds_the_toast_of_an_export_and_goes_to_the_composer_once_it_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let out = tempfile::tempdir().expect("a directory to save in");
+
+    export_to_toast(&mut visual, &out);
+    // The toast's close button is the last tab stop of the window.
+    visual.update(|window, cx| {
+        window.blur(cx);
+        window.focus_prev(cx);
+    });
+    wait_seconds(&visual, 60);
+    assert_eq!(toast_count(&mut visual), 1, "the focus holds it");
+    activate_focused(&mut visual);
+    wait_seconds(&visual, 1);
+    assert_eq!(toast_count(&mut visual), 0, "it was closed");
+    assert_typing_reaches_the_composer(&view, &mut visual);
 }
 
 #[gpui::test]

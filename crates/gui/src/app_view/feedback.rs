@@ -249,7 +249,8 @@ fn hide_unattended(
             let mut left = ACTION_STAYS;
             while !left.is_zero() {
                 cx.background_executor().timer(ATTENTION_CHECK).await;
-                if !cx.update(|window, cx| attention.is_given(window, cx))? {
+                // A toast closed meanwhile is gone, which ends this.
+                if !toast.update_in(cx, |_, window, cx| attention.is_given(window, cx))? {
                     left = left.saturating_sub(ATTENTION_CHECK);
                 }
             }
@@ -626,4 +627,42 @@ pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mu
             })
             .ok();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, Empty, Modifiers, TestAppContext, VisualTestContext, size};
+    use gpui_component::Root;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_notification_closed_by_mouse_leaves_nothing_running(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            let nothing = cx.new(|_| Empty);
+            Root::new(nothing, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let step = |visual: &VisualTestContext| {
+            visual.executor().advance_clock(ATTENTION_CHECK);
+            visual.run_until_parked();
+        };
+        visual.update(|window, cx| {
+            Toast::reported(Level::Success, "Done", "All of it").show(window, cx);
+        });
+        step(&visual);
+
+        let close = visual
+            .debug_bounds(FEEDBACK_CLOSE_SELECTOR)
+            .expect("the close button is drawn")
+            .center();
+        visual.simulate_mouse_move(close, None, Modifiers::none());
+        visual.simulate_click(close, Modifiers::none());
+        step(&visual);
+        step(&visual);
+
+        assert!(visual.update(|window, cx| window.notifications(cx).is_empty()));
+        assert!(!visual.dispatcher.advance_clock_to_next_timer());
+    }
 }

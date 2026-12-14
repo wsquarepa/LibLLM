@@ -5,9 +5,11 @@
 //! and their buttons in every window, and between them a [`page`], which takes the room they leave
 //! and scrolls.
 
+use std::ops::Range;
+
 use gpui::{
-    AnyElement, AnyView, App, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
-    SharedString, Size, Styled, StyledText, Window, div, prelude::*, px, size,
+    AnyElement, AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role,
+    ScrollHandle, SharedString, Size, Styled, StyledText, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
@@ -180,6 +182,20 @@ pub(crate) fn page(
                 .child(content),
         )
         .vertical_scrollbar(scroll)
+}
+
+/// Scrolls as little as shows what is at `within` of the content of `scroll`, from its top.
+pub(crate) fn scroll_to(scroll: &ScrollHandle, within: Range<Pixels>) {
+    let room = scroll.bounds().size.height;
+    let at = scroll.offset().y;
+    let at = at.min(room - within.end).max(-within.start);
+    scroll.set_offset(point(px(0.), at));
+}
+
+/// [`scroll_to`] what was last drawn at `bounds`.
+pub(crate) fn scroll_to_drawn(scroll: &ScrollHandle, bounds: Bounds<Pixels>) {
+    let top = scroll.bounds().top() + scroll.offset().y;
+    scroll_to(scroll, bounds.top() - top..bounds.bottom() - top);
 }
 
 /// A square button that holds only `icon`, named `name` for assistive technology. The caller adds

@@ -33,7 +33,7 @@ use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
     CutLine, close_button, columns, footer_bar, header_bar, labelled_button, page, room,
-    search_field,
+    scroll_to_drawn, search_field,
 };
 use crate::group_settings::{GroupChoices, GroupSettings};
 use crate::keyboard::EDIT_GROUP_CONTEXT;
@@ -47,6 +47,7 @@ pub const EDIT_GROUP_FOOTER_SELECTOR: &str = "edit-group-footer";
 pub const EDIT_GROUP_CAST_TAB_SELECTOR: &str = "edit-group-cast-tab";
 pub const EDIT_GROUP_SETTINGS_TAB_SELECTOR: &str = "edit-group-settings-tab";
 pub const EDIT_GROUP_SAVE_SELECTOR: &str = "edit-group-save";
+pub const EDIT_GROUP_FILTER_SELECTOR: &str = "edit-group-filter";
 pub const EDIT_GROUP_CANCEL_SELECTOR: &str = "edit-group-cancel";
 pub const EDIT_GROUP_CLOSE_SELECTOR: &str = "edit-group-close";
 pub const EDIT_GROUP_ERROR_SELECTOR: &str = "edit-group-error";
@@ -448,11 +449,24 @@ impl EditGroupDialog {
             .when(self.members.is_full(), |list| {
                 list.child(note(AT_MOST_EIGHT))
             });
+        let scroll = self.scroll.clone();
+        let filter = div()
+            .debug_selector(|| EDIT_GROUP_FILTER_SELECTOR.to_owned())
+            .child(search_field(&self.filter, FILTER_LABEL, cx))
+            // The members can fill the page, and the filter has the focus as the dialog opens.
+            .when(scroll.bounds().is_empty(), |filter| {
+                filter.on_children_prepainted(move |drawn, window, _| {
+                    if let Some(&filter) = drawn.first() {
+                        scroll_to_drawn(&scroll, filter);
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                })
+            });
         let nothing_to_add = joinable.is_empty();
         let adding = v_flex()
             .gap(LIST_GAP)
             .child(section_label(ADD_HEADING, cx))
-            .child(search_field(&self.filter, FILTER_LABEL, cx))
+            .child(filter)
             .children(joinable)
             .when(nothing_to_add, |list| list.child(note(NOTHING_TO_ADD)));
         columns([members, adding])

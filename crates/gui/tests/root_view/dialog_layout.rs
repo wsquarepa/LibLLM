@@ -14,9 +14,9 @@ use adamantine_gui::composer_chips::{
     CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, cast_member_selector,
 };
 use adamantine_gui::edit_group::{
-    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_CLOSE_SELECTOR, EDIT_GROUP_SAVE_SELECTOR,
-    EDIT_GROUP_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR, edit_group_add_selector,
-    edit_group_remove_selector,
+    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_CLOSE_SELECTOR, EDIT_GROUP_FILTER_SELECTOR,
+    EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
+    edit_group_add_selector, edit_group_remove_selector,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_EXPAND_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -533,6 +533,12 @@ fn edit_group_problems(view: &Entity<AppView>, visual: &mut VisualTestContext) -
     wait_until(visual, |visual| {
         view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
     });
+    draw_next_frame(visual);
+    let filter = bounds_of(visual, EDIT_GROUP_FILTER_SELECTOR);
+    let save = bounds_of(visual, EDIT_GROUP_SAVE_SELECTOR);
+    if filter.bottom() > save.top() {
+        problems.push(format!("the filter opens at {filter:?}, below {save:?}"));
+    }
     let tab = |case: &str, content: Vec<&'static str>| Layout {
         case: format!("Edit group {case}"),
         surface: EDIT_GROUP_SELECTOR,

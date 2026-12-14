@@ -96,7 +96,7 @@ impl Blocked {
             Self::NextOutsideGroup => "/next works only in a group chat.",
             Self::NextTakesNoName => "/next takes no name. Type @ and a name instead.",
             Self::NextInDirected => "Type @ and a name to choose who speaks.",
-            Self::CommandWhileEditing => "Commands are unavailable while editing a message.",
+            Self::CommandWhileEditing => "Finish or cancel the edit to run a command.",
             Self::MacroOverDraft => "Send or clear the text to run a macro.",
             Self::UnknownCommand(_) => return self.reason(),
         }

@@ -590,7 +590,7 @@ async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
         submit(&mut visual, typed);
         assert_eq!(
             chat_note(&view, &visual).as_deref(),
-            Some("Commands are unavailable while editing a message."),
+            Some("Finish or cancel the edit to run a command."),
             "{typed}"
         );
         assert_eq!(composer_text(&view, &visual), typed, "the text is kept");

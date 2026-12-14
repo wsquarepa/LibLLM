@@ -246,7 +246,7 @@ async fn editing_a_user_message_does_not_run_a_macro(cx: &mut TestAppContext) {
     assert_refused(
         &view,
         &mut visual,
-        "Commands are unavailable while editing a message.",
+        "Finish or cancel the edit to run a command.",
     );
     settle_stored_work(&mut visual);
     assert_eq!(stored_messages(&id), [(Role::User, "Original".to_owned())]);

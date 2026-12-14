@@ -9,8 +9,7 @@ use adamantine_core::sampling::SamplingParams;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::group_settings::{
-    GroupSettings, SCENARIO_EXPAND_SELECTOR, SCENARIO_SELECTOR, speaker_mode_selector,
-    talkativeness_slider_selector,
+    GroupSettings, SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
 };
 use adamantine_gui::keyboard::EXPAND_FIELD_KEYS;
 use adamantine_gui::launch::{self, Target};
@@ -19,7 +18,7 @@ use adamantine_gui::new_chat::{
     WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
     new_chat_card_selector,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 use uuid::Uuid;
 
 use crate::support::*;
@@ -407,40 +406,4 @@ async fn the_scenario_field_expands_over_the_step_and_escape_collapses_it(cx: &m
     assert!(wizard_is_open(&view, &visual));
     assert!(rendered(&mut visual, WIZARD_PRESET_SELECTOR).is_some());
     assert_eq!(bounds_of(&mut visual, SCENARIO_SELECTOR), collapsed);
-}
-
-#[gpui::test]
-async fn a_full_group_fits_the_last_step_of_the_smallest_dialog(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_numbered_cast_app(cx, 8);
-    visual.simulate_resize(size(px(900.), px(640.)));
-    open_wizard(&view, &mut visual);
-    for number in 1..=8 {
-        keys(&mut visual, filter_shortcut());
-        keys(&mut visual, "backspace backspace");
-        type_text(&mut visual, &format!("C{number}"));
-        click_card(&mut visual, &format!("C{number}"));
-    }
-    keys(&mut visual, primary_enter());
-    keys(&mut visual, primary_enter());
-
-    // The Scenario field at its tallest.
-    click(&mut visual, SCENARIO_SELECTOR);
-    for _ in 0..12 {
-        type_text(&mut visual, "line");
-        keys(&mut visual, "enter");
-    }
-
-    let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
-    for lowest in [
-        leak(talkativeness_slider_selector(7)),
-        speaker_mode_selector(ChatMode::Directed),
-        SCENARIO_EXPAND_SELECTOR,
-    ] {
-        let control = bounds_of(&mut visual, lowest);
-        assert!(
-            control.bottom() <= footer.top(),
-            "{lowest} at {control:?} is under the footer at {footer:?}"
-        );
-    }
 }

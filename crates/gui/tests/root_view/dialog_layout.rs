@@ -129,18 +129,11 @@ impl Layout {
             })
             .map(|(selector, bounds)| format!("{selector} at {bounds:?} leaves {surface:?}"))
             .collect();
-        let edge = |selectors: &[&'static str], visual: &mut VisualTestContext| {
-            let bounds = selectors.iter().filter_map(|s| rendered(visual, s));
-            bounds.collect::<Vec<_>>()
-        };
-        let top = edge(self.header, visual)
-            .iter()
-            .map(|bounds| bounds.bottom())
-            .fold(surface.top(), Pixels::max);
-        let bottom = edge(self.footer, visual)
-            .iter()
-            .map(|bounds| bounds.top())
-            .fold(surface.bottom(), Pixels::min);
+        let (header, footer) = before.split_at(self.header.len());
+        let top = (header.iter().filter_map(|(_, bounds)| *bounds))
+            .fold(surface.top(), |top, bar| top.max(bar.bottom()));
+        let bottom = (footer.iter().filter_map(|(_, bounds)| *bounds))
+            .fold(surface.bottom(), |bottom, bar| bottom.min(bar.top()));
         for &control in &self.content {
             let Some(at) = scroll_into(visual, control, top, bottom) else {
                 problems.push(format!("{control} is not drawn"));

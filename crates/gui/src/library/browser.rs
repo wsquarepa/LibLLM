@@ -239,6 +239,16 @@ impl Browser {
         self.select(self.position_of(id).or(first), cx);
     }
 
+    /// Puts the cursor on the clicked row. Returns `false`, and leaves the cursor where it is, when
+    /// the row was no longer listed by the time the click on it arrived.
+    pub(super) fn select_clicked(&mut self, id: &RowId, cx: &mut App) -> bool {
+        let position = self.position_of(id);
+        if position.is_some() {
+            self.select(position, cx);
+        }
+        position.is_some()
+    }
+
     /// Moves the cursor one row in `direction`, staying at the ends, and scrolls it into view.
     /// Returns whether there was a row to step to.
     pub(super) fn step(&mut self, direction: CursorDirection, cx: &mut App) -> bool {

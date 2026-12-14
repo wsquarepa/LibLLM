@@ -66,11 +66,10 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.browser.renaming(id).is_some() {
+        if self.browser.renaming(id).is_some() || !self.browser.select_clicked(id, cx) {
             return;
         }
         self.browser.drop_rename();
-        self.browser.select_id(id, cx);
         window.focus(self.browser.row_focus(), cx);
         if layout == Layout::Narrow || click_count == 2 {
             self.open_row(layout, window, cx);

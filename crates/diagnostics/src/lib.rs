@@ -4,15 +4,13 @@
 
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-mod banner;
+pub mod banner;
 mod format;
 mod io_helpers;
 pub mod stderr;
 mod subscriber;
 mod sysinfo_snapshot;
 mod timings;
-
-pub use banner::BuildInfo;
 
 use std::fs::File;
 use std::io::Write;
@@ -26,7 +24,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use banner::{BannerContext, RuntimeInfo, render};
+use banner::{BannerContext, BuildInfo, RuntimeInfo, render};
 use format::FileLayer;
 use io_helpers::{create_output_file, local_now};
 use subscriber::resolve_filter;

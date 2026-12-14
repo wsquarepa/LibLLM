@@ -173,7 +173,7 @@ pub async fn run() -> anyhow::Result<()> {
         validate_directory_encryption(&data_dir, args.no_encrypt, passkey.as_ref())?;
     }
 
-    let build = diagnostics::BuildInfo {
+    let build = diagnostics::banner::BuildInfo {
         version: env!("CARGO_PKG_VERSION"),
         channel: adamantine_app::build_info::CHANNEL,
         commit: adamantine_app::build_info::COMMIT,

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 
-use adamantine_backup::BackupConfig;
 use adamantine_backup::crypto::wrap_dek;
 use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{BackupIndex, load_index, open_index, save_index};
@@ -18,6 +17,7 @@ use adamantine_backup::snapshot::{
     Snapshot, create_snapshot, create_snapshot_if_changed, rebuild_index,
 };
 use adamantine_backup::verify::verify_chain;
+use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{KeySet, derive_key_set, load_or_create_salt};
 use zeroize::Zeroizing;
 

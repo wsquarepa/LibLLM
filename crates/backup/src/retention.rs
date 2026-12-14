@@ -4,9 +4,9 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::Path;
 
+use adamantine_core::config::BackupConfig;
 use chrono::{Datelike, Duration, IsoWeek, Utc};
 
-use crate::BackupConfig;
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, save_index};
 

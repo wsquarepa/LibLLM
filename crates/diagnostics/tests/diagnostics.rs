@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use adamantine_diagnostics::{self as diagnostics, BuildInfo, InitParams};
+use adamantine_diagnostics::banner::BuildInfo;
+use adamantine_diagnostics::{self as diagnostics, InitParams};
 
 #[test]
 fn banner_and_event_lines_are_rendered() {

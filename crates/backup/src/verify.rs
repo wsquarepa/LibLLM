@@ -241,8 +241,9 @@ pub fn verify_chain_with_index(
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::config::BackupConfig;
+
     use super::*;
-    use crate::BackupConfig;
 
     fn setup_test_db(dir: &Path) {
         let db_path = dir.join("data.db");
@@ -345,8 +346,9 @@ mod tests {
 
 #[cfg(test)]
 mod hash_tests {
+    use adamantine_core::config::BackupConfig;
+
     use super::check_point_replay;
-    use crate::BackupConfig;
     use crate::index::{Point, load_index, save_index};
     use crate::snapshot::create_snapshot;
 

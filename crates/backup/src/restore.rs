@@ -561,6 +561,8 @@ pub(crate) fn archived_chain_error(target_id: &str, fingerprint: &FingerprintFie
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::config::BackupConfig;
+
     use super::*;
     use crate::index::load_index;
     use crate::kill_point::recording::states_during;
@@ -599,7 +601,7 @@ mod tests {
     fn restore_to_base_point() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path(), None);
-        let config = crate::BackupConfig::default();
+        let config = BackupConfig::default();
 
         let base_row_count = count_rows(&db_path);
 
@@ -641,12 +643,8 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        crate::snapshot::create_snapshot(
-            dir.path(),
-            keys.as_ref(),
-            &crate::BackupConfig::default(),
-        )
-        .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), keys.as_ref(), &BackupConfig::default())
+            .unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let target_id = &index.entries[0].id;
 
@@ -715,12 +713,8 @@ mod tests {
         let keys = passkey.map(|pk| key_set(dir.path(), pk));
         let key = keys.as_ref().map(KeySet::db_key);
         let db_path = setup_test_db(dir.path(), key);
-        crate::snapshot::create_snapshot(
-            dir.path(),
-            keys.as_ref(),
-            &crate::BackupConfig::default(),
-        )
-        .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), keys.as_ref(), &BackupConfig::default())
+            .unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let mut corrupt_bytes: [u8; 4096] = rand::random();
         corrupt_bytes[0] = 0;
@@ -783,8 +777,7 @@ mod tests {
             let keys = passkey.map(|passkey| key_set(dir.path(), passkey));
             let keys = keys.as_ref();
             let db_path = setup_test_db(dir.path(), keys.map(KeySet::db_key));
-            crate::snapshot::create_snapshot(dir.path(), keys, &crate::BackupConfig::default())
-                .unwrap();
+            crate::snapshot::create_snapshot(dir.path(), keys, &BackupConfig::default()).unwrap();
             let index = load_index(&dir.path().join("backups/index.json")).unwrap();
             let point = &index.entries[0].id;
             restore_to_point(dir.path(), point, keys, None).unwrap();
@@ -853,7 +846,7 @@ mod tests {
     /// Checks that the passkey of `keys` can take a backup, restore it and change the passkey.
     fn assert_not_locked_out(dir: &Path, keys: &KeySet, state: &str) {
         let back_up_and_restore = |keys: &KeySet| {
-            crate::snapshot::create_snapshot(dir, Some(keys), &crate::BackupConfig::default())
+            crate::snapshot::create_snapshot(dir, Some(keys), &BackupConfig::default())
                 .unwrap_or_else(|error| panic!("{state}: no backup: {error:?}"));
             let index = load_index(&dir.join("backups/index.json")).unwrap();
             restore_to_point(dir, &index.entries.last().unwrap().id, Some(keys), None)
@@ -890,8 +883,7 @@ mod tests {
         let db_path = setup_test_db(dir.path(), None);
         let live = rusqlite::Connection::open(&db_path).unwrap();
         live.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
-        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
-            .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
         drop(live);
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         std::fs::remove_file(&db_path).unwrap();
@@ -939,7 +931,7 @@ mod tests {
                 crate::snapshot::create_snapshot(
                     dir.path(),
                     keys.as_ref(),
-                    &crate::BackupConfig::default(),
+                    &BackupConfig::default(),
                 )
                 .unwrap();
                 let index = load_index(&dir.path().join("backups/index.json")).unwrap();
@@ -966,8 +958,7 @@ mod tests {
     fn restore_preserves_live_database_when_safety_wal_copy_fails() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path(), None);
-        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
-            .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let db_bytes = std::fs::read(&db_path).unwrap();
         let wal_path = dir.path().join("data.db-wal");
@@ -993,7 +984,7 @@ mod tests {
     fn restore_to_diff_point() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path(), None);
-        let config = crate::BackupConfig::default();
+        let config = BackupConfig::default();
 
         crate::snapshot::create_snapshot(dir.path(), None, &config).unwrap();
 
@@ -1026,7 +1017,7 @@ mod tests {
     fn restore_creates_pre_restore_backup() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path(), None);
-        let config = crate::BackupConfig::default();
+        let config = BackupConfig::default();
 
         crate::snapshot::create_snapshot(dir.path(), None, &config).unwrap();
 
@@ -1055,8 +1046,7 @@ mod tests {
     fn same_second_restores_publish_distinct_names_and_remove_earlier_files() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path(), None);
-        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
-            .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
         let index = load_index(&dir.path().join("backups/index.json")).unwrap();
         let point = &index.entries[0].id;
         let time = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
@@ -1093,8 +1083,7 @@ mod tests {
     fn a_folder_named_like_a_safety_copy_is_left_alone_and_the_restore_succeeds() {
         let dir = tempfile::TempDir::new().unwrap();
         setup_test_db(dir.path(), None);
-        crate::snapshot::create_snapshot(dir.path(), None, &crate::BackupConfig::default())
-            .unwrap();
+        crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
         let index = load_index(&dir.path().join("backups").join("index.json")).unwrap();
         let folder = dir.path().join("pre_restore").join("pre-restore-folder");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1163,7 +1152,7 @@ mod tests {
             .unwrap();
         drop(conn);
 
-        let config = crate::BackupConfig::default();
+        let config = BackupConfig::default();
         crate::snapshot::create_snapshot(data_dir, Some(&key_set(data_dir, "pw")), &config)
             .unwrap();
 

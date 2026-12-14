@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use adamantine_backup::BackupConfig;
 use adamantine_backup::index::{self, BackupType};
 use adamantine_backup::restore;
 use adamantine_backup::snapshot;
 use adamantine_backup::verify;
+use adamantine_core::config::BackupConfig;
 
 fn setup_db(dir: &Path) -> std::path::PathBuf {
     let db_path = dir.join("data.db");

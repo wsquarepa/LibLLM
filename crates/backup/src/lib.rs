@@ -17,7 +17,6 @@ pub mod retention;
 pub mod snapshot;
 pub mod verify;
 
-pub use adamantine_core::config::BackupConfig;
 pub use error::BackupError;
 
 #[cfg(test)]

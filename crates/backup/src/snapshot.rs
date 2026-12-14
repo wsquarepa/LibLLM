@@ -3,11 +3,11 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{KeySet, sync_dir, write_atomic};
 use adamantine_core::text::{error_chain, strip_terminal_controls};
 use chrono::{DateTime, Utc};
 
-use crate::BackupConfig;
 use crate::crypto::{
     compute_kek_fingerprint, decrypt_payload, encrypt_payload, require_salt, unwrap_dek,
 };

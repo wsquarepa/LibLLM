@@ -14,7 +14,7 @@ Button "Sampling preset: No preset" expanded=false
 Button "World books: The World books are loading" expanded=false
 Button "Prompt: The system prompts are loading" expanded=false
 # failed
-character-chip | 747,732 100.5x28 | 355,332 22x28
+character-chip | 747,732 100.5x28 | 342,332 35x28
 persona-chip | 847.5,732 92.5x28 | 377,332 22x28
 sampling-chip | 940,732 82x28 | 399,332 35x28
 sampling-chip-chevron-down | 962,741 10x10 | 421,341 10x10

@@ -119,8 +119,11 @@ const CHIP_ICON_SIZE: Pixels = px(16.);
 const CHIP_CHEVRON_SIZE: Pixels = px(10.);
 const NOTE_MARK_SIZE: Pixels = px(6.);
 const CHIP_LABEL_OPACITY: f32 = 0.85;
-/// A chip grows no wider than this in a wide row, so that the chips stay together.
-const CHIP_MAX_WIDTH: Pixels = px(168.);
+/// How many times its share a chip may take in a wide row, so that the chips stay together.
+const CHIP_MAX_GROWTH: f32 = 1.25;
+/// The width of a chip that shows its icon and a chevron, and of one that shows its icon alone.
+const CHIP_MENU_ICON_WIDTH: Pixels = px(35.);
+const CHIP_PLAIN_ICON_WIDTH: Pixels = px(22.);
 const ERROR_PADDING_X: Pixels = px(4.);
 
 /// Names the dot on the Prompt chip's icon that says the session has an author's note.
@@ -186,6 +189,17 @@ impl ChipKind {
             Self::Sampling => px(82.),
             Self::WorldBooks => px(70.),
             Self::Prompt => px(91.),
+        }
+    }
+
+    /// The chip's width in a row that shows only icons. A chip that can have a menu keeps the place
+    /// of its chevron without one, so that no chip moves when it gets the menu.
+    fn icon_width(self) -> Pixels {
+        match self {
+            Self::Persona => CHIP_PLAIN_ICON_WIDTH,
+            Self::Character | Self::Sampling | Self::WorldBooks | Self::Prompt => {
+                CHIP_MENU_ICON_WIDTH
+            }
         }
     }
 
@@ -904,13 +918,15 @@ impl ComposerChips {
     fn row(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let labelled = width >= LABELLED_ROW_MIN_WIDTH;
         let chips = ChipKind::ALL.map(|kind| {
-            let chip = div().min_w_0().child(self.chip(kind, labelled, cx));
+            let chip = self.chip(kind, labelled, cx);
             if labelled {
-                chip.flex_1()
-                    .flex_basis(kind.labelled_width())
-                    .max_w(CHIP_MAX_WIDTH)
+                let share = kind.labelled_width();
+                chip.min_w_0()
+                    .flex_1()
+                    .flex_basis(share)
+                    .max_w(share * CHIP_MAX_GROWTH)
             } else {
-                chip.flex_none()
+                chip.flex_none().w(kind.icon_width())
             }
         });
         h_flex().w_full().justify_end().children(chips)

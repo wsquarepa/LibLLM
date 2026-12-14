@@ -201,8 +201,17 @@ async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
             ChipKind::ALL.map(|kind| chevron_rendered(visual, kind, false))
         };
         let around = |visual: &mut VisualTestContext| {
-            [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
-                .map(|selector| bounds_of(visual, selector))
+            [
+                COMPOSER_CARD_SELECTOR,
+                CHARACTER_CHIP_SELECTOR,
+                PERSONA_CHIP_SELECTOR,
+                SAMPLING_CHIP_SELECTOR,
+                WORLD_BOOKS_CHIP_SELECTOR,
+                PROMPT_CHIP_SELECTOR,
+                SEND_SELECTOR,
+                SEND_HINT_SELECTOR,
+            ]
+            .map(|selector| bounds_of(visual, selector))
         };
         let empty = around(&mut visual);
 

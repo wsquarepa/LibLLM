@@ -937,6 +937,7 @@ async fn the_chips_take_one_row_and_leave_a_narrow_chat_to_the_conversation(
         SMALLEST_CONTENT,
         (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
         (1200., 800.),
+        (1920., 1080.),
     ] {
         let _data_dir = isolated_data_dir();
         let (_view, mut visual, long) = open_chat_with_presets(cx, window);
@@ -955,10 +956,14 @@ async fn the_chips_take_one_row_and_leave_a_narrow_chat_to_the_conversation(
             chat.size.height
         );
         let mut row = CHIPS.map(|chip| bounds_of(&mut visual, chip)).to_vec();
-        if window.0 == 1200. {
-            let width = row[4].right() - row[0].left();
+        let width = row[4].right() - row[0].left();
+        if window.0 >= 1200. {
             assert!(width >= NORMAL_ROW, "{width}");
         }
+        assert!(
+            width <= NORMAL_ROW * 1.3,
+            "{width}: the chips stay together"
+        );
         row.push(bounds_of(&mut visual, SEND_SELECTOR));
         assert!(row[0].left() >= card.left(), "{row:?} at {window:?}");
         for pair in row.windows(2) {

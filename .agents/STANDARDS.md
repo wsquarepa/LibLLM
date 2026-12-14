@@ -13,7 +13,7 @@ Judgment calls that `cargo xtask ci` cannot check. A rule here that becomes chec
 - `adamantine-app`: every operation both front ends share: prompt assembly, sessions, probes, imports, backups. When `admc` and the desktop app would both need it, it lives here.
 - `adamantine-cli` and `adamantine-gui`: argument parsing and terminal I/O, or views that render app state and turn input into app calls. No business logic.
 
-A new crate needs a distinct dependency set or a stable domain concept, never just a file move. `lib.rs` holds the crate's docs and `pub mod` lists. Re-export only the crate's error type: a full path names the owning module.
+A new crate needs a distinct dependency set or a stable domain concept, never just a file move. `lib.rs` holds the crate's docs and `pub mod` lists. Re-export only what the crate's `error` module defines: a full path names the owning module.
 
 ## Interfaces
 
@@ -26,7 +26,7 @@ A new crate needs a distinct dependency set or a stable domain concept, never ju
 ## Errors
 
 - Library crates return `thiserror` enums named `<Domain>Error` after the subsystem, with `#[source]` chains.
-- `Option` means expected absence, never a failure with its context dropped.
+- `Option` means expected absence, never a failure with its context dropped. Never discard an error silently or replace it with a generic message.
 - Panics are for bugs only: the `reason` of a production `#[expect(clippy::expect_used)]` names the structural invariant.
 - Fallible cleanup gets an explicit `close`/`finish`/`commit` returning `Result`, never only a destructor.
 
@@ -34,7 +34,7 @@ A new crate needs a distinct dependency set or a stable domain concept, never ju
 
 - Configuration is typed and passed explicitly; raw environment and CLI strings stay in `adamantine-config` and the binaries.
 - A `static` holding state is for what is process-wide by nature. Pass anything else explicitly rather than adding its file to `SANCTIONED_GLOBALS` in `xtask/src/lint.rs`.
-- In the GUI, application futures run through `tokio_bridge::spawn` or `spawn_blocking`; never block the GPUI foreground. Work that must not delay quitting (the close backup) runs on `cx.background_executor()` and holds the guard on what it writes.
+- Never block inside async code. In the GUI, application futures run through `tokio_bridge::spawn` or `spawn_blocking`; never block the GPUI foreground. Work that must not delay quitting (the close backup) runs on `cx.background_executor()` and holds the guard on what it writes.
 
 ## Logging
 
@@ -51,6 +51,7 @@ Add a dependency only when it replaces non-trivial code; check its license, main
 ## Tests
 
 - Test at the boundary being protected: unit tests beside private logic, `tests/` for public API, subprocess tests through `common::client_bin()` for the CLI contract (exit codes, stdout/stderr split, environment), golden tests for parsers, migrations, importers and exporters.
+- Use temporary directories: `adamantine_config::data_dir()` falls back to the user's real one, also in test builds.
 - `wiremock` for HTTP, never the network. Name a test after the behavior it proves.
 
 ## Documentation

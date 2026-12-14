@@ -12,11 +12,11 @@ use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_footer};
-use super::preset_form::{GlobalDraft, PresetForm, text_input};
+use super::Kind;
+use super::editor::{EditorEvent, LibraryEditor as _, editor_footer};
+use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
 use super::request::Draft;
 use super::turn_prompt_preview::beside_preview;
-use super::{Kind, LibraryEvent};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -212,8 +212,8 @@ impl InstructEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let preset = original.preset.clone();
         let form = PresetForm::new(original, window, cx);
-        let preset = form.original().clone();
         let mut subscriptions = Vec::new();
         let fields = InstructField::ALL.map(|field| {
             let (input, changes) = text_input(field.value(&preset), window, cx);
@@ -270,21 +270,6 @@ impl InstructEditor {
             .iter()
             .map(|row| row.input.read(cx).value().to_string())
             .collect()
-    }
-
-    /// The preset the form spells.
-    fn preset(&self, cx: &App) -> InstructPreset {
-        let mut preset = InstructPreset {
-            name: self.form.head.name(cx),
-            stop_sequence: stop_sequences(self.stop_rows(cx)),
-            system_same_as_user: self.system_same_as_user,
-            sequences_as_stop_strings: self.sequences_as_stop_strings,
-            ..InstructPreset::default()
-        };
-        for field in InstructField::ALL {
-            *field.slot(&mut preset) = self.value(field, cx);
-        }
-        preset
     }
 
     fn add_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,45 +427,31 @@ impl InstructEditor {
     }
 }
 
-impl LibraryEditor for InstructEditor {
+impl PresetEditor for InstructEditor {
     const KIND: Kind = Kind::InstructPreset;
+    type Preset = InstructPreset;
+    const DRAFT: fn(GlobalDraft<InstructPreset>) -> Draft = Draft::InstructPreset;
 
-    type Stored = GlobalDraft<InstructPreset>;
-
-    fn head(&self) -> &DraftHead {
-        &self.form.head
+    fn form(&self) -> &PresetForm<InstructPreset> {
+        &self.form
     }
 
-    fn head_mut(&mut self) -> &mut DraftHead {
-        &mut self.form.head
+    fn form_mut(&mut self) -> &mut PresetForm<InstructPreset> {
+        &mut self.form
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        let preset = self.preset(cx);
-        self.form.draft_changed(preset, cx);
-    }
-
-    fn is_dirty(&self, cx: &App) -> bool {
-        self.preset(cx) != *self.form.original()
-    }
-
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
-        Ok(self
-            .form
-            .save(editor, self.preset(cx), Draft::InstructPreset))
-    }
-
-    fn continue_on(&mut self, stored: GlobalDraft<InstructPreset>) {
-        self.form.continue_on(stored);
-    }
-
-    fn opened(&mut self, cx: &mut Context<Self>) {
-        self.form.opened(cx);
+    fn preset(&self, cx: &App) -> InstructPreset {
+        let mut preset = InstructPreset {
+            name: self.form.head.name(cx),
+            stop_sequence: stop_sequences(self.stop_rows(cx)),
+            system_same_as_user: self.system_same_as_user,
+            sequences_as_stop_strings: self.sequences_as_stop_strings,
+            ..InstructPreset::default()
+        };
+        for field in InstructField::ALL {
+            *field.slot(&mut preset) = self.value(field, cx);
+        }
+        preset
     }
 }
 

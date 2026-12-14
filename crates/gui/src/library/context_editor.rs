@@ -6,14 +6,11 @@ use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
 use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
 use gpui_component::v_flex;
 
-use super::editor::{
-    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_diagnostics, editor_footer,
-    long_text,
-};
-use super::preset_form::{GlobalDraft, PresetForm};
+use super::Kind;
+use super::editor::{EditorEvent, editor_diagnostics, editor_footer, long_text};
+use super::preset_form::{GlobalDraft, PresetEditor, PresetForm};
 use super::request::Draft;
 use super::turn_prompt_preview::beside_preview;
-use super::{Kind, LibraryEvent};
 use crate::long_text::{LongTextField, LongTextSelectors};
 
 pub const CONTEXT_EDITOR_SELECTOR: &str = "context-editor";
@@ -58,59 +55,30 @@ impl ContextEditor {
         self.story.read(cx).value(cx)
     }
 
-    /// The preset the form spells.
-    fn preset(&self, cx: &App) -> ContextPreset {
-        ContextPreset {
-            name: self.form.head.name(cx),
-            story_string: self.story_string(cx),
-        }
-    }
-
     /// What is wrong with the story string as typed.
     pub fn diagnostics(&self, cx: &App) -> Vec<Diagnostic> {
         self.preset(cx).diagnostics()
     }
 }
 
-impl LibraryEditor for ContextEditor {
+impl PresetEditor for ContextEditor {
     const KIND: Kind = Kind::ContextPreset;
+    type Preset = ContextPreset;
+    const DRAFT: fn(GlobalDraft<ContextPreset>) -> Draft = Draft::ContextPreset;
 
-    type Stored = GlobalDraft<ContextPreset>;
-
-    fn head(&self) -> &DraftHead {
-        &self.form.head
+    fn form(&self) -> &PresetForm<ContextPreset> {
+        &self.form
     }
 
-    fn head_mut(&mut self) -> &mut DraftHead {
-        &mut self.form.head
+    fn form_mut(&mut self) -> &mut PresetForm<ContextPreset> {
+        &mut self.form
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        let preset = self.preset(cx);
-        self.form.draft_changed(preset, cx);
-    }
-
-    fn is_dirty(&self, cx: &App) -> bool {
-        self.preset(cx) != *self.form.original()
-    }
-
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
-        Ok(self
-            .form
-            .save(editor, self.preset(cx), Draft::ContextPreset))
-    }
-
-    fn continue_on(&mut self, stored: GlobalDraft<ContextPreset>) {
-        self.form.continue_on(stored);
-    }
-
-    fn opened(&mut self, cx: &mut Context<Self>) {
-        self.form.opened(cx);
+    fn preset(&self, cx: &App) -> ContextPreset {
+        ContextPreset {
+            name: self.form.head.name(cx),
+            story_string: self.story_string(cx),
+        }
     }
 
     fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

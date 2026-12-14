@@ -2,14 +2,15 @@
 //! the head of the form and the turn prompt preview beside it.
 
 use adamantine_app::preset_store::GlobalPreset;
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
+use adamantine_core::preset::NamedPreset as _;
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window};
 use gpui_component::input::{InputEvent, TextareaState};
 use uuid::Uuid;
 
-use super::LibraryEvent;
-use super::editor::{DraftHead, EditorId, LibraryEditor};
+use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal};
 use super::request::{AnyPreset, Draft, ItemId, LibraryRequest, RowItem};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
+use super::{Kind, LibraryEvent};
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.
@@ -68,43 +69,81 @@ impl<T: GlobalPreset + Into<AnyPreset>> PresetForm<T> {
             _relay: relay,
         }
     }
+}
 
-    /// The preset the editor started from or last stored.
-    pub(super) fn original(&self) -> &T {
-        &self.original.preset
+/// An editor of one kind of preset: a [`PresetForm`] and the fields of its own that spell the rest
+/// of the preset.
+pub(crate) trait PresetEditor: Render + EventEmitter<EditorEvent> + Sized {
+    const KIND: Kind;
+    type Preset: GlobalPreset + Into<AnyPreset>;
+    /// The [`Draft`] of its kind.
+    const DRAFT: fn(GlobalDraft<Self::Preset>) -> Draft;
+
+    fn form(&self) -> &PresetForm<Self::Preset>;
+
+    fn form_mut(&mut self) -> &mut PresetForm<Self::Preset>;
+
+    /// The preset the form spells.
+    fn preset(&self, cx: &App) -> Self::Preset;
+
+    /// As [`LibraryEditor::collapse`].
+    fn collapse(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        false
+    }
+}
+
+impl<E: PresetEditor> LibraryEditor for E {
+    const KIND: Kind = <E as PresetEditor>::KIND;
+
+    type Stored = GlobalDraft<E::Preset>;
+
+    fn head(&self) -> &DraftHead {
+        &self.form().head
     }
 
-    /// The request that stores `preset`, as the form spells it, for `editor` as the preset the
-    /// editor started from. `draft` is the [`Draft`] of its kind.
-    pub(super) fn save(
-        &self,
-        editor: EditorId,
-        preset: T,
-        draft: fn(GlobalDraft<T>) -> Draft,
-    ) -> LibraryEvent {
-        let id = self.original.id;
-        LibraryRequest::save(editor, draft(GlobalDraft { id, preset })).into()
+    fn head_mut(&mut self) -> &mut DraftHead {
+        &mut self.form_mut().head
     }
 
-    /// Takes `stored` for the draft the form is compared with and the next save overwrites.
-    pub(super) fn continue_on(&mut self, stored: GlobalDraft<T>) {
-        self.head.stored_as(stored.preset.name());
-        self.original = stored;
-    }
-
-    /// Clears the refusal of the last save and previews `preset`, the changed draft.
-    pub(super) fn draft_changed<E: 'static>(&mut self, preset: T, cx: &mut Context<E>) {
-        self.head.clear();
-        let draft = preset.into();
-        self.preview
+    /// Previews the changed draft too.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.head_mut().clear();
+        let draft = self.preset(cx).into();
+        self.form()
+            .preview
             .update(cx, |preview, cx| preview.set_draft(draft, cx));
         cx.notify();
     }
 
-    /// Asks for the preview of the draft as it started.
-    pub(super) fn opened(&self, cx: &mut App) {
-        self.preview
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.preset(cx) != self.form().original.preset
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        let id = self.form().original.id;
+        let preset = self.preset(cx);
+        Ok(LibraryRequest::save(editor, E::DRAFT(GlobalDraft { id, preset })).into())
+    }
+
+    fn continue_on(&mut self, stored: GlobalDraft<E::Preset>) {
+        let form = self.form_mut();
+        form.head.stored_as(stored.preset.name());
+        form.original = stored;
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.form()
+            .preview
             .update(cx, |preview, cx| preview.request(Pace::Now, cx));
+    }
+
+    fn collapse(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        PresetEditor::collapse(self, window, cx)
     }
 }
 

@@ -26,6 +26,15 @@ fn sidebar_width_range(content_width: Pixels) -> Range<Pixels> {
 /// The sidebar's position in the horizontal group of panes.
 const SIDEBAR_PANEL: usize = 0;
 
+/// The sizes of the panes, with the sidebar as wide as `sidebar_width`, which it takes whenever the
+/// window has room for it. Without it the panes would take up the width first drawn, also in a
+/// window too narrow for the saved one.
+pub(super) fn panes(sidebar_width: f32, cx: &mut Context<ResizableState>) -> ResizableState {
+    let mut panes = ResizableState::default();
+    panes.insert_panel(Some(px(sidebar_width)), Some(SIDEBAR_PANEL), cx);
+    panes
+}
+
 impl AppView {
     pub fn sidebar_collapsed(&self, cx: &App) -> bool {
         self.settings.read(cx).window().sidebar_collapsed
@@ -148,7 +157,7 @@ impl AppView {
         let width_range =
             sidebar_width_range(window.viewport_size().width - padding.left - padding.right);
         let sidebar = resizable_panel()
-            .size(px(layout.sidebar_width).clamp(width_range.start, width_range.end))
+            .size(px(layout.sidebar_width))
             .size_range(width_range)
             .fixed()
             .visible(!layout.sidebar_collapsed)

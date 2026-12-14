@@ -325,7 +325,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let panes = cx.new(|_| ResizableState::default());
+        let panes = cx.new(|cx| layout::panes(config.window.sidebar_width, cx));
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |view, cx| view.close_requested(window, cx))

@@ -2,6 +2,7 @@
 //! name.
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_core::config::Config;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
@@ -15,6 +16,7 @@ use adamantine_gui::chat_view::{
     message_selector, shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
+use adamantine_gui::panes::SIDEBAR_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
@@ -322,4 +324,27 @@ async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
         resize(&mut visual, window);
         assert_eq!(top_row(&mut visual), read, "{window:?}");
     }
+}
+
+#[gpui::test]
+async fn the_sidebar_gets_its_saved_width_once_a_window_opened_narrow_widens(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    (config.window.width, config.window.height) = NARROWEST;
+    config.window.sidebar_width = 320.;
+    let (_window, _view, mut visual) = open_visual_app(cx, config);
+    resize(&mut visual, NARROWEST);
+    assert_eq!(
+        bounds_of(&mut visual, SIDEBAR_SELECTOR).size.width,
+        px(200.)
+    );
+
+    resize(&mut visual, WIDE);
+
+    assert_eq!(
+        bounds_of(&mut visual, SIDEBAR_SELECTOR).size.width,
+        px(320.)
+    );
 }

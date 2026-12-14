@@ -430,10 +430,10 @@ async fn a_passkey_change_waits_for_a_write_asked_for_as_it_begins(cx: &mut Test
     let (release, holder) =
         hold_write_lock_of(Some(derived_keys(PASSKEY).db_key().clone()), String::new());
 
-    ask_for_a_session(&view, &mut visual);
-    // A held file can be read once, and the work goes on to read the config again.
+    // A held file can be read once, and storing the session reads the config too.
     std::fs::remove_file(adamantine_config::config_path()).expect("the file is taken away");
     adamantine_config::save(&Config::default()).expect("the config is saved");
+    ask_for_a_session(&view, &mut visual);
     config.release();
     run_while_held(&mut visual);
     let began = data_dir.path().join("backups").exists();

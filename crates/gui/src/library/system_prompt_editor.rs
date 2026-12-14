@@ -166,7 +166,7 @@ impl Render for SystemPromptEditor {
                         usage_label(usage)
                     ))
             });
-            let name = self.head.name_field_as(div(), name, cx).children(usage);
+            let name = self.head.name_field_as(div(), name).children(usage);
             self.head
                 .form(v_flex().child(name).child(self.body.clone()))
         };

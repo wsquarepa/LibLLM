@@ -239,7 +239,7 @@ impl Library {
             .flex_1()
             .min_h_0()
             .child(kept_line(self.note().cloned().map(|error| {
-                feedback_line(REGEX_ERROR_SELECTOR, "Regex rules", error, Tone::Failed, cx)
+                feedback_line(REGEX_ERROR_SELECTOR, "Regex rules", error, Tone::Failed)
             })))
             .child(list)
             .into_any_element()

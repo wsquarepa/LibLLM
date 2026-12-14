@@ -266,7 +266,7 @@ impl LibraryEditor for SamplingEditor {
 impl Render for SamplingEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm(), cx))
+            .child(self.head.name_field(div().text_sm()))
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
         editor_page(
             EDITOR_SELECTOR,

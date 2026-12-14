@@ -228,9 +228,10 @@ impl Library {
                     cx.stop_propagation();
                 }))
                 .child(Input::new(&renaming.input).aria_label("New name"));
-            let error = renaming.error.clone().map(|error| {
-                feedback_line(RENAME_ERROR_SELECTOR, "Rename", error, Tone::Failed, cx)
-            });
+            let error = renaming
+                .error
+                .clone()
+                .map(|error| feedback_line(RENAME_ERROR_SELECTOR, "Rename", error, Tone::Failed));
             // The line is kept while renaming, so a refusal does not move the input.
             return frame.child(input).child(kept_line(error));
         }

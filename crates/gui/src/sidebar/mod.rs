@@ -661,7 +661,7 @@ impl Render for Sidebar {
                     .min_h_0()
                     .child(self.chat_list(cx))
                     .child(kept_line(self.error.clone().map(|message| {
-                        feedback_line(ERROR_SELECTOR, "Sessions", message, Tone::Failed, cx)
+                        feedback_line(ERROR_SELECTOR, "Sessions", message, Tone::Failed)
                     }))),
             )
             .child(self.footer(cx))

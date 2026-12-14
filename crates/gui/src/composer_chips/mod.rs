@@ -1202,7 +1202,6 @@ impl Render for ComposerChips {
                         "Session not changed",
                         error.to_owned(),
                         Tone::Failed,
-                        cx,
                     )),
             )
         });

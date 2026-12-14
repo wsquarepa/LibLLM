@@ -77,7 +77,7 @@ impl SettingsModal {
                     .bottom_0()
                     .left(PAGE_PADDING_X)
                     .right(PAGE_PADDING_X + CONTROL_SIZE + HEADER_GAP)
-                    .child(feedback_line(NOTICE_SELECTOR, "Settings", text, tone, cx))
+                    .child(feedback_line(NOTICE_SELECTOR, "Settings", text, tone))
             }))
     }
 

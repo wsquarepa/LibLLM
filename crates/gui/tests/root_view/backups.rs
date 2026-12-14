@@ -958,7 +958,7 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
     assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
 
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    draw_again(&mut visual);
+    draw_next_frame(&mut visual);
     let line = bounds_of(&mut visual, NOTICE_SELECTOR);
     let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
     let close = bounds_of(&mut visual, CLOSE_SELECTOR);

@@ -28,7 +28,7 @@ impl SettingsModal {
         } else if let Some(problem) = &shown.problem {
             (Some(problem.as_str()), Tone::Failed)
         } else {
-            (None, Tone::Long)
+            (None, Tone::Quiet)
         };
         let reason = shown.lock.as_ref().map(|lock| lock.reason.as_str());
         let lines: Vec<&str> = said.into_iter().chain(reason).collect();

@@ -160,7 +160,7 @@ impl WorldBookEditor {
         v_flex()
             .p(PADDING)
             .gap_2()
-            .child(self.head.name_field(div().text_sm(), cx))
+            .child(self.head.name_field(div().text_sm()))
             .child(
                 h_flex()
                     .id("world-book-entry-tools")

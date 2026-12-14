@@ -52,8 +52,7 @@ impl RowReport {
                 (text.clone(), Tone::Quiet, None)
             }
             Self::FailedReport { report, .. } => (report.clone(), Tone::Failed, None),
-            // A path is often too long for the line.
-            Self::Written { message, path } => (message.clone(), Tone::Long, Some(path.clone())),
+            Self::Written { message, path } => (message.clone(), Tone::Quiet, Some(path.clone())),
             Self::Failed { title, reason } => (format!("{title}: {reason}"), Tone::Failed, None),
         };
         RowResult {

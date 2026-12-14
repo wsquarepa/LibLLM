@@ -2607,7 +2607,9 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
     let report = test_the_connection(&view, &mut visual);
 
     assert_eq!(bounds_of(&mut visual, row), idle);
-    click(
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    draw_next_frame(&mut visual);
+    click_in_settings(
         &mut visual,
         leak(settings_status_details_selector(Row::TestConnection)),
     );
@@ -2642,6 +2644,7 @@ async fn a_refused_text_stays_in_its_field_with_the_reason_beside_it_and_moves_n
     assert!(rendered(&mut visual, leak(settings_status_selector(Row::ApiUrl))).is_none());
     click(&mut visual, section_selector(Section::Connection));
     assert_eq!(refusal(&view, &visual, Row::ApiUrl).as_ref(), Some(&reason));
+    draw_next_frame(&mut visual);
     click(
         &mut visual,
         leak(settings_status_details_selector(Row::ApiUrl)),

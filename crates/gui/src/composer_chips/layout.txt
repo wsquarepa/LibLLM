@@ -22,7 +22,7 @@ world-books-chip | 1022,732 70.5x28 | 434,332 35x28
 world-books-chip-chevron-down | 1044,741 10x10 | 456,341 10x10
 prompt-chip | 1092.5,732 91.5x28 | 469,332 35x28
 prompt-chip-chevron-down | 1114.5,741 10x10 | 491,341 10x10
-composer-chips-error | 954,761 225x18 | 315,361 184x18
+composer-chips-error | 1013,761 166x18 | 333,361 166x18
 Label "Character: No character"
 Label "Persona: No persona"
 Button "Sampling preset: No preset" expanded=false

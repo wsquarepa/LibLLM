@@ -264,7 +264,7 @@ impl Render for ColourField {
                                 .left(relative(ERROR_START))
                                 .right(ERROR_INSET)
                                 .bg(cx.theme().background)
-                                .child(feedback_line(error, label, message, Tone::Failed, cx))
+                                .child(feedback_line(error, label, message, Tone::Failed))
                         })),
                 )
                 .when(derived, |row| {

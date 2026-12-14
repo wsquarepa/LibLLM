@@ -92,7 +92,7 @@ impl Render for ContextEditor {
             self.form.expanded(self.story.clone(), window, cx)
         } else {
             let fields = v_flex()
-                .child(self.form.head.name_field(div(), cx))
+                .child(self.form.head.name_field(div()))
                 .child(self.story.clone());
             self.form.page(fields, window, cx)
         };

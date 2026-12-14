@@ -4,8 +4,8 @@
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{PromptKind, SettingChange};
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, Length, ParentElement,
-    Pixels, SharedString, Stateful, Styled, div, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, Length, ParentElement, Pixels,
+    SharedString, Styled, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -34,7 +34,7 @@ use super::{
     settings_row_selector, settings_status_selector,
 };
 use crate::app_view::feedback::show_in_folder_button;
-use crate::feedback_line::{Tone, feedback_line};
+use crate::feedback_line::{FeedbackLine, Tone, feedback_line};
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
@@ -87,9 +87,9 @@ fn show_in_folder(file: &Path) -> AnyElement {
         .into_any_element()
 }
 
-fn status_line(row: Row, status: RowStatus, cx: &App) -> Stateful<Div> {
+fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
     let RowStatus { text, tone } = status;
-    feedback_line(settings_status_selector(row), row.title(), text, tone, cx).h_full()
+    feedback_line(settings_status_selector(row), row.title(), text, tone)
 }
 
 /// A title over its description and any note, with the control at the right and a divider
@@ -139,7 +139,7 @@ fn line(
                                 .text_color(cx.theme().muted_foreground)
                                 .child(description),
                         )
-                        .children(status.map(|status| div().absolute().inset_0().child(status))),
+                        .children(status.map(|status| h_flex().absolute().inset_0().child(status))),
                 )
                 .children(note),
         )
@@ -581,11 +581,8 @@ impl SettingsModal {
             Row::ExportDatabase => self.result_file(row).map(show_in_folder),
             _ => None,
         };
-        let status = status.map(|status| {
-            status_line(row, status, cx)
-                .children(action)
-                .into_any_element()
-        });
+        let status =
+            status.map(|status| status_line(row, status).action(action).into_any_element());
         line(title, description, status, extra, control, cx)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()
@@ -653,9 +650,9 @@ impl SettingsModal {
     fn connection_status(&self) -> Option<RowStatus> {
         let tone = match &self.test {
             ConnectionTest::Idle => return None,
-            ConnectionTest::Running => Tone::Quiet,
-            // A model name is often a file path.
-            ConnectionTest::Done(ConnectionReport::Reachable { .. }) => Tone::Long,
+            ConnectionTest::Running | ConnectionTest::Done(ConnectionReport::Reachable { .. }) => {
+                Tone::Quiet
+            }
             ConnectionTest::Done(ConnectionReport::Failed { .. }) => Tone::Failed,
         };
         self.test.message().map(|text| RowStatus { text, tone })

@@ -115,7 +115,6 @@ impl Library {
                 "Change picture",
                 error.to_owned(),
                 Tone::Failed,
-                cx,
             )
         });
         contents.push(beside(section_label("ABOUT", cx), picture_error).into_any_element());

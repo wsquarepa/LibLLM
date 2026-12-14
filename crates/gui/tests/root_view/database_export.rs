@@ -507,6 +507,7 @@ async fn a_failed_export_keeps_the_row_height_and_gives_the_whole_reason_under_d
     answer_save_dialog(&mut visual, &live);
     let result = wait_for_export_result(&view, &mut visual);
 
+    draw_next_frame(&mut visual);
     assert_eq!(operation_row_bounds(&mut visual), idle);
     click(
         &mut visual,

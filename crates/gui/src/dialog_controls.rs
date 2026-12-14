@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
-    SharedString, Size, Styled, StyledText, Window, div, point, prelude::*, px, size,
+    SharedString, Size, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
@@ -22,8 +22,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use crate::app_view::feedback::show_report;
-use crate::cut_text::watch_cut;
-use crate::feedback_line::details_selector;
+use crate::feedback_line::{Report, details_selector, with_details};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
@@ -321,22 +320,7 @@ impl RenderOnce for CutLine {
             reason,
             report,
         } = self;
-        let report = report.unwrap_or_else(|| reason.clone());
-        let cut = window.use_keyed_state(selector, cx, |_, _| false);
-        let is_cut = *cut.read(cx);
-        let shown = StyledText::new(reason.clone());
-        let watch = watch_cut(
-            shown.layout().clone(),
-            reason.clone(),
-            is_cut,
-            move |now_cut, cx| {
-                cut.update(cx, |cut, cx| {
-                    *cut = now_cut;
-                    cx.notify();
-                });
-            },
-        );
-        h_flex()
+        let line = h_flex()
             .id(selector)
             .debug_selector(|| selector.to_owned())
             .when(failed, |line| line.role(Role::Alert))
@@ -349,21 +333,20 @@ impl RenderOnce for CutLine {
                 cx.theme().danger
             } else {
                 cx.theme().muted_foreground
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .line_height(ERROR_LINE_HEIGHT)
-                    .pb(ERROR_DESCENT)
-                    .child(shown),
-            )
-            .child(watch)
-            .when(is_cut || report != reason, |line| {
-                line.child(details_button(details_selector(selector), title, report))
-            })
+            });
+        let room = div()
+            .flex_1()
+            .min_w_0()
+            .line_clamp(2)
+            .text_ellipsis()
+            .line_height(ERROR_LINE_HEIGHT)
+            .pb(ERROR_DESCENT);
+        let report = Report {
+            details_selector: details_selector(selector).into(),
+            title,
+            text: report.unwrap_or_else(|| reason.clone()),
+        };
+        with_details(line, room, reason, report, window, cx)
     }
 }
 

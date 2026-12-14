@@ -290,7 +290,6 @@ impl NoteSection {
                             "Insert at depth",
                             error.to_string(),
                             Tone::Failed,
-                            cx,
                         )
                         .into_any_element(),
                         None => muted_line(DEPTH_HINT.into(), cx).into_any_element(),

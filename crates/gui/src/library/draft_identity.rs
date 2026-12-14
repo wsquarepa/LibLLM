@@ -193,7 +193,7 @@ pub(super) fn identity_header<T: 'static>(
     .disabled(picture.choosing)
     .on_click(cx.listener(move |editor, _, _, cx| choose(editor, cx)));
     let name = head
-        .name_field(div().text_sm(), cx)
+        .name_field(div().text_sm())
         .flex_1()
         .min_w_0()
         .children(picture.error().map(|error| {
@@ -202,7 +202,6 @@ pub(super) fn identity_header<T: 'static>(
                 "Change picture",
                 error.clone(),
                 Tone::Failed,
-                cx,
             )
         }));
     v_flex().gap_3().child(

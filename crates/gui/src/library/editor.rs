@@ -191,12 +191,12 @@ impl DraftHead {
     }
 
     /// The Name field under `label`, with why the name was refused beside that.
-    pub(super) fn name_field(&self, label: Div, cx: &App) -> Div {
-        self.name_field_as(label, Input::new(&self.name), cx)
+    pub(super) fn name_field(&self, label: Div) -> Div {
+        self.name_field_as(label, Input::new(&self.name))
     }
 
     /// [`Self::name_field`] drawn as `input`, which shows [`Self::input`].
-    pub(super) fn name_field_as(&self, label: Div, input: Input, cx: &App) -> Div {
+    pub(super) fn name_field_as(&self, label: Div, input: Input) -> Div {
         let error = self.name_error.clone().map(|(wrong, reason)| {
             summed_up_line(
                 EDITOR_NAME_ERROR_SELECTOR,
@@ -204,7 +204,6 @@ impl DraftHead {
                 wrong.summary().into(),
                 reason,
                 Tone::Failed,
-                cx,
             )
         });
         v_flex()

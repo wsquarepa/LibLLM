@@ -462,7 +462,7 @@ fn escape(question: &Entity<Question>, window: &mut Window, cx: &mut App) -> boo
 impl Render for Question {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let line = |selector, text: &SharedString, tone| {
-            feedback_line(selector, self.title, text.clone(), tone, cx)
+            feedback_line(selector, self.title, text.clone(), tone)
         };
         let working = matches!(self.stage, Stage::Working);
         let (said, cancel_label, others) = match &self.stage {

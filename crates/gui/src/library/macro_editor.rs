@@ -178,7 +178,7 @@ impl Render for MacroEditor {
             .as_ref()
             .map(|error| error.to_string().into());
         let line = |selector: &'static str, title, error: SharedString| {
-            feedback_line(selector, title, error, Tone::Failed, cx)
+            feedback_line(selector, title, error, Tone::Failed)
         };
         let beside_arguments = template_error
             .clone()
@@ -209,7 +209,7 @@ impl Render for MacroEditor {
                 ))
             }));
         let fields = v_flex()
-            .child(self.head.name_field(div(), cx))
+            .child(self.head.name_field(div()))
             .child(self.template.clone())
             .child(
                 v_flex()

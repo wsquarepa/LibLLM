@@ -866,7 +866,7 @@ async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppCont
     keys(&mut visual, "enter");
 
     assert_eq!(bounds_of(&mut visual, row), before);
-    assert!(rendered(&mut visual, "sidebar-error-details").is_some());
+    assert!(rendered(&mut visual, "sidebar-error").is_some());
     assert!(is_renaming(&view, &visual));
     let error = view.read_with(&visual, |view, cx| {
         view.sidebar().read(cx).error().map(str::to_owned)

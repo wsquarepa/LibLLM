@@ -552,7 +552,7 @@ async fn a_working_question_takes_no_key_and_nothing_in_it_moves(cx: &mut TestAp
                 question.refuse(reason.clone(), window, cx);
                 taken
             });
-            visual.run_until_parked();
+            draw_next_frame(&mut visual);
             assert_eq!(taken.as_deref().map(String::as_str), kind.map(|_| PASSKEY));
             assert_eq!(places(&mut visual), asking, "after it was refused");
             assert!(rendered(&mut visual, CONFIRM_ERROR_SELECTOR).is_some());

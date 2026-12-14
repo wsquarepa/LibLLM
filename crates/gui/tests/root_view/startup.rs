@@ -76,6 +76,12 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
         Some(WRONG_PASSKEY_MESSAGE.to_owned())
     );
     assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
+    let details = leak(format!("{UNLOCK_ERROR_SELECTOR}-line-details"));
+    assert_eq!(
+        rendered(&mut visual, details),
+        None,
+        "the line shows the whole refusal, so Details has nothing to add"
+    );
     assert!(!showing_layout(&view, &visual));
     let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
     assert!(

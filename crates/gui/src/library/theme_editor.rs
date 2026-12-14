@@ -563,7 +563,7 @@ impl LibraryEditor for ThemeEditor {
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm(), cx))
+            .child(self.head.name_field(div().text_sm()))
             .child(self.mode_field(cx))
             .child(self.colours.clone());
         editor_page(

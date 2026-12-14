@@ -183,14 +183,15 @@ pub fn damage_advice(
             _ => None,
         }
     })?;
-    let way_back = match way_back(path) {
-        Ok(way_back) => way_back?,
-        Err(error) => format!("failed to look for backups: {error}"),
+    let restore = match way_back(path) {
+        Ok(way_back) => format!(
+            "A restore replaces your current chats with those of the backup. To do that, close \
+             {app}, then: {}.",
+            way_back?
+        ),
+        Err(error) => format!("The backups could not be listed: {error}."),
     };
-    Some(format!(
-        "{finding}A restore replaces your current chats with those of the backup. To do that, \
-         close {app}, then: {way_back}."
-    ))
+    Some(format!("{finding}{restore}"))
 }
 
 const CHECK_THE_PASSKEY: &str = "Check Caps Lock and the keyboard layout, and whether the passkey \

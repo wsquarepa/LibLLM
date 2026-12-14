@@ -72,16 +72,17 @@ fn report_items(path: &Path, results: &[ItemResult]) -> usize {
     let mut failed = 0;
     for result in results {
         match &result.outcome {
-            Ok(id) => eprintln!(
-                "Imported {}: \"{}\" ({id}){}",
-                success_label(id.kind()),
-                result.name,
-                result
-                    .left_out
-                    .as_ref()
-                    .map(|left_out| format!(", {left_out}"))
-                    .unwrap_or_default(),
-            ),
+            Ok(id) => {
+                eprintln!(
+                    "Imported {}: \"{}\" ({id})",
+                    success_label(id.kind()),
+                    result.name,
+                );
+                // On a line of its own, so that the line of an item ends with its id.
+                if let Some(left_out) = &result.left_out {
+                    eprintln!("  {left_out}");
+                }
+            }
             Err(error) => {
                 eprintln!("Error: {}: {}", path.display(), error_chain(error));
                 failed += 1;

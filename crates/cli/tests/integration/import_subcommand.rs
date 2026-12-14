@@ -697,27 +697,34 @@ fn import_says_what_it_leaves_out_of_a_file() {
                 "0": {"key": ["a"], "content": "kept"},
                 "1": {"key": ["b"], "content": "off", "disable": true},
                 "2": {"key": ["c"], "content": "off", "disable": true}}}"#,
-            ", 2 disabled entries left out",
+            Some("  2 disabled entries left out"),
         ),
         (
             "card.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "Ada", "creator": "Me"}}"#,
-            ", drops: creator",
+            Some("  drops: creator"),
         ),
         (
             "plain.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "Bob"}}"#,
-            ")",
+            None,
         ),
     ];
 
-    for (name, contents, end) in files {
+    for (name, contents, note) in files {
         let file = dir.path().join(name);
         std::fs::write(&file, contents).expect("write file");
         let output = admc_import(&data_dir, &[], &file);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
-        assert!(stderr.trim_end().ends_with(end), "{name}: {stderr}");
+        let mut lines = stderr
+            .lines()
+            .skip_while(|line| !line.starts_with("Imported "));
+        assert!(
+            lines.next().is_some_and(|line| line.ends_with(')')),
+            "the id ends its line: {stderr}"
+        );
+        assert_eq!(lines.next(), note, "{name}: {stderr}");
     }
 }
 

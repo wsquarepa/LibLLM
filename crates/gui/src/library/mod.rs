@@ -144,7 +144,8 @@ pub use self::regex_list::{
     REGEX_ERROR_SELECTOR, regex_rule_row_selector, regex_rule_switch_selector,
 };
 pub(crate) use self::request::{
-    Draft, ExportRequest, ItemId, LibraryRequest, Listing, RowItem, StoredList, with_preset_kind,
+    Draft, ExportRequest, ItemId, LibraryRequest, Listing, Relists, RowItem, StoredList,
+    with_preset_kind,
 };
 pub use self::row_list::RENAME_ERROR_SELECTOR;
 pub(crate) use self::sampling_editor::PresetDraft;

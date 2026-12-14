@@ -12,6 +12,7 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::{macros, regex_rules, sampling_presets, system_prompts, worldbooks};
 use adamantine_config::ConfigError;
 use adamantine_core::config::Config;
+use adamantine_core::preset::PresetKind;
 use adamantine_core::sampling::SamplingPreset;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
@@ -26,8 +27,8 @@ use super::work::{Exported, Read};
 use super::{AppView, feedback};
 use crate::confirm::{self, Reported};
 use crate::library::{
-    DRAFT_NOT_SAVED, Draft, ExportRequest, GlobalDraft, ItemId, Library, LibraryPreset,
-    LibraryRequest, Listing, PresetDraft, RegexDraft, RoleSave, RowItem, StoredList,
+    DRAFT_NOT_SAVED, Draft, EditorId, ExportRequest, GlobalDraft, ItemId, Library, LibraryPreset,
+    LibraryRequest, Listing, PresetDraft, RegexDraft, Relists, RoleSave, RowItem, StoredList,
     SystemPromptDraft, WorldBookDraft, with_preset_kind,
 };
 use crate::portrait::PortraitId;
@@ -35,10 +36,10 @@ use crate::portrait::PortraitId;
 const INVALID_TEMPLATE_EXPORTED: &str =
     "Its template is not valid, so importing the file is refused until the template is fixed";
 
-/// What a change that was stored hands back for the one who asked for it.
+/// What was stored, and what the one who asked for it is answered with.
 enum Outcome {
-    Done,
     Saved {
+        editor: EditorId,
         /// The draft, under the identity it is stored by.
         draft: Box<Draft>,
         /// The picture stored with a character or persona.
@@ -46,10 +47,15 @@ enum Outcome {
         /// Why a World book was not attached to the session it was made for.
         unattached: Option<DbError>,
     },
+    Renamed(RowItem, String),
+    /// The copy.
     Copied(ItemId),
-    PictureChanged(StoredPicture),
-    /// Why built-in presets were left as they are, if any was.
-    Restored(Option<String>),
+    Deleted(ItemId),
+    /// What was restored, and why built-in presets were left as they are, if any was.
+    Restored(PresetKind, Option<String>),
+    PictureChanged(PortraitId, StoredPicture),
+    /// A switch or a move, which the list alone shows.
+    Listed,
 }
 
 /// A change and what it left, read on the same connection.
@@ -104,10 +110,13 @@ fn store(db: &mut Database, config_path: &Path, request: &LibraryRequest) -> Sto
     let outcome = change(db, config_path, request);
     let stored = outcome.is_ok();
     let list = request.list();
+    let relists = match request.relists() {
+        Relists::Always | Relists::ShownAtOnce => true,
+        Relists::OnceStored => stored,
+        Relists::Never => false,
+    };
     Stored {
-        listing: request
-            .relists(stored)
-            .then(|| read_list(db, config_path, list)),
+        listing: relists.then(|| read_list(db, config_path, list)),
         settings: (stored && request.writes_settings())
             .then(|| adamantine_config::load_at(config_path)),
         presets: (stored && matches!(list, StoredList::GlobalPresets(_)))
@@ -121,56 +130,62 @@ fn change(
     config_path: &Path,
     request: &LibraryRequest,
 ) -> anyhow::Result<Outcome> {
-    match request {
-        LibraryRequest::Save(_, draft) => return save(db, Draft::clone(draft)),
-        LibraryRequest::Rename(RowItem::WorldBook(id), name) => db.rename_worldbook(*id, name)?,
-        LibraryRequest::Rename(RowItem::SamplingPreset(id), name) => {
-            db.rename_preset::<SamplingPreset>(*id, name)?;
+    Ok(match request {
+        LibraryRequest::Save(editor, draft) => save(db, *editor, Draft::clone(draft))?,
+        LibraryRequest::Rename(row, name) => {
+            rename(db, *row, name)?;
+            Outcome::Renamed(*row, name.clone())
         }
-        LibraryRequest::Rename(RowItem::GlobalPreset(kind, id), name) => {
-            with_preset_kind!(kind, T => db.rename_preset::<T>(*id, name))?;
+        LibraryRequest::Duplicate(row) => Outcome::Copied(ItemId::Row(duplicate(db, *row)?)),
+        LibraryRequest::Delete(item) => {
+            delete(db, config_path, item)?;
+            Outcome::Deleted(item.clone())
         }
-        LibraryRequest::Duplicate(row) => {
-            return Ok(Outcome::Copied(ItemId::Row(duplicate(db, *row)?)));
-        }
-        LibraryRequest::Delete(item) => delete(db, config_path, item)?,
         LibraryRequest::Restore(kind, id) => {
-            let restored = with_preset_kind!(kind, T => preset_store::restore::<T>(db, *id));
-            return match restored {
-                Ok(()) => Ok(Outcome::Restored(None)),
-                Err(PresetRestoreError::Database(error)) => Err(error.into()),
-                Err(refused) => Ok(Outcome::Restored(Some(refused.to_string()))),
-            };
+            match with_preset_kind!(kind, T => preset_store::restore::<T>(db, *id)) {
+                Ok(()) => Outcome::Restored(*kind, None),
+                Err(PresetRestoreError::Database(error)) => return Err(error.into()),
+                Err(refused) => Outcome::Restored(*kind, Some(refused.to_string())),
+            }
         }
         LibraryRequest::RestoreDeleted(kind) => {
             let restored = with_preset_kind!(kind, T => preset_store::restore_deleted::<T>(db))?;
             let refused: Vec<String> = restored.refused.iter().map(ToString::to_string).collect();
-            return Ok(Outcome::Restored(
-                (!refused.is_empty()).then(|| refused.join(" ")),
-            ));
+            Outcome::Restored(*kind, (!refused.is_empty()).then(|| refused.join(" ")))
         }
         LibraryRequest::ChangePicture(card, png) => {
             let stored = match card {
                 PortraitId::Character(id) => db.set_character_picture(id, png),
                 PortraitId::Persona(id) => db.set_persona_picture(id, png),
             };
-            return Ok(Outcome::PictureChanged(
-                stored.context("Could not store the picture")?,
-            ));
+            Outcome::PictureChanged(card.clone(), stored.context("Could not store the picture")?)
         }
         LibraryRequest::SetGlobal { id, global } => {
             worldbooks::set_global(db, config_path, *id, *global)?;
+            Outcome::Listed
         }
         LibraryRequest::SetRuleEnabled { id, enabled } => {
             db.set_regex_rule_enabled(*id, *enabled)?;
+            Outcome::Listed
         }
         LibraryRequest::DuplicateRule(id) => {
-            let copy = regex_rules::duplicate(db, *id)?;
-            return Ok(Outcome::Copied(ItemId::RegexRule(copy)));
+            Outcome::Copied(ItemId::RegexRule(regex_rules::duplicate(db, *id)?))
         }
-        LibraryRequest::MoveRule { id, followers } => db.move_regex_rule(*id, followers)?,
+        LibraryRequest::MoveRule { id, followers } => {
+            db.move_regex_rule(*id, followers)?;
+            Outcome::Listed
+        }
+    })
+}
+
+fn rename(db: &mut Database, row: RowItem, name: &str) -> Result<(), DbError> {
+    match row {
+        RowItem::WorldBook(id) => db.rename_worldbook(id, name),
+        RowItem::SamplingPreset(id) => db.rename_preset::<SamplingPreset>(id, name),
+        RowItem::GlobalPreset(kind, id) => {
+            with_preset_kind!(kind, T => db.rename_preset::<T>(id, name))
+        }
     }
-    Ok(Outcome::Done)
 }
 
 fn duplicate(db: &mut Database, row: RowItem) -> Result<RowItem, DbError> {
@@ -208,7 +223,7 @@ fn delete(db: &mut Database, config_path: &Path, item: &ItemId) -> anyhow::Resul
     Ok(())
 }
 
-fn save(db: &mut Database, draft: Draft) -> anyhow::Result<Outcome> {
+fn save(db: &mut Database, editor: EditorId, draft: Draft) -> anyhow::Result<Outcome> {
     let mut stored_picture = None;
     let mut unattached = None;
     let draft = match draft {
@@ -276,6 +291,7 @@ fn save(db: &mut Database, draft: Draft) -> anyhow::Result<Outcome> {
         }
     };
     Ok(Outcome::Saved {
+        editor,
         draft: Box::new(draft),
         picture: stored_picture,
         unattached,
@@ -535,7 +551,7 @@ impl AppView {
             move |db| Ok::<_, DbError>(store(db, &config_path, &asked)),
             move |view, stored, window, cx| {
                 let stored = stored.unwrap_or_else(|error| {
-                    if request.is_shown_at_once() {
+                    if request.relists() == Relists::ShownAtOnce {
                         let list = request.list();
                         let show = Self::library_list_changed;
                         view.read_library_list(Read::LibraryList(list), list, show, cx);
@@ -568,16 +584,15 @@ impl AppView {
             self.settings_read(settings, window, cx);
         }
         if let (
-            LibraryRequest::Save(editor, _),
-            Ok(Outcome::Saved { draft, .. }),
+            Ok(Outcome::Saved { editor, draft, .. }),
             Some(Listing::SamplingPresets(Ok(presets))),
-        ) = (request, &outcome, &listing)
+        ) = (&outcome, &listing)
             && let Draft::SamplingPreset(PresetDraft { id: Some(id), .. }) = draft.as_ref()
         {
             self.choose_in_wizard(*editor, presets, *id, window, cx);
         }
         if let Some(listing) = listing
-            && !(request.is_shown_at_once() && self.shows_library_ahead())
+            && !(request.relists() == Relists::ShownAtOnce && self.shows_library_ahead())
         {
             // A reading still under way may predate the change.
             self.work.forget_read(&Read::LibraryList(request.list()));
@@ -597,7 +612,7 @@ impl AppView {
                 return;
             }
         };
-        if let Outcome::Restored(Some(_)) = &outcome {
+        if let Outcome::Restored(_, Some(_)) = &outcome {
             tracing::warn!(list = ?request.list(), "app_view.preset_restore_refused");
         } else {
             tracing::info!(
@@ -609,15 +624,13 @@ impl AppView {
         if let Some(reported) = reported {
             reported.finish(window, cx);
         }
-        match (request, outcome) {
-            (
-                LibraryRequest::Save(editor, _),
-                Outcome::Saved {
-                    draft,
-                    picture,
-                    unattached,
-                },
-            ) => {
+        match outcome {
+            Outcome::Saved {
+                editor,
+                draft,
+                picture,
+                unattached,
+            } => {
                 if let Some(error) = unattached {
                     Self::report_unattached_world_book(&error, window, cx);
                 }
@@ -625,25 +638,23 @@ impl AppView {
                     self.show_stored_picture(card, picture, cx);
                 }
                 library.update(cx, |library, cx| {
-                    library.draft_saved(*editor, *draft, window, cx)
+                    library.draft_saved(editor, *draft, window, cx)
                 });
             }
-            (LibraryRequest::Rename(row, name), _) => {
+            Outcome::Renamed(row, name) => {
                 library.update(cx, |library, cx| {
-                    library.rename_answered(*row, name, Ok(()), window, cx)
+                    library.rename_answered(row, &name, Ok(()), window, cx)
                 });
             }
-            (LibraryRequest::ChangePicture(card, _), Outcome::PictureChanged(picture)) => {
-                self.show_stored_picture(card.clone(), picture, cx);
-                self.relist_sessions(cx);
+            Outcome::Copied(copy) => {
+                library.update(cx, |library, cx| library.select_item(&copy, window, cx));
             }
-            (LibraryRequest::Delete(item), _) if self.shows_library(library) => {
-                library.update(cx, |library, cx| library.deleted(item, window, cx));
+            Outcome::Deleted(item) => {
+                if self.shows_library(library) {
+                    library.update(cx, |library, cx| library.deleted(&item, window, cx));
+                }
             }
-            (
-                LibraryRequest::Restore(kind, _) | LibraryRequest::RestoreDeleted(kind),
-                Outcome::Restored(refused),
-            ) => match refused {
+            Outcome::Restored(kind, refused) => match refused {
                 Some(reason) if !self.shows_library(library) => {
                     feedback::failure(failure_title(request), reason, window, cx);
                 }
@@ -651,10 +662,11 @@ impl AppView {
                     with_preset_kind!(kind, T => library.show_global_note::<T>(refused, cx));
                 }),
             },
-            (_, Outcome::Copied(copy)) => {
-                library.update(cx, |library, cx| library.select_item(&copy, window, cx));
+            Outcome::PictureChanged(card, picture) => {
+                self.show_stored_picture(card, picture, cx);
+                self.relist_sessions(cx);
             }
-            _ => {}
+            Outcome::Listed => {}
         }
     }
 
@@ -662,7 +674,7 @@ impl AppView {
     fn shows_library_ahead(&self) -> bool {
         self.work
             .asked::<LibraryRequest>()
-            .any(LibraryRequest::is_shown_at_once)
+            .any(|asked| asked.relists() == Relists::ShownAtOnce)
     }
 
     /// Shows `listing`, read after a change, in the Library and wherever else it is used.
@@ -726,10 +738,14 @@ impl AppView {
             LibraryRequest::Save(editor, _) => library.update(cx, |library, cx| {
                 library.refused(*editor, refusal(error), window, cx);
             }),
-            LibraryRequest::Rename(row, name)
-                if library.update(cx, |library, cx| {
+            LibraryRequest::Rename(row, name) => {
+                let answered = library.update(cx, |library, cx| {
                     library.rename_answered(*row, name, Err(&reason), window, cx)
-                }) => {}
+                });
+                if !answered {
+                    feedback::failure(title, reason, window, cx);
+                }
+            }
             LibraryRequest::ChangePicture(card, _) => {
                 self.picture_change_failed(card.clone(), error, window, cx);
             }

@@ -185,6 +185,19 @@ pub(crate) enum LibraryRequest {
     },
 }
 
+/// When the list that shows a change is read again after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Relists {
+    /// The change leaves what the list holds as it is.
+    Never,
+    OnceStored,
+    /// Also when the change failed, which may have left a part of itself stored.
+    Always,
+    /// As [`Self::Always`], because the Library shows the change as made as soon as it is asked
+    /// for, which a failure undoes.
+    ShownAtOnce,
+}
+
 impl LibraryRequest {
     pub(super) fn save(editor: EditorId, draft: Draft) -> Self {
         Self::Save(editor, Box::new(draft))
@@ -205,40 +218,45 @@ impl LibraryRequest {
         }
     }
 
-    /// Whether the Library shows the change as made as soon as it is asked for, rather than once
-    /// the list is read again.
-    pub(crate) fn is_shown_at_once(&self) -> bool {
-        matches!(self, Self::SetRuleEnabled { .. } | Self::MoveRule { .. })
-    }
-
-    /// Whether the list is read again after the change, which was `stored` or failed. A failed one
-    /// may have left a part of itself stored, or be undone in a list that shows it already. A new
-    /// picture changes nothing the list holds.
-    pub(crate) fn relists(&self, stored: bool) -> bool {
+    pub(crate) fn relists(&self) -> Relists {
         match self {
-            Self::Delete(_) | Self::SetRuleEnabled { .. } | Self::MoveRule { .. } => true,
-            Self::ChangePicture(..) => false,
+            Self::Delete(_) => Relists::Always,
+            Self::SetRuleEnabled { .. } | Self::MoveRule { .. } => Relists::ShownAtOnce,
+            Self::ChangePicture(..) => Relists::Never,
             Self::Save(..)
             | Self::Rename(..)
             | Self::Duplicate(_)
             | Self::Restore(..)
             | Self::RestoreDeleted(_)
             | Self::SetGlobal { .. }
-            | Self::DuplicateRule(_) => stored,
+            | Self::DuplicateRule(_) => Relists::OnceStored,
         }
     }
 
     /// Whether the change can write `config.toml` too, which names the global World books, the
     /// default persona and the presets in use.
     pub(crate) fn writes_settings(&self) -> bool {
-        matches!(
-            self,
-            Self::SetGlobal { .. }
-                | Self::Delete(
-                    ItemId::Card(PortraitId::Persona(_))
-                        | ItemId::Row(RowItem::WorldBook(_) | RowItem::GlobalPreset(..))
-                )
-        )
+        match self {
+            Self::SetGlobal { .. } => true,
+            Self::Delete(item) => match item {
+                ItemId::Card(PortraitId::Persona(_))
+                | ItemId::Row(RowItem::WorldBook(_) | RowItem::GlobalPreset(..)) => true,
+                ItemId::Card(PortraitId::Character(_))
+                | ItemId::Row(RowItem::SamplingPreset(_))
+                | ItemId::SystemPrompt(_)
+                | ItemId::RegexRule(_)
+                | ItemId::Macro(_) => false,
+            },
+            Self::Save(..)
+            | Self::Rename(..)
+            | Self::Duplicate(_)
+            | Self::Restore(..)
+            | Self::RestoreDeleted(_)
+            | Self::ChangePicture(..)
+            | Self::SetRuleEnabled { .. }
+            | Self::DuplicateRule(_)
+            | Self::MoveRule { .. } => false,
+        }
     }
 
     /// The change as a log names it.

@@ -19,7 +19,7 @@ use super::editor::{EditorId, Refusal};
 use super::row_list::{Row, RowList, RowListView, row_frame};
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
 use super::{Kind, Layout, Library, LibraryEvent};
-use crate::theme::{InvalidTheme, ThemePreview, ThemeSource, built_in_names, mode_label};
+use crate::theme::{InvalidTheme, LoadedTheme, ThemeSource, built_in_names, mode_label};
 
 const ROW_HEIGHT: Pixels = px(60.);
 const INVALID_ROW_HEIGHT: Pixels = px(88.);
@@ -33,7 +33,7 @@ pub(super) enum ThemeRowId {
 
 pub(super) enum ListedTheme {
     Valid {
-        preview: Box<ThemePreview>,
+        preview: Box<LoadedTheme>,
         in_use: bool,
     },
     Invalid {
@@ -79,7 +79,7 @@ impl ListedTheme {
     }
 
     /// The theme's preview, when it is valid.
-    pub(super) fn preview(&self) -> Option<&ThemePreview> {
+    pub(super) fn preview(&self) -> Option<&LoadedTheme> {
         match self {
             Self::Valid { preview, .. } => Some(preview),
             Self::Invalid { .. } => None,
@@ -247,7 +247,7 @@ impl Library {
     /// Lists `previews` and `invalid`, the themes as just read, whose files held `contents`.
     pub(crate) fn show_themes(
         &mut self,
-        previews: Vec<ThemePreview>,
+        previews: Vec<LoadedTheme>,
         invalid: &[Rc<InvalidTheme>],
         contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
         appearance: &AppearanceConfig,
@@ -403,7 +403,7 @@ impl Library {
     }
 
     /// The valid theme called `name`, ignoring case.
-    fn valid_theme(&self, name: &str) -> Option<&ThemePreview> {
+    fn valid_theme(&self, name: &str) -> Option<&LoadedTheme> {
         self.themes
             .all()
             .iter()

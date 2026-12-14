@@ -39,22 +39,56 @@ struct BundledTheme {
     json: &'static str,
 }
 
-/// A built-in theme: its theme object, which custom themes of its mode inherit from, and the
-/// theme built from it.
-struct BuiltIn {
-    name: String,
-    theme: Rc<Map<String, Value>>,
+/// A theme that builds, ready to install: a built-in, a custom theme of the themes folder, or one
+/// of them as the Library lists it.
+#[derive(Clone)]
+pub(crate) struct LoadedTheme {
+    pub(crate) name: String,
+    pub(crate) mode: Mode,
+    pub(crate) source: ThemeSource,
+    /// The theme object an editor starts from, and which custom themes of its mode inherit from
+    /// when it is a built-in: a custom theme's as its file holds it, and a built-in's with every
+    /// colour it shows pinned, so a copy of it looks the same.
+    pub(crate) theme: Rc<Map<String, Value>>,
+    /// The name, mode and resolved base colours shown in the Library.
+    pub(crate) swatches: [ThemeToken; 4],
     built: BuiltTheme,
+}
+
+impl LoadedTheme {
+    fn new(
+        name: String,
+        mode: Mode,
+        source: ThemeSource,
+        theme: Map<String, Value>,
+        built: BuiltTheme,
+    ) -> Self {
+        Self {
+            name,
+            mode,
+            source,
+            theme: Rc::new(theme),
+            swatches: built.swatches(),
+            built,
+        }
+    }
+
+    fn file(&self) -> Option<&Path> {
+        match &self.source {
+            ThemeSource::File(path) => Some(path),
+            ThemeSource::BuiltIn(_) => None,
+        }
+    }
 }
 
 /// The built-in Light and Dark, built once at startup.
 struct BuiltInThemes {
-    light: BuiltIn,
-    dark: BuiltIn,
+    light: LoadedTheme,
+    dark: LoadedTheme,
 }
 
 impl BuiltInThemes {
-    fn get(&self, mode: Mode) -> &BuiltIn {
+    fn get(&self, mode: Mode) -> &LoadedTheme {
         match mode {
             Mode::Light => &self.light,
             Mode::Dark => &self.dark,
@@ -63,16 +97,6 @@ impl BuiltInThemes {
 }
 
 impl Global for BuiltInThemes {}
-
-/// A custom theme that builds, ready to install.
-struct CustomTheme {
-    name: String,
-    mode: Mode,
-    path: PathBuf,
-    /// The theme object as its file holds it.
-    theme: Rc<Map<String, Value>>,
-    built: BuiltTheme,
-}
 
 /// Why a file of the themes folder is not offered as a theme. It is invalid as a whole.
 #[derive(Debug, thiserror::Error)]
@@ -109,25 +133,14 @@ impl InvalidTheme {
 #[derive(Default)]
 pub(crate) struct CustomThemes {
     /// The themes that build, offered in the selects.
-    themes: Vec<CustomTheme>,
+    themes: Vec<LoadedTheme>,
     /// The files that are not offered, each with why.
     invalid: Vec<Rc<InvalidTheme>>,
     /// The last valid version of the shown theme, whose file has turned invalid since; see
     /// [`CustomThemes::keep_last_valid`].
-    kept: Option<CustomTheme>,
+    kept: Option<LoadedTheme>,
     /// The bytes of each file as the listing read them.
     contents: Rc<HashMap<PathBuf, Arc<[u8]>>>,
-}
-
-/// The name, mode and resolved base colours shown in the Library.
-pub(crate) struct ThemePreview {
-    pub(crate) name: String,
-    pub(crate) mode: Mode,
-    pub(crate) swatches: [ThemeToken; 4],
-    pub(crate) source: ThemeSource,
-    /// The theme object an editor starts from: a custom theme's as its file holds it, and a
-    /// built-in's with every colour it shows pinned, so a copy of it looks the same.
-    pub(crate) theme: Rc<Map<String, Value>>,
 }
 
 #[derive(Clone)]
@@ -155,43 +168,13 @@ impl CustomThemes {
         self.contents.clone()
     }
 
-    pub(crate) fn previews<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = ThemePreview> + 'a {
+    /// The built-in Light and Dark, then each custom theme that builds.
+    pub(crate) fn previews<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = LoadedTheme> + 'a {
         let built_ins = cx.global::<BuiltInThemes>();
-        let light = &built_ins.light;
-        let dark = &built_ins.dark;
-        [
-            (
-                Mode::Light,
-                &light.name,
-                &light.theme,
-                &light.built,
-                ThemeSource::BuiltIn(Mode::Light),
-            ),
-            (
-                Mode::Dark,
-                &dark.name,
-                &dark.theme,
-                &dark.built,
-                ThemeSource::BuiltIn(Mode::Dark),
-            ),
-        ]
-        .into_iter()
-        .chain(self.themes.iter().map(|theme| {
-            (
-                theme.mode,
-                &theme.name,
-                &theme.theme,
-                &theme.built,
-                ThemeSource::File(theme.path.clone()),
-            )
-        }))
-        .map(|(mode, name, theme, built, source)| ThemePreview {
-            name: name.clone(),
-            mode,
-            swatches: built.swatches(),
-            source,
-            theme: theme.clone(),
-        })
+        [&built_ins.light, &built_ins.dark]
+            .into_iter()
+            .chain(&self.themes)
+            .cloned()
     }
 
     /// The names the theme select lists after Default, Light and Dark: every custom theme, of
@@ -218,7 +201,11 @@ impl CustomThemes {
                 .into_iter()
                 .chain(previous.kept)
                 .find(|theme| same_theme_name(&theme.name, name))
-                .filter(|theme| self.invalid.iter().any(|error| error.path() == theme.path))
+                .filter(|theme| {
+                    self.invalid
+                        .iter()
+                        .any(|error| theme.file() == Some(error.path()))
+                })
         });
     }
 
@@ -277,30 +264,13 @@ pub(crate) fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+/// A theme file shipped in the binary that cannot be used, which is a defect of the build.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BuiltInThemeError {
-    #[error("the bundled theme {file} is not JSON")]
-    Json {
-        file: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("the bundled theme {file} is not a theme set holding exactly one theme")]
-    NotOneTheme { file: &'static str },
-    #[error("the bundled theme {file} has no name")]
-    NoName { file: &'static str },
-    #[error("the toolkit's default colours for the bundled theme {file} do not serialize")]
-    DefaultColors {
-        file: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("the bundled theme {file} does not build")]
-    Build {
-        file: &'static str,
-        #[source]
-        source: ThemeError,
-    },
+#[error("the bundled theme {file} is not usable")]
+pub(crate) struct BuiltInThemeError {
+    file: &'static str,
+    #[source]
+    source: ThemeError,
 }
 
 pub(crate) mod type_scale {
@@ -349,18 +319,19 @@ pub(crate) fn built_in_names(cx: &App) -> [&str; 2] {
 /// The built-in in `bundled`, over the toolkit's default colours for its mode. A built-in pins
 /// those colours, because a colour left unset is derived from the theme's base colours and would
 /// not match the toolkit's default look.
-fn built_in(bundled: &BundledTheme, cx: &App) -> Result<BuiltIn, BuiltInThemeError> {
-    let file = bundled.file;
-    let mut theme = bundled_theme_object(bundled)?;
-    let name = match theme.get(NAME_KEY) {
-        Some(Value::String(name)) => name.clone(),
-        _ => return Err(BuiltInThemeError::NoName { file }),
+fn built_in(bundled: &BundledTheme, cx: &App) -> Result<LoadedTheme, BuiltInThemeError> {
+    let fault = |source| BuiltInThemeError {
+        file: bundled.file,
+        source,
     };
-    let mode =
-        install::mode_of(&theme).map_err(|source| BuiltInThemeError::Build { file, source })?;
+    let mut theme = bundled_theme_object(bundled).map_err(fault)?;
+    let Some(Value::String(name)) = theme.get(NAME_KEY).cloned() else {
+        return Err(fault(ThemeError::NoName));
+    };
+    let mode = install::mode_of(&theme).map_err(fault)?;
     let mut colors =
         serde_json::to_value(&ThemeRegistry::global(cx).default_themes()[&mode].colors)
-            .map_err(|source| BuiltInThemeError::DefaultColors { file, source })?;
+            .map_err(|source| fault(ThemeError::ToolkitDefaults(source)))?;
     if let Some(bundled_colors) = theme.remove(COLORS_KEY) {
         install::merge(&mut colors, bundled_colors);
     }
@@ -370,12 +341,15 @@ fn built_in(bundled: &BundledTheme, cx: &App) -> Result<BuiltIn, BuiltInThemeErr
         colors.retain(|_, colour| !colour.is_null());
     }
     theme.insert(COLORS_KEY.to_owned(), colors);
-    let built = build(&theme).map_err(|source| BuiltInThemeError::Build { file, source })?;
-    Ok(BuiltIn {
+    let built = build(&theme).map_err(fault)?;
+    let mode = app_mode(mode);
+    Ok(LoadedTheme::new(
         name,
-        theme: Rc::new(theme),
+        mode,
+        ThemeSource::BuiltIn(mode),
+        theme,
         built,
-    })
+    ))
 }
 
 /// Builds each custom theme of `listing`, the themes folder as the store just listed it, over
@@ -414,13 +388,13 @@ pub(crate) fn load_custom(
     let mut themes = Vec::new();
     for stored in listing.themes {
         match build_custom(&stored.theme, &built_ins.get(stored.mode).theme) {
-            Ok(built) => themes.push(CustomTheme {
-                name: stored.name,
-                mode: stored.mode,
-                path: stored.path,
-                theme: Rc::new(stored.theme),
+            Ok(built) => themes.push(LoadedTheme::new(
+                stored.name,
+                stored.mode,
+                ThemeSource::File(stored.path),
+                stored.theme,
                 built,
-            }),
+            )),
             Err(source) => invalid.push(Rc::new(InvalidTheme::Build {
                 path: stored.path,
                 name: stored.name,
@@ -466,17 +440,12 @@ pub(crate) fn check_import(
         })
 }
 
-fn bundled_theme_object(bundled: &BundledTheme) -> Result<Map<String, Value>, BuiltInThemeError> {
-    let file = bundled.file;
-    let mut set: Value = serde_json::from_str(bundled.json)
-        .map_err(|source| BuiltInThemeError::Json { file, source })?;
-    match set.get_mut("themes").map(Value::take) {
-        Some(Value::Array(themes)) => match <[Value; 1]>::try_from(themes) {
-            Ok([Value::Object(theme)]) => Ok(theme),
-            _ => Err(BuiltInThemeError::NotOneTheme { file }),
-        },
-        _ => Err(BuiltInThemeError::NotOneTheme { file }),
-    }
+fn bundled_theme_object(bundled: &BundledTheme) -> Result<Map<String, Value>, ThemeError> {
+    let mut set: Value = serde_json::from_str(bundled.json).map_err(ThemeError::NotOneTheme)?;
+    let [theme] =
+        serde_json::from_value(set.get_mut("themes").map(Value::take).unwrap_or_default())
+            .map_err(ThemeError::NotOneTheme)?;
+    Ok(theme)
 }
 
 /// Checks `colour`, typed for the toolkit colour key `key`, as a theme file's colour is checked:
@@ -490,10 +459,7 @@ pub(crate) fn check_colour(key: &str, colour: &str) -> Result<(), ThemeError> {
 /// so the window previews it in that mode. Returns the [`ThemeError`] that stops it from
 /// building, and then leaves the window as it is.
 pub(crate) fn install_draft(draft: &Map<String, Value>, cx: &mut App) -> Result<(), ThemeError> {
-    let mode = match install::mode_of(draft)? {
-        ToolkitThemeMode::Light => Mode::Light,
-        ToolkitThemeMode::Dark => Mode::Dark,
-    };
+    let mode = app_mode(install::mode_of(draft)?);
     let built = build_custom(draft, &cx.global::<BuiltInThemes>().get(mode).theme)?;
     install(&built, cx);
     Ok(())
@@ -502,7 +468,11 @@ pub(crate) fn install_draft(draft: &Map<String, Value>, cx: &mut App) -> Result<
 /// The mode of the operating system's appearance, as `window` reports it; the vibrant macOS
 /// variants count as their plain light or dark counterpart.
 fn system_mode(window: &Window) -> Mode {
-    match ToolkitThemeMode::from(window.appearance()) {
+    app_mode(window.appearance().into())
+}
+
+fn app_mode(mode: ToolkitThemeMode) -> Mode {
+    match mode {
         ToolkitThemeMode::Light => Mode::Light,
         ToolkitThemeMode::Dark => Mode::Dark,
     }

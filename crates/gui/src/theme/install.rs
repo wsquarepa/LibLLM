@@ -22,6 +22,7 @@ use super::app_colours::AppColours;
 use super::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
 
 const MODE_KEY: &str = "mode";
+const NAME_KEY: &str = "name";
 const HIGHLIGHT_KEY: &str = "highlight";
 const COLORS_KEY: &str = "colors";
 /// The settings that are not colours, which a custom theme takes from the built-in of its mode
@@ -139,10 +140,12 @@ pub(crate) enum ThemeError {
     Schema(#[source] serde_json::Error),
     #[error("the theme's `{key}` is {value}, expected an object")]
     NotAnObject { key: &'static str, value: Value },
-    #[error("the toolkit's default highlight style does not serialize")]
-    DefaultHighlight(#[source] serde_json::Error),
-    #[error("the toolkit's colour keys do not serialize")]
-    ColourKeys(#[source] serde_json::Error),
+    #[error("the toolkit's defaults do not serialize")]
+    ToolkitDefaults(#[source] serde_json::Error),
+    #[error("the file is not a theme set holding exactly one theme")]
+    NotOneTheme(#[source] serde_json::Error),
+    #[error("the theme has no `{NAME_KEY}`")]
+    NoName,
 }
 
 /// A toolkit theme made by [`build`], ready for [`install`], with the app colours it sets.
@@ -183,7 +186,7 @@ fn build_resolved(
     check_colours(theme)?;
     let app = AppColours::of(theme)?;
     let mut highlight = serde_json::to_value(&toolkit_highlight(mode_of(theme)?).style)
-        .map_err(ThemeError::DefaultHighlight)?;
+        .map_err(ThemeError::ToolkitDefaults)?;
     match theme.get(HIGHLIGHT_KEY) {
         None | Some(Value::Null) => {}
         Some(block @ Value::Object(_)) => merge(&mut highlight, block.clone()),
@@ -300,7 +303,7 @@ fn check_colours(theme: &Map<String, Value>) -> Result<(), ThemeError> {
 pub(crate) fn toolkit_colour_keys() -> Result<Map<String, Value>, ThemeError> {
     serde_json::to_value(ThemeConfigColors::default())
         .and_then(serde_json::from_value)
-        .map_err(ThemeError::ColourKeys)
+        .map_err(ThemeError::ToolkitDefaults)
 }
 
 /// Checks `value`, the colour under the toolkit colour key `key`, against the toolkit's grammar

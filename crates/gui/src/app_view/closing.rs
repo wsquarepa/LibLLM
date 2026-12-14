@@ -13,8 +13,8 @@ use super::work::EveryTime;
 use super::{AppView, feedback};
 use crate::library::editing::Leave;
 
-const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the window \
-    again does not save it.";
+const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
+    window again does not save it.";
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
 /// without a backup waits for.

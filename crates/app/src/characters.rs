@@ -1675,8 +1675,8 @@ pub(crate) mod tests {
         assert_eq!(
             error.to_string(),
             "the persona was deleted, but config.toml could not be read to see whether it names \
-             it the default persona for new sessions; if it does, choose another Default persona in \
-             Settings › General, or remove default_persona from config.toml"
+             it the default persona for new sessions; if it does, choose another Default persona \
+             in Settings › General, or remove default_persona from config.toml"
         );
         assert!(list_personas(&db).expect("listed").is_empty());
     }

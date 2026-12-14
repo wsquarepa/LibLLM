@@ -25,7 +25,8 @@ pub enum FileError {
     /// The text has a line equal to one of its own snapshot delimiters, so it could pose as the
     /// end of its snapshot or as another attachment.
     #[error(
-        "{name} has a line that this app uses to mark where an attachment starts or ends; remove that line to attach it"
+        "{name} has a line that this app uses to mark where an attachment starts or \
+         ends; remove that line to attach it"
     )]
     DelimiterCollision { name: String },
     #[error("{name} is {tokens} tokens; the context limit is {limit}")]

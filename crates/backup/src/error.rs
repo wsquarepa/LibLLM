@@ -174,7 +174,8 @@ pub enum BackupError {
 
     /// The chain's key is the right one, but the file does not decrypt with it.
     #[error(
-        "the backup file {path} is damaged: the passkey is the right one, but this file does not open"
+        "the backup file {path} is damaged: the passkey is the right one, but this file \
+         does not open"
     )]
     DamagedFile {
         path: PathBuf,

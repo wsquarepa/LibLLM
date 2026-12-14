@@ -34,9 +34,9 @@ const NO_LANGUAGE: &str = "Code";
 /// markdown and its code.
 pub(crate) type CopyCodeFn = dyn Fn(usize, SharedString, &mut Window, &mut App) + Send + Sync;
 
-/// The header over each code block: the language on its fence, or "Code", then its Copy button. A Copy
-/// shows while its block is hovered or has focus inside it, and whenever the owner shows them
-/// all. What a copy does is the owner's.
+/// The header over each code block: the language on its fence, or "Code", then its Copy button. A
+/// Copy shows while its block is hovered or has focus inside it, and whenever the owner shows
+/// them all. What a copy does is the owner's.
 pub(crate) struct CodeBlockHeader {
     /// Whether the owner shows every Copy button. A hidden one stays a Tab stop, transparent
     /// rather than invisible, so the focus reaching it can be what shows it.

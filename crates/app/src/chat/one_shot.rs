@@ -103,8 +103,8 @@ pub enum OneShotError {
     CharacterDeleted(DeletedCast),
     /// The run's `-c` or `-p` names a role other than the one the continued session has.
     #[error(
-        "session {id} keeps its {role}, {kept}: its character and persona are chosen when it is created, so {requested} cannot replace it; leave out -c/--character and \
-         -p/--persona, name the same one, or start a new session"
+        "session {id} keeps its {role}, {kept}: its character and persona are chosen when it is \
+         created, so {requested} cannot replace it; leave out -c/--character and -p/--persona, name the same one, or start a new session"
     )]
     RoleLocked {
         id: String,

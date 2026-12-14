@@ -26,11 +26,13 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_BACK_SELECTOR, Kind, LIBRARY_SELECTOR,
     SamplingEditor, rail_selector,
 };
+#[cfg(unix)]
 use adamantine_gui::new_chat::{
     WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
     new_chat_preset_selector,
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
+#[cfg(unix)]
 use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_storage::ObjectKind;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext};

@@ -48,25 +48,10 @@ const STALE_OPACITY: f32 = 0.5;
 pub(crate) enum MessageResults {
     /// The search failed and a toast said why.
     NotShown,
-    /// The hits, best first, at most [`DEFAULT_MAX_HITS`].
-    Hits(Vec<MessageHit>),
+    /// The hits, best first, at most [`DEFAULT_MAX_HITS`], each with its author.
+    Hits(Vec<AuthoredHit>),
     /// The query cannot be searched, for the reason given, which shows in place of the group.
     Invalid(String),
-}
-
-/// A hit with its author, and the focus of its row.
-pub(crate) struct MessageHit {
-    authored: AuthoredHit,
-    focus: FocusHandle,
-}
-
-impl MessageHit {
-    pub(crate) fn new(authored: AuthoredHit, cx: &App) -> Self {
-        Self {
-            authored,
-            focus: cx.focus_handle(),
-        }
-    }
 }
 
 /// Why the hit chosen last did not open.
@@ -102,6 +87,8 @@ pub(super) struct MessageSearch {
     /// Why the hit chosen last did not open; said until the next results replace the group or a
     /// hit chosen since is revealed.
     unopened: Option<UnopenedHit>,
+    /// The focus of each hit row, by position.
+    hit_focus: Vec<FocusHandle>,
     /// Asks for the search once the query has rested; replacing it drops the request before it.
     _waiting: Option<Task<()>>,
 }
@@ -111,15 +98,21 @@ impl MessageSearch {
         Self {
             results: None,
             unopened: None,
+            hit_focus: Vec::new(),
             _waiting: None,
         }
     }
 
-    fn hits(&self) -> &[MessageHit] {
+    pub(super) fn hits(&self) -> &[AuthoredHit] {
         match &self.results {
             Some((_, MessageResults::Hits(hits))) => hits,
             _ => &[],
         }
+    }
+
+    /// Each shown hit with the focus of its row.
+    fn shown_hits(&self) -> impl Iterator<Item = (&AuthoredHit, &FocusHandle)> {
+        self.hits().iter().zip(&self.hit_focus)
     }
 }
 
@@ -256,6 +249,7 @@ impl Sidebar {
             let search = &mut self.messages;
             search.results = None;
             search.unopened = None;
+            search.hit_focus.clear();
             search._waiting = None;
             return;
         };
@@ -280,32 +274,25 @@ impl Sidebar {
     pub(crate) fn show_message_results(
         &mut self,
         query: &str,
-        mut results: MessageResults,
+        results: MessageResults,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.message_query() != Some(query) {
             return;
         }
-        // A row keeps the focus handle of the row at its position, so a refresh that leaves the
-        // focused row in place leaves the keyboard on it.
-        let shown = self.messages.hits();
-        if let MessageResults::Hits(hits) = &mut results {
-            for (hit, shown) in hits.iter_mut().zip(shown) {
-                hit.focus = shown.focus.clone();
-            }
-        }
-        let count = if let MessageResults::Hits(hits) = &results {
-            hits.len()
-        } else {
-            0
-        };
-        let focused_row_goes = shown
-            .iter()
-            .skip(count)
-            .any(|hit| hit.focus.is_focused(window));
         self.messages.results = Some((query.to_owned(), results));
         self.messages.unopened = None;
+        let count = self.messages.hits().len();
+        let focused_row_goes = self
+            .messages
+            .hit_focus
+            .iter()
+            .skip(count)
+            .any(|focus| focus.is_focused(window));
+        self.messages
+            .hit_focus
+            .resize_with(count, || cx.focus_handle());
         if focused_row_goes {
             self.focus_search(window, cx);
         }
@@ -384,10 +371,7 @@ impl Sidebar {
 
     /// What hit row `index` shows, if there is one.
     pub fn hit_row(&self, index: usize) -> Option<HitRow> {
-        self.messages
-            .hits()
-            .get(index)
-            .map(|hit| hit_row(&hit.authored))
+        self.messages.hits().get(index).map(hit_row)
     }
 
     /// The muted lines the Messages group's head shows above [`Self::unopened_slot`], in order.
@@ -452,10 +436,9 @@ impl Sidebar {
         // Hits always have their heading above them, so the head is one list child.
         let first_hit = first_child + 1;
         self.messages
-            .hits()
-            .iter()
+            .shown_hits()
             .enumerate()
-            .map(|(index, hit)| (hit.focus.clone(), first_hit + index))
+            .map(|(index, (_, focus))| (focus.clone(), first_hit + index))
             .collect()
     }
 
@@ -491,17 +474,20 @@ impl Sidebar {
         });
         let rows: Vec<_> = self
             .messages
-            .hits()
-            .iter()
+            .shown_hits()
             .enumerate()
-            .map(|(index, hit)| self.render_hit(index, hit, cx))
+            .map(|(index, (hit, focus))| self.render_hit(index, hit, focus, cx))
             .collect();
         head.into_iter().chain(rows).collect()
     }
 
-    fn render_hit(&self, index: usize, hit: &MessageHit, cx: &mut Context<Self>) -> AnyElement {
-        let focus = &hit.focus;
-        let hit = &hit.authored;
+    fn render_hit(
+        &self,
+        index: usize,
+        hit: &AuthoredHit,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = hit_row(hit);
         let session_id = hit.hit.session_id.clone();
         let message_id = hit.hit.message_id;

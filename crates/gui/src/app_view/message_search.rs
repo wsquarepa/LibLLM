@@ -13,7 +13,7 @@ use super::sessions::{Opening, SessionWrite};
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::JumpInShown;
-use crate::sidebar::message_hits::{MessageHit, MessageResults, UnopenedHit};
+use crate::sidebar::message_hits::{MessageResults, UnopenedHit};
 
 const SEARCH_FAILED: &str = "Message search failed";
 const OPEN_MESSAGE_FAILED: &str = "Could not open the message";
@@ -35,11 +35,7 @@ fn shown_or_reported(
     cx: &mut App,
 ) -> MessageResults {
     match found {
-        Ok(Found::Hits(hits)) => MessageResults::Hits(
-            hits.into_iter()
-                .map(|hit| MessageHit::new(hit, cx))
-                .collect(),
-        ),
+        Ok(Found::Hits(hits)) => MessageResults::Hits(hits),
         Ok(Found::Invalid(reason)) => MessageResults::Invalid(reason),
         Err(error) => {
             tracing::error!(error = %error_chain(&*error), "app_view.message_search");

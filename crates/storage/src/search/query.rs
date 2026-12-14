@@ -28,6 +28,14 @@ impl std::fmt::Display for QueryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => f.write_str("no words to search for"),
+            Self::UnknownRole(s) | Self::UnknownSession(s) | Self::ParseDate(s)
+                if s.contains('"') =>
+            {
+                write!(
+                    f,
+                    "a filter takes one word without quotes, such as session:feature, not {s}"
+                )
+            }
             Self::UnknownRole(s) => write!(
                 f,
                 "{s:?} is not a role: use user, assistant, system or summary"
@@ -493,6 +501,26 @@ mod tests {
             matches!(err, CompileError::Query(QueryError::UnknownSession(ref name)) if name == "nonexistent"),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn a_quoted_filter_is_refused_with_what_to_type_instead() {
+        let (db, _file) = seed_db_with_sessions(&[("a", "feature-x")]);
+        for (query, typed) in [
+            ("session:\"feature\" x", "\"feature\""),
+            ("session:\"feature x\"", "\"feature"),
+            ("role:\"user\" x", "\"user\""),
+            ("after:\"2026-01-15\" x", "\"2026-01-15\""),
+        ] {
+            let refusal = compile(query, &db).unwrap_err().to_string();
+
+            assert_eq!(
+                refusal,
+                format!(
+                    "a filter takes one word without quotes, such as session:feature, not {typed}"
+                )
+            );
+        }
     }
 
     #[test]

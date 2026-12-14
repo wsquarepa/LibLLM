@@ -26,7 +26,7 @@ use super::world_book_draft::{
 };
 use super::{CloseDetail, Kind, LibraryEvent, NewItem, PADDING};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
-use crate::dialog_controls::room;
+use crate::dialog_controls::{page, room};
 use crate::keyboard::LIBRARY_DETAIL_VIEW_CONTEXT;
 use crate::long_text::{LongTextEvent, LongTextField};
 use crate::ordered_list::{OrderedList, RowMoved};
@@ -145,6 +145,8 @@ pub struct WorldBookEditor {
     list_focus: FocusHandle,
     /// Scrolls the entry rows, which the ordered list draws.
     list_scroll: ScrollHandle,
+    /// Scrolls the whole column of entries where it is on show alone.
+    list_page: ScrollHandle,
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
@@ -237,6 +239,7 @@ impl WorldBookEditor {
             list,
             list_focus,
             list_scroll: ScrollHandle::new(),
+            list_page: ScrollHandle::new(),
             entries,
             selected,
             form,
@@ -612,10 +615,18 @@ impl Render for WorldBookEditor {
             match Layout::of(window, cx) {
                 Layout::Wide => room()
                     .flex_row()
-                    .child(self.entry_column(cx).w(LIST_WIDTH).flex_shrink_0().pr_0())
+                    .child(
+                        self.entry_column(cx)
+                            .h_full()
+                            .w(LIST_WIDTH)
+                            .flex_shrink_0()
+                            .pr_0(),
+                    )
                     .child(self.form_column(cx).min_w_0().h_full()),
                 Layout::Narrow => match self.narrow_half(window, cx) {
-                    Half::List => room().child(self.entry_column(cx)),
+                    Half::List => {
+                        page("world-book-entries", &self.list_page, self.entry_column(cx))
+                    }
                     Half::Form => {
                         to_list = Some(self.to_list_button(cx));
                         self.form_column(cx)

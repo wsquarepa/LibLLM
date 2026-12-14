@@ -10,7 +10,7 @@ use super::{
     ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, Half, NEW_ENTRY_SELECTOR, WorldBookEditor,
     entry_row_selector,
 };
-use crate::dialog_controls::labelled_button;
+use crate::dialog_controls::{labelled_button, scroll_to_drawn};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -52,6 +52,11 @@ impl WorldBookEditor {
         if let Some(at) = cursor_index(position, shown.len(), direction) {
             let next = shown[at];
             self.list_scroll.scroll_to_item(at);
+            if Layout::of(window, cx) == Layout::Narrow
+                && let Some(row) = self.list_scroll.bounds_for_item(at)
+            {
+                scroll_to_drawn(&self.list_page, row);
+            }
             self.select(Some(next), window, cx);
             window.focus(&self.entries[next].focus, cx);
         }
@@ -97,7 +102,8 @@ impl WorldBookEditor {
             .child(marker(entry.order.to_string(), muted))
     }
 
-    /// The Name field, the filter beside the button that adds an entry, and the entries.
+    /// The Name field, the filter beside the button that adds an entry, and the entries, which
+    /// scroll under those where the column has a height of its own.
     pub(super) fn entry_column(&self, cx: &mut gpui::Context<Self>) -> Div {
         let shown = self.shown(cx);
         let filtering = if shown.len() == self.entries.len() {
@@ -152,7 +158,6 @@ impl WorldBookEditor {
                 cx,
             ));
         v_flex()
-            .size_full()
             .p(PADDING)
             .gap_2()
             .child(self.head.name_field(div().text_sm(), cx))

@@ -1518,6 +1518,35 @@ async fn a_narrow_editor_shows_its_list_or_its_form(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_narrow_list_of_entries_scrolls_with_the_name_and_follows_the_arrows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = edit_numbered_book(cx, 12);
+    visual.simulate_resize(SMALLEST_CONTENT);
+    visual.run_until_parked();
+    press(&mut visual, "tab");
+    for _ in 1..12 {
+        press(&mut visual, "down");
+    }
+
+    let header = bounds_of(&mut visual, EDITOR_BACK_SELECTOR);
+    let tools = bounds_of(&mut visual, NEW_ENTRY_SELECTOR);
+    let top = header.bottom().max(tools.bottom());
+    let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR).top();
+    let on_show = (0..12)
+        .map(|entry| bounds_of(&mut visual, leak(entry_row_selector(entry))))
+        .filter(|row| row.top() >= top && row.bottom() <= save)
+        .count();
+    assert!(
+        on_show >= 4,
+        "{on_show} entries between {top:?} and {save:?}"
+    );
+    let last = bounds_of(&mut visual, leak(entry_row_selector(11)));
+    assert!(last.bottom() <= save, "{last:?} above {save:?}");
+}
+
+#[gpui::test]
 async fn escape_keeps_the_focus_in_the_form_or_takes_it_to_the_list_across_the_width_limit(
     cx: &mut TestAppContext,
 ) {

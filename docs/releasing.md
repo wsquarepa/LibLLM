@@ -1,24 +1,19 @@
 # Releasing
 
-Releases are built by `.github/workflows/release.yml`. A push to any branch publishes a prerelease for that branch (`master` publishes the `preview` channel); a push of a `vX.Y.Z` tag publishes a stable release. Every run first executes the full `cargo xtask ci` suite on Linux, then builds every target below.
+Releases are built by `.github/workflows/release.yml`. A push to any branch publishes a prerelease for that branch (`master` publishes the `preview` channel); a push of a `vX.Y.Z` tag publishes a stable release. Branches cannot be named `stable`, `preview` or `vX.Y.Z`. Every run first executes `cargo xtask ci` on Linux, then builds every target below.
 
 ## Cutting a stable release
 
-1. Bump `workspace.package.version` in `Cargo.toml` (`cargo xtask release X.Y.Z` does it) and merge the bump into `master` (`chore(release): bump workspace version to X.Y.Z`).
-2. After the bump lands, push a matching tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `v` prefix is required.
-3. When the workflow finishes, update the AUR package (below) and walk through the smoke checklist.
+1. Run `cargo xtask release X.Y.Z` to bump the workspace version, and merge the bump into `master` (`chore(release): bump workspace version to X.Y.Z`).
+2. If the upgrade needs explaining, commit `docs/release-notes/X.Y.Z.md`. The workflow puts it above the generated list of commits.
+3. Push a matching tag from a commit on `master`: `git tag vX.Y.Z && git push origin vX.Y.Z`. The workflow refuses a tag that does not match the workspace version or is not on `master`.
+4. When the workflow finishes, update the AUR package (below) and walk through the smoke checklist.
 
-For a stable tag `vX.Y.Z`, the workflow puts `docs/release-notes/X.Y.Z.md`, when that file exists, above the generated list of commits. Commit the file before tagging for a release whose upgrade needs explaining.
-
-CI rejects mismatches between the tag (`vX.Y.Z`) and the Cargo workspace version (`X.Y.Z`). "Bump version" and "cut a release" both need both steps; bumping alone produces nothing.
-
-Backports are handled automatically: if `vX.Y.Z` is older than the highest existing v-tag at push time, CI marks the new release `--latest=false` so the newer release stays current. Branch builds (prereleases on every non-`master` branch push) are unaffected.
-
-The workflow refuses to build a branch named `stable` or one matching `vX.Y.Z`; those names are reserved for stable-channel releases.
+A tag older than the highest existing one, as for a backport, does not become the latest release.
 
 ## Release assets
 
-Every target builds both binaries (`admc`, the CLI, and `adamantine`, the desktop app) on a runner of its own architecture, never cross-compiled: `ubuntu-latest` and `ubuntu-24.04-arm` for Linux, `macos-15-intel` and `macos-latest` for macOS, `windows-latest` and `windows-11-arm` for Windows. `<version>` is the workspace version.
+Every target builds both binaries on a runner of its own architecture, never cross-compiled.
 
 | Target | Assets |
 | --- | --- |
@@ -29,9 +24,9 @@ Every target builds both binaries (`admc`, the CLI, and `adamantine`, the deskto
 
 The `admc-<target>` names are load-bearing: `admc update` (`crates/cli/src/update/asset.rs`) and the repository-root `install.sh` download them. Never rename them.
 
-- The Linux tarball holds both binaries, the desktop entry, the icons, `LICENSE`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font), `README.md` and `install.sh`, a user-level installer (see [install](install.md)). It is assembled by `packaging/linux/make-tarball.sh`.
-- The AppImage holds the desktop app, the desktop entry, the icons and `usr/share/licenses/adamantine-chat/NotoSans-OFL.txt`. It is assembled by `packaging/appimage/make-appdir.sh` and packed with `appimagetool` downloaded from its `continuous` GitHub release during the job.
-- The dmg holds `Adamantine Chat.app`, with `NotoSans-OFL.txt` in its `Contents/Resources`, and `admc`, assembled by `packaging/macos/make-dmg.sh`. The bundle's `Info.plist` is `packaging/macos/Info.plist` with `@VERSION@` replaced by the workspace version; the `.icns` is generated from the committed PNG with `sips` and `iconutil`.
+- The Linux tarball holds both binaries, the desktop entry, the icons, the polkit policy file, `LICENSE`, `NotoSans-OFL.txt` (the licence of the bundled Noto Sans font), `README.md` and `install.sh`, a user-level installer (see [install](install.md)). `packaging/linux/make-tarball.sh` assembles it.
+- The AppImage holds the desktop app, the desktop entry, the icons and `usr/share/licenses/adamantine-chat/NotoSans-OFL.txt`. `packaging/appimage/make-appdir.sh` assembles it, and the job downloads `appimagetool` from its `continuous` GitHub release to pack it.
+- The dmg holds `Adamantine Chat.app`, with `NotoSans-OFL.txt` in its `Contents/Resources`, and `admc`, assembled by `packaging/macos/make-dmg.sh`.
 - The Windows zip holds `adamantine.exe`, `admc.exe`, `LICENSE`, `NotoSans-OFL.txt` and `README.md`.
 - Nothing is signed or notarized.
 
@@ -103,7 +98,7 @@ For every backend below:
 - [ ] Relaunch: the app opens straight into the layout with no passkey prompt, and `admc --data <dir> search x` (no `--passkey`) also runs without asking.
 - [ ] Forget: open Settings, press "Forget this device" (shown only while a device is remembered), see the confirmation, and relaunch: the unlock screen asks for the passkey and the entry is gone from the store's viewer.
 - [ ] Stale: remember again, then edit `<dir>/.salt` (or move the directory and point a copy of the entry at it); the unlock screen shows "Remembered device not used: ..." and typing the passkey still works.
-- [ ] Passkey change: there is no passkey-change command in 4.0. When one is added it must call `remembered_device::forget`; check then that the entry disappears.
+- [ ] Passkey change: remember again, then change the passkey in Settings. The entry disappears from the store's viewer, and the next launch asks for the new passkey.
 - [ ] The checkbox note matches the platform: on Linux "Any program you run can read the remembered keys from the system keyring."; on macOS and Windows a line naming Keychain or Credential Manager.
 
 Per backend:
@@ -116,7 +111,7 @@ Per backend:
 
 ### OS sign-in (Linux, a desktop session with a polkit agent)
 
-Use an unsigned release build with the polkit action installed (the AUR package, or the `sudo install` command in [Configuration](configuration.md#os-re-authentication)) and a remembered scratch directory.
+Use an unsigned release build with the polkit action installed (the AUR package, or the `sudo install` command in [Configuration](configuration.md#linux-polkit)) and a remembered scratch directory.
 
 - [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row. Turning it on shows the desktop's polkit prompt with "Authentication is required to unlock Adamantine Chat"; cancelling it leaves the switch off with the reason beside it, and authenticating turns it on.
 - [ ] Relaunch: the app prompts through polkit before opening. Authenticating opens the layout; cancelling, or failing it, shows the passkey field with the inline "Remembered device not used: ..." line and no toast, and the passkey still unlocks.
@@ -128,18 +123,18 @@ Use an unsigned release build with the polkit action installed (the AUR package,
 
 ### OS sign-in (macOS)
 
-Use the unsigned release dmg and a remembered scratch directory. The goal never requires code signing, so each front end passes either by prompting or by reporting the check unavailable and falling back.
+Use the unsigned release dmg and a remembered scratch directory. Code signing is not required, so each front end passes either by prompting or by reporting the check unavailable and falling back.
 
-- [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row, described as "Asks for Touch ID or your Mac password before using the remembered key. Stops use of this app, not other programs that can read your keychain." Turning it on shows the macOS prompt, which offers Touch ID or the account password (the password alone on a Mac without Touch ID); cancelling it leaves the switch off with the reason beside it, and authenticating turns it on. If the unsigned app cannot run the check, the row is locked with the reason and LocalAuthentication's error code instead.
+- [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row, with a description that names Touch ID or the Mac password and the keychain Turning it on shows the macOS prompt, which offers Touch ID or the account password (the password alone on a Mac without Touch ID); cancelling it leaves the switch off with the reason beside it, and authenticating turns it on. If the unsigned app cannot run the check, the row is locked with the reason and LocalAuthentication's error code instead.
 - [ ] Relaunch with OS sign-in on: the app shows the same prompt before opening. Authenticating opens the layout; cancelling, or failing it, shows the passkey field with the inline "Remembered device not used: ..." line and no toast, and the passkey still unlocks.
 - [ ] `admc` in Terminal with OS sign-in on: `admc -d <dir> db sql "SELECT 1;"` shows the Touch ID or password prompt, and authenticating runs the query; cancelling it prints `Warning: Remembered device not used: OS sign-in was cancelled` and then asks for the passkey. If the unsigned `admc` cannot run the check, it prints `Warning: Remembered device not used: OS sign-in is unavailable: ...` with the reason and LocalAuthentication's error code and then asks for the passkey instead.
 - [ ] `admc` with no TTY: `admc -d <dir> db sql "SELECT 1;" < /dev/null` shows no prompt anywhere and prints `Warning: Remembered device not used: OS sign-in is unavailable: stdin is not a terminal`.
 
 ### OS sign-in (Windows 11)
 
-Use the unsigned release zip on Windows 11 (build 22000 or later) with Windows Hello set up, and a remembered scratch directory. The goal never requires code signing, so each front end passes either by prompting or by reporting the check unavailable and falling back.
+Use the unsigned release zip on Windows 11 (build 22000 or later) with Windows Hello set up, and a remembered scratch directory. Code signing is not required, so each front end passes either by prompting or by reporting the check unavailable and falling back.
 
-- [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row, described as "Asks for Windows Hello before using the remembered key. Stops use of this app, not other programs that can read your saved credentials." Turning it on shows the Windows Hello prompt, owned by the app's window (it stays in front of that window), with the message "Use the remembered key to open your sessions"; cancelling it leaves the switch off with the reason beside it, and verifying turns it on. If the app cannot run the check, the row is locked with the reason instead.
+- [ ] Settings › Data & security shows "Require OS sign-in to unlock" below the Remembered device row, with a description that names Windows Hello and the saved credentials Turning it on shows the Windows Hello prompt, owned by the app's window (it stays in front of that window), with the message "Use the remembered key to open your sessions"; cancelling it leaves the switch off with the reason beside it, and verifying turns it on. If the app cannot run the check, the row is locked with the reason instead.
 - [ ] Relaunch with OS sign-in on: the app shows the same prompt, owned by its window, before opening. Verifying opens the layout; cancelling it shows the passkey field with the inline "Remembered device not used: ..." line and no toast, and the passkey still unlocks.
 - [ ] `admc` in Windows Terminal with OS sign-in on: `admc -d <dir> db sql "SELECT 1;"` shows the Windows Hello prompt over the terminal, and verifying runs the query; cancelling it prints `Warning: Remembered device not used: OS sign-in was cancelled` and then asks for the passkey. If it cannot run the check, it prints `Warning: Remembered device not used: OS sign-in is unavailable: ...` with the reason and then asks for the passkey instead. A prompt that stays hidden behind the terminal, or a command that never returns, fails this gate: note the Windows Terminal version, since its pseudo-console window is the prompt's owner.
 - [ ] `admc` in a classic console (`conhost.exe`, for example started from the Run dialog with `conhost cmd`): the same as in Windows Terminal, either the prompt over the console or the unavailable warning.

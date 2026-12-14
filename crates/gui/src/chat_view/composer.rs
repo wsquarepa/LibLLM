@@ -280,7 +280,7 @@ impl ChatView {
     ) -> Div {
         let status = self.writer_and_activity(cx);
         self.drawn_status = status.as_ref().map(|parts| parts.concat());
-        let list = self.list_bounds.get();
+        let list = self.list_bounds;
         let background = cx.theme().background;
         // A docked banner can leave the list less than the line's height, as the list was last
         // painted. The line then covers the top of the banner, not the title bar.

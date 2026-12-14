@@ -8,13 +8,18 @@ use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
 use adamantine_core::session::{Message, MessageTree, Role, Session, generate_session_id};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, DRAFT_BODY_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
+    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR,
+    MESSAGE_LIST_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
     attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, header_portrait_selector, mention_row_selector, shown_actions_selector,
+    drawer_name_selector, edit_selector, header_portrait_selector, mention_row_selector,
+    message_selector, shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -227,4 +232,94 @@ async fn a_long_name_in_the_mention_drawer_ends_inside_its_row(cx: &mut TestAppC
     );
     assert!(long.right() <= long_row.right(), "{long:?} {long_row:?}");
     assert_eq!(long.size.height, bounds_of(&mut visual, short).size.height);
+}
+
+/// Forty messages of several lines each, which wrap differently at every width.
+fn open_long_chat(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
+    let text = "Words that wrap onto more lines the narrower the chat is. ".repeat(4);
+    let messages: Vec<_> = (0..20)
+        .flat_map(|_| [(Role::User, &*text), (Role::Assistant, &*text)])
+        .collect();
+    let (view, visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+    (view, visual)
+}
+
+#[track_caller]
+fn assert_in_view(visual: &mut VisualTestContext, index: usize, what: &str) {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    let name = bounds_of(visual, leak(author_selector(index)));
+    assert!(
+        name.top() >= list.top() && name.top() < list.bottom(),
+        "{what}: {name:?} {list:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_message_the_user_is_on_stays_in_view_when_the_window_changes_size(
+    cx: &mut TestAppContext,
+) {
+    /// Puts the user on message 20, or on the one before the last.
+    type Go = fn(&mut VisualTestContext);
+    let cases: [(&str, usize, Go); 4] = [
+        ("focused", 20, |visual| focus_message(visual, 20)),
+        ("edited in its row", 21, |visual| {
+            focus_message(visual, 21);
+            keys(visual, "e");
+            assert!(rendered(visual, EDITOR_SELECTOR).is_some());
+        }),
+        ("edited in the composer", 38, |visual| {
+            hover(visual, leak(message_selector(38)));
+            click(visual, leak(edit_selector(38)));
+            assert!(rendered(visual, COMPOSER_EDIT_SELECTOR).is_some());
+        }),
+        ("clicked at the end", 38, |visual| {
+            click(visual, leak(author_selector(38)));
+        }),
+    ];
+    for (what, index, go) in cases {
+        let _data_dir = isolated_data_dir();
+        let (_view, mut visual) = open_long_chat(cx);
+        resize(&mut visual, WIDE);
+        go(&mut visual);
+        draw_again(&mut visual);
+        assert_in_view(&mut visual, index, what);
+
+        for window in [(900., 600.), NARROWEST, (700., 500.), WIDE, NARROWEST, WIDE] {
+            resize(&mut visual, window);
+            assert_in_view(&mut visual, index, &format!("{what} at {window:?}"));
+        }
+    }
+}
+
+#[gpui::test]
+async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_long_chat(cx);
+    for window in [NARROWEST, WIDE] {
+        resize(&mut visual, window);
+        let at_end = chat_value(&view, &visual, |chat, _| chat.is_at_bottom());
+        assert!(at_end, "a chat at its end at {window:?}");
+    }
+    let top_row = |visual: &mut VisualTestContext| {
+        let top = bounds_of(visual, MESSAGE_LIST_SELECTOR).top();
+        (0..40)
+            .find(|index| bounds_of(visual, leak(message_selector(*index))).bottom() > top)
+            .expect("a message is in view")
+    };
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(1500.))),
+        ..ScrollEvent::default()
+    });
+    draw_again(&mut visual);
+    let read = top_row(&mut visual);
+    assert!((5..35).contains(&read), "{read}");
+
+    for window in [(900., 600.), NARROWEST, WIDE, NARROWEST, WIDE] {
+        resize(&mut visual, window);
+        assert_eq!(top_row(&mut visual), read, "{window:?}");
+    }
 }

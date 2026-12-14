@@ -104,6 +104,7 @@ mod condensing;
 mod dock;
 mod external_files;
 mod file_rows;
+mod held_row;
 mod in_flight;
 mod mention_drawer;
 mod message_actions;
@@ -873,7 +874,7 @@ pub struct ChatView {
     drawer_scroll: ScrollHandle,
     /// Where the message list was painted, from the chat pane's top edge down, which bounds the
     /// height of what floats over it.
-    list_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    list_bounds: Option<Bounds<Pixels>>,
     /// Where the composer card's top edge was painted, which the drawer rests on.
     card_top: Rc<Cell<Option<Pixels>>>,
     /// The user message the composer holds for editing, and the draft it set aside.
@@ -980,7 +981,7 @@ impl ChatView {
             macro_listing: MacroListing::default(),
             mentions: None,
             drawer_scroll: ScrollHandle::new(),
-            list_bounds: Rc::default(),
+            list_bounds: None,
             card_top: Rc::default(),
             composer_edit: None,
             composer,
@@ -2535,23 +2536,32 @@ impl Render for ChatView {
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
-        if self.is_following() {
-            self.scroll.scroll_to_bottom();
-        }
         self.sync_rows(cx);
         self.sync_markdown(cx);
-        let rows: Vec<_> = self
-            .messages()
-            .iter()
-            .enumerate()
-            .map(|(index, message)| {
-                let row = self.stored_row(index, message, window, cx);
-                message_row::in_column(row, self.chat_width)
-            })
-            .collect();
+        let held = self.held_row(window, cx);
         let divider = self
             .shows_not_sent_divider()
             .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
+        let rows = self.messages().iter().enumerate().map(|(index, message)| {
+            let row = self.stored_row(index, message, window, cx);
+            message_row::in_column(row, self.chat_width)
+        });
+        let draft = self
+            .streaming_row(window, cx)
+            .map(|row| message_row::in_column(row, self.chat_width));
+        let rows: Vec<_> = divider
+            .into_iter()
+            .chain(rows)
+            .chain(draft)
+            .enumerate()
+            .map(|(child, row)| {
+                let row = row.into_any_element();
+                match &held {
+                    Some(held) if held.child == child => held.track(row),
+                    _ => row,
+                }
+            })
+            .collect();
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2578,26 +2588,25 @@ impl Render for ChatView {
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.sync_follow());
             }))
-            .children(divider)
             .children(rows)
-            .children(
-                self.streaming_row(window, cx)
-                    .map(|row| message_row::in_column(row, self.chat_width)),
-            )
             // A child, because the list is never less high than its padding.
             .child(div().flex_shrink_0().h(composer::STATUS_HEIGHT));
 
         let (rail_watcher, rail) = self.prompt_rail(cx);
         // The rail lies over the list rather than in it, so that it neither shifts the rows'
         // child indices nor scrolls with them.
-        let list_bounds = self.list_bounds.clone();
+        let view = cx.entity();
         let list = v_flex()
             .relative()
             .flex_1()
             .min_h_0()
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| list_bounds.set(Some(bounds)),
+                    move |bounds, window, cx| {
+                        view.update(cx, |view, _| {
+                            view.keep_place(held.as_ref(), bounds, window);
+                        });
+                    },
                     |_, (), _, _| {},
                 )
                 .absolute()

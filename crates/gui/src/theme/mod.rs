@@ -533,62 +533,44 @@ mod tests {
             for mode in [Mode::Light, Mode::Dark] {
                 let built = cx.global::<BuiltInThemes>().get(mode).built.clone();
                 install(&built, cx);
-                let colours = &Theme::global(cx).colors;
-                let (background, sidebar) = (colours.background, colours.sidebar);
-                let surfaces = [
-                    background,
-                    colours.popover,
-                    sidebar,
-                    colours.muted,
-                    colours.accent,
-                ];
+                let c = &Theme::global(cx).colors;
+                let surfaces = [c.background, c.popover, c.sidebar, c.muted, c.accent];
                 let danger_button = [
-                    colours.button_danger,
-                    colours.button_danger_hover,
-                    colours.button_danger_active,
+                    c.button_danger,
+                    c.button_danger_hover,
+                    c.button_danger_active,
                 ];
-                let stop_button = [colours.danger, colours.danger_hover, colours.danger_active];
-                let texts: [(&str, Hsla, &[Hsla]); 6] = [
-                    ("muted text", colours.muted_foreground, &surfaces),
+                let stop_button = [c.danger, c.danger_hover, c.danger_active];
+                let (text, mark) = (WCAG_AA_TEXT_CONTRAST, WCAG_NON_TEXT_CONTRAST);
+                let drawn: [(&str, Hsla, f64, &[Hsla]); 7] = [
+                    ("muted text", c.muted_foreground, text, &surfaces),
                     (
-                        "muted text of a hovered session",
-                        colours.muted_foreground,
-                        &[colours.sidebar_accent],
+                        "hovered session",
+                        c.muted_foreground,
+                        text,
+                        &[c.sidebar_accent],
                     ),
-                    ("error text", colours.danger, &surfaces),
-                    (
-                        "warning text",
-                        colours.warning,
-                        &[background, colours.popover],
-                    ),
-                    ("link", colours.link, &[background]),
+                    ("error text", c.danger, text, &surfaces),
+                    ("warning text", c.warning, text, &surfaces[..2]),
+                    ("link", c.link, text, &surfaces[..1]),
                     (
                         "danger button",
-                        colours.button_danger_foreground,
+                        c.button_danger_foreground,
+                        text,
                         &danger_button,
                     ),
+                    ("Stop's square", c.danger_foreground, mark, &stop_button),
                 ];
-                let mut check = |name: &str, colour: Hsla, fills: &[Hsla], minimum: f64| {
+                for (name, colour, minimum, fills) in drawn {
                     for fill in fills {
-                        let fill = background.blend(*fill);
+                        let fill = c.background.blend(*fill);
                         let ratio = contrast_ratio(colour.into(), fill.into());
                         if ratio < minimum {
-                            failures.push(format!(
-                                "{mode:?}: {name} on {:?} is {ratio:.2}:1",
-                                Rgba::from(fill)
-                            ));
+                            let fill = Rgba::from(fill);
+                            failures.push(format!("{mode:?}: {name} on {fill:?} is {ratio:.2}:1"));
                         }
                     }
-                };
-                for (name, colour, fills) in texts {
-                    check(name, colour, fills, WCAG_AA_TEXT_CONTRAST);
                 }
-                check(
-                    "Stop's square",
-                    colours.danger_foreground,
-                    &stop_button,
-                    WCAG_NON_TEXT_CONTRAST,
-                );
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
         });

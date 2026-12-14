@@ -89,24 +89,17 @@ fn active_look(cx: &mut TestAppContext) -> Look {
     })
 }
 
-/// The colours the toolkit's own default theme for `mode` resolves to with the ones the bundled
-/// theme sets over it, for AA contrast.
-fn bundled_colors(cx: &mut TestAppContext, mode: ToolkitThemeMode) -> ThemeColor {
+/// The colours the toolkit's own default theme for `mode` resolves to with the ones the theme file
+/// `bundled` sets over it.
+fn toolkit_colors(cx: &mut TestAppContext, mode: ToolkitThemeMode, bundled: &str) -> ThemeColor {
     cx.update(|cx| {
+        let bundled: Value = serde_json::from_str(bundled).unwrap();
         let mut default = (*ThemeRegistry::global(cx).default_themes()[&mode]).clone();
-        let colors = &mut default.colors;
-        match mode {
-            ToolkitThemeMode::Light => {
-                colors.muted_foreground = Some("#666666".into());
-                colors.danger = Some("#e01313".into());
-                colors.button_danger_foreground = Some("#930d0d".into());
-                colors.warning = Some("#947105".into());
-            }
-            ToolkitThemeMode::Dark => {
-                colors.danger_foreground = Some("#6c1212".into());
-                colors.button_danger_foreground = Some("#fa9292".into());
-            }
+        let mut colors = json!(default.colors);
+        for (name, colour) in bundled["themes"][0]["colors"].as_object().unwrap() {
+            colors[name] = colour.clone();
         }
+        default.colors = serde_json::from_value(colors).unwrap();
         let mut toolkit = Theme::global(cx).clone();
         toolkit.apply_config(&Rc::new(default));
         toolkit.colors
@@ -163,9 +156,11 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
     let _data_dir = isolated_data_dir();
     let (_, view) = open_app(cx, Config::default());
 
-    for (setting, mode, name) in [
-        (ThemeChoice::Light, ToolkitThemeMode::Light, "Light"),
-        (ThemeChoice::Dark, ToolkitThemeMode::Dark, "Dark"),
+    let light = include_str!("../../assets/themes/light.json");
+    let dark = include_str!("../../assets/themes/dark.json");
+    for (setting, mode, name, bundled) in [
+        (ThemeChoice::Light, ToolkitThemeMode::Light, "Light", light),
+        (ThemeChoice::Dark, ToolkitThemeMode::Dark, "Dark", dark),
     ] {
         set_theme(cx, &view, setting);
 
@@ -176,7 +171,7 @@ async fn both_built_ins_set_the_design_typography_and_radii_over_the_toolkit_def
         assert_eq!(look.font_size, gpui::px(14.));
         assert_eq!(look.radius, gpui::px(6.));
         assert_eq!(look.radius_lg, gpui::px(8.));
-        assert_eq!(look.colors, bundled_colors(cx, mode));
+        assert_eq!(look.colors, toolkit_colors(cx, mode, bundled));
         let expected_highlight = match mode {
             ToolkitThemeMode::Light => bundled_light_highlight(),
             ToolkitThemeMode::Dark => toolkit_default_highlight(mode),

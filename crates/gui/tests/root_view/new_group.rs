@@ -60,7 +60,9 @@ fn note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
 }
 
 fn error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| wizard.error().map(str::to_owned))
+    wizard_value(view, visual, |wizard| {
+        wizard.error().map(|reason| reason.to_string())
+    })
 }
 
 fn click_card(visual: &mut VisualTestContext, name: &str) {
@@ -103,22 +105,6 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
     assert_eq!(note(&view, &visual), None);
 }
 
-/// Gives the card `name` the name `other` behind the app's back, as only a damaged database
-/// can: the index that keeps names unique is dropped first.
-fn rename_to_a_taken_name(name: &str, other: &str) {
-    let db = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
-        .expect("the database opens");
-    db.execute_batch("DROP INDEX idx_characters_name_key")
-        .expect("the index is dropped");
-    let renamed = db
-        .execute(
-            "UPDATE characters SET name = ?1 WHERE name = ?2",
-            [other, name],
-        )
-        .expect("the card is renamed");
-    assert_eq!(renamed, 1);
-}
-
 #[gpui::test]
 async fn two_characters_sharing_a_name_are_refused_on_step_one(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -143,8 +129,6 @@ async fn two_characters_sharing_a_name_are_refused_on_step_one(cx: &mut TestAppC
     let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
     click(&mut visual, second);
 
-    wait_until(&mut visual, |visual| error(&view, visual).is_some());
-    draw_again(&mut visual);
     assert_eq!(
         bounds_of(&mut visual, WIZARD_DETAIL_SELECTOR).size,
         panel.size,

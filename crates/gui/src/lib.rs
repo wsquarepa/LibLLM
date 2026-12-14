@@ -5,6 +5,7 @@
 
 pub mod app_view;
 pub mod assets;
+mod cast;
 pub mod chat_view;
 mod chip_field;
 mod code_block_header;

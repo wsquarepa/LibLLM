@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::{MAX_GROUP_SIZE, MIN_GROUP_SIZE};
+use adamantine_core::group_chat::MAX_GROUP_SIZE;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Image, Pixels,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -21,6 +21,7 @@ use super::{
     WIZARD_WITHOUT_CHARACTER_SELECTOR, WizardEvent, filter_field, new_chat_card_selector,
     on_keyboard_focus, picker_grid_width, picker_note, side_panel,
 };
+use crate::cast::{Cast, CastMember};
 use crate::detail_panel::{self, section_label};
 use crate::dialog_controls::{labelled_button, tab_stop_focus};
 use crate::library::{
@@ -37,16 +38,6 @@ const WAYS_ON: &str = "Start right away, or add a character first.";
 /// The column of the ways on from a Library without characters.
 const WAYS_ON_WIDTH: Pixels = px(280.);
 
-/// Where the check that the chosen characters can make a group stands.
-enum CastCheck {
-    /// Fewer than a group are chosen, or the chosen group was checked and can be made.
-    Passed,
-    /// The chosen group is being checked.
-    Pending,
-    /// The chosen group cannot be made, for this reason.
-    Refused(SharedString),
-}
-
 pub(super) struct CharacterStep {
     grid: CardGrid,
     filter: Entity<InputState>,
@@ -56,10 +47,8 @@ pub(super) struct CharacterStep {
     /// The character whose texts `detail_text` holds.
     described: Option<CharacterId>,
     detail_text: DetailText,
-    /// The chosen characters in the order picked, which is the cast order of a group. The filter
-    /// can hide them without dropping them.
-    chosen: Vec<CharacterId>,
-    cast_check: CastCheck,
+    /// The chosen characters. The filter can hide them without dropping them.
+    pub(super) cast: Cast,
     _subscriptions: [Subscription; 2],
 }
 
@@ -83,28 +72,13 @@ impl CharacterStep {
             without_character: tab_stop_focus(cx),
             described: None,
             detail_text: DetailText::default(),
-            chosen: Vec::new(),
-            cast_check: CastCheck::Passed,
+            cast: Cast::default(),
             _subscriptions: [filter_subscription, focus_subscription],
         }
     }
 
     pub(super) fn detail_text(&self) -> &DetailText {
         &self.detail_text
-    }
-
-    /// Why the chosen characters cannot make a group, once they have been checked.
-    pub(super) fn problem(&self) -> Option<&str> {
-        match &self.cast_check {
-            CastCheck::Refused(problem) => Some(problem),
-            CastCheck::Passed | CastCheck::Pending => None,
-        }
-    }
-
-    /// Whether the chosen characters are known to be a chat that can be made: one character, or
-    /// a group whose check has answered that it can.
-    pub(super) fn cast_passed(&self) -> bool {
-        !self.chosen.is_empty() && matches!(self.cast_check, CastCheck::Passed)
     }
 
     pub(super) fn without_character_focus(&self) -> FocusHandle {
@@ -130,48 +104,8 @@ impl NewChatWizard {
     }
 
     /// The chosen characters in the order picked. Two or more make a group.
-    pub fn chosen_characters(&self) -> &[CharacterId] {
-        &self.character.chosen
-    }
-
-    /// Takes the answer to [`WizardEvent::CheckCast`]. One about characters no longer chosen is
-    /// dropped.
-    pub(crate) fn cast_checked(
-        &mut self,
-        members: &[CharacterId],
-        problem: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.chosen_characters() == members {
-            self.character.cast_check = match problem {
-                Some(problem) => CastCheck::Refused(problem.into()),
-                None => CastCheck::Passed,
-            };
-            cx.notify();
-        }
-    }
-
-    /// Asks for the check of a choice that makes a group, which only the stored cards settle.
-    fn check_cast(&mut self, cx: &mut Context<Self>) {
-        if self.chosen_characters().len() >= MIN_GROUP_SIZE {
-            self.character.cast_check = CastCheck::Pending;
-            cx.emit(WizardEvent::CheckCast(self.character.chosen.clone()));
-        } else {
-            self.character.cast_check = CastCheck::Passed;
-        }
-    }
-
-    /// The listed fields of the chosen characters, in the order picked.
-    pub(super) fn chosen_entries(&self) -> Vec<&LibraryEntry<CharacterId>> {
-        self.chosen_characters()
-            .iter()
-            .filter_map(|chosen| {
-                self.offer
-                    .characters
-                    .iter()
-                    .find(|entry| entry.id == *chosen)
-            })
-            .collect()
+    pub fn chosen_characters(&self) -> Vec<CharacterId> {
+        self.character.cast.ids()
     }
 
     /// Why the character `id` cannot be read, if it cannot.
@@ -205,7 +139,7 @@ impl NewChatWizard {
         if self.step != Step::Character {
             return;
         }
-        self.drop_deleted_choices(cx);
+        self.drop_deleted_choices();
         if was_empty != self.offer.characters.is_empty() && self.focus.contains_focused(window, cx)
         {
             window.focus(&self.step_focus(cx), cx);
@@ -213,14 +147,8 @@ impl NewChatWizard {
     }
 
     /// Drops the chosen characters that are no longer stored.
-    pub(super) fn drop_deleted_choices(&mut self, cx: &mut Context<Self>) {
-        let stored = &self.offer.characters;
-        let chosen = &mut self.character.chosen;
-        let before = chosen.len();
-        chosen.retain(|chosen| stored.iter().any(|entry| entry.id == *chosen));
-        if chosen.len() != before {
-            self.check_cast(cx);
-        }
+    pub(super) fn drop_deleted_choices(&mut self) {
+        self.character.cast.relist(&self.offer.characters);
     }
 
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -252,21 +180,16 @@ impl NewChatWizard {
     /// is refused, as is one more than a group holds.
     fn toggle_character(&mut self, id: CharacterId, cx: &mut Context<Self>) {
         self.note = None;
-        let chosen = self
-            .chosen_characters()
-            .iter()
-            .position(|member| *member == id);
-        if let Some(position) = chosen {
-            self.character.chosen.remove(position);
-            self.check_cast(cx);
+        if self.character.cast.contains(&id) {
+            self.character.cast.remove(&id);
         } else if let Some(problem) = self.card_problem(&id) {
             self.note = Some(format!("This card cannot be read: {problem}").into());
-        } else if self.chosen_characters().len() == MAX_GROUP_SIZE {
+        } else if self.character.cast.is_full() {
             self.note =
                 Some(format!("A group chat takes at most {MAX_GROUP_SIZE} characters").into());
-        } else {
-            self.character.chosen.push(id);
-            self.check_cast(cx);
+        } else if let Some(card) = self.offer.characters.iter().find(|card| card.id == id) {
+            let name = card.name.clone().into();
+            self.character.cast.add(CastMember { id, name });
         }
         cx.notify();
     }
@@ -413,7 +336,7 @@ impl CardGridHost for NewChatWizard {
     }
 
     fn card_mark(&self, id: &CharacterId) -> Option<bool> {
-        Some(self.chosen_characters().contains(id))
+        Some(self.character.cast.contains(id))
     }
 
     fn card_width(&self, _: CardState) -> Pixels {
@@ -447,48 +370,5 @@ impl CardGridHost for NewChatWizard {
 
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>) {
         cx.emit(WizardEvent::LoadPictures(requests));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use adamantine_core::character::CharacterId;
-    use gpui::TestAppContext;
-
-    use super::super::NewChatOffer;
-    use super::NewChatWizard;
-
-    #[gpui::test]
-    fn next_waits_for_the_answer_to_the_check_of_a_group(cx: &mut TestAppContext) {
-        cx.update(gpui_component::init);
-        let (wizard, visual) = cx.add_window_view(|window, cx| {
-            let offer = NewChatOffer {
-                characters: Vec::new(),
-                unreadable: HashMap::new(),
-                personas: Vec::new(),
-                persona_entries: Vec::new(),
-                presets: Vec::new(),
-            };
-            NewChatWizard::new(
-                offer,
-                Default::default(),
-                None,
-                Default::default(),
-                window,
-                cx,
-            )
-        });
-        let [ada, bob] = [CharacterId::generate(), CharacterId::generate()];
-
-        wizard.update(visual, |wizard, cx| {
-            wizard.toggle_character(ada.clone(), cx);
-            assert!(wizard.can_advance(), "one character needs no check");
-            wizard.toggle_character(bob.clone(), cx);
-            assert!(!wizard.can_advance(), "the group is still being checked");
-            wizard.cast_checked(&[ada, bob], None, cx);
-            assert!(wizard.can_advance());
-        });
     }
 }

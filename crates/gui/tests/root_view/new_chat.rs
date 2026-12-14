@@ -109,7 +109,9 @@ fn wizard_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Str
 }
 
 fn wizard_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard| wizard.error().map(str::to_owned))
+    wizard_value(view, visual, |wizard| {
+        wizard.error().map(|reason| reason.to_string())
+    })
 }
 
 fn chosen_persona(view: &Entity<AppView>, visual: &VisualTestContext) -> PersonaPick {

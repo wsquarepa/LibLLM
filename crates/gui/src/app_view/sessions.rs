@@ -28,7 +28,7 @@ use super::work::{Asked, Read};
 use crate::chat_view::{ChatMessage, Save, ShownSession, visible_messages};
 use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::confirm;
-use crate::edit_group::GroupChoices;
+use crate::group_settings::GroupChoices;
 use crate::new_chat::missing_default_persona;
 use crate::portrait::PortraitId;
 

@@ -15,7 +15,8 @@ use super::modals::Modal;
 use super::roles::{ReadPicture, read_pictures};
 use super::sessions::SessionWrite;
 use super::{AppView, feedback};
-use crate::edit_group::{EditGroupDialog, EditGroupEvent, GroupChoices, Next, StoredGroup};
+use crate::edit_group::{EditGroupDialog, EditGroupEvent, Next, StoredGroup};
+use crate::group_settings::GroupChoices;
 
 /// The stored group `id` as the dialog opens with it, without its pictures, and the pictures of
 /// every stored character. A deleted member, which only a group stored before a deletion left

@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use adamantine_core::group_chat::MIN_GROUP_SIZE;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingPreset};
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
@@ -194,13 +193,9 @@ impl NewChatWizard {
         &self.finalize.group
     }
 
-    fn makes_group(&self) -> bool {
-        self.chosen_characters().len() >= MIN_GROUP_SIZE
-    }
-
     /// Whether the group's Scenario field is expanded over the rest of the step.
     fn scenario_expanded(&self, cx: &App) -> bool {
-        self.makes_group() && self.finalize.group.read(cx).is_expanded(cx)
+        self.character.cast.is_group() && self.finalize.group.read(cx).is_expanded(cx)
     }
 
     /// The control the step starts on.
@@ -214,17 +209,13 @@ impl NewChatWizard {
 
     /// Gives the group's settings the chosen characters, which the step is about to show.
     pub(super) fn prepare_finalize(&mut self, cx: &mut Context<Self>) {
-        if !self.makes_group() {
+        let cast = &self.character.cast;
+        if !cast.is_group() {
             return;
         }
-        let members = self
-            .chosen_entries()
-            .into_iter()
-            .map(|entry| (entry.id.clone(), entry.name.clone().into()))
-            .collect();
         self.finalize
             .group
-            .update(cx, |group, cx| group.set_members(members, cx));
+            .update(cx, |group, cx| group.set_members(cast.members(), cx));
     }
 
     fn preset_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -270,7 +261,7 @@ impl NewChatWizard {
             .when(!expanded, |step| {
                 step.overflow_y_scroll().child(self.preset_section(cx))
             })
-            .when(self.makes_group(), |step| {
+            .when(self.character.cast.is_group(), |step| {
                 step.child(self.finalize.group.clone())
             })
     }

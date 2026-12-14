@@ -2686,6 +2686,22 @@ pub(crate) fn corrupt_stored_card(name: &str) {
         .expect("the card is corrupted");
 }
 
+/// Gives the card `name` the name `other` behind the app's back, as only a damaged database
+/// can: the index that keeps names unique is dropped first.
+pub(crate) fn rename_to_a_taken_name(name: &str, other: &str) {
+    let db = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    db.execute_batch("DROP INDEX idx_characters_name_key")
+        .expect("the index is dropped");
+    let renamed = db
+        .execute(
+            "UPDATE characters SET name = ?1 WHERE name = ?2",
+            [other, name],
+        )
+        .expect("the card is renamed");
+    assert_eq!(renamed, 1);
+}
+
 /// Serves one streamed reply per completions request, in the order given.
 pub(crate) fn mount_replies(runtime: &Runtime, server: &MockServer, replies: &[&str]) {
     for reply in replies {

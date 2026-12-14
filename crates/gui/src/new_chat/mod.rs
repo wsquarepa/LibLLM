@@ -15,7 +15,6 @@ use std::sync::Arc;
 use adamantine_app::characters::{LibraryEntry, PersonaEntry};
 use adamantine_app::data_operation::DataOperations;
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::SamplingPreset;
 use gpui::{
@@ -38,6 +37,7 @@ use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape};
 use crate::dialog_controls::{
     CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
 };
+use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
 use crate::library::{FocusFilter, GRID_RING, NO_DESCRIPTION, PictureRequest, written};
 use crate::theme::type_scale::{HEADING_SIZE, SUPPORTING_SIZE};
@@ -134,14 +134,7 @@ pub(crate) struct ChosenChat {
 #[derive(Clone, Debug)]
 pub(crate) enum ChosenCast {
     Character(CharacterId),
-    Group {
-        /// In cast order.
-        members: Vec<CharacterId>,
-        /// By member name.
-        talkativeness: HashMap<String, f32>,
-        chat_mode: ChatMode,
-        scenario: String,
-    },
+    Group(GroupChoices),
 }
 
 pub(crate) enum WizardEvent {
@@ -151,8 +144,6 @@ pub(crate) enum WizardEvent {
     ImportCharacter,
     CreateCharacter,
     LoadPictures(Vec<PictureRequest>),
-    /// Whether these characters can make a group. Answered by [`NewChatWizard::cast_checked`].
-    CheckCast(Vec<CharacterId>),
     /// Answered by closing the wizard, or by [`NewChatWizard::fail`].
     Create(ChosenChat),
     /// Answered by [`NewChatWizard::choose_preset`] once the editor saves a new preset.
@@ -326,9 +317,9 @@ impl NewChatWizard {
     /// The error shown in the footer: why the chat could not be stored, or else on the character step,
     /// why the characters cannot make a group, and on the persona step, why the default persona
     /// is not preselected.
-    pub fn error(&self) -> Option<&str> {
-        self.failure.as_deref().or_else(|| match self.step {
-            Step::Character => self.character.problem(),
+    pub fn error(&self) -> Option<SharedString> {
+        self.failure.clone().or_else(|| match self.step {
+            Step::Character => self.character.cast.problem(),
             Step::Persona => self.persona.problem(),
             Step::Finalize => None,
         })
@@ -339,7 +330,7 @@ impl NewChatWizard {
     pub fn summary(&self) -> Option<String> {
         match self.step {
             Step::Character if self.offer.characters.is_empty() => Some(NO_CHARACTERS.to_owned()),
-            Step::Character => Some(match self.chosen_characters().len() {
+            Step::Character => Some(match self.character.cast.members().len() {
                 0 => CHOOSE_A_CHARACTER.to_owned(),
                 1 => "1 character selected".to_owned(),
                 count => format!("{count} characters selected"),
@@ -358,7 +349,7 @@ impl NewChatWizard {
 
     /// Who the last step says the chat is with.
     fn subject(&self) -> Option<Subject<'_>> {
-        match self.chosen_entries().as_slice() {
+        match self.character.cast.members() {
             [] => None,
             [character] => Some(Subject::Character(&character.name)),
             members => Some(Subject::Group {
@@ -406,7 +397,7 @@ impl NewChatWizard {
         self.failure = None;
         self.note = None;
         match step {
-            Step::Character => self.drop_deleted_choices(cx),
+            Step::Character => self.drop_deleted_choices(),
             Step::Persona => {}
             Step::Finalize => self.prepare_finalize(cx),
         }
@@ -416,7 +407,10 @@ impl NewChatWizard {
 
     fn can_advance(&self) -> bool {
         match self.step {
-            Step::Character => self.character.cast_passed(),
+            Step::Character => {
+                let cast = &self.character.cast;
+                !cast.members().is_empty() && cast.problem().is_none()
+            }
             Step::Persona => *self.persona() != PersonaPick::Undecided,
             Step::Finalize => !self.creating,
         }
@@ -435,18 +429,11 @@ impl NewChatWizard {
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
-        let cast = match self.chosen_characters() {
+        let chosen = &self.character.cast;
+        let cast = match chosen.members() {
             [] => return,
-            [character] => ChosenCast::Character(character.clone()),
-            members => {
-                let group = self.group_settings().read(cx);
-                ChosenCast::Group {
-                    members: members.to_vec(),
-                    talkativeness: group.talkativeness(),
-                    chat_mode: group.chat_mode(),
-                    scenario: group.scenario(cx),
-                }
-            }
+            [character] => ChosenCast::Character(character.id.clone()),
+            _ => ChosenCast::Group(self.group_settings().read(cx).choices(chosen, cx)),
         };
         let persona = match self.persona() {
             PersonaPick::Undecided => return,
@@ -576,8 +563,8 @@ impl NewChatWizard {
                     selector: WIZARD_ERROR_SELECTOR,
                     details_selector: WIZARD_ERROR_DETAILS_SELECTOR,
                     title: TITLE,
-                    reason: reason.to_owned().into(),
-                    report: reason.to_owned().into(),
+                    report: reason.clone(),
+                    reason,
                 }),
                 // The persona's name sits beside the button that moves on with it.
                 (None, Step::Persona) => footer.child(spacer).children(summary),

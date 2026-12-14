@@ -27,12 +27,13 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 use uuid::Uuid;
 
 use crate::app_view::AppView;
+use crate::cast::{Cast, CastMember};
 use crate::confirm::{self, UnsavedChoice};
 use crate::detail_panel::section_label;
 use crate::dialog_controls::{
     CutLine, DIALOG_BORDER, close_button, dialog_size, labelled_button, search_field,
 };
-use crate::group_settings::GroupSettings;
+use crate::group_settings::{GroupChoices, GroupSettings};
 use crate::keyboard::EDIT_GROUP_CONTEXT;
 use crate::new_chat::DIALOG_MINIMUM_SIZE;
 use crate::portrait::portrait;
@@ -91,17 +92,6 @@ pub(crate) struct StoredGroup {
     pub(crate) pictures: HashMap<CharacterId, Arc<Image>>,
 }
 
-/// What the dialog shows chosen, as Save stores it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct GroupChoices {
-    /// In cast order.
-    pub(crate) members: Vec<CharacterId>,
-    /// By member name.
-    pub(crate) talkativeness: HashMap<String, f32>,
-    pub(crate) chat_mode: ChatMode,
-    pub(crate) scenario: String,
-}
-
 /// What the app goes on to from the dialog, which is still open then so that what takes its place
 /// takes over where the focus returns to. It closes afterwards if nothing has.
 pub(crate) type Next = Rc<dyn Fn(&mut AppView, &mut Window, &mut Context<AppView>)>;
@@ -155,19 +145,11 @@ impl EditTab {
     }
 }
 
-/// A character as the Cast tab lists it.
-#[derive(Clone)]
-struct Listed {
-    id: CharacterId,
-    name: SharedString,
-}
-
 pub struct EditGroupDialog {
     tab: EditTab,
-    /// In cast order.
-    members: Vec<Listed>,
+    members: Cast,
     /// Every character that can join: the readable stored cards, in the Library's order.
-    joinable: Vec<Listed>,
+    joinable: Vec<CastMember>,
     pictures: HashMap<CharacterId, Arc<Image>>,
     /// What the dialog opened with, which Escape compares against before closing.
     opening: GroupChoices,
@@ -200,14 +182,10 @@ impl EditGroupDialog {
                 cx.notify();
             }
         });
-        let members: Vec<Listed> = stored
-            .members
-            .iter()
-            .map(|(id, name, _)| Listed {
-                id: id.clone(),
-                name: name.clone().into(),
-            })
-            .collect();
+        let members = Cast::stored(stored.members.iter().map(|(id, name, _)| CastMember {
+            id: id.clone(),
+            name: name.clone().into(),
+        }));
         let seeded = stored
             .members
             .into_iter()
@@ -220,12 +198,12 @@ impl EditGroupDialog {
             .characters
             .into_iter()
             .filter(|entry| entry.problem.is_none())
-            .map(|entry| Listed {
+            .map(|entry| CastMember {
                 id: entry.id,
                 name: entry.name.into(),
             })
             .collect();
-        let opening = choices(&members, settings.read(cx), cx);
+        let opening = settings.read(cx).choices(&members, cx);
         Self {
             tab: EditTab::Cast,
             members,
@@ -243,15 +221,12 @@ impl EditGroupDialog {
 
     /// The members, in cast order.
     pub fn members(&self) -> Vec<CharacterId> {
-        self.members
-            .iter()
-            .map(|member| member.id.clone())
-            .collect()
+        self.members.ids()
     }
 
     /// Whether a member can be removed, which it cannot once the group is down to two.
     pub fn can_remove(&self) -> bool {
-        self.members.len() > MIN_GROUP_SIZE
+        self.members.members().len() > MIN_GROUP_SIZE
     }
 
     /// The sliders, speaker mode and scenario of the Settings tab.
@@ -260,8 +235,8 @@ impl EditGroupDialog {
     }
 
     /// Why the last Save failed.
-    pub fn error(&self) -> Option<&str> {
-        self.failure.as_deref()
+    pub fn error(&self) -> Option<SharedString> {
+        self.failure.clone()
     }
 
     /// Says why what Save asked for could not be stored, and takes input again.
@@ -281,7 +256,7 @@ impl EditGroupDialog {
     }
 
     fn choices(&self, cx: &App) -> GroupChoices {
-        choices(&self.members, self.settings.read(cx), cx)
+        self.settings.read(cx).choices(&self.members, cx)
     }
 
     /// Whether anything differs from what the dialog opened with.
@@ -343,13 +318,8 @@ impl EditGroupDialog {
         cx.notify();
     }
 
-    fn add(&mut self, member: Listed, cx: &mut Context<Self>) {
-        if self.members.len() >= MAX_GROUP_SIZE
-            || self.members.iter().any(|listed| listed.id == member.id)
-        {
-            return;
-        }
-        self.members.push(member);
+    fn add(&mut self, member: CastMember, cx: &mut Context<Self>) {
+        self.members.add(member);
         self.cast_changed(cx);
     }
 
@@ -357,16 +327,12 @@ impl EditGroupDialog {
         if !self.can_remove() {
             return;
         }
-        self.members.retain(|member| member.id != *id);
+        self.members.remove(id);
         self.cast_changed(cx);
     }
 
     fn cast_changed(&mut self, cx: &mut Context<Self>) {
-        let members = self
-            .members
-            .iter()
-            .map(|member| (member.id.clone(), member.name.clone()))
-            .collect();
+        let members = self.members.members();
         self.settings
             .update(cx, |settings, cx| settings.set_members(members, cx));
         cx.notify();
@@ -413,7 +379,7 @@ impl EditGroupDialog {
         )
     }
 
-    fn member_row(&self, member: &Listed, cx: &Context<Self>) -> Div {
+    fn member_row(&self, member: &CastMember, cx: &Context<Self>) -> Div {
         let id = member.id.clone();
         let selector = edit_group_remove_selector(member.id.uuid());
         let remove = labelled_button(SharedString::from(selector.clone()), None, "Remove", None)
@@ -425,19 +391,19 @@ impl EditGroupDialog {
             .child(remove.debug_selector(move || selector))
     }
 
-    fn joinable_row(&self, listed: &Listed, cx: &Context<Self>) -> Div {
+    fn joinable_row(&self, listed: &CastMember, cx: &Context<Self>) -> Div {
         let joining = listed.clone();
         let selector = edit_group_add_selector(listed.id.uuid());
         let add = labelled_button(SharedString::from(selector.clone()), None, "Add", None)
             .ghost()
             .accessibility_label(format!("Add {}", listed.name))
-            .disabled(self.members.len() >= MAX_GROUP_SIZE)
+            .disabled(self.members.is_full())
             .on_click(cx.listener(move |dialog, _, _, cx| dialog.add(joining.clone(), cx)));
         self.character_row(listed)
             .child(add.debug_selector(move || selector))
     }
 
-    fn character_row(&self, listed: &Listed) -> Div {
+    fn character_row(&self, listed: &CastMember) -> Div {
         h_flex()
             .gap(ROW_GAP)
             .child(portrait(
@@ -459,7 +425,7 @@ impl EditGroupDialog {
         let joinable: Vec<Div> = self
             .joinable
             .iter()
-            .filter(|listed| !self.members.iter().any(|member| member.id == listed.id))
+            .filter(|listed| !self.members.contains(&listed.id))
             .filter(|listed| listed.name.to_lowercase().contains(&query))
             .map(|listed| self.joinable_row(listed, cx))
             .collect();
@@ -480,16 +446,17 @@ impl EditGroupDialog {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                         "{} of {MAX_GROUP_SIZE} members",
-                        self.members.len()
+                        self.members.members().len()
                     )),
             )
             .children(
                 self.members
+                    .members()
                     .iter()
                     .map(|member| self.member_row(member, cx)),
             )
             .when(!self.can_remove(), |list| list.child(note(AT_LEAST_TWO)))
-            .when(self.members.len() >= MAX_GROUP_SIZE, |list| {
+            .when(self.members.is_full(), |list| {
                 list.child(note(AT_MOST_EIGHT))
             });
         let nothing_to_add = joinable.is_empty();
@@ -562,22 +529,13 @@ impl EditGroupDialog {
                     selector: EDIT_GROUP_ERROR_SELECTOR,
                     details_selector: EDIT_GROUP_ERROR_DETAILS_SELECTOR,
                     title: TITLE,
-                    reason: reason.to_owned().into(),
-                    report: reason.to_owned().into(),
+                    report: reason.clone(),
+                    reason,
                 }),
                 None => footer.child(div().flex_1()),
             })
             .child(cancel.debug_selector(|| EDIT_GROUP_CANCEL_SELECTOR.to_owned()))
             .child(save.debug_selector(|| EDIT_GROUP_SAVE_SELECTOR.to_owned()))
-    }
-}
-
-fn choices(members: &[Listed], settings: &GroupSettings, cx: &App) -> GroupChoices {
-    GroupChoices {
-        members: members.iter().map(|member| member.id.clone()).collect(),
-        talkativeness: settings.talkativeness(),
-        chat_mode: settings.chat_mode(),
-        scenario: settings.scenario(cx),
     }
 }
 

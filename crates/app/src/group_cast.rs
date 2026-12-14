@@ -1,7 +1,7 @@
 //! A group's cast as it is created: the one check of its members and talkativeness that the
 //! creation wizard, Edit group… and `admc` share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::{
@@ -43,6 +43,20 @@ impl CastError {
     }
 }
 
+/// Errors with [`CastError::DuplicateName`], which gives the later name, when two of `names` are the
+/// same in any case.
+pub fn check_distinct_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), CastError> {
+    let mut taken = HashSet::new();
+    for name in names {
+        if !taken.insert(folded_name(name)) {
+            return Err(CastError::DuplicateName {
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The cast of a new group of `members`, in order, each with the talkativeness `talkativeness`
 /// gives under its name (compared in any case), clamped into 0 to 1, or
 /// [`DEFAULT_TALKATIVENESS`], and the action value a member starts with: 1 / talkativeness.
@@ -74,14 +88,9 @@ pub fn validate_cast(
         if card.deleted {
             return Err(CastError::DeletedCharacter { name: card.name });
         }
-        if names
-            .iter()
-            .any(|name: &String| folded_name(name) == folded_name(&card.name))
-        {
-            return Err(CastError::DuplicateName { name: card.name });
-        }
         names.push(card.name);
     }
+    check_distinct_names(names.iter().map(String::as_str))?;
     let mut sorted: Vec<(&String, &f32)> = talkativeness.iter().collect();
     sorted.sort_unstable_by_key(|(name, _)| *name);
     let mut given: HashMap<String, (&String, f32)> = HashMap::new();

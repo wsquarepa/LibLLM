@@ -63,7 +63,6 @@ pub(super) enum Read {
     SamplingChip,
     PromptChip,
     WorldBookChip,
-    WizardCast,
     /// The cards an open wizard refuses.
     UnreadableCards,
     /// The presets turns are built from.

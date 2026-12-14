@@ -209,8 +209,8 @@ impl PersonaStep {
         self.filter.read(cx).focus_handle(cx)
     }
 
-    pub(super) fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+    pub(super) fn problem(&self) -> Option<SharedString> {
+        self.problem.clone()
     }
 
     /// The name of the chosen persona, or `None` without one.

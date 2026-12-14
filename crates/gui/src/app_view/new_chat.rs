@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adamantine_app::characters;
-use adamantine_app::group_cast::validate_cast;
 use adamantine_app::sessions_store::{self, NewChat, NewGroup, SessionStoreError};
 use adamantine_config::ConfigError;
 use adamantine_core::character::CharacterId;
@@ -54,17 +53,12 @@ fn store_chat(db: &mut Database, chosen: &ChosenChat) -> Result<String, SessionS
             };
             sessions_store::create_chat(db, &chat)
         }
-        ChosenCast::Group {
-            members,
-            talkativeness,
-            chat_mode,
-            scenario,
-        } => {
+        ChosenCast::Group(choices) => {
             let group = NewGroup {
-                members,
-                talkativeness,
-                chat_mode: *chat_mode,
-                scenario: Some(scenario),
+                members: &choices.members,
+                talkativeness: &choices.talkativeness,
+                chat_mode: choices.chat_mode,
+                scenario: Some(&choices.scenario),
                 persona,
                 sampling_preset,
             };
@@ -145,9 +139,6 @@ impl AppView {
                 WizardEvent::LoadPictures(requests) => {
                     view.load_card_pictures(wizard, requests.clone(), cx);
                 }
-                WizardEvent::CheckCast(members) => {
-                    view.check_wizard_cast(wizard, members.clone(), cx);
-                }
                 WizardEvent::Create(chosen) => {
                     let (wizard, chosen) = (wizard.clone(), chosen.clone());
                     view.leave_session(window, cx, move |view, window, cx| {
@@ -178,46 +169,6 @@ impl AppView {
         let modal = Modal::NewChat(wizard.clone());
         self.open_modal(modal, &returns_focus, events, window, cx);
         window.focus(&wizard.read(cx).step_focus(cx), cx);
-    }
-
-    /// Reads the cards of `members` off the foreground and tells the wizard whether they can
-    /// make a group.
-    fn check_wizard_cast(
-        &mut self,
-        wizard: &Entity<NewChatWizard>,
-        members: Vec<CharacterId>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.session.open.is_none() {
-            return;
-        }
-        let checked = members.clone();
-        let wizard = wizard.downgrade();
-        self.read(
-            Read::WizardCast,
-            move |db| {
-                validate_cast(db, &checked, &HashMap::new())?;
-                Ok::<_, SessionStoreError>(())
-            },
-            move |_, checked, _, cx| {
-                let problem = checked.err().map(|error| {
-                    let refused = matches!(
-                        error.downcast_ref::<SessionStoreError>(),
-                        Some(SessionStoreError::Cast(cast)) if cast.is_refusal()
-                    );
-                    if refused {
-                        tracing::info!(error = %error_chain(error.as_ref()), result = "refused", "app_view.new_chat_cast");
-                    } else {
-                        tracing::error!(error = %error_chain(error.as_ref()), "app_view.new_chat_cast");
-                    }
-                    format!("{error:#}")
-                });
-                wizard
-                    .update(cx, |wizard, cx| wizard.cast_checked(&members, problem, cx))
-                    .ok();
-            },
-            cx,
-        );
     }
 
     /// Stores the chat the wizard asked for off the foreground, then closes the wizard and opens

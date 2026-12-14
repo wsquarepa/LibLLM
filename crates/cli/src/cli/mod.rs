@@ -114,7 +114,7 @@ pub enum DbSubcommand {
         /// Output format
         #[arg(long, default_value = "table")]
         format: String,
-        /// SQL statement to execute
+        /// SQL statement to execute, with or without its final `;`
         query: String,
     },
     /// Open an interactive SQL REPL

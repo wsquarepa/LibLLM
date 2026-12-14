@@ -6,14 +6,10 @@ use anyhow::{Context, Result};
 
 use super::DbContext;
 use super::format::Format;
-use super::parser::{is_single_statement, touches_query_only_pragma};
+use super::parser::{single_statement, touches_query_only_pragma};
 
 pub fn run(ctx: &mut DbContext, write: bool, format: &str, query: &str) -> Result<()> {
-    if !is_single_statement(query) {
-        anyhow::bail!(
-            "db sql accepts a single statement; use db shell or .read for multi-statement scripts"
-        );
-    }
+    single_statement(query)?;
     if !write && touches_query_only_pragma(query) {
         anyhow::bail!(
             "PRAGMA query_only cannot be modified in read-only mode; \

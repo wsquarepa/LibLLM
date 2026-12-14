@@ -229,7 +229,7 @@ admc db dump backup.db
 admc db import edited.db
 ```
 
-`sql` runs one statement, which must end with `;`. `--format` prints its rows as `table` (the default), `pipe`, `csv` or `json`. Without `--write`, `sql` and `shell` are read-only. With it, `shell` still starts read-only until you type `.write on`.
+`sql` runs one statement, with or without its final `;`. `--format` prints its rows as `table` (the default), `pipe`, `csv` or `json`. Without `--write`, `sql` and `shell` are read-only. With it, `shell` still starts read-only until you type `.write on`.
 
 `shell` has dot-commands; `.help` lists them. It keeps your SQL statements in `<data_dir>/.db_shell_history`, which is **not encrypted**, so SQL that quotes your messages stays readable there. A statement that starts with a space is not kept, and `--private` keeps none.
 

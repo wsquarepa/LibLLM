@@ -5,9 +5,19 @@
 //! parenthesised expression. The shell uses it to decide when to stop
 //! accumulating continuation lines.
 //!
-//! `is_single_statement` returns true when the buffer contains exactly one
-//! top-level `;` and everything after it is whitespace or comments. The one-shot
-//! `db sql` runner uses this to reject multi-statement input.
+//! `single_statement` accepts one statement, whose `;` may be left out. The one-shot
+//! `db sql` runner uses it to reject multi-statement and blank input.
+
+use thiserror::Error;
+
+/// Why [`single_statement`] refuses SQL.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum NotOneStatement {
+    #[error("db sql needs a SQL statement; the one given is blank")]
+    Blank,
+    #[error("db sql accepts a single statement; use db shell or .read for multi-statement scripts")]
+    Several,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LexState {
@@ -115,16 +125,20 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// True iff `buf` contains at least one top-level `;` outside of any
-/// quoted string, comment, or paren group.
-pub fn is_statement_complete(buf: &str) -> bool {
+/// Where the first statement of `buf` ends: just after its first `;` outside of any quoted
+/// string, comment, or paren group, if there is one.
+fn first_statement_end(buf: &str) -> Option<usize> {
     let mut cursor = Cursor::new(buf);
     while cursor.idx < cursor.bytes.len() {
         if cursor.step() {
-            return true;
+            return Some(cursor.idx);
         }
     }
-    false
+    None
+}
+
+pub fn is_statement_complete(buf: &str) -> bool {
+    first_statement_end(buf).is_some()
 }
 
 /// True iff the slice contains only ASCII whitespace, SQL line comments (`--`),
@@ -171,17 +185,20 @@ pub fn touches_query_only_pragma(buf: &str) -> bool {
             .is_some_and(|tail| tail.trim_start().starts_with("query_only"))
 }
 
-/// True iff `buf` contains exactly one top-level `;` and the trailing tail
-/// (after that semicolon) consists only of whitespace and comments.
-pub fn is_single_statement(buf: &str) -> bool {
-    let mut cursor = Cursor::new(buf);
-    while cursor.idx < cursor.bytes.len() {
-        if cursor.step() {
-            let tail = &buf[cursor.idx..];
-            return is_whitespace_or_comment_only(tail);
-        }
+/// Accepts `buf` when it holds one statement, with or without its `;`, and nothing after it but
+/// whitespace and comments.
+pub fn single_statement(buf: &str) -> Result<(), NotOneStatement> {
+    let (statement, rest) = match first_statement_end(buf) {
+        Some(end) => (&buf[..end - 1], &buf[end..]),
+        None => (buf, ""),
+    };
+    if !is_whitespace_or_comment_only(rest) {
+        Err(NotOneStatement::Several)
+    } else if is_whitespace_or_comment_only(statement) {
+        Err(NotOneStatement::Blank)
+    } else {
+        Ok(())
     }
-    false
 }
 
 #[cfg(test)]
@@ -189,113 +206,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn complete_simple() {
-        assert!(is_statement_complete("SELECT 1;"));
+    fn a_statement_is_complete_at_its_first_top_level_semicolon() {
+        for (sql, complete) in [
+            ("SELECT\n  1\n;", true),
+            ("SELECT 1", false),
+            ("SELECT 'abc;", false),
+            ("SELECT 'it''s';", true),
+            ("SELECT /* hi; */ 1", false),
+            ("SELECT /* hi */ 1;", true),
+            ("SELECT 1 -- hi;", false),
+            ("SELECT 1 -- hi\n;", true),
+            ("SELECT (1; 2)", false),
+            (r#"SELECT "col;name" FROM t;"#, true),
+            (r#"SELECT "col;name"#, false),
+        ] {
+            assert_eq!(is_statement_complete(sql), complete, "{sql}");
+        }
     }
 
     #[test]
-    fn complete_multiline() {
-        assert!(is_statement_complete("SELECT\n  1\n;"));
-    }
-
-    #[test]
-    fn incomplete_no_semicolon() {
-        assert!(!is_statement_complete("SELECT 1"));
-    }
-
-    #[test]
-    fn incomplete_inside_string() {
-        assert!(!is_statement_complete("SELECT 'abc;"));
-    }
-
-    #[test]
-    fn complete_after_escaped_quote() {
-        assert!(is_statement_complete("SELECT 'it''s';"));
-    }
-
-    #[test]
-    fn incomplete_inside_block_comment() {
-        assert!(!is_statement_complete("SELECT /* hi; */ 1"));
-    }
-
-    #[test]
-    fn complete_after_block_comment() {
-        assert!(is_statement_complete("SELECT /* hi */ 1;"));
-    }
-
-    #[test]
-    fn incomplete_inside_line_comment() {
-        assert!(!is_statement_complete("SELECT 1 -- hi;"));
-    }
-
-    #[test]
-    fn complete_after_line_comment_with_newline() {
-        assert!(is_statement_complete("SELECT 1 -- hi\n;"));
-    }
-
-    #[test]
-    fn incomplete_inside_parens() {
-        assert!(!is_statement_complete("SELECT (1; 2)"));
-    }
-
-    #[test]
-    fn complete_after_double_quoted_identifier() {
-        assert!(is_statement_complete(r#"SELECT "col;name" FROM t;"#));
-    }
-
-    #[test]
-    fn incomplete_inside_double_quoted_identifier() {
-        assert!(!is_statement_complete(r#"SELECT "col;name"#));
-    }
-
-    #[test]
-    fn single_one_statement() {
-        assert!(is_single_statement("SELECT 1;"));
-    }
-
-    #[test]
-    fn single_with_trailing_whitespace() {
-        assert!(is_single_statement("SELECT 1;   \n  "));
-    }
-
-    #[test]
-    fn single_with_trailing_line_comment() {
-        assert!(is_single_statement("SELECT 1; -- bye\n"));
-    }
-
-    #[test]
-    fn single_with_trailing_block_comment() {
-        assert!(is_single_statement("SELECT 1; /* bye */"));
-    }
-
-    #[test]
-    fn single_rejects_two_statements() {
-        assert!(!is_single_statement("SELECT 1; SELECT 2;"));
-    }
-
-    #[test]
-    fn single_accepts_inner_semicolon_in_string() {
-        assert!(is_single_statement("SELECT 'a;b';"));
-    }
-
-    #[test]
-    fn single_rejects_no_terminator() {
-        assert!(!is_single_statement("SELECT 1"));
-    }
-
-    #[test]
-    fn single_rejects_trailing_statement_no_second_semicolon() {
-        assert!(!is_single_statement("SELECT 1; SELECT 2"));
-    }
-
-    #[test]
-    fn single_accepts_trailing_line_comment_with_newline() {
-        assert!(is_single_statement("SELECT 1;\n-- trailing comment only"));
-    }
-
-    #[test]
-    fn single_rejects_statement_after_trailing_comment() {
-        assert!(!is_single_statement("SELECT 1;\n-- comment\nSELECT 2"));
+    fn a_single_statement_needs_no_semicolon_and_nothing_may_follow_it() {
+        for (sql, accepted) in [
+            ("SELECT 1", Ok(())),
+            ("SELECT 1 -- bye;", Ok(())),
+            ("SELECT 1;   \n  ", Ok(())),
+            ("SELECT 1; /* bye */ -- bye\n", Ok(())),
+            ("SELECT 'a;b'", Ok(())),
+            ("SELECT 1; SELECT 2;", Err(NotOneStatement::Several)),
+            ("SELECT 1; SELECT 2", Err(NotOneStatement::Several)),
+            ("SELECT 1;\n-- and\nSELECT 2", Err(NotOneStatement::Several)),
+            ("", Err(NotOneStatement::Blank)),
+            (" \n-- nothing\n", Err(NotOneStatement::Blank)),
+            (" ; ", Err(NotOneStatement::Blank)),
+        ] {
+            assert_eq!(single_statement(sql), accepted, "{sql:?}");
+        }
     }
 
     #[test]

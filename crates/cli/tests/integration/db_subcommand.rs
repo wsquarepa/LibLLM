@@ -677,28 +677,30 @@ fn sql_write_allows_update() {
 }
 
 #[test]
-fn sql_rejects_multi_statement() {
+fn sql_runs_one_statement_with_or_without_its_semicolon_and_names_what_else_it_got() {
     let dir = common::temp_dir();
-    let data_dir = dir.path();
-    common::seed_persona_db(&data_dir.join("data.db"));
+    common::seed_persona_db(&dir.path().join("data.db"));
 
-    let output = Command::new(client_bin())
-        .args([
-            "-d",
-            data_dir.to_str().unwrap(),
-            "--no-encrypt",
-            "db",
-            "sql",
-            "SELECT 1; SELECT 2;",
-        ])
-        .output()
-        .expect("spawn client");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("single statement"),
-        "expected single-statement error, got: {stderr}"
-    );
+    for (query, expected) in [
+        ("SELECT 1 AS one", Ok("one\n1\n")),
+        ("SELECT 1 AS one;", Ok("one\n1\n")),
+        ("SELECT 1; SELECT 2;", Err("single statement")),
+        (" ", Err("blank")),
+    ] {
+        let output = Command::new(client_bin())
+            .arg("-d")
+            .arg(dir.path())
+            .args(["--no-encrypt", "db", "sql", "--format", "csv", query])
+            .output()
+            .expect("spawn client");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), expected.is_ok(), "{stderr}");
+        match expected {
+            Ok(rows) => assert_eq!(String::from_utf8_lossy(&output.stdout), rows),
+            Err(reason) => assert!(stderr.contains(reason), "{query:?}: {stderr}"),
+        }
+    }
 }
 
 #[test]

@@ -32,15 +32,7 @@ To [save or resume a conversation](docs/usage.md#persistent-scripted-conversatio
 
 Bug reports and feature requests: [GitHub Issues](https://github.com/wsquarepa/Adamantine/issues)
 
-Local development uses the Rust stable toolchain:
-
-```sh
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets
-```
-
-The full verification suite (fmt, clippy, tests, docs) is also available as `cargo xtask ci`. It runs the tests with [cargo-nextest](https://nexte.st), which must be installed.
+Local development uses the Rust stable toolchain and [cargo-nextest](https://nexte.st). `cargo xtask ci` runs the full verification suite: formatting, clippy, tests and docs.
 
 ## License
 

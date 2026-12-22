@@ -13,7 +13,7 @@ use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
     COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR,
-    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STATUS_STOP_SELECTOR, attachment_chip_selector,
+    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector,
     author_selector, body_selector, thumbnail_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
@@ -2120,7 +2120,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
             chat.drawn_writing_status() == Some("Condensing conversation\u{2026}")
         })
     });
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(stored_file_summary(&id, STORED_TEXT), None);

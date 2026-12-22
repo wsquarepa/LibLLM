@@ -178,8 +178,6 @@ pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
 pub const WRITING_ACTIVITY_SELECTOR: &str = "chat-writing-activity";
 /// Names the live region of that line that announces who is replying in a group.
 pub const REPLYING_STATUS_SELECTOR: &str = "chat-replying-status";
-/// Names the "Stop (Esc)" text of that line.
-pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
 /// Names the mark on a reply that arrived but could not be stored.
 pub const UNSAVED_DRAFT_SELECTOR: &str = "chat-draft-unsaved";

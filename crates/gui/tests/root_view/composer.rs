@@ -9,8 +9,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    STATUS_STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
+    NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
@@ -305,14 +305,14 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
 }
 
 #[gpui::test]
-async fn the_status_lines_stop_text_stops_the_reply(cx: &mut TestAppContext) {
+async fn the_round_stop_button_stops_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = start_a_reply_from_ada(cx, &stream);
 
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
     wait_until(&mut visual, |_| stream.client_left());

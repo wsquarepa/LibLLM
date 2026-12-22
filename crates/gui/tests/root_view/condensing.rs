@@ -11,9 +11,9 @@ use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
     DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, EDIT_SAVE_WAITS,
-    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STATUS_STOP_SELECTOR, body_selector,
-    copy_selector, edit_selector, message_selector, summary_failure_selector,
-    summary_regenerate_selector, summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, body_selector, copy_selector,
+    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
+    summary_toggle_selector,
 };
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -341,7 +341,7 @@ fn cancelling_a_waiting_send_sends_without_a_summary(
 #[gpui::test]
 async fn stop_while_a_send_waits_cancels_condensing_and_sends(cx: &mut TestAppContext) {
     cancelling_a_waiting_send_sends_without_a_summary(cx, |visual| {
-        click(visual, STATUS_STOP_SELECTOR);
+        click(visual, STOP_SELECTOR);
     });
 }
 
@@ -879,7 +879,7 @@ async fn while_a_reply_streams_condensing_cannot_be_retried_and_stop_stops_the_r
     });
 
     click(&mut visual, CONDENSE_RETRY_SELECTOR);
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(
@@ -1828,7 +1828,7 @@ async fn cancelling_condensing_stores_no_file_summary_and_the_next_makes_it(
             && !file_prompts(&runtime, &server).is_empty()
     });
 
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    click(&mut visual, STOP_SELECTOR);
     wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
 
     assert_eq!(
@@ -1980,7 +1980,7 @@ async fn cancelling_a_regeneration_stores_no_file_summary_and_the_next_makes_it(
         status(&view, visual).as_deref() == Some(CONDENSING_STATUS)
     });
 
-    click(&mut visual, STATUS_STOP_SELECTOR);
+    click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(

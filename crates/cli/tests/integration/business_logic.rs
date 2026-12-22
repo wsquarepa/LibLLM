@@ -16,7 +16,6 @@ fn session_metadata_loads_without_interface_state() {
     card.author_note = Some(adamantine_core::author_note::AuthorNote {
         text: "Stay in character.".to_owned(),
         depth: 4,
-        at_top: false,
     });
     let alice = db.insert_character(&card).unwrap();
     let me = db

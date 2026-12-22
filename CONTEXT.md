@@ -102,7 +102,7 @@ _Avoid_: default world book
 An entry that activated in the last turn prompt sent for a session. Shown in the World books chip; not stored.
 
 **Author's note**:
-A short instruction injected as a system message at a fixed depth in the turn prompt, or above the history when pinned. A session has its own, and a character card may carry one that is injected in addition.
+A short instruction injected as a system message at a fixed depth in the turn prompt, or above the history at depth 0. A session has its own, and a character card may carry one that is injected in addition.
 
 **Preset**:
 A named bundle of settings, identified by a UUID and stored in the database. Instruct presets define the chat template, context presets define prompt assembly, and reasoning presets define how model thinking is handled. Each kind has a default that cannot be deleted. Instruct, context and reasoning presets are global: the Settings default of each kind applies to every session.

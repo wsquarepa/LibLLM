@@ -19,8 +19,8 @@ use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::character_editor::{
     CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
     CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CHARACTER_EDITOR_PIN_SELECTOR, CharacterEditor,
-    CharacterField, alternate_greeting_selector, remove_greeting_selector,
+    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, CharacterField,
+    alternate_greeting_selector, remove_greeting_selector,
 };
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
 use adamantine_gui::library::{
@@ -512,24 +512,22 @@ async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
     assert_eq!(stored_card(&ada).author_note, None);
 
     press(&mut visual, SELECT_ALL_KEYS);
-    type_into_focus(&mut visual, "2");
+    type_into_focus(&mut visual, "0");
     assert_eq!(depth_error(&view, &visual), None);
-    click_in_page(&mut visual, CHARACTER_EDITOR_PIN_SELECTOR);
     save(&mut visual);
     assert!(!editor_open(&view, &visual));
     assert_eq!(
         stored_card(&ada).author_note,
         Some(AuthorNote {
             text: "Stay formal.".to_owned(),
-            depth: 2,
-            at_top: true,
+            depth: 0,
         })
     );
 
     edit_ada(&mut visual);
     assert_eq!(
         in_editor(&view, &visual, |editor, cx| editor.depth(cx)),
-        "2"
+        "0"
     );
     write_field(&mut visual, CharacterField::AuthorsNote, "  ");
     save(&mut visual);

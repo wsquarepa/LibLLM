@@ -1,6 +1,6 @@
-//! The Prompt chip's author's note: the text, the depth and the pin the user edits in its menu,
-//! and the card's own note shown beside them. Nothing is a draft: the text is stored when its
-//! field loses focus or the menu closes, and the depth and the pin when they change.
+//! The Prompt chip's author's note: the text and the depth the user edits in its menu, and
+//! the card's own note shown beside them. Nothing is a draft: the text is stored when its
+//! field loses focus or the menu closes, and the depth when it changes.
 
 use adamantine_app::session_prompt::{CardNote, InvalidNoteDepth, parse_note_depth};
 use adamantine_core::author_note::AuthorNote;
@@ -10,7 +10,6 @@ use gpui::{
     ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::menu::{SECTION_PADDING, muted_line};
@@ -25,7 +24,6 @@ pub const PROMPT_NOTE_EXPAND_SELECTOR: &str = "prompt-note-expand";
 pub const PROMPT_DEPTH_SELECTOR: &str = "prompt-note-depth";
 /// Names the inline error under a depth outside the range.
 pub const PROMPT_DEPTH_ERROR_SELECTOR: &str = "prompt-note-depth-error";
-pub const PROMPT_PIN_SELECTOR: &str = "prompt-note-pin";
 /// Names the card's own note, shown read-only.
 pub const PROMPT_CARD_NOTE_SELECTOR: &str = "prompt-card-note";
 pub const PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR: &str = "prompt-card-note-edit-character";
@@ -38,10 +36,9 @@ const EXPANDED_NOTE_HEIGHT: Pixels = px(280.);
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
 
-/// Where a note lands, as the chip says it: "top" for a note pinned or at depth 0, otherwise
-/// "depth N".
+/// Where a note lands, as the chip says it: "top" for a note at depth 0, otherwise "depth N".
 pub(super) fn placement(note: &AuthorNote) -> String {
-    if note.at_top || note.depth == 0 {
+    if note.depth == 0 {
         "top".to_owned()
     } else {
         format!("depth {}", note.depth)
@@ -64,7 +61,6 @@ pub(super) struct NoteEditor {
     session_id: String,
     text: Entity<LongTextField>,
     depth: Entity<InputState>,
-    at_top: bool,
     /// The note as last handed to the owner to store, so that closing a menu whose text was
     /// already stored on blur stores nothing again.
     handed: AuthorNote,
@@ -110,7 +106,6 @@ impl NoteEditor {
             session_id,
             text,
             depth,
-            at_top: stored.at_top,
             handed: stored.clone(),
             retry: false,
             _subscriptions: [text_events, depth_events],
@@ -126,13 +121,11 @@ impl NoteEditor {
         parse_note_depth(self.depth.read(cx).value().as_str())
     }
 
-    /// The note the fields hold now. A depth that is not valid keeps the stored one, which the
-    /// pin may be hiding anyway.
+    /// The note the fields hold now. A depth that is not valid keeps the stored one.
     fn current(&self, cx: &App) -> AuthorNote {
         AuthorNote {
             text: self.text.read(cx).value(cx),
             depth: self.typed_depth(cx).unwrap_or(self.handed.depth),
-            at_top: self.at_top,
         }
     }
 
@@ -142,12 +135,7 @@ impl NoteEditor {
             text: self.text.clone(),
             depth: self.depth.clone(),
             expanded: self.text.read(cx).is_expanded(),
-            at_top: self.at_top,
-            depth_error: if self.at_top {
-                None
-            } else {
-                self.typed_depth(cx).err()
-            },
+            depth_error: self.typed_depth(cx).err(),
             card_note: card_note.clone(),
         }
     }
@@ -208,14 +196,6 @@ impl ComposerChips {
         }
     }
 
-    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut()) {
-            editor.at_top = !editor.at_top;
-            self.store_note(cx);
-            cx.notify();
-        }
-    }
-
     /// Whether the keyboard focus is in the open menu's note field.
     pub fn note_focused(&self, window: &Window, cx: &App) -> bool {
         self.menu
@@ -243,7 +223,6 @@ pub(super) struct NoteSection {
     text: Entity<LongTextField>,
     depth: Entity<InputState>,
     pub(super) expanded: bool,
-    at_top: bool,
     depth_error: Option<InvalidNoteDepth>,
     card_note: CardNote,
 }
@@ -253,27 +232,8 @@ impl NoteSection {
         &self.text
     }
 
-    /// The note's field, the depth and the pin, then the card's note or what stands in its place.
+    /// The note's field, the depth, then the card's note or what stands in its place.
     pub(super) fn drawn(&self, chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
-        let pin = {
-            let chips = chips.clone();
-            h_flex()
-                .gap(SECTION_PADDING)
-                .items_center()
-                .child(
-                    div()
-                        .debug_selector(|| PROMPT_PIN_SELECTOR.to_owned())
-                        .child(
-                            Switch::new(PROMPT_PIN_SELECTOR)
-                                .checked(self.at_top)
-                                .accessibility_label("Pin above history")
-                                .on_click(move |_, _, cx| {
-                                    chips.update(cx, |chips, cx| chips.toggle_pin(cx)).ok();
-                                }),
-                        ),
-                )
-                .child(div().text_size(SECONDARY_SIZE).child("Pin above history"))
-        };
         let depth = h_flex()
             .gap(SECTION_PADDING)
             .items_center()
@@ -285,8 +245,7 @@ impl NoteSection {
                     .child(
                         Input::new(&self.depth)
                             .small()
-                            .aria_label("Insert at depth")
-                            .disabled(self.at_top),
+                            .aria_label("Insert at depth"),
                     ),
             )
             .child(
@@ -321,14 +280,7 @@ impl NoteSection {
                     .child(self.text.clone())
                     .into_any_element(),
             ),
-            Some(
-                v_flex()
-                    .px(SECTION_PADDING)
-                    .gap(SECTION_PADDING)
-                    .child(depth)
-                    .child(pin)
-                    .into_any_element(),
-            ),
+            Some(div().px(SECTION_PADDING).child(depth).into_any_element()),
             card.map(|card| div().px(SECTION_PADDING).child(card).into_any_element()),
         ]
         .into_iter()
@@ -381,32 +333,30 @@ mod tests {
 
     use super::{chip_label, placement};
 
-    fn note(text: &str, depth: u32, at_top: bool) -> AuthorNote {
+    fn note(text: &str, depth: u32) -> AuthorNote {
         AuthorNote {
             text: text.to_owned(),
             depth,
-            at_top,
         }
     }
 
     #[test]
-    fn a_note_lands_at_the_top_when_pinned_or_at_depth_0_and_at_its_depth_otherwise() {
-        assert_eq!(placement(&note("x", 4, false)), "depth 4");
-        assert_eq!(placement(&note("x", 0, false)), "top");
-        assert_eq!(placement(&note("x", 4, true)), "top");
-        assert_eq!(placement(&note("x", 999, false)), "depth 999");
+    fn a_note_lands_at_the_top_at_depth_0_and_at_its_depth_otherwise() {
+        assert_eq!(placement(&note("x", 4)), "depth 4");
+        assert_eq!(placement(&note("x", 0)), "top");
+        assert_eq!(placement(&note("x", 999)), "depth 999");
     }
 
     #[test]
     fn the_chip_label_adds_the_notes_position_only_while_there_is_a_note() {
-        assert_eq!(chip_label("Roleplay", &note("", 4, false)), "Roleplay");
-        assert_eq!(chip_label("Roleplay", &note(" \n", 4, true)), "Roleplay");
+        assert_eq!(chip_label("Roleplay", &note("", 4)), "Roleplay");
+        assert_eq!(chip_label("Roleplay", &note(" \n", 0)), "Roleplay");
         assert_eq!(
-            chip_label("Roleplay", &note("Be brief.", 4, false)),
+            chip_label("Roleplay", &note("Be brief.", 4)),
             "Roleplay \u{b7} note at depth 4"
         );
         assert_eq!(
-            chip_label("Muse", &note("Be brief.", 4, true)),
+            chip_label("Muse", &note("Be brief.", 0)),
             "Muse \u{b7} note at top"
         );
     }

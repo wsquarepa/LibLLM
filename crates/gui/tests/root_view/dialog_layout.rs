@@ -21,7 +21,7 @@ use adamantine_gui::group_settings::{
 };
 use adamantine_gui::import_view::{IMPORT_COMMIT_SELECTOR, row_selector};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::character_editor::CHARACTER_EDITOR_PIN_SELECTOR;
+use adamantine_gui::library::character_editor::CHARACTER_EDITOR_DEPTH_SELECTOR;
 use adamantine_gui::library::context_editor::CONTEXT_EDITOR_EXPAND_SELECTOR;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_SAVE_SELECTOR};
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
@@ -320,7 +320,7 @@ fn has_preview(kind: Kind) -> bool {
 /// The last control of what an editor of `kind` shows first.
 fn last_fields(kind: Kind) -> Vec<&'static str> {
     match kind {
-        Kind::Character => vec![CHARACTER_EDITOR_PIN_SELECTOR],
+        Kind::Character => vec![CHARACTER_EDITOR_DEPTH_SELECTOR],
         Kind::Persona => vec!["persona-editor-description-expand"],
         Kind::SamplingPreset => vec![parameter_selector(Parameter::MaxTokens)],
         Kind::InstructPreset => vec![

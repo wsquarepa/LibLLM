@@ -40,7 +40,6 @@ type CharacterRow = (
     String,
     Option<String>,
     i64,
-    i64,
     Option<String>,
 );
 
@@ -97,12 +96,12 @@ fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -
         ; {
             let name = stored_name(CHARACTERS.kind, &card.name)?;
             let alternate_greetings = alternate_greetings_json(card)?;
-            let (note_text, note_depth, note_at_top) = author_note_columns(card.author_note.as_ref());
+            let (note_text, note_depth) = author_note_columns(card.author_note.as_ref());
             let renamed = load_character_name(conn, id)? != name;
             let changed = conn
                 .execute(
-                    "UPDATE characters SET name = ?1, name_key = ?2, description = ?3, personality = ?4, scenario = ?5, first_mes = ?6, mes_example = ?7, system_prompt = ?8, post_history_instructions = ?9, alternate_greetings = ?10, updated_at = ?11, author_note = ?12, author_note_depth = ?13, author_note_at_top = ?14, creator_notes = ?15
-                     WHERE id = ?16 AND deleted_at IS NULL",
+                    "UPDATE characters SET name = ?1, name_key = ?2, description = ?3, personality = ?4, scenario = ?5, first_mes = ?6, mes_example = ?7, system_prompt = ?8, post_history_instructions = ?9, alternate_greetings = ?10, updated_at = ?11, author_note = ?12, author_note_depth = ?13, creator_notes = ?14
+                     WHERE id = ?15 AND deleted_at IS NULL",
                     params![
                         name,
                         folded_name(name),
@@ -117,7 +116,6 @@ fn update_character(conn: &Connection, id: &CharacterId, card: &CharacterCard) -
                         now_iso8601(),
                         note_text,
                         note_depth,
-                        note_at_top,
                         card.about(),
                         id.to_string(),
                     ],
@@ -210,11 +208,11 @@ impl Database {
                 let name = stored_name(CHARACTERS.kind, &card.name)?;
                 let now = now_iso8601();
                 let alternate_greetings = alternate_greetings_json(card)?;
-                let (note_text, note_depth, note_at_top) = author_note_columns(card.author_note.as_ref());
+                let (note_text, note_depth) = author_note_columns(card.author_note.as_ref());
                 let picture_key = picture_png.map(picture_key);
                 self.conn.execute(
-                    "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, author_note_at_top, creator_notes, picture_png, picture_key)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    "INSERT INTO characters (id, name, name_key, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, alternate_greetings, created_at, updated_at, author_note, author_note_depth, creator_notes, picture_png, picture_key)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17)",
                     params![
                         id.to_string(),
                         name,
@@ -230,7 +228,6 @@ impl Database {
                         now,
                         note_text,
                         note_depth,
-                        note_at_top,
                         card.about(),
                         picture_png,
                         picture_key,
@@ -258,12 +255,11 @@ impl Database {
                 alternate_greetings_json,
                 author_note_text,
                 author_note_depth,
-                author_note_at_top,
                 creator_notes,
             ): CharacterRow = self.conn.query_row(
                 "SELECT name, description, personality, scenario, first_mes, mes_example,
                         system_prompt, post_history_instructions, alternate_greetings,
-                        author_note, author_note_depth, author_note_at_top, creator_notes
+                        author_note, author_note_depth, creator_notes
                  FROM characters WHERE id = ?1",
                 params![id.to_string()],
                 |row| {
@@ -280,7 +276,6 @@ impl Database {
                         row.get(9)?,
                         row.get(10)?,
                         row.get(11)?,
-                        row.get(12)?,
                     ))
                 },
             )
@@ -307,7 +302,6 @@ impl Database {
             let author_note = adamantine_core::author_note::AuthorNote::from_row_parts(
                 author_note_text,
                 depth,
-                author_note_at_top != 0,
             );
             Ok(CharacterCard {
                 name,
@@ -396,7 +390,7 @@ impl Database {
                     "UPDATE characters SET description = '', personality = '', scenario = '',
                          first_mes = '', mes_example = '', system_prompt = '',
                          post_history_instructions = '', alternate_greetings = '[]',
-                         author_note = NULL, author_note_depth = ?1, author_note_at_top = 0,
+                         author_note = NULL, author_note_depth = ?1,
                          creator_notes = NULL, picture_png = NULL, picture_key = NULL,
                          updated_at = ?2, deleted_at = ?2
                      WHERE id = ?3 AND deleted_at IS NULL",
@@ -560,8 +554,7 @@ mod tests {
         let mut card = make_card();
         card.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Stay in scene.".to_owned(),
-            depth: 2,
-            at_top: true,
+            depth: 0,
         });
         card.creator_notes = Some("About Aria.".to_owned());
         let aria = db
@@ -628,7 +621,6 @@ mod tests {
         card.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Stay in scene.".to_owned(),
             depth: 3,
-            at_top: false,
         });
 
         let id = db.insert_character_with_picture(&card, None).unwrap();
@@ -646,8 +638,7 @@ mod tests {
         let mut updated = card.clone();
         updated.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "edit later".to_owned(),
-            depth: 1,
-            at_top: true,
+            depth: 0,
         });
         db.update_character(&id, &updated).unwrap();
 

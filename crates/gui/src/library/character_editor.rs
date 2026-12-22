@@ -14,7 +14,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
@@ -41,7 +40,6 @@ pub const CHARACTER_EDITOR_GREETINGS_SELECTOR: &str = "character-editor-alternat
 pub const CHARACTER_EDITOR_ADD_GREETING_SELECTOR: &str = "character-editor-add-greeting";
 pub const CHARACTER_EDITOR_DEPTH_SELECTOR: &str = "character-editor-note-depth";
 pub const CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR: &str = "character-editor-note-depth-error";
-pub const CHARACTER_EDITOR_PIN_SELECTOR: &str = "character-editor-note-pin";
 
 const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
     picture: CHARACTER_EDITOR_PICTURE_SELECTOR,
@@ -248,7 +246,6 @@ pub struct CharacterEditor {
     /// The focus of "+ Add greeting", which takes it when the last greeting is removed.
     add_greeting_focus: FocusHandle,
     depth: Entity<InputState>,
-    pinned: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -308,7 +305,6 @@ impl CharacterEditor {
         }));
         let mut editor = Self {
             id,
-            pinned: note.is_some_and(|note| note.at_top),
             original: card,
             picture: DraftPicture::new(picture),
             head,
@@ -388,22 +384,9 @@ impl CharacterEditor {
         &self.fields[field.index()]
     }
 
-    /// The depth the field holds, or, for a pinned note, the depth the note keeps for when it is
-    /// unpinned: the one typed when it is one, else the one it started with.
+    /// The depth the field holds, or why it holds none.
     fn typed_depth(&self, cx: &App) -> Result<u32, InvalidNoteDepth> {
-        let typed = parse_note_depth(self.depth.read(cx).value().as_str());
-        if self.pinned {
-            Ok(typed.unwrap_or_else(|_| self.original_depth()))
-        } else {
-            typed
-        }
-    }
-
-    fn original_depth(&self) -> u32 {
-        self.original
-            .author_note
-            .as_ref()
-            .map_or(DEFAULT_DEPTH, |note| note.depth)
+        parse_note_depth(self.depth.read(cx).value().as_str())
     }
 
     /// The card the form spells, or why its depth cannot be saved. An author's note with blank
@@ -429,7 +412,6 @@ impl CharacterEditor {
             author_note: AuthorNote::from_row_parts(
                 Some(self.value(CharacterField::AuthorsNote, cx)),
                 depth,
-                self.pinned,
             ),
         })
     }
@@ -494,11 +476,6 @@ impl CharacterEditor {
         let row = self.greetings.remove(from);
         self.greetings.insert(to, row);
         self.renumber_greetings(cx);
-        self.changed(cx);
-    }
-
-    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
-        self.pinned = !self.pinned;
         self.changed(cx);
     }
 
@@ -599,9 +576,7 @@ impl CharacterEditor {
             .child(
                 marked(
                     CHARACTER_EDITOR_DEPTH_SELECTOR,
-                    Input::new(&self.depth)
-                        .aria_label("Insert at depth")
-                        .disabled(self.pinned),
+                    Input::new(&self.depth).aria_label("Insert at depth"),
                 )
                 .w(DEPTH_FIELD_WIDTH),
             )
@@ -611,21 +586,11 @@ impl CharacterEditor {
                     .text_color(cx.theme().muted_foreground)
                     .child(DEPTH_HINT),
             );
-        let pin = marked(
-            CHARACTER_EDITOR_PIN_SELECTOR,
-            Switch::new(CHARACTER_EDITOR_PIN_SELECTOR)
-                .checked(self.pinned)
-                .label("Pin above history")
-                .on_click(cx.listener(|editor, _: &bool, _, cx| editor.toggle_pin(cx))),
-        );
-        v_flex()
-            .gap_2()
-            .child(h_flex().gap_4().flex_wrap().child(depth).child(pin))
-            .children(editor_error(
-                CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
-                depth_error.map(SharedString::from),
-                cx,
-            ))
+        v_flex().gap_2().child(depth).children(editor_error(
+            CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+            depth_error.map(SharedString::from),
+            cx,
+        ))
     }
 
     /// The four sections on one scrolling page.

@@ -20,7 +20,7 @@ These go before a subcommand, as in `admc -d ./data recover list`, and override 
 | `--scenario <TEXT>` | Scenario of a new session; a group's is set only when it is created |
 | `--note <TEXT>` | Override the session author's note for this run. Blank text clears it for the run |
 | `--note-depth <N>` | Place the author's note near the Nth message from the end; requires `--note` |
-| `--note-top` | Pin the author's note near the system prompt; requires `--note` |
+| `--note-top` | Put the author's note just below the system prompt, as `--note-depth 0` does; requires `--note` |
 | `--chat-mode <MODE>` | Speaker mode of a new group chat, how the next speaker is picked: `action-value` (the default, By talkativeness in the app), `round-robin`, `weighted-random`, or `directed` |
 | `--talkativeness <VALUES>` | Per-character weights of a new group chat, such as `alice=0.7,bob=0.3` |
 | `--speaker <NAME>` | Make this member of a group chat's cast reply, printed as `Name: text`; exits with code 2 outside a group or for a name not in the cast |

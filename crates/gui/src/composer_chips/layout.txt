@@ -108,22 +108,21 @@ Button "New World book…"
 Button "Open Harbour"
 ListItem "Harbour, Beta"
 # prompt
-chip-menu | 864,174 320x548.5 | 184,8 320x315
-PROMPT | 869,179 310x27 | 189,13 310x27
-chip-menu-checked-choice | 877,275 14x14 | 197,109 14x14
-prompt-option-#1 | 869,208 310x48 | 189,42 310x48
-prompt-option-#2 | 869,258 310x48 | 189,92 310x48
-prompt-edit | 877,315 68x24 | 197,149 68x24
-prompt-duplicate | 949,315 110x24 | 269,149 110x24
-prompt-new | 1063,315 127x24 | 383,149 127x24
-prompt-card-line | 869,345 310x39 | 189,179 310x39
-prompt-edit-character | 1028,352.5 143x24 | 348,186.5 143x24
-prompt-note | 877,431 294x78 | 197,265 294x78
-prompt-note-depth | 993,555 72x24 | 313,389 72x24
-prompt-note-pin | 877,587 36x20 | 197,421 36x20
-prompt-card-note | 877,613 294x71 | 197,447 294x71
-prompt-card-note-edit-character | 877,660 294x24 | 197,494 294x24
-prompt-footer | 869,690 310x27.5 | 189,524 310x27.5
+chip-menu | 864,202 320x520.5 | 184,8 320x315
+PROMPT | 869,207 310x27 | 189,13 310x27
+chip-menu-checked-choice | 877,303 14x14 | 197,109 14x14
+prompt-option-#1 | 869,236 310x48 | 189,42 310x48
+prompt-option-#2 | 869,286 310x48 | 189,92 310x48
+prompt-edit | 877,343 68x24 | 197,149 68x24
+prompt-duplicate | 949,343 110x24 | 269,149 110x24
+prompt-new | 1063,343 127x24 | 383,149 127x24
+prompt-card-line | 869,373 310x39 | 189,179 310x39
+prompt-edit-character | 1028,380.5 143x24 | 348,186.5 143x24
+prompt-note | 877,459 294x78 | 197,265 294x78
+prompt-note-depth | 993,583 72x24 | 313,389 72x24
+prompt-card-note | 877,613 294x71 | 197,419 294x71
+prompt-card-note-edit-character | 877,660 294x24 | 197,466 294x24
+prompt-footer | 869,690 310x27.5 | 189,496 310x27.5
 ListBoxOption "Assistant"
 ListBoxOption "Muse"
 Button "Edit"

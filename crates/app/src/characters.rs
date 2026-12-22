@@ -1235,8 +1235,7 @@ pub(crate) mod tests {
                 alternate_greetings: vec!["Hello.".to_owned(), "Well met.".to_owned()],
                 author_note: Some(adamantine_core::author_note::AuthorNote {
                     text: "Formal.".to_owned(),
-                    depth: 2,
-                    at_top: true,
+                    depth: 0,
                 }),
             },
             seed: |db, name| import_card(db, name, "", ""),

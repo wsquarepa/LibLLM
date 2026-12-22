@@ -701,7 +701,6 @@ fn note_flag_round_trips_into_overrides() {
     let overrides = args.cli_overrides();
     assert_eq!(overrides.author_note.as_deref(), Some("stay terse"));
     assert_eq!(overrides.author_note_depth, None);
-    assert_eq!(overrides.author_note_at_top, None);
 }
 
 #[test]
@@ -715,7 +714,7 @@ fn note_depth_flag_round_trips_into_overrides() {
 fn note_top_flag_round_trips_into_overrides() {
     let args = Args::try_parse_from(["admc", "--note", "x", "--note-top"]).unwrap();
     let overrides = args.cli_overrides();
-    assert_eq!(overrides.author_note_at_top, Some(true));
+    assert_eq!(overrides.author_note_depth, Some(0));
 }
 
 #[test]
@@ -1864,7 +1863,6 @@ async fn a_continued_one_shot_includes_world_book_entries_and_positions_the_auth
         author_note: Some(adamantine_core::author_note::AuthorNote {
             text: "Write one sentence.".to_owned(),
             depth: 1,
-            at_top: false,
         }),
         ..Session::default()
     };
@@ -2439,13 +2437,11 @@ async fn a_run_note_at_the_cards_depth_follows_the_card_note_and_preserves_the_s
     card.author_note = Some(AuthorNote {
         text: "Card note.".to_owned(),
         depth: 1,
-        at_top: false,
     });
     let ada_id = db.insert_character(&card).unwrap();
     let saved_note = AuthorNote {
         text: "Saved note.".to_owned(),
-        depth: 2,
-        at_top: true,
+        depth: 0,
     };
     let mut session = Session {
         characters: vec![CharacterAttachment::new(ada_id.clone())],
@@ -2498,7 +2494,6 @@ async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
     card.author_note = Some(AuthorNote {
         text: "Card note.".to_owned(),
         depth: 1,
-        at_top: false,
     });
     let ada_id = db.insert_character(&card).unwrap();
     let mut session = Session {
@@ -2506,7 +2501,6 @@ async fn a_stored_session_note_at_the_cards_depth_follows_the_card_note() {
         author_note: Some(AuthorNote {
             text: "Saved note.".to_owned(),
             depth: 1,
-            at_top: false,
         }),
         ..Session::default()
     };
@@ -2580,7 +2574,6 @@ async fn empty_and_whitespace_only_run_notes_clear_the_note_for_one_turn() {
     let saved_note = AuthorNote {
         text: "Saved note.".to_owned(),
         depth: 1,
-        at_top: false,
     };
     let session = Session {
         author_note: Some(saved_note.clone()),

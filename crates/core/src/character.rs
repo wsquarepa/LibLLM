@@ -319,7 +319,6 @@ pub fn parse_card(json_str: &str) -> Result<ParsedCard, CharacterError> {
                 crate::author_note::AuthorNote::from_row_parts(
                     dp.prompt,
                     dp.depth.unwrap_or(crate::author_note::DEFAULT_DEPTH),
-                    false,
                 )
             }),
     };
@@ -524,7 +523,6 @@ mod tests {
         let note = card.author_note.expect("author_note should be Some");
         assert_eq!(note.text, "Stay in scene.");
         assert_eq!(note.depth, 6);
-        assert!(!note.at_top);
     }
 
     #[test]

@@ -11,19 +11,15 @@ pub const DEFAULT_DEPTH: u32 = 4;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorNote {
     pub text: String,
+    /// How many messages from the end the note goes in, where 0 is above the whole history.
     pub depth: u32,
-    pub at_top: bool,
 }
 
 impl AuthorNote {
     /// The stored note, or `None` when `text` is absent or [blank](Self::is_blank).
-    pub fn from_row_parts(text: Option<String>, depth: u32, at_top: bool) -> Option<Self> {
-        text.map(|text| Self {
-            text,
-            depth,
-            at_top,
-        })
-        .filter(|note| !note.is_blank())
+    pub fn from_row_parts(text: Option<String>, depth: u32) -> Option<Self> {
+        text.map(|text| Self { text, depth })
+            .filter(|note| !note.is_blank())
     }
 
     /// Whether the text is empty or only whitespace, which is no note: none is stored or sent.
@@ -32,9 +28,6 @@ impl AuthorNote {
     }
 
     pub fn position(&self, message_count: usize) -> usize {
-        if self.at_top {
-            return 0;
-        }
         let depth = self.depth as usize;
         if depth == 0 || depth >= message_count {
             0
@@ -78,11 +71,10 @@ mod tests {
         }
     }
 
-    fn note(text: &str, depth: u32, at_top: bool) -> AuthorNote {
+    fn note(text: &str, depth: u32) -> AuthorNote {
         AuthorNote {
             text: text.to_owned(),
             depth,
-            at_top,
         }
     }
 
@@ -96,7 +88,7 @@ mod tests {
     #[test]
     fn inject_session_only_at_depth_2() {
         let mut messages = vec![user("a"), user("b"), user("c"), user("d")];
-        let session = note("S", 2, false);
+        let session = note("S", 2);
         inject_author_notes(&mut messages, None, Some(&session));
         assert_eq!(messages.len(), 5);
         assert_eq!(messages[2].content, "S");
@@ -106,7 +98,7 @@ mod tests {
     #[test]
     fn inject_card_only_at_depth_2() {
         let mut messages = vec![user("a"), user("b"), user("c"), user("d")];
-        let card = note("C", 2, false);
+        let card = note("C", 2);
         inject_author_notes(&mut messages, Some(&card), None);
         assert_eq!(messages.len(), 5);
         assert_eq!(messages[2].content, "C");
@@ -116,8 +108,8 @@ mod tests {
     #[test]
     fn inject_both_same_depth_session_after_card() {
         let mut messages = vec![user("a"), user("b"), user("c"), user("d")];
-        let card = note("C", 2, false);
-        let session = note("S", 2, false);
+        let card = note("C", 2);
+        let session = note("S", 2);
         inject_author_notes(&mut messages, Some(&card), Some(&session));
         assert_eq!(messages.len(), 6);
         let card_idx = messages.iter().position(|m| m.content == "C").unwrap();
@@ -131,8 +123,8 @@ mod tests {
     #[test]
     fn inject_both_different_depths_each_at_own_position() {
         let mut messages = vec![user("a"), user("b"), user("c"), user("d"), user("e")];
-        let card = note("C", 4, false);
-        let session = note("S", 1, false);
+        let card = note("C", 4);
+        let session = note("S", 1);
         inject_author_notes(&mut messages, Some(&card), Some(&session));
         let card_idx = messages.iter().position(|m| m.content == "C").unwrap();
         let session_idx = messages.iter().position(|m| m.content == "S").unwrap();
@@ -144,9 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn inject_at_top_lands_at_zero() {
+    fn a_note_at_depth_0_lands_above_the_history() {
         let mut messages = vec![user("a"), user("b"), user("c")];
-        let session = note("S", 99, true);
+        let session = note("S", 0);
         inject_author_notes(&mut messages, None, Some(&session));
         assert_eq!(messages[0].content, "S");
     }
@@ -154,7 +146,7 @@ mod tests {
     #[test]
     fn inject_into_empty_messages_does_not_panic() {
         let mut messages: Vec<Message> = Vec::new();
-        let session = note("S", 4, false);
+        let session = note("S", 4);
         inject_author_notes(&mut messages, None, Some(&session));
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content, "S");
@@ -162,26 +154,25 @@ mod tests {
 
     #[test]
     fn from_row_parts_none_when_text_is_null() {
-        assert_eq!(AuthorNote::from_row_parts(None, 4, false), None);
+        assert_eq!(AuthorNote::from_row_parts(None, 4), None);
     }
 
     #[test]
     fn from_row_parts_none_when_text_is_whitespace() {
         assert_eq!(
-            AuthorNote::from_row_parts(Some("   \t\n".to_owned()), 4, false),
+            AuthorNote::from_row_parts(Some("   \t\n".to_owned()), 4),
             None
         );
     }
 
     #[test]
     fn from_row_parts_some_when_text_is_present() {
-        let note = AuthorNote::from_row_parts(Some("steer".to_owned()), 6, true);
+        let note = AuthorNote::from_row_parts(Some("steer".to_owned()), 6);
         assert_eq!(
             note,
             Some(AuthorNote {
                 text: "steer".to_owned(),
                 depth: 6,
-                at_top: true,
             })
         );
     }
@@ -191,7 +182,6 @@ mod tests {
         let note = AuthorNote {
             text: "x".to_owned(),
             depth: 0,
-            at_top: false,
         };
         assert_eq!(note.position(10), 0);
     }
@@ -201,7 +191,6 @@ mod tests {
         let note = AuthorNote {
             text: "x".to_owned(),
             depth: 10,
-            at_top: false,
         };
         assert_eq!(note.position(10), 0);
     }
@@ -211,7 +200,6 @@ mod tests {
         let note = AuthorNote {
             text: "x".to_owned(),
             depth: 4,
-            at_top: false,
         };
         assert_eq!(note.position(10), 6);
     }

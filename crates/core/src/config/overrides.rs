@@ -14,6 +14,5 @@ pub struct CliOverrides {
     pub talkativeness: std::collections::HashMap<String, f32>,
     pub author_note: Option<String>,
     pub author_note_depth: Option<u32>,
-    pub author_note_at_top: Option<bool>,
     pub no_summarize: bool,
 }

@@ -83,15 +83,11 @@ fn is_constraint(source: &rusqlite::Error, extended_code: i32) -> bool {
         .is_some_and(|error| error.extended_code == extended_code)
 }
 
-/// The text, depth and placement columns that hold the Author's Note of a session or character.
-fn author_note_columns(note: Option<&AuthorNote>) -> (Option<&str>, i64, i64) {
+/// The text and depth columns that hold the Author's Note of a session or character.
+fn author_note_columns(note: Option<&AuthorNote>) -> (Option<&str>, i64) {
     match note {
-        Some(note) => (
-            Some(note.text.as_str()),
-            i64::from(note.depth),
-            i64::from(note.at_top),
-        ),
-        None => (None, i64::from(DEFAULT_DEPTH), 0),
+        Some(note) => (Some(note.text.as_str()), i64::from(note.depth)),
+        None => (None, i64::from(DEFAULT_DEPTH)),
     }
 }
 

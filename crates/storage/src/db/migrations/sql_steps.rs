@@ -202,3 +202,9 @@ pub(super) const V28: &str = "UPDATE sessions SET character_id = NULL
 pub(super) const V29: &str = "ALTER TABLE personas ADD COLUMN deleted_at TEXT;
     DROP INDEX idx_personas_name_key;
     CREATE UNIQUE INDEX idx_personas_name_key ON personas(name_key) WHERE deleted_at IS NULL;";
+
+pub(super) const V30: &str =
+    "UPDATE sessions SET author_note_depth = 0 WHERE author_note_at_top <> 0;
+    UPDATE characters SET author_note_depth = 0 WHERE author_note_at_top <> 0;
+    ALTER TABLE sessions DROP COLUMN author_note_at_top;
+    ALTER TABLE characters DROP COLUMN author_note_at_top;";

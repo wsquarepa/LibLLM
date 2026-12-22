@@ -42,7 +42,7 @@ use crate::error::{Result, query_error};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
-pub const CURRENT_VERSION: i64 = 29;
+pub const CURRENT_VERSION: i64 = 30;
 
 /// The migrations SQLite only allows with foreign keys off (see [`without_foreign_keys`]): adding
 /// a column referencing another table with a non-NULL default, and rebuilding a table that
@@ -203,6 +203,13 @@ const MIGRATIONS: &[(i64, Step)] = &[
     (
         29,
         sql(sql_steps::V29, "failed to preserve deleted personas"),
+    ),
+    (
+        30,
+        sql(
+            sql_steps::V30,
+            "failed to store pinned author's notes at depth 0",
+        ),
     ),
 ];
 
@@ -830,7 +837,7 @@ mod tests {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        for expected in ["author_note", "author_note_depth", "author_note_at_top"] {
+        for expected in ["author_note", "author_note_depth"] {
             assert!(
                 cols.iter().any(|c| c == expected),
                 "column '{expected}' missing after idempotent v6; got {cols:?}"
@@ -847,7 +854,7 @@ mod tests {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        for expected in ["author_note", "author_note_depth", "author_note_at_top"] {
+        for expected in ["author_note", "author_note_depth"] {
             assert!(
                 cols.iter().any(|c| c == expected),
                 "missing column '{expected}' on {table}; got {cols:?}"
@@ -1158,6 +1165,39 @@ mod tests {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+    }
+
+    #[test]
+    fn v30_moves_a_pinned_note_to_depth_0_and_keeps_the_depth_of_the_others() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 29);
+        conn.execute_batch(
+            "INSERT INTO sessions (id, author_note_depth, author_note_at_top, created_at, updated_at)
+             VALUES ('pinned', 7, 1, 'then', 'then'), ('deep', 7, 0, 'then', 'then');
+             INSERT INTO characters (id, name, name_key, author_note_depth, author_note_at_top,
+                 created_at, updated_at)
+             VALUES ('pinned', 'A', 'a', 7, 1, 'then', 'then'), ('deep', 'B', 'b', 7, 0, 'then', 'then');",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        for table in ["sessions", "characters"] {
+            let depths: Vec<(String, i64)> = conn
+                .prepare(&format!(
+                    "SELECT id, author_note_depth FROM {table} ORDER BY id"
+                ))
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                depths,
+                [("deep".to_owned(), 7), ("pinned".to_owned(), 0)],
+                "{table}"
+            );
+        }
     }
 
     #[test]

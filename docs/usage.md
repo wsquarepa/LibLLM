@@ -145,7 +145,7 @@ A character's own system prompt replaces the linked prompt, or wraps it where it
 
 The Prompt chip's menu also holds the session's author's note, a steering instruction the model reads as a system message at a depth you set, counted in messages from the end. It is stored when its field loses focus or the menu closes. Blank text removes it.
 
-**Insert at depth** takes a whole number from 0 to 999, where 0 puts the note at the top. **Pin above history** puts it at the top whatever the depth. The chip has a dot on its icon while there is a note, and its tooltip says where the note lands.
+**Insert at depth** takes a whole number from 0 to 999, where 0 puts the note at the top. The chip has a dot on its icon while there is a note, and its tooltip says where the note lands.
 
 A card can have a note of its own. With one character the menu shows it read-only with where it lands, and **Edit character…** opens the Library; in a group each speaker's card note is added on their turn. Where the two notes share a position, the session's note comes after the card's.
 

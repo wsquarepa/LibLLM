@@ -417,7 +417,7 @@ pub struct Args {
     #[arg(long, requires = "note")]
     pub note_depth: Option<u32>,
 
-    /// Put the author's note just below the system prompt (requires --note)
+    /// Put the author's note just below the system prompt, as --note-depth 0 does (requires --note)
     #[arg(long, requires = "note")]
     pub note_top: bool,
 
@@ -558,8 +558,11 @@ impl Args {
             scenario: self.scenario.clone(),
             talkativeness: HashMap::new(),
             author_note: self.note.clone(),
-            author_note_depth: self.note_depth,
-            author_note_at_top: self.note_top.then_some(true),
+            author_note_depth: if self.note_top {
+                Some(0)
+            } else {
+                self.note_depth
+            },
             no_summarize: self.no_summarize,
         }
     }

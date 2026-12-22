@@ -25,7 +25,6 @@ type SessionRow = (
     Option<String>, // scenario
     Option<String>, // author_note
     i64,            // author_note_depth
-    i64,            // author_note_at_top
 );
 
 pub struct SessionListEntry {
@@ -176,11 +175,11 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
     let now = now_iso8601();
     let name = derived_name(conn, session)?;
     let head_id = session.tree.head().map(|h| h as i64);
-    let (note_text, note_depth, note_at_top) = author_note_columns(session.author_note.as_ref());
+    let (note_text, note_depth) = author_note_columns(session.author_note.as_ref());
 
     conn.execute(
-        "INSERT INTO sessions (id, display_name, model, system_prompt_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth, author_note_at_top)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT INTO sessions (id, display_name, model, system_prompt_id, persona_id, head_id, chat_mode, scenario, created_at, updated_at, author_note, author_note_depth)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             id,
             name,
@@ -194,7 +193,6 @@ fn insert_session_row(conn: &Connection, id: &str, session: &Session) -> Result<
             now,
             note_text,
             note_depth,
-            note_at_top,
         ],
     )
     .map_err(query_error("failed to insert session row"))?;
@@ -1009,8 +1007,8 @@ impl Database {
                 let now = now_iso8601();
                 // A column added to `sessions` belongs here unless it describes the one session.
                 tx.execute(
-                    "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top)
-                     SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth, author_note_at_top
+                    "INSERT INTO sessions (id, custom_name, head_id, created_at, updated_at, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth)
+                     SELECT ?1, ?2, ?3, ?4, ?4, display_name, model, system_prompt_id, persona_id, sampling_preset_id, chat_mode, scenario, author_note, author_note_depth
                      FROM sessions WHERE id = ?5",
                     params![fork_id, fork_name(&name), head as i64, now, source_id],
                 )
@@ -1050,12 +1048,11 @@ impl Database {
                     scenario,
                     author_note_text,
                     author_note_depth,
-                    author_note_at_top,
                 ): SessionRow = self.conn
                     .query_row(
                         "SELECT model, persona_id, head_id,
                                 chat_mode, scenario,
-                                author_note, author_note_depth, author_note_at_top
+                                author_note, author_note_depth
                          FROM sessions WHERE id = ?1",
                         params![id],
                         |row| {
@@ -1067,7 +1064,6 @@ impl Database {
                                 row.get(4)?,
                                 row.get(5)?,
                                 row.get(6)?,
-                                row.get(7)?,
                             ))
                         },
                     )
@@ -1084,7 +1080,6 @@ impl Database {
                 let author_note = AuthorNote::from_row_parts(
                     author_note_text,
                     note_depth(id, author_note_depth),
-                    author_note_at_top != 0,
                 );
 
                 Ok(Session {
@@ -1101,34 +1096,37 @@ impl Database {
     }
 
     /// The session's author's note as stored: its text, which is empty when there is no note, and
-    /// the depth and pin that apply once there is one. Errors with [`DbError::SessionNotFound`]
+    /// the depth that applies once there is one. Errors with [`DbError::SessionNotFound`]
     /// for an unknown session.
     pub fn session_author_note(&self, id: &str) -> Result<AuthorNote> {
-        let (text, depth, at_top): (Option<String>, i64, i64) = self.conn
+        let (text, depth): (Option<String>, i64) = self
+            .conn
             .query_row(
-                "SELECT author_note, author_note_depth, author_note_at_top FROM sessions WHERE id = ?1",
+                "SELECT author_note, author_note_depth FROM sessions WHERE id = ?1",
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map_err(query_error(format_args!("failed to load the author's note of session {id}")))?
+            .map_err(query_error(format_args!(
+                "failed to load the author's note of session {id}"
+            )))?
             .ok_or_else(|| DbError::SessionNotFound { id: id.to_owned() })?;
         Ok(AuthorNote {
             text: text.unwrap_or_default(),
             depth: note_depth(id, depth),
-            at_top: at_top != 0,
         })
     }
 
-    /// Stores the session's author's note; text that is blank stores no note and keeps the depth
-    /// and pin. Errors with [`DbError::SessionNotFound`] for an unknown session.
+    /// Stores the session's author's note; text that is blank stores no note and keeps the
+    /// depth. Errors with [`DbError::SessionNotFound`] for an unknown session.
     pub fn set_session_author_note(&self, id: &str, note: &AuthorNote) -> Result<()> {
         let text = (!note.is_blank()).then_some(note.text.as_str());
-        let affected = self.conn
+        let affected = self
+            .conn
             .execute(
-                "UPDATE sessions SET author_note = ?1, author_note_depth = ?2, author_note_at_top = ?3
-                 WHERE id = ?4",
-                params![text, note.depth, note.at_top, id],
+                "UPDATE sessions SET author_note = ?1, author_note_depth = ?2
+                 WHERE id = ?3",
+                params![text, note.depth, id],
             )
             .map_err(query_error(format_args!(
                 "failed to store the author's note of session {id}"
@@ -1532,8 +1530,7 @@ mod tests {
                     repeat_last_n, repeat_penalty, max_tokens
              FROM sampling_presets;
              UPDATE sessions SET sampling_preset_id = 'other-preset', scenario = 'A cave.',
-                    chat_mode = 'directed', author_note = 'Terse.', author_note_depth = 2,
-                    author_note_at_top = 1;
+                    chat_mode = 'directed', author_note = 'Terse.', author_note_depth = 2;
              UPDATE messages SET thought_seconds = 3,
                     speaker_id = (SELECT id FROM characters WHERE name = 'ada'),
                     pre_turn_action_points = '{\"ada\":1.5}';
@@ -2651,7 +2648,6 @@ mod tests {
         session.author_note = Some(adamantine_core::author_note::AuthorNote {
             text: "Steer dramatic.".to_owned(),
             depth: 6,
-            at_top: false,
         });
 
         db.insert_session("sess-an", &session, None).unwrap();
@@ -2661,41 +2657,37 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_note_keeps_its_depth_and_pin_without_text_and_blank_text_is_no_note() {
+    fn a_stored_note_keeps_its_depth_without_text_and_blank_text_is_no_note() {
         let mut db = setup_db();
         let session = make_session_with_messages();
         db.insert_session("sess-note", &session, None).unwrap();
-        let note = |text: &str, depth, at_top| AuthorNote {
+        let note = |text: &str, depth| AuthorNote {
             text: text.to_owned(),
             depth,
-            at_top,
         };
         assert_eq!(
             db.session_author_note("sess-note").unwrap(),
-            note("", DEFAULT_DEPTH, false)
+            note("", DEFAULT_DEPTH)
         );
 
-        db.set_session_author_note("sess-note", &note("Steer.", 7, true))
+        db.set_session_author_note("sess-note", &note("Steer.", 7))
             .unwrap();
         assert_eq!(
             db.session_author_note("sess-note").unwrap(),
-            note("Steer.", 7, true)
+            note("Steer.", 7)
         );
         assert_eq!(
             db.load_session("sess-note").unwrap().author_note,
-            Some(note("Steer.", 7, true))
+            Some(note("Steer.", 7))
         );
 
-        db.set_session_author_note("sess-note", &note(" \n\t", 999, false))
+        db.set_session_author_note("sess-note", &note(" \n\t", 999))
             .unwrap();
-        assert_eq!(
-            db.session_author_note("sess-note").unwrap(),
-            note("", 999, false)
-        );
+        assert_eq!(db.session_author_note("sess-note").unwrap(), note("", 999));
         assert_eq!(db.load_session("sess-note").unwrap().author_note, None);
 
         assert!(matches!(
-            db.set_session_author_note("nope", &note("x", 1, false)),
+            db.set_session_author_note("nope", &note("x", 1)),
             Err(DbError::SessionNotFound { .. })
         ));
         assert!(matches!(

@@ -72,7 +72,6 @@ fn card(name: &str, description: &str) -> CharacterCard {
         author_note: Some(AuthorNote {
             text: format!("{name} hums."),
             depth: 1,
-            at_top: false,
         }),
         ..CharacterCard::default()
     }
@@ -121,7 +120,6 @@ async fn stage(chat: Chat, head: NodeId, context_limit: usize) -> Stage {
         author_note: Some(AuthorNote {
             text: "Keep it short.".to_owned(),
             depth: 3,
-            at_top: false,
         }),
         ..Session::default()
     };

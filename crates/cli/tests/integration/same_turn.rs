@@ -95,7 +95,6 @@ fn fill(data: &Path, summarization: &str) -> anyhow::Result<()> {
             author_note: Some(AuthorNote {
                 text: format!("{name} hums."),
                 depth: 1,
-                at_top: false,
             }),
             ..CharacterCard::default()
         })?);
@@ -139,7 +138,6 @@ fn fill(data: &Path, summarization: &str) -> anyhow::Result<()> {
             author_note: Some(AuthorNote {
                 text: "Keep it short.".to_owned(),
                 depth: 2,
-                at_top: false,
             }),
             ..Session::default()
         };

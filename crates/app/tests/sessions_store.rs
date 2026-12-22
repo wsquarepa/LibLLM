@@ -326,8 +326,7 @@ fn store_configured_session(db: &mut Database) -> uuid::Uuid {
         chat_mode: ChatMode::Directed,
         author_note: Some(AuthorNote {
             text: "Stay terse.".to_owned(),
-            depth: 2,
-            at_top: true,
+            depth: 0,
         }),
         ..Session::default()
     };

@@ -217,7 +217,6 @@ mod tests {
         ada.author_note = Some(AuthorNote {
             text: "Ada is wry.".to_owned(),
             depth: 2,
-            at_top: false,
         });
         let ada_id = db.insert_character(&ada).unwrap();
         db.insert_session("plain", &Session::default(), None)
@@ -227,8 +226,7 @@ mod tests {
         bind_character(&mut db, "solo", &ada_id).unwrap();
         let note = AuthorNote {
             text: "Keep it short.".to_owned(),
-            depth: 9,
-            at_top: true,
+            depth: 0,
         };
         db.set_session_author_note("solo", &note).unwrap();
 

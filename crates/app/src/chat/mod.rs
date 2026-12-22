@@ -1651,7 +1651,6 @@ pub(crate) mod tests {
             author_note: Some(AuthorNote {
                 text: "[Answer in one line.]".to_owned(),
                 depth: 1,
-                at_top: false,
             }),
             ..ada()
         };

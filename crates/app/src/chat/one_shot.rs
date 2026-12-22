@@ -363,7 +363,6 @@ pub async fn send_one_shot(
             AuthorNote::from_row_parts(
                 Some(note),
                 overrides.author_note_depth.unwrap_or(DEFAULT_DEPTH),
-                overrides.author_note_at_top.unwrap_or_default(),
             )
         }),
         persona,
@@ -1077,8 +1076,7 @@ mod tests {
             .unwrap();
         let note = AuthorNote {
             text: "Be terse.".to_owned(),
-            depth: 2,
-            at_top: true,
+            depth: 0,
         };
         let (new_note, new_character) = (note.clone(), bob.clone());
 

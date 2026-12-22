@@ -25,7 +25,7 @@ use adamantine_gui::composer_chips::{
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
     PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
     PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
-    PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR, SAMPLING_CHIP_SELECTOR,
+    PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, SAMPLING_CHIP_SELECTOR,
     WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector, sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
@@ -1265,7 +1265,6 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
         PROMPT_NOTE_SELECTOR,
         PROMPT_NOTE_EXPAND_SELECTOR,
         PROMPT_DEPTH_SELECTOR,
-        PROMPT_PIN_SELECTOR,
         PROMPT_FOOTER_SELECTOR,
     ] {
         let part = rendered(&mut visual, selector).expect("the part renders");
@@ -1281,7 +1280,6 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
     let stored = stored_note(&id);
     assert_eq!(stored.text, NOTE_TEXT);
     assert_eq!(stored.depth, adamantine_core::author_note::DEFAULT_DEPTH);
-    assert!(!stored.at_top);
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Prompt),
         "Roleplay \u{b7} note at depth 4"
@@ -1396,47 +1394,6 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
     paste_into_focus(&mut visual, "0");
     assert_eq!(stored_note(&id).depth, 0);
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
-}
-
-#[gpui::test]
-async fn pinning_the_note_stores_it_and_disables_the_depth_field_until_it_is_unpinned(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_prompts();
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    click(&mut visual, PROMPT_CHIP_SELECTOR);
-    write_note(&mut visual, NOTE_TEXT);
-
-    click(&mut visual, PROMPT_PIN_SELECTOR);
-    settle_stored_work(&mut visual);
-
-    let stored = stored_note(&id);
-    assert!(stored.at_top);
-    assert_eq!(stored.text, NOTE_TEXT);
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Prompt),
-        "Assistant \u{b7} note at top"
-    );
-    click(&mut visual, PROMPT_DEPTH_SELECTOR);
-    paste_into_focus(&mut visual, "9");
-    assert_eq!(stored_note(&id).depth, 4);
-    assert_eq!(
-        composer_chips(&view, &visual).read_with(&visual, |chips, cx| chips.note_depth_text(cx)),
-        Some("4".to_owned())
-    );
-
-    click(&mut visual, PROMPT_PIN_SELECTOR);
-    settle_stored_work(&mut visual);
-    assert!(!stored_note(&id).at_top);
-    click(&mut visual, PROMPT_DEPTH_SELECTOR);
-    press(&mut visual, select_all());
-    paste_into_focus(&mut visual, "9");
-    assert_eq!(stored_note(&id).depth, 9);
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Prompt),
-        "Assistant \u{b7} note at depth 9"
-    );
 }
 
 #[gpui::test]

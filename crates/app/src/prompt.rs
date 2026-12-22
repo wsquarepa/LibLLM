@@ -1309,7 +1309,6 @@ mod tests {
             author_note: Some(AuthorNote {
                 text: "NOTE".to_owned(),
                 depth: 3,
-                at_top: false,
             }),
             ..Session::default()
         };

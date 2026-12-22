@@ -184,7 +184,6 @@ mod tests {
                 author_note: Some(AuthorNote {
                     text: "ALICE-NOTE".to_owned(),
                     depth: 1,
-                    at_top: false,
                 }),
                 ..CharacterCard::default()
             })
@@ -198,7 +197,6 @@ mod tests {
                 author_note: Some(AuthorNote {
                     text: "BOB-NOTE".to_owned(),
                     depth: 1,
-                    at_top: false,
                 }),
                 ..CharacterCard::default()
             })

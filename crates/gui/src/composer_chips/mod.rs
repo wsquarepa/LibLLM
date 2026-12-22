@@ -44,7 +44,7 @@ use self::note::NoteEditor;
 pub use self::note::{
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR,
     PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_EACH_SPEAKER_NOTE,
-    PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR, PROMPT_PIN_SELECTOR,
+    PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
 };
 pub use self::prompt::{
     PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
@@ -1182,7 +1182,6 @@ mod tests {
         let note = |text: &str| AuthorNote {
             text: text.to_owned(),
             depth: 4,
-            at_top: false,
         };
         let choices = PromptChoices {
             prompts: vec![prompt(1, "Assistant"), prompt(2, "Muse")],
@@ -1296,7 +1295,6 @@ mod tests {
             PROMPT_EDIT_CHARACTER_SELECTOR,
             PROMPT_NOTE_SELECTOR,
             PROMPT_DEPTH_SELECTOR,
-            PROMPT_PIN_SELECTOR,
             PROMPT_CARD_NOTE_SELECTOR,
             PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
             PROMPT_FOOTER_SELECTOR,

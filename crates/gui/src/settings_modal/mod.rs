@@ -2,7 +2,7 @@
 //! the rows of the section on screen.
 //!
 //! Changing the passkey is an editor of its own: its form takes the place of the rail and the
-//! rows, with a way back, so that no second modal stacks over Settings.
+//! rows. Cancel or Escape returns to Data & security.
 //!
 //! The view owns its controls and what it displays and reports what the user asked for as a
 //! [`SettingsEvent`]. The saved settings are read from the [`SettingsStore`] wherever they are
@@ -76,7 +76,6 @@ use crate::settings::SettingsStore;
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
-pub const SETTINGS_BACK_SELECTOR: &str = "settings-back";
 pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const NAV_SELECTOR: &str = "settings-nav";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";

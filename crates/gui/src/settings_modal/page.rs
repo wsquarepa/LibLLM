@@ -1,14 +1,11 @@
 //! Settings' page: the header with the breadcrumb, and the grouped rows below it.
 
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
-    Row, RowStatus, SETTINGS_BACK_SELECTOR, SettingsModal,
+    Row, RowStatus, SettingsModal,
 };
 use crate::dialog_controls::{CONTROL_SIZE, close_button, header_bar, page};
 use crate::feedback_line::feedback_line;
@@ -24,19 +21,6 @@ const GROUP_GAP: Pixels = px(16.);
 
 impl SettingsModal {
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let back = self.passkey_form.is_some().then(|| {
-            div()
-                .debug_selector(|| SETTINGS_BACK_SELECTOR.to_owned())
-                .child(
-                    Button::new("settings-back")
-                        .small()
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .label("Back")
-                        .disabled(self.is_changing_passkey(cx))
-                        .on_click(cx.listener(|view, _, _, cx| view.leave_passkey_form(cx))),
-                )
-        });
         // What leads to the shown page is cut short before the page's own name.
         let trail = self.breadcrumb(cx);
         let (leading, name) = trail
@@ -44,28 +28,26 @@ impl SettingsModal {
             .map_or((None, trail.as_str()), |(leading, name)| {
                 (Some(format!("{leading} /")), name)
             });
-        let title = h_flex().gap(HEADER_GAP).children(back).child(
-            h_flex()
-                .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                .min_w_0()
-                .gap(CRUMB_GAP)
-                .text_size(HEADING_SIZE)
-                .children(leading.map(|leading| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(leading)
-                }))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w_full()
-                        .truncate()
-                        .font_semibold()
-                        .child(name.to_owned()),
-                ),
-        );
+        let title = h_flex()
+            .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+            .min_w_0()
+            .gap(CRUMB_GAP)
+            .text_size(HEADING_SIZE)
+            .children(leading.map(|leading| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(leading)
+            }))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .truncate()
+                    .font_semibold()
+                    .child(name.to_owned()),
+            );
         header_bar(title, close_button(CLOSE_SELECTOR, cx), cx)
             .relative()
             .px(PAGE_PADDING_X)

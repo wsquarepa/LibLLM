@@ -52,7 +52,7 @@ use adamantine_gui::new_chat::{
 use adamantine_gui::passkey_dialog::{CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR};
 use adamantine_gui::settings_modal::{
     self, CHAT_WIDTH_SELECTOR, DEFAULT_PERSONA_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
-    SEARCH_SELECTOR, SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
+    SEARCH_SELECTOR, SETTINGS_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
     backup_point_date_selector, number_selector, prompt_expand_selector, restore_selector,
     section_selector, settings_row_selector,
 };
@@ -658,7 +658,7 @@ async fn the_passkey_form_keeps_its_buttons_and_the_close_button_in_the_smallest
     let form = Layout {
         case: "passkey form".to_owned(),
         surface: SETTINGS_SELECTOR,
-        header: &[SETTINGS_BACK_SELECTOR, settings_modal::CLOSE_SELECTOR],
+        header: &[settings_modal::CLOSE_SELECTOR],
         footer: &[CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR],
         content: Vec::new(),
     };

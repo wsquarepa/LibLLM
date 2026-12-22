@@ -406,10 +406,7 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
             "settings-heading-Verification",
         ],
     ),
-    (
-        Section::Appearance,
-        &["settings-heading-Themes", "settings-heading-Layout"],
-    ),
+    (Section::Appearance, &["settings-heading-Look and layout"]),
     (
         Section::Generation,
         &[

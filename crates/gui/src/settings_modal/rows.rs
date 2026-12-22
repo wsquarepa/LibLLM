@@ -2,7 +2,7 @@
 //! about it. A row whose value is overridden has its control locked and says what overrides it.
 
 use adamantine_app::remembered_device::Gate;
-use adamantine_app::settings::{PromptKind, SettingChange};
+use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, Length, ParentElement, Pixels,
     SharedString, Styled, div, prelude::FluentBuilder as _, px, relative,
@@ -97,7 +97,7 @@ fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
 /// the same height with it and without.
 fn line(
     title: impl Into<SharedString>,
-    description: SharedString,
+    description: Option<SharedString>,
     status: Option<AnyElement>,
     note: Option<AnyElement>,
     control: impl IntoElement,
@@ -105,7 +105,6 @@ fn line(
 ) -> gpui::Div {
     let title = title.into();
     let selected = title.clone();
-    let described = description.clone();
     h_flex()
         .w_full()
         .flex_wrap()
@@ -127,20 +126,22 @@ fn line(
                         .font_medium()
                         .child(title),
                 )
-                .child(
+                .children(description.map(|description| {
                     div()
                         .relative()
-                        .child(
+                        .min_h(SUPPORTING_LINE_HEIGHT)
+                        .children((!description.is_empty()).then(|| {
+                            let described = description.clone();
                             div()
                                 .debug_selector(move || format!("settings-description-{described}"))
                                 .when(status.is_some(), |text| text.invisible())
                                 .text_size(SUPPORTING_SIZE)
                                 .line_height(SUPPORTING_LINE_HEIGHT)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(description),
-                        )
-                        .children(status.map(|status| h_flex().absolute().inset_0().child(status))),
-                )
+                                .child(description)
+                        }))
+                        .children(status.map(|status| h_flex().absolute().inset_0().child(status)))
+                }))
                 .children(note),
         )
         .child(div().max_w_full().flex_shrink_0().child(control))
@@ -237,6 +238,14 @@ impl SettingsModal {
     pub(super) fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let title = row.title();
         let description = row.description(SendKey::of(self.sends_with_enter(cx)));
+        let reserves_status = matches!(
+            row,
+            Row::AuthField(_)
+                | Row::TestConnection
+                | Row::Number(NumberSetting::PerFileBytes)
+                | Row::Prompt(PromptKind::Conversation)
+        );
+        let description = (!description.is_empty() || reserves_status).then_some(description);
         let locked = self.locked_reason(row, cx);
         let disabled = locked.is_some();
         let locked_note = locked.map(|reason| note(reason, cx));
@@ -323,7 +332,7 @@ impl SettingsModal {
                     SELECT_WIDTH,
                     Select::new(&self.auth_select)
                         .disabled(disabled)
-                        .accessibility_label(title),
+                        .accessibility_label(row.heading()),
                 ),
             ),
             Row::ApiUrl => (

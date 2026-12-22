@@ -8,15 +8,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use adamantine_app::data_dir;
-use adamantine_app::settings::UPDATE_API_BASE_ENV;
+use adamantine_app::settings::{API_URL_ENV, UPDATE_API_BASE_ENV};
 use adamantine_app::writer_lock::{WriterLock, WriterLockError};
 use rustix::process::{Pid, Signal, kill_process};
 
 /// Ends a hang. Starting the debug build takes about a second, and over 15 on a machine that is busy
 /// with other builds.
 const TIMEOUT: Duration = Duration::from_secs(90);
-/// Nothing listens on this port, so an update check made by a build with a release channel is
-/// refused on this machine instead of reaching GitHub.
+/// Nothing listens on this port, so an update check made by a build with a release channel, or a
+/// probe of the model server, is refused on this machine instead of reaching a real one.
 const CLOSED_API_BASE: &str = "http://127.0.0.1:1";
 
 struct AppProcess(Child);
@@ -47,6 +47,7 @@ fn launch(data: &Path, log: &Path) -> io::Result<AppProcess> {
         .env("ZED_HEADLESS", "1")
         .env("ADAMANTINE_LOG", "adamantine=debug")
         .env(UPDATE_API_BASE_ENV, CLOSED_API_BASE)
+        .env(API_URL_ENV, CLOSED_API_BASE)
         .stdout(Stdio::null())
         .stderr(stderr)
         .spawn()

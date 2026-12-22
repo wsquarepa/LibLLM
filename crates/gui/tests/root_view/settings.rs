@@ -1358,6 +1358,15 @@ fn open_with_saved_auth(
     (view, visual)
 }
 
+#[gpui::test]
+async fn an_app_whose_test_names_no_server_asks_a_closed_address(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+
+    let (view, visual) = open_with_saved_auth(cx, Auth::None);
+
+    assert_eq!(shown_field(&view, &visual, Field::ApiUrl), CLOSED_API_URL);
+}
+
 fn saved_config_text() -> String {
     std::fs::read_to_string(adamantine_config::config_path()).expect("config.toml is readable")
 }

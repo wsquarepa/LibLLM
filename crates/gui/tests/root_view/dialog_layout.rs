@@ -14,7 +14,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_CLOSE_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_TEXT_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, attachment_chip_selector,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_EXPAND_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -528,10 +528,8 @@ fn group_controls() -> Vec<&'static str> {
 }
 
 fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
-    focus_message(visual, 0);
-    press(visual, "tab");
-    activate_focused(visual);
-    draw_next_frame(visual);
+    click(visual, leak(attachment_chip_selector(0, 0)));
+    settle_stored_work(visual);
     let viewer = Layout {
         case: "attachment".to_owned(),
         surface: "dialog-0",

@@ -1235,7 +1235,8 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
             startup,
             dev_update_check(),
             ProcessInputs {
-                environment: Environment::default(),
+                environment: Environment::default()
+                    .with_fallback_api_url(CLOSED_API_URL.to_owned()),
                 askpass: None,
                 credential_store: None,
                 authenticator: no_os_check(),

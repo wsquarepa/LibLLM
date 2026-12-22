@@ -252,6 +252,10 @@ pub(crate) struct TestInputs {
     pub(crate) policy_installer: Option<Arc<dyn PolicyInstaller>>,
 }
 
+/// The server of an app whose test names none. Nothing listens there, while a model server the
+/// developer runs may be listening on the address the app itself defaults to.
+pub(crate) const CLOSED_API_URL: &str = "http://127.0.0.1:9/v1";
+
 pub(crate) fn open_app_authenticating(
     cx: &mut TestAppContext,
     config: Config,
@@ -280,7 +284,7 @@ pub(crate) fn open_app_authenticating(
             .map_or_else(system_clock, |clock| clock.0.clone())
     });
     let inputs = ProcessInputs {
-        environment,
+        environment: environment.with_fallback_api_url(CLOSED_API_URL.to_owned()),
         askpass,
         credential_store: store,
         authenticator,

@@ -18,7 +18,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const SUMMARY_API_URL_FIELD: &str = "summarization.api_url";
-const API_URL_ENV: &str = "ADAMANTINE_API_URL";
+pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
 const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
 const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
 const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
@@ -47,6 +47,7 @@ pub struct Environment {
     query_value: Option<String>,
     github_token: Option<String>,
     update_api_base: Option<String>,
+    fallback_api_url: Option<String>,
 }
 
 impl Environment {
@@ -60,6 +61,17 @@ impl Environment {
             query_value: lookup(AUTH_QUERY_VALUE_ENV),
             update_api_base: lookup(UPDATE_API_BASE_ENV).filter(|base| !base.is_empty()),
             github_token: github_token_from_lookup(lookup),
+            fallback_api_url: None,
+        }
+    }
+
+    /// Replaces the server address used where no flag, variable or config sets one, so a test
+    /// never reaches a server that happens to run at the usual address. No variable sets it, and
+    /// the setting stays editable.
+    pub fn with_fallback_api_url(self, url: String) -> Self {
+        Self {
+            fallback_api_url: Some(url),
+            ..self
         }
     }
 
@@ -160,6 +172,8 @@ pub fn resolve_connection(
             .api_url
             .as_deref()
             .or(env.api_url.as_deref())
+            .or(config.api_url.as_deref())
+            .or(env.fallback_api_url.as_deref())
             .unwrap_or(config.api_url())
             .to_owned(),
         tls_skip_verify: flags.tls_skip_verify || config.tls_skip_verify,

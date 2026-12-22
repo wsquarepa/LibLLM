@@ -557,7 +557,8 @@ fn with_rows(
 ) -> Div {
     let muted = cx.theme().muted_foreground;
     let shown = matching(&menu.rows, &view.query(cx));
-    let nothing_matches = shown.is_empty();
+    // A menu with neither a row nor a filter has searched nothing.
+    let nothing_matches = shown.is_empty() && (view.filter.is_some() || !menu.rows.is_empty());
     let footer = match &menu.footer {
         Footer::None => Vec::new(),
         Footer::ActiveEntries(active) => vec![world_books::active_section(active, chips, cx)],

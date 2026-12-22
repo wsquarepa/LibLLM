@@ -156,11 +156,9 @@ pub enum OneShotError {
     /// A one-character chat's request did not complete, so none of the turn is stored.
     #[error("{0}")]
     Completion(ReplyFailure),
-    /// The run's `--scenario` would change a continued group's scenario, which only Edit group…
-    /// changes.
+    /// The run's scenario would change a continued group's scenario.
     #[error(
-        "session {id} is a group, whose scenario is changed only with Edit group… in the desktop \
-         app; leave out --scenario"
+        "session {id} is a group and keeps the scenario it was created with. Leave out --scenario"
     )]
     ScenarioLocked { id: String },
     #[error(transparent)]

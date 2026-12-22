@@ -1,18 +1,17 @@
-//! The open session's character and persona, the composer chips that pick them, and their
-//! pictures.
+//! Stored role names and portraits, the replacement character picker and composer menu actions.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
-use adamantine_app::characters::{self, CharacterEntry, PersonaEntry};
+use adamantine_app::characters::{self, CharacterEntry};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image, Window};
+use gpui::{Context, Entity, Image};
 
 use super::AppView;
 use super::sessions::SessionWrite;
@@ -89,7 +88,6 @@ where
 /// The stored characters and personas with their pictures, as one read found them.
 struct RolesRead {
     cards: Vec<CharacterEntry>,
-    personas: Vec<PersonaEntry>,
     character_pictures: Vec<ReadPicture<CharacterId>>,
     persona_pictures: Vec<ReadPicture<PersonaId>>,
 }
@@ -101,7 +99,6 @@ fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, Sessio
     let persona_pictures = read_pictures(db, personas.iter().map(|persona| &persona.id), live);
     Ok(RolesRead {
         cards,
-        personas,
         character_pictures,
         persona_pictures,
     })
@@ -110,12 +107,7 @@ fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, Sessio
 impl AppView {
     /// Stores what the user picked for the open session, or an author's note for the session it
     /// was written in, and shows the result, or opens the Library at what they asked to manage.
-    pub(super) fn chip_event(
-        &mut self,
-        event: ChipEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn chip_event(&mut self, event: ChipEvent, cx: &mut Context<Self>) {
         let id = match &event {
             ChipEvent::AuthorNote { session_id, .. } => session_id.clone(),
             _ => match self.open_session_id() {
@@ -152,7 +144,6 @@ impl AppView {
                 self.open_card(CardSource::Stored(character.into()), Arrival::Outside, cx);
             }
             ChipEvent::NewCharacter => self.open_new_character(cx),
-            ChipEvent::EditGroup => self.open_edit_group(&id, window, cx),
             ChipEvent::WorldBook { id: book, attached } => {
                 self.set_session_world_book(&id, book, attached, cx);
             }
@@ -237,14 +228,13 @@ impl AppView {
     }
 
     fn show_roles(&mut self, read: anyhow::Result<RolesRead>, cx: &mut Context<Self>) {
-        let chosen = self.open.as_ref().map(|open| open.chosen.clone());
         let read = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_roles");
                 let message = format!("The characters and personas cannot be listed: {error:#}");
                 self.composer_chips(cx)
-                    .update(cx, |chips, cx| chips.show_unavailable(chosen, message, cx));
+                    .update(cx, |chips, cx| chips.show_unavailable(message, cx));
                 return;
             }
         };
@@ -253,7 +243,7 @@ impl AppView {
             personas: self.cache_pictures(read.persona_pictures),
         };
         self.composer_chips(cx).update(cx, |chips, cx| {
-            chips.show(read.cards, read.personas, pictures, chosen, cx);
+            chips.show(read.cards, pictures, cx);
         });
     }
 }

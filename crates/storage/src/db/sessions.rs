@@ -611,8 +611,8 @@ pub enum Under {
     Beside(NodeId),
 }
 
-/// Applies `change` to the group's action values as stored, so a cast edit made since the change
-/// was decided is kept.
+/// Applies `change` to the stored action values, preserving character deletions made since the
+/// change was decided.
 fn change_action_values(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -940,44 +940,6 @@ impl Database {
                 insert_session_characters(&tx, id, &[attachment])?;
             }
             tx.commit().map_err(query_error("failed to commit session character"))
-        })
-    }
-
-    /// Stores `chat_mode` and `scenario` for the session `id` and rewrites its cast as `cast`
-    /// makes it from the cast as stored, in one transaction, so that `cast` sees action values a
-    /// running turn chain stored a moment before. The session is listed under the name derived
-    /// from its new cast. The messages and the persona are not touched.
-    /// Errors with [`DbError::SessionNotFound`] when no such session exists, and nothing is
-    /// stored.
-    pub fn replace_session_cast(
-        &mut self,
-        id: &str,
-        chat_mode: ChatMode,
-        scenario: Option<&str>,
-        cast: impl FnOnce(&[CharacterAttachment]) -> Vec<CharacterAttachment>,
-    ) -> Result<()> {
-        adamantine_core::timed_result!(tracing::Level::INFO, "db.session.replace_cast", session_id = id ; {
-            let tx = begin_write(&mut self.conn)?;
-            let affected = tx
-                .execute(
-                    "UPDATE sessions SET chat_mode = ?1, scenario = ?2 WHERE id = ?3",
-                    params![chat_mode.as_db_str(), scenario, id],
-                )
-                .map_err(query_error(format_args!(
-                    "failed to store the speaker mode and scenario of session {id}"
-                )))?;
-            if affected == 0 {
-                return Err(DbError::SessionNotFound { id: id.to_owned() });
-            }
-            let stored = load_session_characters(&tx, id)?;
-            tx.execute(
-                "DELETE FROM session_characters WHERE session_id = ?1",
-                params![id],
-            )
-            .map_err(query_error("failed to clear session_characters"))?;
-            insert_session_characters(&tx, id, &cast(&stored))?;
-            store_derived_name(&tx, id)?;
-            tx.commit().map_err(query_error("failed to commit replace_session_cast"))
         })
     }
 
@@ -1944,6 +1906,8 @@ mod tests {
         };
         let session = Session {
             characters: vec![member("alice", 0.5, 1.5), member("bob", 0.25, 2.5)],
+            chat_mode: ChatMode::Directed,
+            scenario: Some("Rain.".to_owned()),
             ..make_session_with_messages()
         };
         db.insert_session("group", &session, None).unwrap();
@@ -1953,11 +1917,6 @@ mod tests {
     fn the_cast_read_holds_the_group_settings_and_no_messages() {
         let mut db = setup_db();
         stored_group(&mut db);
-        db.replace_session_cast("group", ChatMode::Directed, Some("Rain."), |cast| {
-            cast.to_vec()
-        })
-        .unwrap();
-
         let cast = db.load_session_cast("group").unwrap();
 
         assert_eq!(cast.chat_mode, ChatMode::Directed);

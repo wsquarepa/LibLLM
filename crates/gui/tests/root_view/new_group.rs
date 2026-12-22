@@ -7,7 +7,6 @@ use adamantine_core::config::Config;
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::composer_chips::{ChipKind, PERSONA_CHIP_SELECTOR};
 use adamantine_gui::group_settings::{
     GroupSettings, SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
 };
@@ -283,10 +282,6 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
     assert_eq!(linked_preset(&created), warm);
     assert_eq!(stored_messages(&created), Vec::new(), "no greetings");
     assert_eq!(stored_sessions().len(), 2);
-
-    click(&mut visual, PERSONA_CHIP_SELECTOR);
-    assert_eq!(open_menu(&view, &visual), None, "the persona is locked");
-    assert_eq!(chip_label(&view, &visual, ChipKind::Persona), CHARLES_NAME);
 }
 
 /// Takes the open wizard to its last step with the characters named, without a persona change.

@@ -15,6 +15,10 @@ Judgment calls that `cargo xtask ci` cannot check. A rule here that becomes chec
 
 A new crate needs a distinct dependency set or a stable domain concept, never just a file move. `lib.rs` holds the crate's docs and `pub mod` lists. Re-export only what the crate's `error` module defines: a full path names the owning module.
 
+## Interface
+
+An element earns its place only if the user can act on it or it tells them something the screen does not already show. A choice fixed at creation gets no control or label afterwards.
+
 ## Interfaces
 
 - Judge a module by the width of its interface, not its length: a large module behind a small interface is fine; many unrelated entry points must be split.

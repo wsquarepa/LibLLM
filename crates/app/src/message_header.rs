@@ -189,11 +189,6 @@ impl MessageAuthors {
             .collect()
     }
 
-    /// Whether the cast member `id` is a deleted character.
-    pub fn is_deleted_member(&self, id: &CharacterId) -> bool {
-        self.deleted_cast.contains(id)
-    }
-
     /// The name stored for the solo character, live or deleted. `None` for a session without one.
     pub fn character_name(&self) -> Option<&str> {
         self.character

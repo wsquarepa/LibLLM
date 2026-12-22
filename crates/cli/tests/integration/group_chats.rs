@@ -629,6 +629,9 @@ async fn continuing_a_group_with_another_cast_persona_or_scenario_exits_2_and_ch
     )
     .await;
 
+    assert!(
+        String::from_utf8_lossy(&rescene.stderr).contains("keeps the scenario it was created with")
+    );
     for output in [&recast, &repersona, &rescene] {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");

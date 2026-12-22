@@ -18,7 +18,6 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
     observe_path_reveals,
 };
-use adamantine_gui::composer_chips::ChipKind;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -65,7 +64,7 @@ fn many_characters_startup(count: usize) -> Startup {
     launch::acquire(&Target::explicit(&dir))
 }
 
-fn card_portrait(kind: Kind, name: &str) -> PortraitId {
+pub(crate) fn card_portrait(kind: Kind, name: &str) -> PortraitId {
     match kind {
         Kind::Character => PortraitId::Character(character_id(name)),
         Kind::Persona => PortraitId::Persona(persona_id(name)),
@@ -926,12 +925,12 @@ fn library_picture(
 fn chip_picture(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
-    kind: ChipKind,
+    kind: Kind,
     slug: &str,
 ) -> Option<Vec<u8>> {
     chips_value(view, visual, |chips| {
         chips
-            .picture(&chip_portrait(kind, slug))
+            .picture(&card_portrait(kind, slug))
             .map(|image| image.bytes.clone())
     })
 }
@@ -997,7 +996,7 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
             Some(&png)
         );
         assert_eq!(
-            chip_picture(&view, &visual, ChipKind::Character, ADA_NAME).as_ref(),
+            chip_picture(&view, &visual, Kind::Character, ADA_NAME).as_ref(),
             Some(&png)
         );
         assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_NAME));
@@ -1097,7 +1096,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
         stored
     );
     assert_eq!(
-        chip_picture(&view, &visual, ChipKind::Persona, CHARLES_NAME),
+        chip_picture(&view, &visual, Kind::Persona, CHARLES_NAME),
         stored
     );
 
@@ -1126,17 +1125,14 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
             .expect("the persona picture is stored");
     });
     new_blank_chat(&mut visual);
-    let chip_pictures = [
-        (Kind::Character, ChipKind::Character, ADA_NAME),
-        (Kind::Persona, ChipKind::Persona, CHARLES_NAME),
-    ]
-    .map(|(kind, chip, slug)| {
-        let shown = chips_value(&view, &visual, |chips| {
-            chips.picture(&chip_portrait(chip, slug)).cloned()
-        })
-        .expect("the chips have the picture");
-        (kind, slug, shown)
-    });
+    let chip_pictures =
+        [(Kind::Character, ADA_NAME), (Kind::Persona, CHARLES_NAME)].map(|(kind, slug)| {
+            let shown = chips_value(&view, &visual, |chips| {
+                chips.picture(&card_portrait(kind, slug)).cloned()
+            })
+            .expect("the chips have the picture");
+            (kind, slug, shown)
+        });
     // Bytes that change under the same content key show up only if they are read again.
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")

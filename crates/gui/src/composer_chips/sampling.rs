@@ -5,7 +5,7 @@ use adamantine_core::sampling::{SamplingParams, SamplingPreset};
 use uuid::Uuid;
 
 use super::ChipEvent;
-use super::menu::{Check, Footer, Menu, NewRow, Row, RowAction, SecondLine};
+use super::menu::{Check, Footer, Menu, NewRow, Row, RowAction};
 
 pub const SAMPLING_NEW_SELECTOR: &str = "sampling-new";
 /// How many of the parameters that filter tokens a summary has room for beside the temperature.
@@ -87,15 +87,15 @@ pub(super) fn menu(choices: &SamplingChoices) -> Menu {
     let row = |preset: &SamplingPreset| Row {
         selector: sampling_option_selector(preset.id),
         label: preset.name.clone().into(),
-        second: Some(SecondLine::Text(summary(&preset.params).into())),
+        second: Some(summary(&preset.params).into()),
         check: Check::when(choices.active == Some(preset.id)),
         pick: Some(ChipEvent::SamplingPreset(preset.id)),
         edit: Some(RowAction {
-            button: Some(sampling_edit_selector(preset.id)),
+            button: sampling_edit_selector(preset.id),
             event: ChipEvent::EditSamplingPreset(preset.id),
         }),
         duplicate: Some(RowAction {
-            button: Some(sampling_duplicate_selector(preset.id)),
+            button: sampling_duplicate_selector(preset.id),
             event: ChipEvent::DuplicateSamplingPreset(preset.id),
         }),
         ..Row::default()

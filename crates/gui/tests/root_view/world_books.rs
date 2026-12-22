@@ -2492,7 +2492,6 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click_row(&mut visual, &books.without);
     let chips = composer_chips(&view, &visual);
-    let chat = view.read_with(&visual, |view, _| view.chat().clone());
     let labels = Rc::new(RefCell::new(Vec::new()));
     let seen = labels.clone();
     let _watch = visual.update(|window, cx| {
@@ -2506,9 +2505,10 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
                 // Opening the chip's menu through the chat view, before the books that are being read can land.
                 window
                     .update(cx, |_, window, cx| {
-                        chat.update(cx, |chat, cx| {
-                            chat.open_chip_menu(ChipKind::WorldBooks, window, cx);
+                        let result = chips.update(cx, |chips, cx| {
+                            chips.open_menu(ChipKind::WorldBooks, window, cx)
                         });
+                        assert_eq!(result, Err("The World books are loading"));
                     })
                     .expect("the window is open");
             }
@@ -2530,10 +2530,6 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
         "{labels:?}"
     );
     assert_eq!(open_menu(&view, &visual), None);
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("The World books are loading")
-    );
 }
 
 /// Presses and releases Space on the focused element, as a click on a button needs both.

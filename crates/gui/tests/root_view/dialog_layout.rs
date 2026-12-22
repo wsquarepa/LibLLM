@@ -14,15 +14,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_CLOSE_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_TEXT_SELECTOR, attachment_chip_selector,
-};
-use adamantine_gui::composer_chips::{
-    CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, cast_member_selector,
-};
-use adamantine_gui::edit_group::{
-    EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_CLOSE_SELECTOR, EDIT_GROUP_FILTER_SELECTOR,
-    EDIT_GROUP_SAVE_SELECTOR, EDIT_GROUP_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR,
-    edit_group_add_selector, edit_group_remove_selector,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_EXPAND_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -536,50 +528,11 @@ fn group_controls() -> Vec<&'static str> {
     ]
 }
 
-fn edit_group_problems(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<String> {
-    click(visual, CHARACTER_CHIP_SELECTOR);
-    let cast_menu = Layout {
-        case: "cast menu".to_owned(),
-        surface: CHIP_MENU_SELECTOR,
-        header: &["CAST"],
-        footer: &[],
-        content: vec![CAST_EDIT_GROUP_SELECTOR],
-    };
-    let mut problems = cast_menu.problems(visual);
-    click(visual, CAST_EDIT_GROUP_SELECTOR);
-    wait_until(visual, |visual| {
-        view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
-    });
-    draw_next_frame(visual);
-    let filter = bounds_of(visual, EDIT_GROUP_FILTER_SELECTOR);
-    let save = bounds_of(visual, EDIT_GROUP_SAVE_SELECTOR);
-    if filter.bottom() > save.top() {
-        problems.push(format!("the filter opens at {filter:?}, below {save:?}"));
-    }
-    let tab = |case: &str, content: Vec<&'static str>| Layout {
-        case: format!("Edit group {case}"),
-        surface: EDIT_GROUP_SELECTOR,
-        header: &[EDIT_GROUP_CLOSE_SELECTOR, EDIT_GROUP_SETTINGS_TAB_SELECTOR],
-        footer: &[EDIT_GROUP_CANCEL_SELECTOR, EDIT_GROUP_SAVE_SELECTOR],
-        content,
-    };
-    let id = |number: usize| character_id(&format!("Member {number:02}")).uuid();
-    let cast = vec![
-        leak(edit_group_remove_selector(id(GROUP_SIZE - 1))),
-        leak(edit_group_add_selector(id(
-            GROUP_SIZE + OTHER_CHARACTERS - 1
-        ))),
-    ];
-    problems.extend(tab("cast", cast).problems(visual));
-    click(visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
-    problems.extend(tab("settings", group_controls()).problems(visual));
-    click(visual, EDIT_GROUP_CANCEL_SELECTOR);
-    problems
-}
-
 fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
-    click(visual, leak(attachment_chip_selector(0, 0)));
-    settle_stored_work(visual);
+    focus_message(visual, 0);
+    press(visual, "tab");
+    activate_focused(visual);
+    draw_next_frame(visual);
     let viewer = Layout {
         case: "attachment".to_owned(),
         surface: "dialog-0",
@@ -611,7 +564,6 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
         resize(&mut visual, window);
         found.extend(import_problems(&mut visual));
         found.extend(settings_problems(&view, &mut visual));
-        found.extend(edit_group_problems(&view, &mut visual));
         found.extend(attachment_problems(&mut visual));
         found.extend(wizard_problems(&view, &mut visual));
         problems.extend(
@@ -622,26 +574,6 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
     }
 
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-}
-
-#[gpui::test]
-async fn the_cast_menu_of_the_smallest_window_shows_several_members(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (_view, mut visual) = open_everything(cx);
-    resize(&mut visual, SMALLEST);
-
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-
-    let menu = bounds_of(&mut visual, CHIP_MENU_SELECTOR);
-    let edit_group = bounds_of(&mut visual, CAST_EDIT_GROUP_SELECTOR);
-    let end = menu.bottom().min(edit_group.top());
-    let on_show = (0..GROUP_SIZE)
-        .filter(|number| {
-            let member = character_id(&format!("Member {number:02}"));
-            bounds_of(&mut visual, leak(cast_member_selector(member.uuid()))).bottom() <= end
-        })
-        .count();
-    assert!(on_show >= 3, "{on_show} members in {menu:?}");
 }
 
 #[gpui::test]

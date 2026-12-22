@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::data_dir::DEV_CHANNEL;
@@ -18,7 +17,6 @@ use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
-use crate::edit_group::Next;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
 use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal, write_failure_text};
@@ -388,8 +386,7 @@ impl AppView {
             );
             return;
         }
-        let again: Next = Rc::new(move |view, window, cx| view.open_settings(section, window, cx));
-        if self.asks_before(Leave::OpenSettings(section), again, window, cx) {
+        if self.asks_before(Leave::OpenSettings(section), window, cx) {
             return;
         }
         let Some(returns_focus) = self.make_way(Newcomer::Settings, window, cx) else {

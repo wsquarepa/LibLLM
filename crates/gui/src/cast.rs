@@ -1,5 +1,4 @@
-//! The characters chosen for a session: what the new-chat wizard's character step and the Cast tab
-//! of Edit group… choose, and the rules both choose by.
+//! The characters chosen in the new-chat wizard and the rules for choosing them.
 
 use adamantine_app::characters::LibraryEntry;
 use adamantine_app::group_cast::check_distinct_names;
@@ -19,11 +18,6 @@ pub(crate) struct CastMember {
 pub(crate) struct Cast(Vec<CastMember>);
 
 impl Cast {
-    /// The cast of a stored group.
-    pub(crate) fn stored(members: impl IntoIterator<Item = CastMember>) -> Self {
-        Self(members.into_iter().collect())
-    }
-
     pub(crate) fn members(&self) -> &[CastMember] {
         &self.0
     }

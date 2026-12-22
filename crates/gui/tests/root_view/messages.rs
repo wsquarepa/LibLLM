@@ -12,7 +12,7 @@ use adamantine_gui::chat_view::{
     header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
     retry_row_selector, shown_actions_selector,
 };
-use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, ChipKind, SAMPLING_CHIP_SELECTOR};
+use adamantine_gui::composer_chips::{ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -1320,14 +1320,17 @@ async fn an_open_chip_menu_gives_way_to_the_command_drawer(cx: &mut TestAppConte
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_deleted_character(&[], None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    click(
+        &mut visual,
+        adamantine_gui::chat_view::CHOOSE_CHARACTER_SELECTOR,
+    );
+    assert!(replacement_open(&view, &visual));
     assert!(rendered(&mut visual, leak(character_option(BOB_NAME))).is_some());
 
     open_drawer_with_keys(&view, &mut visual);
 
     assert_eq!(open_menu(&view, &visual), None);
-    assert!(chevron_rendered(&mut visual, ChipKind::Character, false));
+    assert!(!replacement_open(&view, &visual));
     assert!(rendered(&mut visual, leak(character_option(BOB_NAME))).is_none());
     type_into_focus(&mut visual, "ret");
     assert_eq!(drawer_commands(&view, &visual), ["/retry"]);

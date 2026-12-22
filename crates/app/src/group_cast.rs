@@ -1,5 +1,5 @@
 //! A group's cast as it is created: the one check of its members and talkativeness that the
-//! creation wizard, Edit group… and `admc` share.
+//! creation wizard and `admc` share.
 
 use std::collections::{HashMap, HashSet};
 

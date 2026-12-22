@@ -21,7 +21,6 @@ use gpui_component::{
 };
 
 use super::AppView;
-use crate::edit_group::Next;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause, InvalidTheme};
 
@@ -148,7 +147,6 @@ impl ToastAction {
         label: &'static str,
         act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     ) -> Self {
-        let act: Next = Rc::new(act);
         Self {
             selector,
             label,
@@ -162,7 +160,7 @@ impl ToastAction {
                         .id(WAIT_FOR_THE_SCREEN)
                         .show(window, cx);
                     } else {
-                        view.after_edit_group(act.clone(), window, cx);
+                        act(view, window, cx);
                     }
                 })
                 .ok();

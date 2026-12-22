@@ -5,20 +5,17 @@ use std::rc::Rc;
 
 use adamantine_app::{preset_store, regex_rules};
 use adamantine_core::config::{Auth, AuthKind, Config};
-use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::preset::{InstructPreset, Stored, builtin_instruct_presets};
 use adamantine_core::regex_rules::Target;
 use adamantine_core::session::Session;
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_gui::app_view::{AppView, FeedbackText};
-use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
 use adamantine_gui::confirm::{
     self, CONFIRM_ACCEPT_SELECTOR, CONFIRM_BODY_SELECTOR, CONFIRM_CANCEL_SELECTOR,
     CONFIRM_ERROR_SELECTOR, CONFIRM_PASSKEY_SELECTOR, CONFIRM_PROGRESS_SELECTOR, Reported,
     UNSAVED_DISCARD_SELECTOR, Weight,
 };
-use adamantine_gui::edit_group::EDIT_GROUP_SETTINGS_TAB_SELECTOR;
-use adamantine_gui::group_settings::speaker_mode_selector;
 use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::theme_editor::THEME_EDITOR_RESET_COLOURS_SELECTOR;
@@ -337,24 +334,6 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
                     show_in_library(visual, Kind::SamplingPreset);
                     press(visual, NEW_ITEM_KEYS);
                     type_text(visual, "Kept");
-                },
-                |visual| press(visual, "escape"),
-            )
-        },
-        Asked {
-            stops: 3,
-            ..asked(
-                "Unsaved changes",
-                {
-                    let group = group.clone();
-                    move |visual| {
-                        activate_window(visual);
-                        click_row(visual, &group);
-                        click(visual, CHARACTER_CHIP_SELECTOR);
-                        click(visual, CAST_EDIT_GROUP_SELECTOR);
-                        click(visual, EDIT_GROUP_SETTINGS_TAB_SELECTOR);
-                        click(visual, speaker_mode_selector(ChatMode::Directed));
-                    }
                 },
                 |visual| press(visual, "escape"),
             )

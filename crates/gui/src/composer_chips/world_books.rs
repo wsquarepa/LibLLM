@@ -17,8 +17,8 @@ use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::menu::{
-    Check, Footer, Mark, Menu, NewRow, ROW_CONTENT_GAP, ROW_PADDING_X, Row, RowAction, SecondLine,
-    divider, row_action, section_heading,
+    Check, Footer, Menu, NewRow, ROW_CONTENT_GAP, ROW_PADDING_X, Row, RowAction, divider,
+    row_action, section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::world_book_draft::entry_name;
@@ -88,9 +88,9 @@ fn row(book: &SessionBook) -> Row {
     let row = Row {
         selector: world_book_option_selector(book.id),
         label: book.name.clone().into(),
-        second: Some(SecondLine::Text(entry_count(book))),
+        second: Some(entry_count(book)),
         edit: Some(RowAction {
-            button: Some(world_book_edit_selector(book.id)),
+            button: world_book_edit_selector(book.id),
             event: ChipEvent::EditWorldBook(book.id),
         }),
         ..Row::default()
@@ -99,7 +99,7 @@ fn row(book: &SessionBook) -> Row {
         Row {
             announced: Some(format!("{}, attached to every session", book.name).into()),
             check: Check::Fixed,
-            mark: Some(Mark::EverySession(book.id)),
+            every_session: Some(book.id),
             ..row
         }
     } else {

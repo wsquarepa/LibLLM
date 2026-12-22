@@ -17,7 +17,6 @@ use super::{
     CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR, ChatView, ChatViewEvent,
     DOCKED_BANNER_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR,
 };
-use crate::composer_chips::ChipKind;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 /// How far in from each side of the card what is docked on it sits. It has to be more than the
@@ -102,8 +101,12 @@ impl ChatView {
     /// deleted character first, then the one about a failed condensing, the one about the roles,
     /// and the one about the Server template last. It stays in the flow while the drawer floats
     /// over it.
-    pub(super) fn docked_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.deleted_character_banner(cx)
+    pub(super) fn docked_element(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.deleted_character_banner(window, cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.condense_banner(cx).map(IntoElement::into_any_element))
             .or_else(|| self.role_banner(cx).map(IntoElement::into_any_element))
@@ -166,15 +169,15 @@ impl ChatView {
 
     /// The banner of a session whose every character was deleted, which cannot send until
     /// another character is chosen. It cannot be dismissed.
-    fn deleted_character_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn deleted_character_banner(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.character_deleted(cx) {
             return None;
         }
-        let choose = banner_button(CHOOSE_CHARACTER_SELECTOR, CHOOSE_CHARACTER_LABEL)
-            .primary()
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.open_chip_menu(ChipKind::Character, window, cx);
-            }));
+        let choose = banner_button(CHOOSE_CHARACTER_SELECTOR, CHOOSE_CHARACTER_LABEL).primary();
+        let choose =
+            self.chips
+                .read(cx)
+                .replacement_button(choose, self.chips.downgrade(), window, cx);
         Some(banner(CHARACTER_DELETED, None, cx).child(h_flex().child(choose)))
     }
 

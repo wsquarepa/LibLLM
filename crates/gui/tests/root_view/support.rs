@@ -56,7 +56,7 @@ use adamantine_gui::chat_view::{
     shown_actions_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
-    ChipKind, Chosen, ComposerChips, character_option_selector, chip_chevron_selector,
+    ChipKind, ComposerChips, character_option_selector, chip_chevron_selector,
     sampling_option_selector,
 };
 use adamantine_gui::confirm::{
@@ -77,7 +77,6 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::new_chat::{NewChatWizard, new_chat_card_selector, new_chat_persona_selector};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
-use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::screens::REMEMBER_SELECTOR;
 use adamantine_gui::settings_modal::{
@@ -2349,7 +2348,7 @@ pub(crate) fn persona_id(name: &str) -> PersonaId {
         .0
 }
 
-/// The character chip's menu entry for the card named `name`.
+/// The replacement menu entry for the card named `name`.
 pub(crate) fn character_option(name: &str) -> String {
     character_option_selector(character_id(name).uuid())
 }
@@ -2488,18 +2487,8 @@ pub(crate) fn chips_value<T>(
     composer_chips(view, visual).read_with(visual, |chips, _| read(chips))
 }
 
-/// The chips' picture key for the character or persona named `name`; other chips have no
-/// pictures.
-pub(crate) fn chip_portrait(kind: ChipKind, name: &str) -> PortraitId {
-    match kind {
-        ChipKind::Character => PortraitId::Character(character_id(name)),
-        ChipKind::Persona => PortraitId::Persona(persona_id(name)),
-        other => panic!("the {other:?} chip has no pictures"),
-    }
-}
-
-pub(crate) fn chosen_roles(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<Chosen> {
-    chips_value(view, visual, |chips| chips.chosen().cloned())
+pub(crate) fn replacement_open(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chips_value(view, visual, ComposerChips::replacement_open)
 }
 
 pub(crate) fn chip_label(

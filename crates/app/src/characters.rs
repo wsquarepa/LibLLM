@@ -699,7 +699,7 @@ pub(crate) fn start_with_greetings(tree: &mut MessageTree, card: &CharacterCard)
 pub(crate) mod tests {
     use std::io::Cursor;
 
-    use adamantine_core::group_chat::{CharacterAttachment, ChatMode};
+    use adamantine_core::group_chat::CharacterAttachment;
     use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
     use adamantine_core::session::generate_session_id;
     use image::ImageFormat;
@@ -1079,18 +1079,15 @@ pub(crate) mod tests {
     }
 
     /// Stores a group of `cast`, with one reply spoken by each member, and returns its id.
-    fn store_group(db: &mut Database, cast: &[&CharacterId]) -> String {
+    fn store_group(db: &mut Database, cast: Vec<CharacterAttachment>) -> String {
         let id = generate_session_id();
         let mut session = Session {
-            characters: cast
-                .iter()
-                .map(|member| CharacterAttachment::new((*member).clone()))
-                .collect(),
+            characters: cast,
             ..Session::default()
         };
-        for member in cast {
+        for member in &session.characters {
             let mut reply = Message::new(Role::Assistant, "Hello.".to_owned());
-            reply.speaker = Some((*member).clone());
+            reply.speaker = Some(member.id.clone());
             let head = session.tree.head();
             session.tree.push(head, reply);
         }
@@ -1121,17 +1118,22 @@ pub(crate) mod tests {
     fn a_deleted_member_leaves_every_cast_and_a_group_left_with_one_becomes_its_chat() {
         let (_dir, mut db) = database();
         let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
-        let trio = store_group(&mut db, &[&ada, &bob, &cy]);
-        let pair = store_group(&mut db, &[&ada, &bob]);
-        db.replace_session_cast(&pair, ChatMode::default(), None, |cast| {
-            let mut cast = cast.to_vec();
-            for member in &mut cast {
-                member.talkativeness = 0.0;
-                member.action_points = 7.0;
-            }
-            cast
-        })
-        .expect("the pair is tuned");
+        let trio = store_group(
+            &mut db,
+            [ada.clone(), bob.clone(), cy.clone()]
+                .map(CharacterAttachment::new)
+                .into(),
+        );
+        let pair = store_group(
+            &mut db,
+            [ada.clone(), bob.clone()]
+                .map(|id| CharacterAttachment {
+                    id,
+                    talkativeness: 0.,
+                    action_points: 7.,
+                })
+                .into(),
+        );
         let solo = sessions_store::create_chat(
             &mut db,
             &sessions_store::NewChat {
@@ -1518,7 +1520,12 @@ pub(crate) mod tests {
     fn a_group_with_only_deleted_members_refuses_to_send_and_takes_a_new_character() {
         let (dir, mut db) = database();
         let [ada, bob, cy] = ["Ada", "Bob", "Cy"].map(|name| import_card(&db, name, "", ""));
-        let lost = store_group(&mut db, &[&ada, &bob]);
+        let lost = store_group(
+            &mut db,
+            [ada.clone(), bob.clone()]
+                .map(CharacterAttachment::new)
+                .into(),
+        );
         // Only the upgrade leaves a group with no live member, so it is made by hand.
         rusqlite::Connection::open(dir.path().join("data.db"))
             .expect("connection opens")

@@ -10,7 +10,6 @@ mod closing;
 mod database_export;
 mod database_loan;
 mod database_replace;
-mod edit_group;
 mod export;
 pub(crate) mod feedback;
 mod fork;
@@ -366,11 +365,11 @@ impl AppView {
             },
         ));
         let chips = chat.read(cx).chips().clone();
-        subscriptions.push(cx.subscribe_in(
-            &chips,
-            window,
-            |view, _, event: &ChipEvent, window, cx| view.chip_event(event.clone(), window, cx),
-        ));
+        subscriptions.push(
+            cx.subscribe_in(&chips, window, |view, _, event: &ChipEvent, _, cx| {
+                view.chip_event(event.clone(), cx)
+            }),
+        );
         subscriptions.push(cx.subscribe_in(
             &chat,
             window,

@@ -7,5 +7,3 @@ The desktop window has two panes, sidebar and chat. Everything that is not "this
 The v4-core inspector is removed: at a 200 px minimum it could not host long-text editors, and splitting each object between an inspector form and a full editor gave two places to look. A full-window "Manage" view that replaced the panes, like the as-built settings view, was rejected by the owner in favour of modals drawn in the Figma design of record (`.scratch/v4-ui-design/spec.md`). The command palette is also removed: Ctrl/Cmd+K opens a command drawer docked to the composer, built from the same command list, so one command surface exists instead of two.
 
 The rule that decides placement for any new surface: an authored object goes to the Library, a configuration value goes to Settings, a choice that applies to the open session goes into a composer chip.
-
-A group keeps its cast, talkativeness, speaker mode and scenario from creation because its history was written under those settings.

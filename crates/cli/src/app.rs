@@ -357,6 +357,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
         Err(
             error @ (OneShotError::RoleLocked { .. }
+            | OneShotError::DeletedPersonaLocked { .. }
             | OneShotError::ScenarioLocked { .. }
             | OneShotError::CharacterNotFound { .. }
             | OneShotError::SpeakerOutsideGroup { .. }

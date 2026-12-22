@@ -9,11 +9,11 @@ use adamantine_core::session::{Role, Session};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, ResolvedCharacter};
+use adamantine_storage::error::optional;
 use adamantine_storage::search::SearchHit;
 use chrono::{DateTime, Local, TimeZone};
 
 use crate::prompt::{RoleNames, user_name};
-use crate::sessions::load_active_persona;
 
 /// The name a message of `role` goes by when nobody is known to have written it: a message from
 /// a session's user who has no persona, a reply no character is known to have written, or a
@@ -54,7 +54,7 @@ struct Member<Id> {
 pub struct MessageAuthors {
     /// The session's persona, named as the unnamed user when it no longer exists.
     persona: Option<Member<PersonaId>>,
-    /// Whether the session's persona no longer exists.
+    /// Whether the session's persona was deleted or is missing.
     persona_deleted: bool,
     /// The solo character.
     character: Option<Member<CharacterId>>,
@@ -94,13 +94,13 @@ impl MessageAuthors {
     ) -> Result<Self, DbError> {
         let (persona, persona_deleted) = match session.persona.as_ref() {
             Some(id) => {
-                let loaded = load_active_persona(session, db)?;
+                let loaded = optional(db.resolve_persona(id))?;
                 (
                     Some(Member {
                         id: id.clone(),
-                        name: user_name(loaded.as_ref()),
+                        name: user_name(loaded.as_ref().map(|(persona, _)| persona)),
                     }),
-                    loaded.is_none(),
+                    loaded.is_none_or(|(_, deleted)| deleted),
                 )
             }
             None => (None, false),

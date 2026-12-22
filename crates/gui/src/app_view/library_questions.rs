@@ -105,15 +105,11 @@ fn character_question(usage: &CharacterUsage) -> String {
 
 fn persona_question(usage: &PersonaUsage) -> String {
     let mut question = format!(
-        "Delete \"{}\"? The persona and its picture are removed for good.",
+        "Delete \"{}\" and its picture for good? Sessions keep the name on messages and drop the description from prompts.",
         usage.name
     );
-    match usage.chats {
-        0 => {}
-        1 => question.push_str(" Used by 1 session; it continues without a persona."),
-        count => question.push_str(&format!(
-            " Used by {count} sessions; they continue without a persona."
-        )),
+    if usage.chats > 0 {
+        question.push_str(&format!(" {}.", usage_label(usage.chats)));
     }
     if usage.is_default {
         question.push_str(" It is also the default persona for new sessions.");
@@ -227,17 +223,15 @@ mod tests {
             ),
             (
                 persona(0, false),
-                "Delete \"Charles\"? The persona and its picture are removed for good.",
+                "Delete \"Charles\" and its picture for good? Sessions keep the name on messages and drop the description from prompts.",
             ),
             (
                 persona(2, false),
-                "Delete \"Charles\"? The persona and its picture are removed for good. Used by 2 \
-                 sessions; they continue without a persona.",
+                "Delete \"Charles\" and its picture for good? Sessions keep the name on messages and drop the description from prompts. Used by 2 sessions.",
             ),
             (
                 persona(1, true),
-                "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-                 session; it continues without a persona. It is also the default persona for new \
+                "Delete \"Charles\" and its picture for good? Sessions keep the name on messages and drop the description from prompts. Used by 1 session. It is also the default persona for new \
                  sessions.",
             ),
             (

@@ -545,7 +545,7 @@ async fn the_one_characters_mention_row_announces_that_it_inserts_the_name(
 
     assert_eq!(
         drawer_options(&view, &visual),
-        [("Ada Lovelace, Inserts the name".to_owned(), true)]
+        [("Ada Lovelace".to_owned(), true)]
     );
 }
 

@@ -28,8 +28,6 @@ const COMMAND_DRAWER: &str = "Command drawer";
 const MENTION_SIGN: char = '@';
 /// What a cast member's row says choosing it does.
 const CHIP_DETAIL: &str = "Asks for a reply";
-/// What the one character's row of a one-character chat says choosing it does.
-const NAME_DETAIL: &str = "Inserts the name";
 
 /// Why there are no Macros to list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,10 +71,8 @@ pub(super) enum Accept {
 pub struct Row {
     pub(super) icon: IconName,
     pub name: String,
-    /// What the row is or does, drawn after its name.
+    /// What the row is or does, drawn after its name. Empty where the name says it all.
     pub detail: String,
-    /// The part of the app a command acts on.
-    pub(super) category: Option<&'static str>,
     pub(super) tab: Accept,
     /// What the key that sends does.
     pub(super) enter: Accept,
@@ -86,7 +82,11 @@ pub struct Row {
 impl Row {
     /// The row as assistive technology hears it.
     pub fn label(&self) -> String {
-        format!("{}, {}", self.name, self.detail)
+        if self.detail.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}, {}", self.name, self.detail)
+        }
     }
 }
 
@@ -210,13 +210,11 @@ fn commands_for(text: &str, answerer: Answerer) -> Option<Drawer> {
 }
 
 fn command_row(command: &CommandInfo) -> Row {
-    let listing = slash_commands::listing_of(command.action);
     let run = Accept::Submit(command.name.to_owned());
     Row {
-        icon: listing.icon,
+        icon: slash_commands::icon_for(command.action),
         name: command.name.to_owned(),
         detail: command.description.to_owned(),
-        category: Some(listing.category),
         tab: Accept::Fill(command.name.to_owned()),
         enter: run.clone(),
         click: run,
@@ -262,7 +260,6 @@ fn macro_row(listed: &Macro, text: &str, typed: &str) -> Row {
             .next()
             .unwrap_or_default()
             .to_owned(),
-        category: None,
         tab: fill.clone(),
         enter: if folded_name(&listed.name) == typed {
             Accept::Submit(text.to_owned())
@@ -278,7 +275,6 @@ fn new_macro_row() -> Row {
         icon: IconName::Plus,
         name: NEW_MACRO_LABEL.to_owned(),
         detail: NEW_MACRO_HINT.to_owned(),
-        category: None,
         tab: Accept::NewMacro,
         enter: Accept::NewMacro,
         click: Accept::NewMacro,
@@ -323,10 +319,9 @@ fn mention_row(mention: &Mention, typed: &Range<usize>) -> Row {
         name: mention.name.clone(),
         detail: match mention.speaker {
             Some(_) => CHIP_DETAIL,
-            None => NAME_DETAIL,
+            None => "",
         }
         .to_owned(),
-        category: None,
         tab: insert.clone(),
         enter: insert.clone(),
         click: insert,

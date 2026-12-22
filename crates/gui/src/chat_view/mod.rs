@@ -58,8 +58,8 @@ use self::condensing::ActiveCondensing;
 use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
-    DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
-    drawer_name_selector, drawer_row_selector,
+    DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_name_selector,
+    drawer_row_selector,
 };
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;

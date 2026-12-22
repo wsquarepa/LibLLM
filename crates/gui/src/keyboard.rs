@@ -42,7 +42,6 @@ pub(crate) const CONFIRMATION_CONTEXT: &str = "Confirmation";
 pub(crate) const CHIP_MENU_CONTEXT: &str = "ChipMenu";
 pub(crate) const CHIP_ROW_ACTION_CONTEXT: &str = "ChipRowAction";
 pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
-pub(crate) const EDIT_GROUP_CONTEXT: &str = "EditGroup";
 /// One radio button that holds the focus.
 pub(crate) const RADIO_CONTEXT: &str = "RadioButton";
 
@@ -241,7 +240,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(CHIP_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
         // As in the Library, Enter belongs to the focused control and confirms nothing.
-        KeyBinding::new("enter", NoAction, Some(EDIT_GROUP_CONTEXT)),
         KeyBinding::new("up", PreviousItem, Some(RADIO_CONTEXT)),
         KeyBinding::new("left", PreviousItem, Some(RADIO_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(RADIO_CONTEXT)),

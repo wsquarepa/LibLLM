@@ -2,7 +2,6 @@
 //! Replace, and the commit behind "Import N". The Import view shows it all in the Library.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, ReadAs, StoredNames};
@@ -21,7 +20,6 @@ use gpui_component::WindowExt as _;
 use super::work::Read;
 use super::{AppView, Screen, feedback};
 use crate::confirm;
-use crate::edit_group::Next;
 use crate::file_dialog::after_dialog;
 use crate::import_view::{self, CommitItem, DropAction, ImportView, ImportViewEvent, ItemId};
 use crate::library::editing::Arrival;
@@ -172,14 +170,11 @@ impl AppView {
                 );
             },
             move |view, paths, window, cx| {
-                let import: Next = Rc::new(move |view, window, cx| {
-                    let arrival = match view.library() {
-                        Some(_) => Arrival::List,
-                        None => Arrival::Outside,
-                    };
-                    view.import_files(paths.clone(), list, arrival, window, cx);
-                });
-                view.after_edit_group(import, window, cx);
+                let arrival = match view.library() {
+                    Some(_) => Arrival::List,
+                    None => Arrival::Outside,
+                };
+                view.import_files(paths, list, arrival, window, cx);
             },
         );
     }

@@ -2164,11 +2164,13 @@ mod tests {
         run(&ctx, say("Hello")).await;
         let alices = group.stored().tree.head().unwrap();
         let alice = group.id("Alice");
-        let mut db = Database::open(group.db.path(), None).unwrap();
-        db.replace_session_cast(SESSION, ChatMode::RoundRobin, None, |cast| {
-            cast.iter().filter(|m| m.id != alice).cloned().collect()
-        })
-        .unwrap();
+        rusqlite::Connection::open(group.db.path())
+            .unwrap()
+            .execute(
+                "DELETE FROM session_characters WHERE session_id = ?1 AND character_id = ?2",
+                (SESSION, alice.to_string()),
+            )
+            .unwrap();
         let before = group.branch();
 
         for ask in [Ask::RetryReply(alices), Ask::Continue] {

@@ -11,8 +11,7 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FeedbackText};
 use adamantine_gui::chat_view::{CHOOSE_CHARACTER_SELECTOR, DOCKED_BANNER_SELECTOR};
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, ChipKind,
-    character_edit_selector, character_option_selector,
+    CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, character_edit_selector, character_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
@@ -1124,7 +1123,6 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
-    assert_eq!(chip_label(&view, &visual, ChipKind::Character), ADA_NAME);
     assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
     press_library_button(&mut visual);
     click(&mut visual, ada_card());
@@ -1133,7 +1131,6 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     click(&mut visual, CLOSE_SELECTOR);
     assert!(library_closed(&view, &visual));
 
-    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Deleted");
     assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
     assert!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR).is_some());
     let greeter = chat_value(&view, &visual, |chat, _| {
@@ -1151,10 +1148,9 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
     assert_eq!(composer_text(&view, &visual), "Still there?");
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(replacement_open(&view, &visual));
     click(&mut visual, leak(character_option(BOB_NAME)));
 
-    assert_eq!(chip_label(&view, &visual, ChipKind::Character), BOB_NAME);
     assert_eq!(rendered(&mut visual, CHOOSE_CHARACTER_SELECTOR), None);
     focus_composer(&mut visual);
     press_enter(&mut visual);
@@ -1189,7 +1185,6 @@ async fn a_character_edited_in_the_library_applies_to_the_open_chat_from_the_nex
 
     assert!(library_closed(&view, &visual));
     assert_eq!(stored_card(&ada).name, "Ada King");
-    assert_eq!(chip_label(&view, &visual, ChipKind::Character), "Ada King");
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.message_header(1, cx))
             .map(|header| header.name)
@@ -1221,7 +1216,7 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     allow_library_reads(&visual);
     let bob = character_id(BOB_NAME);
 
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     assert!(rendered(&mut visual, leak(character_edit_selector(bob.uuid()))).is_some());
     let new = rendered(&mut visual, CHARACTER_NEW_SELECTOR).expect("New renders");
     let menu = rendered(&mut visual, CHIP_MENU_SELECTOR).expect("the menu renders");
@@ -1238,20 +1233,17 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
     type_into_focus(&mut visual, "Grace Hopper");
     save(&mut visual);
 
-    assert!(back_on_the_chip(&view, &mut visual, ChipKind::Character));
+    assert!(library_closed(&view, &visual));
     let grace = stored_named("Grace Hopper").expect("Save stores the character");
     assert_eq!(stored_card(&grace).name, "Grace Hopper");
-    assert_eq!(
-        chip_label(&view, &visual, ChipKind::Character),
-        "Deleted",
-        "New leaves the chat's character as it was"
-    );
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     assert!(rendered(&mut visual, leak(character_option("Grace Hopper"))).is_some());
 }
 
 #[gpui::test]
-async fn editing_a_character_from_its_chip_opens_on_its_stored_picture(cx: &mut TestAppContext) {
+async fn editing_a_character_from_the_replacement_menu_opens_on_its_stored_picture(
+    cx: &mut TestAppContext,
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
@@ -1264,7 +1256,7 @@ async fn editing_a_character_from_its_chip_opens_on_its_stored_picture(cx: &mut 
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     allow_library_reads(&visual);
 
-    click(&mut visual, CHARACTER_CHIP_SELECTOR);
+    click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     click(&mut visual, leak(character_edit_selector(bob.uuid())));
 
     assert!(
@@ -1293,7 +1285,7 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
 
-    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Character));
+    assert!(replacement_open(&view, &visual));
     assert!(rendered(&mut visual, CHARACTER_NEW_SELECTOR).is_some());
     assert!(rendered(&mut visual, leak(character_edit_selector(bob.uuid()))).is_some());
     assert!(

@@ -71,7 +71,7 @@ Escape or the close button closes the wizard without creating anything. While no
 
 `/clear`, or sending a message with no session open, starts an empty session.
 
-The character and persona are the session's for good: the prompt is built from the current card at every turn and the messages do not record who spoke, so changing either later would rewrite the conversation. The one exception is a deleted character, which the Character chip's menu or the banner's **Choose a character…** button replaces.
+The character and persona are the session's for good: the prompt is built from the current card at every turn and the messages do not record who spoke, so changing either later would rewrite the conversation. The one exception is a deleted character, which the banner's **Choose a character…** button replaces.
 
 ### Group chats
 
@@ -80,7 +80,7 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 - Type `@` and a name to have that member reply, with or without a message.
 - `/next` lets the members keep talking without writing anything.
 - When nobody can reply on their own, a **Who speaks next?** banner offers a button per member.
-- The **Cast (N)** chip's menu marks who is speaking and, when one member is more likely than the others, who speaks next, and **Edit group…** changes the cast, the sliders, the mode and the scenario.
+- The group keeps its cast, talkativeness, speaker mode and scenario from creation because its history was written under those settings. Deleting a character removes them from group casts. When one member is more likely to reply than the others, the line under the composer names them.
 
 ## Writing Messages
 
@@ -88,7 +88,7 @@ The line under the composer says what Enter does now, such as send, save an open
 
 A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
 
-The chips beside it show the session's character, persona, sampling preset, World books and system prompt. World books show how many apply and, after a dot, how many entries were active in the last turn. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
+The three chips beside Send open World books, Sampling preset and Prompt, in that order. World books show how many apply and, after a dot, how many entries were active in the last turn. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
 
 ### Commands
 

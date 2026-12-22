@@ -554,11 +554,11 @@ async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut Te
 
     click(&mut visual, BANNER_DISMISS_SELECTOR);
 
-    assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
+    assert_eq!(rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR), None);
     assert!(composer_focused(&view, &mut visual));
     click_row(&mut visual, &first);
     assert_eq!(
-        rendered(&mut visual, DOCKED_BANNER_SELECTOR),
+        rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR),
         None,
         "the chat is already open"
     );
@@ -566,7 +566,7 @@ async fn a_closed_banner_stays_closed_until_the_chat_is_opened_again(cx: &mut Te
     click_row(&mut visual, &second);
     click_row(&mut visual, &first);
 
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -592,7 +592,7 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(linked_preset(&first), precise);
     assert_eq!(
-        rendered(&mut visual, DOCKED_BANNER_SELECTOR),
+        rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR),
         None,
         "the problem is the one that was closed"
     );
@@ -611,7 +611,7 @@ async fn a_closed_banner_returns_when_the_problem_changes_inside_the_chat(cx: &m
     );
 
     assert_eq!(open_id(&view, &visual), Some(first));
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR).is_some());
 }
 
 #[gpui::test]

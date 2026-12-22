@@ -9,7 +9,6 @@ use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR, SEND_HINT_SELECTOR,
     SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
-use adamantine_gui::composer_chips::{CHARACTER_CHIP_SELECTOR, cast_next_likely_selector};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -404,12 +403,6 @@ async fn a_new_group_names_who_likely_replies_next_unless_it_is_a_draw(cx: &mut 
                 "Enter to send \u{b7} next: Bob Builder"
             );
         }
-        click(&mut visual, CHARACTER_CHIP_SELECTOR);
-        let marked = [ADA, BOB].map(|name| {
-            let mark = cast_next_likely_selector(character_id(name).uuid());
-            rendered(&mut visual, leak(mark)).is_some()
-        });
-        assert_eq!(marked, [hint.contains("likely"), false], "{hint}");
     }
 }
 

@@ -13,9 +13,8 @@ use adamantine_gui::chat_view::{
     STATUS_STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    CHARACTER_CHIP_SELECTOR, CHIP_MENU_SELECTOR, ChipKind, PERSONA_CHIP_SELECTOR,
-    PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR,
+    CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
+    WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
@@ -192,7 +191,7 @@ async fn the_placeholder_ends_inside_the_field_and_its_hints_are_not_the_fields_
 }
 
 #[gpui::test]
-async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
+async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_height(
     cx: &mut TestAppContext,
 ) {
     for (width, height) in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
@@ -200,35 +199,23 @@ async fn with_no_session_open_the_chips_are_labels_and_the_page_says_what_to_do(
         let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
         visual.simulate_resize(size(px(width), px(height)));
         draw_again(&mut visual);
-        let menus = |visual: &mut VisualTestContext| {
-            ChipKind::ALL.map(|kind| chevron_rendered(visual, kind, false))
-        };
         let around = |visual: &mut VisualTestContext| {
-            [
-                COMPOSER_CARD_SELECTOR,
-                CHARACTER_CHIP_SELECTOR,
-                PERSONA_CHIP_SELECTOR,
-                SAMPLING_CHIP_SELECTOR,
-                WORLD_BOOKS_CHIP_SELECTOR,
-                PROMPT_CHIP_SELECTOR,
-                SEND_SELECTOR,
-                SEND_HINT_SELECTOR,
-            ]
-            .map(|selector| bounds_of(visual, selector))
+            [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
+                .map(|selector| bounds_of(visual, selector))
         };
         let empty = around(&mut visual);
 
-        assert_eq!(menus(&mut visual), [false; 5]);
+        for selector in [
+            WORLD_BOOKS_CHIP_SELECTOR,
+            SAMPLING_CHIP_SELECTOR,
+            PROMPT_CHIP_SELECTOR,
+        ] {
+            assert!(rendered(&mut visual, selector).is_none());
+        }
         assert_eq!(context_strip(&view, &visual), None);
         assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
-        for chip in [SAMPLING_CHIP_SELECTOR, PROMPT_CHIP_SELECTOR] {
-            click(&mut visual, chip);
-            assert_eq!(open_menu(&view, &visual), None, "{chip}");
-        }
-
         new_blank_chat(&mut visual);
 
-        assert_eq!(menus(&mut visual), [false, false, true, true, true]);
         assert!(context_strip(&view, &visual).is_some());
         assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
         assert_eq!(around(&mut visual), empty);
@@ -367,8 +354,6 @@ async fn the_composer_is_one_card_holding_the_field_the_chips_and_send(cx: &mut 
     let field = rendered(&mut visual, COMPOSER_SELECTOR).expect("the field renders");
     let send = rendered(&mut visual, SEND_SELECTOR).expect("Send renders");
     for selector in [
-        CHARACTER_CHIP_SELECTOR,
-        PERSONA_CHIP_SELECTOR,
         SAMPLING_CHIP_SELECTOR,
         WORLD_BOOKS_CHIP_SELECTOR,
         PROMPT_CHIP_SELECTOR,
@@ -408,7 +393,10 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
         visual.simulate_resize(window);
         visual.run_until_parked();
         for (chip, heading) in [
-            (CHARACTER_CHIP_SELECTOR, "CHARACTER"),
+            (
+                adamantine_gui::chat_view::CHOOSE_CHARACTER_SELECTOR,
+                "CHARACTER",
+            ),
             (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
             (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS SESSION"),
         ] {
@@ -442,7 +430,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
                     "{chip} in {window:?}: {part:?} leaves {menu:?}"
                 );
             }
-            if window.width == px(1200.) {
+            if window.width == px(1200.) && heading != "CHARACTER" {
                 // The heading ends one border and one padding inside the menu.
                 // Layout snaps the popover to whole pixels and not the chip under it.
                 let gap = trigger.right() - heading_bounds.right() - px(5.);
@@ -497,12 +485,7 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
     assert_eq!(bounds(COMPOSER_SELECTOR).size.height, px(39.));
     assert_eq!(strip.top() - card.bottom(), px(6.));
     assert_eq!(window.height - strip.bottom(), px(12.));
-    for chip in [
-        CHARACTER_CHIP_SELECTOR,
-        PERSONA_CHIP_SELECTOR,
-        SAMPLING_CHIP_SELECTOR,
-        WORLD_BOOKS_CHIP_SELECTOR,
-    ] {
+    for chip in [SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR] {
         assert_eq!(bounds(chip).size.height, px(28.), "{chip}");
     }
     let send = bounds(SEND_SELECTOR);

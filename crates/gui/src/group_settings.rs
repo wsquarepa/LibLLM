@@ -1,16 +1,8 @@
 //! A group chat's settings: a talkativeness slider for each member, the speaker mode and the
 //! optional Scenario.
 //!
-//! [`GroupSettings`] is a view of its own, which the new-chat wizard embeds on its last step and
-//! Edit group… on its Settings tab. The host gives it the cast with `set_members`, or the stored
-//! values with `seed`, observes it to follow the Scenario field expanding, and reads the choices
-//! when it stores them. Nothing is stored from here.
-//!
-//! A member's talkativeness is kept as given until the user moves that member's slider: the
-//! slider shows it at its nearest notch and the reading beside it is worked out from the value
-//! itself. So a value off the notches, as `admc` may store or as a change in the number of
-//! members leaves one, is never changed by being shown, which in Edit group… would also restart
-//! the member's turns.
+//! The new-chat wizard supplies the cast and reads the settings when creating the session.
+//! A slider shows the nearest notch without changing the chosen value until the user moves it.
 //!
 //! The speaker modes are one radio group and one tab stop (`crate::radio_group`).
 
@@ -149,22 +141,6 @@ impl GroupSettings {
             scenario,
             _resized: resized,
         }
-    }
-
-    /// Shows the stored settings of a group: each of `members`, in order, with its
-    /// talkativeness as stored, `chat_mode` and `scenario`.
-    pub(crate) fn seed(
-        &mut self,
-        members: Vec<(CastMember, f32)>,
-        chat_mode: ChatMode,
-        scenario: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_members(members, cx);
-        self.mode = chat_mode;
-        self.scenario
-            .update(cx, |field, cx| field.show(scenario, window, cx));
     }
 
     /// Shows a slider for each of `members`, in order. A member shown before keeps the

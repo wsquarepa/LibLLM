@@ -71,7 +71,7 @@ pub(super) enum Read {
     /// A list of the open Library again, and for the characters and personas the wizard's too.
     LibraryList(StoredList),
     /// What opens next, the last one asked for: the Library, an editor or question in it, the
-    /// new-chat wizard or Edit group….
+    /// new-chat wizard.
     OpensNext,
     /// The pictures a view shows its cards with.
     Pictures(EntityId, Vec<PictureRequest>),

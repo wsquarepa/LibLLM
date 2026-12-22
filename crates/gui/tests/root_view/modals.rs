@@ -5,7 +5,6 @@ use std::time::Duration;
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
 use adamantine_core::crypto::DerivedKey;
-use adamantine_core::group_chat::ChatMode;
 use adamantine_core::regex_rules::Target;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{
@@ -13,14 +12,9 @@ use adamantine_gui::app_view::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    ChipKind, PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR,
+    PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
 };
-use adamantine_gui::confirm::{
-    CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
-    UNSAVED_SAVE_SELECTOR,
-};
-use adamantine_gui::edit_group::EDIT_GROUP_CLOSE_SELECTOR;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
@@ -40,10 +34,7 @@ use gpui_component::ActiveTheme as _;
 
 use crate::background_work::ask_for_a_session;
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
-use crate::edit_group::open_edit_group_by_key;
-use crate::late_answers::{
-    change_the_group, choose_directed, open_app_with_settings_toast, store_group,
-};
+use crate::late_answers::{open_app_with_settings_toast, store_group};
 use crate::support::*;
 
 /// The stored database of an app that [`open_app_with_settings_toast`] opened with `key`.
@@ -152,67 +143,6 @@ async fn a_preset_is_chosen_in_the_wizard_only_when_the_editor_it_opened_saved_i
     );
 }
 
-fn stored_mode(db: &Database) -> ChatMode {
-    let sessions = db.list_sessions().expect("the sessions are listed");
-    sessions_store::open_session(db, &sessions[0].id)
-        .expect("the session opens")
-        .chat_mode
-}
-
-#[gpui::test]
-async fn edit_group_asks_about_its_changes_before_settings_takes_its_place(
-    cx: &mut TestAppContext,
-) {
-    for (answer, settings_open, mode) in [
-        (UNSAVED_CANCEL_SELECTOR, false, ChatMode::default()),
-        (UNSAVED_DISCARD_SELECTOR, true, ChatMode::default()),
-        (UNSAVED_SAVE_SELECTOR, true, ChatMode::Directed),
-    ] {
-        let _data_dir = isolated_data_dir();
-        let (view, mut visual, key) = open_app_with_settings_toast(cx, store_group);
-        open_edit_group_by_key(&view, &mut visual);
-        choose_directed(&mut visual);
-
-        click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
-        assert!(guard_open(&mut visual), "nothing asked before {answer}");
-        click(&mut visual, answer);
-
-        let open = view.read_with(&visual, |view, _| {
-            (
-                view.edit_group_dialog().is_some(),
-                view.settings_modal().is_some(),
-            )
-        });
-        assert_eq!(open, (!settings_open, settings_open), "{answer}");
-        assert_eq!(stored_mode(&unlocked_database(&key)), mode, "{answer}");
-        if settings_open {
-            press(&mut visual, "escape");
-            assert!(
-                chip_focused(&view, &mut visual, ChipKind::Character),
-                "{answer}: the focus is not back where Edit group was opened from"
-            );
-        }
-    }
-}
-
-#[gpui::test]
-async fn edit_group_asks_about_its_changes_before_the_window_closes(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, startup_after(store_group));
-    change_the_group(&view, &mut visual);
-
-    visual.simulate_close();
-    visual.run_until_parked();
-    assert!(
-        !visual.windows().is_empty(),
-        "the window closed without asking"
-    );
-    click(&mut visual, UNSAVED_SAVE_SELECTOR);
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-
-    assert_eq!(stored_mode(&stored_database()), ChatMode::Directed);
-}
-
 #[gpui::test]
 async fn a_value_typed_in_settings_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -274,36 +204,16 @@ fn open_with_a_library_toast(cx: &mut TestAppContext) -> (Entity<AppView>, Visua
 }
 
 #[gpui::test]
-async fn the_library_takes_the_place_of_settings_and_of_edit_group(cx: &mut TestAppContext) {
-    let open = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        view.read_with(visual, |view, _| {
-            (
-                view.library().is_some(),
-                view.settings_modal().is_some(),
-                view.edit_group_dialog().is_some(),
-            )
-        })
-    };
+async fn the_library_takes_the_place_of_settings(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_with_a_library_toast(cx);
     press(&mut visual, OPEN_SETTINGS_KEYS);
     click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
-    assert_eq!(open(&view, &visual), (true, false, false));
+    assert!(view.read_with(&visual, |view, _| {
+        view.library().is_some() && view.settings_modal().is_none()
+    }));
     press(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    drop((view, visual));
-
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_with_a_library_toast(cx);
-    change_the_group(&view, &mut visual);
-    click(&mut visual, REGEX_RULES_SKIPPED_SELECTOR);
-    assert!(guard_open(&mut visual));
-    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
-    assert_eq!(open(&view, &visual), (true, false, false));
-    assert_eq!(
-        library(&view, &visual).read_with(&visual, |library, _| library.kind()),
-        Kind::RegexRule
-    );
 }
 
 #[gpui::test]
@@ -401,7 +311,7 @@ struct Opened {
     changed: bool,
 }
 
-const OPENED: [Opened; 5] = [
+const OPENED: [Opened; 4] = [
     Opened {
         name: "Settings",
         open: |_, visual| press(visual, OPEN_SETTINGS_KEYS),
@@ -433,23 +343,16 @@ const OPENED: [Opened; 5] = [
         by_key: true,
         changed: false,
     },
-    Opened {
-        name: "Edit group",
-        open: change_the_group,
-        by_key: false,
-        changed: true,
-    },
 ];
 
 /// The views of the open modals.
 fn open_modals(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<AnyWeakEntity> {
     view.read_with(visual, |view, cx| {
-        let views: [Option<AnyWeakEntity>; 5] = [
+        let views: [Option<AnyWeakEntity>; 4] = [
             view.library().map(|view| view.downgrade().into()),
             view.settings_modal().map(|view| view.downgrade().into()),
             view.passkey_dialog(cx).map(|view| view.downgrade().into()),
             view.new_chat_wizard().map(|view| view.downgrade().into()),
-            view.edit_group_dialog().map(|view| view.downgrade().into()),
         ];
         views.into_iter().flatten().collect()
     })
@@ -472,7 +375,6 @@ fn click_close(visual: &mut VisualTestContext) -> bool {
         LIBRARY_CLOSE_SELECTOR,
         SETTINGS_CLOSE_SELECTOR,
         WIZARD_CLOSE_SELECTOR,
-        EDIT_GROUP_CLOSE_SELECTOR,
     ]
     .into_iter()
     .find(|button| rendered(visual, button).is_some())
@@ -493,7 +395,6 @@ fn open_settings_instead(visual: &mut VisualTestContext) -> bool {
     assert!(rendered(visual, SETTINGS_CLOSE_SELECTOR).is_some());
     assert_eq!(rendered(visual, LIBRARY_CLOSE_SELECTOR), None);
     assert_eq!(rendered(visual, WIZARD_CLOSE_SELECTOR), None);
-    assert_eq!(rendered(visual, EDIT_GROUP_CLOSE_SELECTOR), None);
     press(visual, "escape");
     asked
 }
@@ -606,9 +507,7 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
 #[cfg(unix)]
 mod while_held {
     use adamantine_config::config_path;
-    use adamantine_gui::composer_chips::{CAST_EDIT_GROUP_SELECTOR, CHARACTER_CHIP_SELECTOR};
     use adamantine_gui::passkey_dialog::CHANGE_PASSKEY_SELECTOR;
-    use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
 
     use super::*;
     use crate::background_work::ask_for_a_passkey_change;
@@ -647,33 +546,5 @@ mod while_held {
         });
         let changed = derived_keys(NEW_PASSKEY);
         unlocked_database(changed.db_key());
-    }
-
-    /// Settings waits for a `config.toml` that could not be read as the app opened, and the group
-    /// is changed meanwhile.
-    #[gpui::test]
-    async fn settings_that_read_first_ask_about_a_group_changed_meanwhile(cx: &mut TestAppContext) {
-        let _data_dir = isolated_data_dir();
-        let startup = startup_after(store_group);
-        std::fs::write(config_path(), "api_url = nope").expect("the config is broken");
-        let (view, mut visual) = open_visual_app_with(cx, startup);
-        std::fs::write(config_path(), "").expect("the config is repaired");
-        let mut held = HeldFile::new(config_path());
-        click_unsettled(&mut visual, SETTINGS_BUTTON_SELECTOR);
-        wait_until(&mut visual, |_| held.has_reader());
-        allow_library_reads(&visual);
-        click_unsettled(&mut visual, CHARACTER_CHIP_SELECTOR);
-        click_unsettled(&mut visual, CAST_EDIT_GROUP_SELECTOR);
-        wait_until(&mut visual, |visual| {
-            view.read_with(visual, |view, _| view.edit_group_dialog().is_some())
-        });
-        choose_directed(&mut visual);
-
-        held.release();
-
-        settle_stored_work(&mut visual);
-        assert!(guard_open(&mut visual), "the change was dropped unasked");
-        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
-        assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
     }
 }

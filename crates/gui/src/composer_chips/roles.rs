@@ -1,11 +1,11 @@
-//! The menu of the Character chip of a chat whose character was deleted, which offers the stored
+//! The banner menu of a chat whose character was deleted, which offers the stored
 //! characters in its place: each with its Edit action, and "New character…" below them. A card
 //! that cannot be read is listed but neither chosen nor edited.
 
 use adamantine_app::characters::CharacterEntry;
 use uuid::Uuid;
 
-use super::menu::{Footer, Menu, NewRow, Picture, Row, RowAction, SecondLine};
+use super::menu::{Footer, Menu, NewRow, Picture, Row, RowAction};
 use super::{ChipEvent, Roles};
 
 pub const CHARACTER_NEW_SELECTOR: &str = "character-chip-new";
@@ -32,10 +32,10 @@ pub(super) fn menu(roles: &Roles) -> Menu {
             second: entry
                 .problem
                 .as_ref()
-                .map(|problem| SecondLine::Text(format!("Unreadable: {problem}").into())),
+                .map(|problem| format!("Unreadable: {problem}").into()),
             pick: readable.then(|| ChipEvent::Character(entry.id.clone())),
             edit: readable.then(|| RowAction {
-                button: Some(character_edit_selector(uuid)),
+                button: character_edit_selector(uuid),
                 event: ChipEvent::EditStoredCharacter(entry.id.clone()),
             }),
             ..Row::default()

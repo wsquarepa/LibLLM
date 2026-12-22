@@ -31,10 +31,10 @@ The message currently at the end of the branch path.
 The complete text assembled for one model request from the branch path, system prompt, character, persona, world book entries, and author's note.
 
 **Group chat**:
-A session in which several characters take turns replying.
+A session in which several characters take turns replying. It keeps its cast, talkativeness, speaker mode and scenario from creation because its history was written under those settings.
 
 **Cast**:
-The characters attached to a group chat, two to eight, in order. Unlike a one-character chat's character, it can be changed after creation.
+The characters attached to a group chat, two to eight, in order. It is chosen at creation. Deleting a character removes them from group casts without relabelling their past replies.
 _Avoid_: members list, roster
 
 **Speaker**:
@@ -241,7 +241,7 @@ The modal holding configuration values only. A setting that picks an authored ob
 _Avoid_: preferences
 
 **Chip**:
-A per-session control in the composer footer: character or cast, persona, sampling preset, world books, prompt. It opens a menu, except the character and persona chips, which only name what the session was created with; the character's opens one to replace a deleted character.
+One of three per-session controls in the composer footer, in this order: World books, Sampling preset, Prompt. Each opens a menu. The docked banner opens the replacement picker for a deleted character.
 
 **Command drawer**:
 The list of slash commands docked above the composer, filtered by the command name being typed in the composer. Typing `/` at the start of the composer opens it; Ctrl/Cmd+K focuses the composer and types that `/` when the composer is empty, or lists every command but `/macro` over a message, which stays as it is.

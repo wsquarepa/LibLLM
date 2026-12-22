@@ -5,7 +5,6 @@
 //! [`AppView`](crate::app_view::AppView) stores the change and calls [`ComposerChips::show`]
 //! with what is now on record, so a refused change snaps back.
 
-mod cast;
 mod menu;
 mod note;
 mod prompt;
@@ -18,33 +17,28 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use adamantine_app::characters::{CharacterEntry, PersonaEntry};
+use adamantine_app::characters::CharacterEntry;
 use adamantine_app::prompt::Activation;
 use adamantine_app::session_prompt::PromptChoices;
-use adamantine_app::sessions::NextSpeaker;
 use adamantine_app::worldbooks::SessionBook;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
-use adamantine_core::group_chat::ChatMode;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, container_query, deferred,
-    div, prelude::FluentBuilder as _, px,
+    Styled, Window, container_query, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit_assets::IconName;
 use uuid::Uuid;
 
-pub use self::cast::{
-    CAST_EDIT_GROUP_SELECTOR, cast_member_selector, cast_next_likely_selector,
-    cast_speaking_selector,
-};
 use self::menu::{Menu, MenuState};
 use self::note::NoteEditor;
 pub use self::note::{
@@ -68,11 +62,9 @@ pub use self::world_books::{
 };
 use crate::feedback_line::{Tone, feedback_line};
 use crate::portrait::PortraitId;
-use crate::theme::type_scale::SECONDARY_SIZE;
+use crate::theme::{self, type_scale::SECONDARY_SIZE};
 use crate::tooltip::tooltipped;
 
-pub const CHARACTER_CHIP_SELECTOR: &str = "character-chip";
-pub const PERSONA_CHIP_SELECTOR: &str = "persona-chip";
 pub const SAMPLING_CHIP_SELECTOR: &str = "sampling-chip";
 const ERROR_SELECTOR: &str = "composer-chips-error";
 pub const PROMPT_CHIP_SELECTOR: &str = "prompt-chip";
@@ -82,18 +74,7 @@ pub const CHIP_MENU_SELECTOR: &str = "chip-menu";
 /// Names the check of the checked row of the open menu.
 pub const CHECKED_CHOICE_SELECTOR: &str = "chip-menu-checked-choice";
 
-/// The chip label for a chosen character or persona that is not among the choices and whose name
-/// could not be read.
-const UNREADABLE_NAME: &str = "Unreadable";
-const DELETED_CHARACTER: &str = "Deleted";
-/// Why the Character chip opens no menu while the chat's character exists.
-const CHARACTER_LOCKED: &str = "A session keeps the character it was created with";
-/// Why the Persona chip opens no menu.
-const PERSONA_LOCKED: &str = "A session keeps the persona it was created with";
-const NO_CHARACTER: &str = "No character";
-const NO_PERSONA: &str = "No persona";
 const NO_OPEN_CHAT: &str = "No session is open";
-const CHOICES_UNLISTED: &str = "The characters and personas cannot be listed";
 pub(crate) const PRESETS_UNLISTED: &str = "The sampling presets cannot be listed";
 const PROMPTS_UNLISTED: &str = "The system prompts cannot be listed";
 const PROMPTS_LOADING: &str = "The system prompts are loading";
@@ -111,7 +92,7 @@ const TEXT_LINES_GAP: Pixels = px(1.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
 /// The narrowest row whose chips show their labels. In a narrower one a label would have room for a
 /// few letters only, so every chip shows just its icon there.
-const LABELLED_ROW_MIN_WIDTH: Pixels = px(400.);
+const LABELLED_ROW_MIN_WIDTH: Pixels = px(300.);
 const CHIP_HEIGHT: Pixels = px(28.);
 const CHIP_RADIUS: Pixels = px(8.);
 const CHIP_PADDING_X: Pixels = px(3.);
@@ -120,11 +101,11 @@ const CHIP_ICON_SIZE: Pixels = px(16.);
 const CHIP_CHEVRON_SIZE: Pixels = px(10.);
 const NOTE_MARK_SIZE: Pixels = px(6.);
 const CHIP_LABEL_OPACITY: f32 = 0.85;
-/// How many times its share a chip may take in a wide row, so that the chips stay together.
-const CHIP_MAX_GROWTH: f32 = 1.25;
-/// The width of a chip that shows its icon and a chevron, and of one that shows its icon alone.
-const CHIP_MENU_ICON_WIDTH: Pixels = px(35.);
-const CHIP_PLAIN_ICON_WIDTH: Pixels = px(22.);
+/// The width of a chip that shows its icon and a chevron, with its padding.
+const CHIP_MENU_ICON_WIDTH: Pixels = px(39.);
+const CHIP_ROW_GAP: Pixels = px(6.);
+const LABEL_MAX_WIDTH: Pixels = px(160.);
+const WORLD_BOOKS_LABEL_MAX_WIDTH: Pixels = px(84.);
 const ERROR_PADDING_X: Pixels = px(4.);
 
 /// Names the dot on the Prompt chip's icon that says the session has an author's note.
@@ -143,27 +124,17 @@ fn chip_label_selector(kind: ChipKind, label: &str) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipKind {
-    Character,
-    Persona,
-    Sampling,
     WorldBooks,
+    Sampling,
     Prompt,
 }
 
 impl ChipKind {
     /// The chips left to right, which is also their Tab order.
-    pub const ALL: [ChipKind; 5] = [
-        ChipKind::Character,
-        ChipKind::Persona,
-        ChipKind::Sampling,
-        ChipKind::WorldBooks,
-        ChipKind::Prompt,
-    ];
+    pub const ALL: [Self; 3] = [Self::WorldBooks, Self::Sampling, Self::Prompt];
 
     fn title(self) -> &'static str {
         match self {
-            Self::Character => "Character",
-            Self::Persona => "Persona",
             Self::Sampling => "Sampling preset",
             Self::WorldBooks => "World books",
             Self::Prompt => "Prompt",
@@ -172,42 +143,14 @@ impl ChipKind {
 
     fn selector(self) -> &'static str {
         match self {
-            Self::Character => CHARACTER_CHIP_SELECTOR,
-            Self::Persona => PERSONA_CHIP_SELECTOR,
             Self::Sampling => SAMPLING_CHIP_SELECTOR,
             Self::WorldBooks => WORLD_BOOKS_CHIP_SELECTOR,
             Self::Prompt => PROMPT_CHIP_SELECTOR,
         }
     }
 
-    /// The chip's share of a row that shows labels: room for a usual name and for every word of the
-    /// app's own, or for World books for two counts of two digits. It never depends on the label
-    /// itself, so that no label moves another chip. Together they fill the row of a normal window.
-    fn labelled_width(self) -> Pixels {
-        match self {
-            Self::Character => px(100.),
-            Self::Persona => px(92.),
-            Self::Sampling => px(82.),
-            Self::WorldBooks => px(70.),
-            Self::Prompt => px(91.),
-        }
-    }
-
-    /// The chip's width in a row that shows only icons. A chip that can have a menu keeps the place
-    /// of its chevron without one, so that no chip moves when it gets the menu.
-    fn icon_width(self) -> Pixels {
-        match self {
-            Self::Persona => CHIP_PLAIN_ICON_WIDTH,
-            Self::Character | Self::Sampling | Self::WorldBooks | Self::Prompt => {
-                CHIP_MENU_ICON_WIDTH
-            }
-        }
-    }
-
     fn icon(self) -> IconName {
         match self {
-            Self::Character => IconName::UserRound,
-            Self::Persona => IconName::Users,
             Self::Sampling => IconName::SlidersHorizontal,
             Self::WorldBooks => IconName::BookOpen,
             Self::Prompt => IconName::FileText,
@@ -218,8 +161,6 @@ impl ChipKind {
 /// What a chip can do now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChipState {
-    /// Nothing: it only tells the choice.
-    Label,
     /// It has a menu that cannot be opened now.
     Disabled,
     Closed,
@@ -246,13 +187,11 @@ pub enum ChipEvent {
         session_id: String,
         note: AuthorNote,
     },
-    /// The editor of the stored character, from its row in the Character chip's menu or from
+    /// The editor of the stored character, from its row in the replacement menu or from
     /// the card line or card note of a Prompt menu, which name the card read for its session.
     EditStoredCharacter(CharacterId),
-    /// The editor of a new, unsaved character, from the Character chip's menu.
+    /// The editor of a new, unsaved character, from the replacement menu.
     NewCharacter,
-    /// The Edit group… dialog of the open group, from the Cast menu.
-    EditGroup,
     /// The open session attaches the World book itself, or stops.
     WorldBook {
         id: Uuid,
@@ -267,68 +206,6 @@ pub enum ChipEvent {
     },
 }
 
-/// The character or persona on record for the open session, if any, and its stored name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChosenRole<Id> {
-    pub id: Option<Id>,
-    /// The name stored for `id`, when it could be read. It labels the chip when the character or
-    /// persona is not among the choices.
-    pub name: Option<String>,
-}
-
-impl<Id> Default for ChosenRole<Id> {
-    fn default() -> Self {
-        Self {
-            id: None,
-            name: None,
-        }
-    }
-}
-
-/// The character and persona on record for the open session.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Chosen {
-    pub character: ChosenRole<CharacterId>,
-    pub persona: ChosenRole<PersonaId>,
-    /// The cast of a group chat, which has characters but no single `character`; `None` for a
-    /// session that is not a group.
-    pub group: Option<ChosenGroup>,
-    /// Whether every character of the session is a deleted character, which the chip names
-    /// instead of any of them.
-    pub deleted: bool,
-}
-
-/// Where a group's turn chain is, which the Cast menu marks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ChainTurn {
-    /// No chain runs, so the menu marks the member predicted to speak next.
-    #[default]
-    Idle,
-    /// A chain runs, and `speaking` is the member whose reply is streaming in, none between two
-    /// replies. The menu marks no member "Next likely": the prediction is made for a chain's
-    /// start and knows nothing of who has spoken in this one.
-    Running { speaking: Option<CharacterId> },
-}
-
-/// A group's cast and how it takes turns, as the Cast menu shows them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChosenGroup {
-    /// In cast order.
-    pub cast: Vec<CastMember>,
-    pub chat_mode: ChatMode,
-    /// Who the speaker mode would choose next.
-    pub next_speaker: NextSpeaker,
-}
-
-/// A member of a group's cast.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CastMember {
-    pub id: CharacterId,
-    /// The name stored for the member.
-    pub name: String,
-    pub talkativeness: f32,
-}
-
 /// The stored pictures of the choices. A choice without one draws a monogram.
 #[derive(Default)]
 pub struct RolePictures {
@@ -336,11 +213,10 @@ pub struct RolePictures {
     pub personas: HashMap<PersonaId, Arc<Image>>,
 }
 
-/// The stored characters and personas.
+/// The character listing and both kinds of stored role portraits.
 #[derive(Default)]
 struct Roles {
     characters: Vec<CharacterEntry>,
-    personas: Vec<PersonaEntry>,
     pictures: RolePictures,
 }
 
@@ -408,9 +284,15 @@ struct PendingNote {
     failed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuTarget {
+    Chip(ChipKind),
+    ReplaceCharacter,
+}
+
 /// The menu on screen.
 struct OpenMenu {
-    kind: ChipKind,
+    target: MenuTarget,
     state: MenuState,
     /// What the user is editing in a Prompt menu.
     note: Option<NoteEditor>,
@@ -420,12 +302,13 @@ pub struct ComposerChips {
     composer_focus: FocusHandle,
     /// In the order of [`ChipKind::ALL`].
     focus: [FocusHandle; ChipKind::ALL.len()],
-    /// The characters and personas, or why they could not be listed, which disables their chips.
     roles: Result<Roles, SharedString>,
-    /// `None` while no session is open, which leaves the chips as labels.
-    chosen: Option<Chosen>,
-    /// Where the open group's turn chain is, which the Cast menu marks.
-    chain: ChainTurn,
+    session_open: bool,
+    character_deleted: bool,
+    replacement_focus: FocusHandle,
+    replacement_top: Rc<Cell<Option<Pixels>>>,
+    labelled_widths: [Rc<Cell<Option<Pixels>>>; ChipKind::ALL.len()],
+    sampling_loading: bool,
     /// The presets, or why they could not be listed, which disables the Sampling preset chip.
     /// They belong to no session, so they stay on offer while the next session's link is read.
     sampling: Result<SamplingChoices, SharedString>,
@@ -452,8 +335,12 @@ impl ComposerChips {
             composer_focus,
             focus: std::array::from_fn(|_| cx.focus_handle()),
             roles: Ok(Roles::default()),
-            chosen: None,
-            chain: ChainTurn::Idle,
+            session_open: false,
+            character_deleted: false,
+            replacement_focus: cx.focus_handle(),
+            replacement_top: Default::default(),
+            labelled_widths: Default::default(),
+            sampling_loading: false,
             sampling: Ok(SamplingChoices::default()),
             world_books: Loadable::Loading { failed: None },
             active: Vec::new(),
@@ -471,15 +358,14 @@ impl ComposerChips {
 
     /// The chip whose menu is open.
     pub fn open_menu_kind(&self) -> Option<ChipKind> {
-        self.menu.as_ref().map(|menu| menu.kind)
+        match self.menu.as_ref()?.target {
+            MenuTarget::Chip(kind) => Some(kind),
+            MenuTarget::ReplaceCharacter => None,
+        }
     }
 
     pub fn characters(&self) -> &[CharacterEntry] {
         self.roles.as_ref().map_or(&[], |roles| &roles.characters)
-    }
-
-    pub fn personas(&self) -> &[PersonaEntry] {
-        self.roles.as_ref().map_or(&[], |roles| &roles.personas)
     }
 
     pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
@@ -500,11 +386,6 @@ impl ComposerChips {
         self.world_books.loaded().map(Vec::as_slice)
     }
 
-    /// The character and persona shown as chosen, or `None` when no session is open.
-    pub fn chosen(&self) -> Option<&Chosen> {
-        self.chosen.as_ref()
-    }
-
     /// What is said under the chips: why the last change was refused, else why the first chip that
     /// could not read its choices could not.
     pub fn error(&self) -> Option<&str> {
@@ -517,51 +398,14 @@ impl ComposerChips {
             .map(SharedString::as_ref)
     }
 
-    /// Follows the open group's turn chain as its events arrive.
-    pub(crate) fn show_chain_turn(&mut self, turn: ChainTurn, cx: &mut Context<Self>) {
-        if self.chain != turn {
-            self.chain = turn;
-            cx.notify();
-        }
-    }
-
-    /// The open group whose cast the Character chip's menu shows: a group with a live member.
-    /// A group whose members were all deleted shows the menu that replaces a deleted character.
-    fn cast_menu_group(&self) -> Option<&ChosenGroup> {
-        self.chosen
-            .as_ref()
-            .filter(|chosen| !chosen.deleted)?
-            .group
-            .as_ref()
-    }
-
     /// The message of a failed reading, which takes the place of a refused change's.
     fn reading_failed(&mut self, error: &anyhow::Error) -> SharedString {
         self.refused = None;
         format!("{error:#}").into()
     }
 
-    /// The text on a chip: the choice's name, "Cast (N)" for a group of N, "Deleted"
-    /// when every character of the session was deleted, the stored name when the card or persona
-    /// is not among the choices, why there is nothing to choose, or for the World books chip how
-    /// many books apply and how many entries are active.
     pub fn label(&self, kind: ChipKind) -> SharedString {
-        let chosen = self.chosen.as_ref();
         match kind {
-            ChipKind::Character => {
-                if let Some(group) = self.cast_menu_group() {
-                    return format!("Cast ({})", group.cast.len()).into();
-                }
-                if chosen.is_some_and(|chosen| chosen.deleted) {
-                    return DELETED_CHARACTER.into();
-                }
-                let listed = self.characters().iter().map(|e| (&e.id, &e.name));
-                role_label(chosen.map(|chosen| &chosen.character), listed, NO_CHARACTER)
-            }
-            ChipKind::Persona => {
-                let listed = self.personas().iter().map(|e| (&e.id, &e.name));
-                role_label(chosen.map(|chosen| &chosen.persona), listed, NO_PERSONA)
-            }
             ChipKind::Sampling => self
                 .sampling()
                 .and_then(SamplingChoices::active_preset)
@@ -587,22 +431,29 @@ impl ComposerChips {
     /// What the chip has room to draw of its [`Self::label`]. `None` while what it tells is not
     /// read, or could not be.
     fn drawn_label(&self, kind: ChipKind) -> Option<SharedString> {
+        if self.is_loading(kind) {
+            return None;
+        }
         match kind {
-            _ if self.chosen.is_none() => Some(self.label(kind)),
-            ChipKind::Character | ChipKind::Persona => Some(self.label(kind)),
-            ChipKind::Sampling => Some(self.sampling()?.active_preset()?.name.clone().into()),
+            ChipKind::Sampling => self.sampling().map(|_| self.label(kind)),
             ChipKind::WorldBooks => {
                 self.world_books()?;
                 let label =
                     world_books::drawn_label(self.applying_world_books(), self.active.len());
                 Some(label.into())
             }
-            ChipKind::Prompt => Some(linked_prompt(self.prompt()?)?.name.clone().into()),
+            ChipKind::Prompt => self.prompt().map(|choices| {
+                linked_prompt(choices).map_or_else(
+                    || NO_SYSTEM_PROMPT.into(),
+                    |prompt| prompt.name.clone().into(),
+                )
+            }),
         }
     }
 
     /// Shows no preset as the session's, for while the presets of another session are read.
     pub(crate) fn forget_active_sampling(&mut self, cx: &mut Context<Self>) {
+        self.sampling_loading = true;
         if let Ok(choices) = self.sampling.as_mut() {
             choices.active = None;
             cx.notify();
@@ -615,6 +466,7 @@ impl ComposerChips {
         listed: anyhow::Result<SamplingChoices>,
         cx: &mut Context<Self>,
     ) {
+        self.sampling_loading = false;
         self.sampling = listed.map_err(|error| self.reading_failed(&error));
         self.close_disabled_menu(cx);
         cx.notify();
@@ -665,11 +517,11 @@ impl ComposerChips {
     /// Whether what the chip tells is being read for the open session, during which it shows no
     /// label, as the reading is over before one could be read.
     pub fn is_loading(&self, kind: ChipKind) -> bool {
-        self.chosen.is_some()
+        self.session_open
             && match kind {
                 ChipKind::WorldBooks => self.world_books.is_loading(),
                 ChipKind::Prompt => self.prompt.is_loading(),
-                ChipKind::Character | ChipKind::Persona | ChipKind::Sampling => false,
+                ChipKind::Sampling => self.sampling_loading,
             }
     }
 
@@ -687,36 +539,41 @@ impl ComposerChips {
         cx.notify();
     }
 
-    /// Replaces the choices on offer and what is chosen for the open session.
+    pub(crate) fn show_session(
+        &mut self,
+        open: bool,
+        deleted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.character_deleted && !deleted && self.replacement_focus.is_focused(window) {
+            window.focus(&self.composer_focus, cx);
+        }
+        self.session_open = open;
+        self.character_deleted = deleted;
+        self.close_disabled_menu(cx);
+        cx.notify();
+    }
+
+    /// Replaces the stored characters on offer and the role portraits.
     pub fn show(
         &mut self,
         characters: Vec<CharacterEntry>,
-        personas: Vec<PersonaEntry>,
         pictures: RolePictures,
-        chosen: Option<Chosen>,
         cx: &mut Context<Self>,
     ) {
         self.roles = Ok(Roles {
             characters,
-            personas,
             pictures,
         });
-        self.chosen = chosen;
         self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
     }
 
-    /// Shows the open session's choice with the chips disabled and `message` saying why the
-    /// choices could not be listed.
-    pub fn show_unavailable(
-        &mut self,
-        chosen: Option<Chosen>,
-        message: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Shows why the stored characters and personas could not be listed.
+    pub fn show_unavailable(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.roles = Err(message.into());
-        self.chosen = chosen;
         self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
@@ -728,8 +585,7 @@ impl ComposerChips {
         cx.notify();
     }
 
-    /// Puts the keyboard focus on a chip and opens its menu. A disabled chip only takes the
-    /// focus, and the error is why it is disabled.
+    /// Focuses a chip and opens its menu, or returns the reason it is disabled.
     pub fn open_menu(
         &mut self,
         kind: ChipKind,
@@ -743,16 +599,21 @@ impl ComposerChips {
         // holds it now when it closes.
         window.focus(self.focus(kind), cx);
         self.drop_menu(cx);
-        self.menu = Some(self.new_menu(kind, window, cx));
+        self.menu = Some(self.new_menu(MenuTarget::Chip(kind), window, cx));
         cx.notify();
         Ok(())
     }
 
-    fn new_menu(&self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) -> OpenMenu {
+    fn new_menu(
+        &self,
+        target: MenuTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> OpenMenu {
         let note = self
             .prompt
             .loaded()
-            .filter(|_| kind == ChipKind::Prompt)
+            .filter(|_| target == MenuTarget::Chip(ChipKind::Prompt))
             .map(|prompt| {
                 let pending = self
                     .pending_note
@@ -764,8 +625,8 @@ impl ComposerChips {
                 editor
             });
         OpenMenu {
-            kind,
-            state: MenuState::new(self.contents(kind, cx).as_ref(), window, cx),
+            target,
+            state: MenuState::new(self.contents(target, cx).as_ref(), window, cx),
             note,
         }
     }
@@ -781,7 +642,11 @@ impl ComposerChips {
     /// Closes the open menu and returns the keyboard focus to its chip.
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.drop_menu(cx) {
-            window.focus(self.focus(menu.kind), cx);
+            let focus = match menu.target {
+                MenuTarget::Chip(kind) => self.focus(kind),
+                MenuTarget::ReplaceCharacter => &self.replacement_focus,
+            };
+            window.focus(focus, cx);
             cx.notify();
         }
     }
@@ -797,78 +662,81 @@ impl ComposerChips {
     /// click outside the menu.
     fn menu_toggled(
         &mut self,
-        kind: ChipKind,
+        target: MenuTarget,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if open {
             self.drop_menu(cx);
-            let menu = self.new_menu(kind, window, cx);
+            let menu = self.new_menu(target, window, cx);
             window.focus(&menu.state.view.focus_handle(cx), cx);
             self.menu = Some(menu);
-        } else if self.open_menu_kind() == Some(kind) {
+        } else if self.menu.as_ref().is_some_and(|menu| menu.target == target) {
             self.drop_menu(cx);
         }
         cx.notify();
     }
 
     fn close_disabled_menu(&mut self, cx: &mut Context<Self>) {
-        if self
-            .open_menu_kind()
-            .is_some_and(|kind| self.disabled_reason(kind).is_some())
-        {
+        if self.menu.as_ref().is_some_and(|menu| match menu.target {
+            MenuTarget::Chip(kind) => self.disabled_reason(kind).is_some(),
+            MenuTarget::ReplaceCharacter => !self.character_deleted || self.roles.is_err(),
+        }) {
             self.drop_menu(cx);
         }
+    }
+
+    pub fn replacement_open(&self) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.target == MenuTarget::ReplaceCharacter)
+    }
+
+    pub(crate) fn character_deleted(&self) -> bool {
+        self.character_deleted
+    }
+
+    pub(crate) fn replacement_button(
+        &self,
+        button: Button,
+        this: gpui::WeakEntity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let button = focus_button(button, &self.replacement_focus, window, cx);
+        if let Err(reason) = &self.roles {
+            return tooltipped(
+                "replacement-unavailable",
+                Some(reason.clone()),
+                div().child(button.disabled(true).accessibility_label(reason.clone())),
+            )
+            .into_any_element();
+        }
+        let top = self.replacement_top.clone();
+        div()
+            .on_children_prepainted(move |bounds, _, _| {
+                top.set(bounds.first().map(|bounds| bounds.top()));
+            })
+            .child(self.menu_trigger(
+                MenuTarget::ReplaceCharacter,
+                button.aria_expanded(self.replacement_open()),
+                self.replacement_top.clone(),
+                this,
+                cx,
+            ))
+            .into_any_element()
     }
 
     fn focus(&self, kind: ChipKind) -> &FocusHandle {
         &self.focus[kind as usize]
     }
 
-    /// Why the chip is a label: no session is open to choose anything for, or the chip shows a
-    /// choice without a menu. A chat keeps the character and persona it was created with, and only
-    /// a deleted character is replaced. A group's Character chip is the Cast chip, whose menu shows
-    /// and edits the cast rather than swapping the role.
-    fn locked_reason(&self, kind: ChipKind) -> Option<&'static str> {
-        let Some(chosen) = self.chosen.as_ref() else {
-            return Some(NO_OPEN_CHAT);
-        };
-        match kind {
-            ChipKind::Character => {
-                (!chosen.deleted && chosen.group.is_none()).then_some(CHARACTER_LOCKED)
-            }
-            ChipKind::Persona => Some(PERSONA_LOCKED),
-            ChipKind::Sampling | ChipKind::WorldBooks | ChipKind::Prompt => None,
-        }
-    }
-
-    /// Moves the keyboard focus on to the next chip that is a stop, or to the composer when there
-    /// is none, when it rests on a chip that has just become locked, as the character chip does
-    /// once a deleted character is replaced, because a locked chip is no longer in the tab order.
-    fn leave_locked_chips(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(locked) = ChipKind::ALL.into_iter().find(|&kind| {
-            self.locked_reason(kind).is_some() && self.focus(kind).is_focused(window)
-        }) else {
-            return;
-        };
-        let next = ChipKind::ALL
-            .into_iter()
-            .skip_while(|&kind| kind != locked)
-            .find(|&kind| self.locked_reason(kind).is_none());
-        let next = next.map_or(&self.composer_focus, |next| self.focus(next));
-        window.focus(next, cx);
-    }
-
     fn disabled_reason(&self, kind: ChipKind) -> Option<&'static str> {
-        if self.chosen.is_none() {
+        if !self.session_open {
             return Some(NO_OPEN_CHAT);
         }
         match kind {
-            ChipKind::Character | ChipKind::Persona if self.roles.is_err() => {
-                Some(CHOICES_UNLISTED)
-            }
-            ChipKind::Character | ChipKind::Persona => self.locked_reason(kind),
             ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
             ChipKind::WorldBooks => self
                 .world_books
@@ -877,18 +745,15 @@ impl ComposerChips {
         }
     }
 
-    /// What the menu of `kind` holds now, the cast in a group; `None` for the Persona chip, which
-    /// has no menu, and for choices that are not read.
-    fn contents(&self, kind: ChipKind, cx: &App) -> Option<Menu> {
+    fn contents(&self, target: MenuTarget, cx: &App) -> Option<Menu> {
+        match target {
+            MenuTarget::ReplaceCharacter => self.roles.as_ref().ok().map(roles::menu),
+            MenuTarget::Chip(kind) => self.chip_contents(kind, cx),
+        }
+    }
+
+    fn chip_contents(&self, kind: ChipKind, cx: &App) -> Option<Menu> {
         match kind {
-            ChipKind::Character => {
-                let roles = self.roles.as_ref().ok()?;
-                Some(match self.cast_menu_group() {
-                    Some(group) => cast::menu(group, roles, &self.chain),
-                    None => roles::menu(roles),
-                })
-            }
-            ChipKind::Persona => None,
             ChipKind::Sampling => self.sampling().map(sampling::menu),
             ChipKind::WorldBooks => self
                 .world_books()
@@ -903,9 +768,7 @@ impl ComposerChips {
     }
 
     fn chip_state(&self, kind: ChipKind) -> ChipState {
-        if self.locked_reason(kind).is_some() {
-            ChipState::Label
-        } else if self.disabled_reason(kind).is_some() {
+        if self.disabled_reason(kind).is_some() {
             ChipState::Disabled
         } else if self.open_menu_kind() == Some(kind) {
             ChipState::Open
@@ -916,49 +779,75 @@ impl ComposerChips {
 
     /// The chips in one row of `width`, which alone decides where each of them is and whether they
     /// show their labels.
-    fn row(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+    fn row(&self, width: Pixels, window: &Window, cx: &Context<Self>) -> Div {
+        let row = h_flex().w_full().justify_end().gap(CHIP_ROW_GAP);
+        if !self.session_open {
+            return row;
+        }
         let labelled = width >= LABELLED_ROW_MIN_WIDTH;
-        let chips = ChipKind::ALL.map(|kind| {
-            let chip = self.chip(kind, labelled, cx);
-            if labelled {
-                let share = kind.labelled_width();
-                chip.min_w_0()
-                    .flex_1()
-                    .flex_basis(share)
-                    .max_w(share * CHIP_MAX_GROWTH)
+        // Reserve the World books label's maximum before budgeting the other two labels, so
+        // a count change can only move the left edge of the World books chip.
+        let right_label_max = ((width
+            - CHIP_ROW_GAP * 2.
+            - (CHIP_MENU_ICON_WIDTH + CHIP_CONTENT_GAP) * 3.
+            - WORLD_BOOKS_LABEL_MAX_WIDTH)
+            / 2.)
+            .min(LABEL_MAX_WIDTH);
+        row.children(ChipKind::ALL.map(|kind| {
+            let max_label = if kind == ChipKind::WorldBooks {
+                WORLD_BOOKS_LABEL_MAX_WIDTH
             } else {
-                chip.flex_none().w(kind.icon_width())
-            }
-        });
-        h_flex().w_full().justify_end().children(chips)
+                right_label_max
+            };
+            self.chip(kind, labelled.then_some(max_label), window, cx)
+        }))
     }
 
-    /// The chip of `kind`, with its label beside its icon when `labelled`. Its tooltip has its name
-    /// and its whole label either way.
-    fn chip(&self, kind: ChipKind, labelled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let name = SharedString::from(
-            if kind == ChipKind::Character && self.cast_menu_group().is_some() {
-                self.label(kind).to_string()
-            } else {
-                format!("{}: {}", kind.title(), self.label(kind))
-            },
-        );
+    fn chip(
+        &self,
+        kind: ChipKind,
+        max_label: Option<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let name = SharedString::from(format!("{}: {}", kind.title(), self.label(kind)));
         let state = self.chip_state(kind);
-        let label = labelled.then(|| self.drawn_label(kind)).flatten();
+        let label = max_label.zip(self.drawn_label(kind));
         let noted = kind == ChipKind::Prompt
             && self
                 .prompt()
                 .is_some_and(|choices| !choices.note.is_blank());
+        let loading = self.is_loading(kind);
         let face = chip_face(kind, label, noted, state, cx);
-        let control = if state == ChipState::Label {
-            locked_chip(kind, name.clone(), face).into_any_element()
-        } else {
-            self.menu_chip(kind, name.clone(), state, face, cx)
-        };
         let top = self.chip_tops[kind as usize].clone();
+        let width = self.labelled_widths[kind as usize].clone();
+        let held = max_label
+            .zip(width.get())
+            .filter(|_| loading)
+            .map(|(max_label, held)| held.min(max_label + CHIP_MENU_ICON_WIDTH + CHIP_CONTENT_GAP));
+        let trigger = self
+            .chip_button(kind, name.clone(), state, face, window, cx)
+            .when_some(held, |button, width| button.w(width));
+        let control = if state == ChipState::Disabled {
+            trigger.into_any_element()
+        } else {
+            self.menu_trigger(
+                MenuTarget::Chip(kind),
+                trigger,
+                top.clone(),
+                cx.entity().downgrade(),
+                cx,
+            )
+        };
         let chip = div()
+            .flex_none()
             .on_children_prepainted(move |bounds, _, _| {
-                top.set(bounds.first().map(|bounds| bounds.top()));
+                if let Some(bounds) = bounds.first() {
+                    top.set(Some(bounds.top()));
+                    if max_label.is_some() && !loading {
+                        width.set(Some(bounds.size.width));
+                    }
+                }
             })
             .child(control);
         tooltipped(
@@ -969,20 +858,19 @@ impl ComposerChips {
     }
 
     /// A chip with a menu, which a disabled one cannot open.
-    fn menu_chip(
+    fn chip_button(
         &self,
         kind: ChipKind,
         name: SharedString,
         state: ChipState,
         face: Div,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        window: &Window,
+        cx: &App,
+    ) -> Button {
         let open = state == ChipState::Open;
         let disabled = state == ChipState::Disabled;
         let button = Button::new(kind.selector())
-            .track_focus(self.focus(kind))
             .ghost()
-            .w_full()
             .h(CHIP_HEIGHT)
             .px(CHIP_PADDING_X)
             .rounded(CHIP_RADIUS)
@@ -991,14 +879,24 @@ impl ComposerChips {
             .aria_expanded(open)
             .disabled(disabled)
             .child(face);
-        // A popover opens on any press of its trigger, so a disabled chip has none.
-        if disabled {
-            return button.into_any_element();
-        }
+        focus_button(button, self.focus(kind), window, cx)
+    }
 
-        let this = cx.entity().downgrade();
-        let popover = Popover::new(("composer-chip-menu", kind as usize))
-            .anchor(Anchor::BottomRight)
+    fn menu_trigger(
+        &self,
+        target: MenuTarget,
+        button: Button,
+        top: Rc<Cell<Option<Pixels>>>,
+        this: gpui::WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let (id, anchor) = match target {
+            MenuTarget::Chip(kind) => (kind.selector(), Anchor::BottomRight),
+            MenuTarget::ReplaceCharacter => ("replace-character", Anchor::BottomLeft),
+        };
+        let open = self.menu.as_ref().is_some_and(|menu| menu.target == target);
+        let popover = Popover::new(id)
+            .anchor(anchor)
             .offset(MENU_OFFSET)
             // The menu draws its own surface.
             .appearance(false)
@@ -1007,20 +905,18 @@ impl ComposerChips {
                 let this = this.clone();
                 move |open, window, cx| {
                     this.update(cx, |chips, cx| {
-                        chips.menu_toggled(kind, *open, window, cx);
+                        chips.menu_toggled(target, *open, window, cx);
                     })
                     .ok();
                 }
             })
-            .trigger_style(StyleRefinement::default().w_full())
             .trigger(button);
         let menu = self.menu.as_ref().filter(|_| open);
-        let Some((menu, contents)) = menu.zip(self.contents(kind, cx)) else {
+        let Some((menu, contents)) = menu.zip(self.contents(target, cx)) else {
             return popover.into_any_element();
         };
         let view = menu.state.view.clone();
         let focus = view.focus_handle(cx);
-        let top = self.chip_tops[kind as usize].clone();
         popover
             .track_focus(&focus)
             .content(move |_, window, cx| {
@@ -1035,27 +931,19 @@ impl ComposerChips {
     }
 }
 
-/// The chip of a choice that is not changed, which is not a control: it takes no hover, press
-/// or focus, and a screen reader reads it as the label `name`.
-fn locked_chip(kind: ChipKind, name: SharedString, face: Div) -> Stateful<Div> {
-    div()
-        .id(("composer-chip-locked", kind as usize))
-        .role(gpui::Role::Label)
-        .aria_label(name)
-        .cursor_default()
-        .flex()
-        .items_center()
-        .h(CHIP_HEIGHT)
-        .px(CHIP_PADDING_X)
-        .rounded(CHIP_RADIUS)
-        .child(face)
+fn focus_button(button: Button, focus: &FocusHandle, window: &Window, cx: &App) -> Button {
+    theme::focus_ring(
+        button.track_focus(focus).focus_ring(false),
+        focus.is_focused(window) && window.last_input_was_keyboard(),
+        cx,
+    )
 }
 
 /// What a chip shows: the icon of its kind, marked with a dot when `noted`, `label` if it has room
 /// for one, and for a chip with a menu a chevron that points up while the menu is open.
 fn chip_face(
     kind: ChipKind,
-    label: Option<SharedString>,
+    label: Option<(Pixels, SharedString)>,
     noted: bool,
     state: ChipState,
     cx: &App,
@@ -1063,27 +951,16 @@ fn chip_face(
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let disabled = state == ChipState::Disabled;
-    // The character's icon is drawn in the foreground colour and the other chips' icons muted.
-    let icon_color = match kind {
-        ChipKind::Character if !disabled => theme.foreground,
-        ChipKind::Character
-        | ChipKind::Persona
-        | ChipKind::Sampling
-        | ChipKind::WorldBooks
-        | ChipKind::Prompt => muted,
-    };
     let label_color = if disabled {
         muted
     } else {
         theme.foreground.opacity(CHIP_LABEL_OPACITY)
     };
     let chevron = match state {
-        ChipState::Label => None,
-        ChipState::Open => Some(IconName::ChevronUp),
-        ChipState::Disabled | ChipState::Closed => Some(IconName::ChevronDown),
+        ChipState::Open => IconName::ChevronUp,
+        ChipState::Disabled | ChipState::Closed => IconName::ChevronDown,
     };
     h_flex()
-        .w_full()
         .min_w_0()
         .gap(CHIP_CONTENT_GAP)
         .child(
@@ -1093,7 +970,7 @@ fn chip_face(
                 .child(
                     Icon::new(kind.icon())
                         .size(CHIP_ICON_SIZE)
-                        .text_color(icon_color),
+                        .text_color(muted),
                 )
                 .when(noted, |icon| {
                     icon.child(
@@ -1108,10 +985,11 @@ fn chip_face(
                     )
                 }),
         )
-        .when_some(label, |face, label| {
+        .when_some(label, |face, (max_width, label)| {
             face.child(
                 div()
                     .debug_selector(|| chip_label_selector(kind, &label))
+                    .max_w(max_width)
                     .min_w_0()
                     .truncate()
                     .text_size(SECONDARY_SIZE)
@@ -1120,30 +998,12 @@ fn chip_face(
                     .child(label),
             )
         })
-        .when_some(chevron, |face, chevron| {
-            face.child(
-                div()
-                    .flex_shrink_0()
-                    .debug_selector(move || chip_chevron_selector(kind, state == ChipState::Open))
-                    .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
-            )
-        })
-}
-
-/// The text on the chip of `chosen`, a character or persona: its name among those `listed`, else
-/// the name stored for it, or `nothing` when the session goes without one.
-fn role_label<'a, Id: PartialEq + 'a>(
-    chosen: Option<&ChosenRole<Id>>,
-    mut listed: impl Iterator<Item = (&'a Id, &'a String)>,
-    nothing: &'static str,
-) -> SharedString {
-    let Some((id, stored)) = chosen.and_then(|role| Some((role.id.as_ref()?, &role.name))) else {
-        return nothing.into();
-    };
-    listed
-        .find_map(|(listed, name)| (listed == id).then_some(name))
-        .or(stored.as_ref())
-        .map_or_else(|| UNREADABLE_NAME.into(), SharedString::from)
+        .child(
+            div()
+                .flex_shrink_0()
+                .debug_selector(move || chip_chevron_selector(kind, state == ChipState::Open))
+                .child(Icon::new(chevron).size(CHIP_CHEVRON_SIZE).text_color(muted)),
+        )
 }
 
 /// The session's prompt, or `None` when it is not among the choices.
@@ -1179,35 +1039,38 @@ fn row_text(name: SharedString, second: Option<SharedString>, cx: &App) -> Div {
 }
 
 impl Render for ComposerChips {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.leave_locked_chips(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The error floats under the chips, so that saying it moves neither the composer nor the
         // messages.
-        let error = self.error().map(|error| {
-            let theme = cx.theme();
-            deferred(
-                div()
-                    .absolute()
-                    .top_full()
-                    .right_0()
-                    .max_w_full()
-                    .occlude()
-                    .px(ERROR_PADDING_X)
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .child(feedback_line(
-                        ERROR_SELECTOR,
-                        "Session not changed",
-                        error.to_owned(),
-                        Tone::Failed,
-                    )),
-            )
-        });
+        let error = self
+            .session_open
+            .then(|| self.error())
+            .flatten()
+            .map(|error| {
+                let theme = cx.theme();
+                deferred(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .right_0()
+                        .max_w_full()
+                        .occlude()
+                        .px(ERROR_PADDING_X)
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .child(feedback_line(
+                            ERROR_SELECTOR,
+                            "Session not changed",
+                            error.to_owned(),
+                            Tone::Failed,
+                        )),
+                )
+            });
         let this = cx.entity();
-        let row = container_query(move |row, _, cx| {
-            this.update(cx, |chips, cx| chips.row(row.width, cx))
+        let row = container_query(move |row, window, cx| {
+            this.update(cx, |chips, cx| chips.row(row.width, window, cx))
         });
         div().relative().child(row.h(CHIP_HEIGHT)).children(error)
     }
@@ -1233,7 +1096,6 @@ mod tests {
     /// How wide the composer makes the chips' row in those windows.
     const SMALLEST_ROW: Pixels = px(194.);
     const NORMAL_ROW: Pixels = px(437.);
-    const LONG_NAME: &str = "Cyd Marsh of the very long name that no row has room for";
 
     type Show = fn(&mut ComposerChips, &mut Context<ComposerChips>);
     /// Keys and what they report.
@@ -1260,69 +1122,12 @@ mod tests {
         Uuid::from_u128(number)
     }
 
-    fn character(number: u128) -> CharacterId {
-        CharacterId::from_uuid(uuid(number))
-    }
-
-    /// Shows `chosen` with the cards Ada, Bob, which cannot be read, and Cyd on offer.
-    fn show_chosen(chosen: Chosen, chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        let entry = |number: u128, name: &str, problem: Option<&str>| CharacterEntry {
-            id: character(number),
-            name: name.to_owned(),
-            problem: problem.map(str::to_owned),
-        };
-        let characters = vec![
-            entry(1, "Ada Lovelace", None),
-            entry(2, "Bob Builder", Some("the card is cut short")),
-            entry(3, LONG_NAME, None),
-        ];
-        let pictures = RolePictures::default();
-        chips.show(characters, Vec::new(), pictures, Some(chosen), cx);
-    }
-
-    fn show_deleted(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        let chosen = Chosen {
-            deleted: true,
-            ..Chosen::default()
-        };
-        show_chosen(chosen, chips, cx);
-    }
-
-    fn show_cast(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        let member = |number: u128, name: &str, talkativeness: f32| CastMember {
-            id: character(number),
-            name: name.to_owned(),
-            talkativeness,
-        };
-        let group = ChosenGroup {
-            cast: vec![
-                member(1, "Ada Lovelace", 0.5),
-                member(2, "Bob Builder", 1.),
-                member(3, LONG_NAME, 0.),
-            ],
-            chat_mode: ChatMode::ActionValue,
-            next_speaker: NextSpeaker::Likely(character(1)),
-        };
-        let chosen = Chosen {
-            group: Some(group),
-            ..Chosen::default()
-        };
-        show_chosen(chosen, chips, cx);
-    }
-
-    fn show_speaking_cast(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        show_cast(chips, cx);
-        let speaking = Some(character(3));
-        chips.show_chain_turn(ChainTurn::Running { speaking }, cx);
-    }
-
     /// Offers one preset per name, with the second linked to the session.
     fn show_presets_named(
         names: &[&str],
         chips: &mut ComposerChips,
         cx: &mut Context<ComposerChips>,
     ) {
-        show_chosen(Chosen::default(), chips, cx);
         let preset = |(number, name): (u128, &&str)| SamplingPreset {
             id: uuid(number),
             name: (*name).to_owned(),
@@ -1346,7 +1151,6 @@ mod tests {
 
     /// Books that the session attaches itself, does not attach, and that every session attaches.
     fn show_books(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        show_chosen(Chosen::default(), chips, cx);
         let book = |number: u128, name: &str| SessionBook {
             id: uuid(number),
             name: name.to_owned(),
@@ -1367,7 +1171,6 @@ mod tests {
     }
 
     fn show_prompts(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        show_chosen(Chosen::default(), chips, cx);
         let prompt = |number: u128, name: &str| SystemPrompt {
             id: uuid(number),
             name: name.to_owned(),
@@ -1384,26 +1187,22 @@ mod tests {
             linked: uuid(2),
             built_in: uuid(1),
             card: CardSlot::Overridden {
-                id: character(1),
+                id: CharacterId::from_uuid(uuid(1)),
                 character: "Ada Lovelace".to_owned(),
             },
             note: note(""),
             card_note: CardNote::Card {
-                id: character(1),
+                id: CharacterId::from_uuid(uuid(1)),
                 note: note("Be brief."),
             },
         };
         chips.show_prompt("session".to_owned(), Ok(choices), cx);
     }
 
-    /// A chat whose character was deleted, while nothing else is read yet.
-    fn show_loading(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-        let chosen = Chosen {
-            deleted: true,
-            ..Chosen::default()
-        };
-        let pictures = RolePictures::default();
-        chips.show(Vec::new(), Vec::new(), pictures, Some(chosen), cx);
+    fn show_ready(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        show_books(chips, cx);
+        show_presets(chips, cx);
+        show_prompts(chips, cx);
     }
 
     fn show_failed(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
@@ -1411,7 +1210,6 @@ mod tests {
         chips.show_sampling(Err(unreadable()), cx);
         chips.show_world_books(Err(unreadable()), cx);
         chips.show_prompt("session".to_owned(), Err(unreadable()), cx);
-        chips.show_unavailable(Some(Chosen::default()), "The list cannot be read", cx);
     }
 
     fn init(cx: &mut TestAppContext) {
@@ -1434,7 +1232,10 @@ mod tests {
             Root::new(host, window, cx)
         });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        chips.update(&mut visual, show);
+        chips.update_in(&mut visual, |chips, window, cx| {
+            chips.show_session(true, false, window, cx);
+            show(chips, cx);
+        });
         visual.update(|window, _| window.activate_window());
         visual.run_until_parked();
         if let Some(kind) = open {
@@ -1464,8 +1265,6 @@ mod tests {
     fn menu_selectors() -> Vec<String> {
         let fixed = [
             CHIP_MENU_SELECTOR,
-            "CHARACTER",
-            "CAST",
             "SAMPLING PRESET",
             "WORLD BOOKS IN THIS SESSION",
             "PROMPT",
@@ -1473,11 +1272,6 @@ mod tests {
         ];
         let rows = (1..=3).map(uuid).flat_map(|id| {
             [
-                character_option_selector(id),
-                character_edit_selector(id),
-                cast_member_selector(id),
-                cast_next_likely_selector(id),
-                cast_speaking_selector(id),
                 sampling_option_selector(id),
                 sampling_edit_selector(id),
                 sampling_duplicate_selector(id),
@@ -1488,9 +1282,6 @@ mod tests {
             ]
         });
         let below = [
-            CHARACTER_NEW_SELECTOR,
-            "Speaker mode: By talkativeness",
-            CAST_EDIT_GROUP_SELECTOR,
             SAMPLING_NEW_SELECTOR,
             WORLD_BOOK_NEW_SELECTOR,
             ACTIVE_ENTRIES_SELECTOR,
@@ -1585,169 +1376,21 @@ mod tests {
             .collect()
     }
 
-    /// Sets every chip to what it tells of a session with these choices.
-    #[cfg(target_os = "linux")]
-    fn show_session(
-        chosen: Chosen,
-        (applying, active): (u128, usize),
-        (prompt, note): (&str, &str),
-        chips: &mut ComposerChips,
-        cx: &mut Context<ComposerChips>,
-    ) {
-        show_presets_named(&["Warm", "Default"], chips, cx);
-        show_chosen(chosen, chips, cx);
-        let book = |number: u128| SessionBook {
-            id: uuid(number),
-            name: format!("Book {number}"),
-            attached: true,
-            global: false,
-            entries: 1,
-        };
-        chips.show_world_books(Ok((1..=applying).map(book).collect()), cx);
-        let entry = Activation {
-            book: uuid(1),
-            book_name: "Book 1".to_owned(),
-            entry: 4,
-            title: "Harbour".to_owned(),
-            keys: Vec::new(),
-        };
-        chips.show_active_entries(vec![entry; active], cx);
-        let choices = PromptChoices {
-            prompts: vec![SystemPrompt {
-                id: uuid(1),
-                name: prompt.to_owned(),
-                content: String::new(),
-                builtin: true,
-            }],
-            linked: uuid(1),
-            built_in: uuid(1),
-            card: CardSlot::Linked,
-            note: AuthorNote {
-                text: note.to_owned(),
-                depth: 4,
-                at_top: false,
-            },
-            card_note: CardNote::None,
-        };
-        chips.show_prompt("session".to_owned(), Ok(choices), cx);
-    }
-
-    /// GPUI's test platform gives every letter one width, so this draws with the text system and
-    /// the typeface of the app.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_apps_own_words_are_drawn_whole_in_a_normal_window() {
-        fn role<Id>(id: Id) -> ChosenRole<Id> {
-            ChosenRole {
-                id: Some(id),
-                name: None,
-            }
-        }
-        let cast = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
-            let member = |number| CastMember {
-                id: character(number),
-                name: "Ada".to_owned(),
-                talkativeness: 1.,
-            };
-            let group = ChosenGroup {
-                cast: (1..=12).map(member).collect(),
-                chat_mode: ChatMode::Directed,
-                next_speaker: NextSpeaker::Nobody,
-            };
-            let chosen = Chosen {
-                group: Some(group),
-                ..Chosen::default()
-            };
-            show_session(chosen, (1, 2), ("Roleplay", ""), chips, cx);
-        };
-        let deleted = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
-            let chosen = Chosen {
-                deleted: true,
-                ..Chosen::default()
-            };
-            show_session(chosen, (12, 34), ("Assistant", "Be brief."), chips, cx);
-        };
-        let unreadable = |chips: &mut ComposerChips, cx: &mut Context<ComposerChips>| {
-            let chosen = Chosen {
-                character: role(character(9)),
-                persona: role(PersonaId::from_uuid(uuid(9))),
-                ..Chosen::default()
-            };
-            show_session(chosen, (3, 0), ("Roleplay", ""), chips, cx);
-        };
-        let cases: [(Show, [&str; 5]); 4] = [
-            (
-                |_, _| {},
-                ["No character", "No persona", "No preset", "0", "No prompt"],
-            ),
-            (
-                cast,
-                ["Cast (12)", "No persona", "Default", "1\u{b7}2", "Roleplay"],
-            ),
-            (
-                deleted,
-                [
-                    "Deleted",
-                    "No persona",
-                    "Default",
-                    "12\u{b7}34",
-                    "Assistant",
-                ],
-            ),
-            (
-                unreadable,
-                ["Unreadable", "Unreadable", "Default", "3", "Roleplay"],
-            ),
-        ];
-
-        let fonts = gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
-        let dispatcher = gpui::TestDispatcher::new(0);
-        let mut cx = TestAppContext::build_with_text_system(dispatcher, None, Arc::new(fonts));
-        cx.update(|cx| crate::assets::register_fonts(cx))
-            .expect("the typeface is registered");
-        init(&mut cx);
-        let mut cut = Vec::new();
-        for (show, words) in cases {
-            let (_, mut visual) = window_showing(show, None, NORMAL_WINDOW, &mut cx);
-            for (kind, word) in ChipKind::ALL.into_iter().zip(words) {
-                let run = gpui::TextRun {
-                    len: word.len(),
-                    font: gpui::Font {
-                        weight: gpui::FontWeight::MEDIUM,
-                        ..gpui::font("Noto Sans")
-                    },
-                    ..Default::default()
-                };
-                let whole = visual.update(|window, _| {
-                    let text = window.text_system();
-                    text.shape_line(word.into(), SECONDARY_SIZE, &[run], None)
-                        .width
-                });
-                let selector: &str = chip_label_selector(kind, word).leak();
-                let drawn = visual
-                    .debug_bounds(selector)
-                    .map(|bounds| bounds.size.width);
-                if drawn.is_none_or(|drawn| drawn < whole) {
-                    cut.push(format!("{word}: {drawn:?} of {whole:?}"));
-                }
-            }
-        }
-        assert!(cut.is_empty(), "{cut:#?}");
-    }
-
     #[gpui::test]
     fn the_chips_and_their_menus_keep_their_layout_and_names(cx: &mut TestAppContext) {
         init(cx);
         let chips = chip_selectors();
         let menus = menu_selectors();
-        let character = Some(ChipKind::Character);
         let sampling = Some(ChipKind::Sampling);
-        let cases: [(&str, Show, Option<ChipKind>, &[String]); 9] = [
-            ("loading", show_loading, None, &chips),
+        let cases: [(&str, Show, Option<ChipKind>, &[String]); 7] = [
+            (
+                "loading",
+                ComposerChips::forget_active_sampling,
+                None,
+                &chips,
+            ),
+            ("ready", show_ready, None, &chips),
             ("failed", show_failed, None, &chips),
-            ("deleted character", show_deleted, character, &menus),
-            ("cast", show_cast, character, &menus),
-            ("speaking cast", show_speaking_cast, character, &menus),
             ("sampling", show_presets, sampling, &menus),
             (
                 "scrolling sampling",
@@ -1782,6 +1425,42 @@ mod tests {
         assert_eq!(expected.next(), None, "drawn no more");
     }
 
+    #[gpui::test]
+    fn the_world_books_count_grows_left_without_moving_the_other_chips(cx: &mut TestAppContext) {
+        init(cx);
+        let (chips, mut visual) = window_showing(
+            |chips, cx| {
+                show_ready(chips, cx);
+                chips.show_active_entries(Vec::new(), cx);
+            },
+            None,
+            NORMAL_WINDOW,
+            cx,
+        );
+        let places = |visual: &mut VisualTestContext| {
+            ChipKind::ALL.map(|kind| place(kind.selector(), visual))
+        };
+        let before = places(&mut visual);
+        chips.update(&mut visual, show_books);
+        visual.run_until_parked();
+        let after = places(&mut visual);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..], after[1..]);
+    }
+
+    #[gpui::test]
+    fn a_label_disappears_while_loading_and_its_chip_keeps_its_width(cx: &mut TestAppContext) {
+        init(cx);
+        let (chips, mut visual) = window_showing(show_prompts, None, NORMAL_WINDOW, cx);
+        let before = place(PROMPT_CHIP_SELECTOR, &mut visual).expect("the chip is drawn");
+        let label = chip_label_selector(ChipKind::Prompt, "Muse");
+        assert!(place(&label, &mut visual).is_some());
+        chips.update(&mut visual, ComposerChips::forget_prompt);
+        visual.run_until_parked();
+        assert!(place(&label, &mut visual).is_none());
+        assert_eq!(place(PROMPT_CHIP_SELECTOR, &mut visual), Some(before));
+    }
+
     /// What `keys`, pressed one after the other in the freshly opened menu of `kind`, report.
     fn reported(
         show: Show,
@@ -1812,12 +1491,11 @@ mod tests {
     #[gpui::test]
     fn each_menu_answers_the_keys_its_rows_allow(cx: &mut TestAppContext) {
         use ChipEvent::{
-            Character, DuplicateSamplingPreset, DuplicateSystemPrompt, EditGroup,
-            EditSamplingPreset, EditStoredCharacter, EditSystemPrompt, EditWorldBook, NewCharacter,
-            NewSamplingPreset, NewWorldBook, SamplingPreset, SystemPrompt, WorldBook,
+            DuplicateSamplingPreset, DuplicateSystemPrompt, EditSamplingPreset, EditSystemPrompt,
+            EditWorldBook, NewSamplingPreset, NewWorldBook, SamplingPreset, SystemPrompt,
+            WorldBook,
         };
         init(cx);
-        let [ada, cyd] = [1, 3].map(character);
         let [one, two, three] = [1, 2, 3].map(uuid);
         let edit = "down f2";
         let duplicate: &str = format!("down {DUPLICATE_ITEM_KEYS}").leak();
@@ -1827,35 +1505,7 @@ mod tests {
         };
         // Enter, F2 and the like do nothing before a row is highlighted, the arrows go round and
         // pass over an unreadable card, and a focused button keeps Enter to itself.
-        let cases: [(Show, ChipKind, &[Press]); 5] = [
-            (
-                show_deleted,
-                ChipKind::Character,
-                &[
-                    ("enter", None),
-                    ("f2", None),
-                    ("down enter", Some(Character(ada.clone()))),
-                    ("down down enter", Some(Character(cyd.clone()))),
-                    ("down space", None),
-                    (edit, Some(EditStoredCharacter(ada.clone()))),
-                    (duplicate, None),
-                    (NEW_ITEM_KEYS, Some(NewCharacter)),
-                    ("down tab tab enter", Some(EditStoredCharacter(cyd.clone()))),
-                ],
-            ),
-            (
-                show_cast,
-                ChipKind::Character,
-                &[
-                    ("enter", None),
-                    ("up enter", Some(EditStoredCharacter(cyd.clone()))),
-                    ("down space", None),
-                    (edit, Some(EditStoredCharacter(ada.clone()))),
-                    (duplicate, None),
-                    (NEW_ITEM_KEYS, None),
-                    ("down tab enter", Some(EditGroup)),
-                ],
-            ),
+        let cases: [(Show, ChipKind, &[Press]); 3] = [
             (
                 show_presets,
                 ChipKind::Sampling,
@@ -1920,6 +1570,9 @@ mod tests {
         fn unreadable<T>(message: &'static str) -> anyhow::Result<T> {
             Err(anyhow::Error::msg(message))
         }
+        fn show_roles(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+            chips.show(Vec::new(), RolePictures::default(), cx);
+        }
         let chips = cx.new(|cx| ComposerChips::new(cx.focus_handle(), cx));
         let steps: [(&str, Show, Option<&str>); 9] = [
             (
@@ -1927,7 +1580,7 @@ mod tests {
                 |chips, cx| chips.show_world_books(unreadable("books"), cx),
                 Some("books"),
             ),
-            ("the characters land", show_deleted, Some("books")),
+            ("the characters land", show_roles, Some("books")),
             (
                 "another session's World books are read",
                 |chips, cx| chips.forget_world_books(cx),
@@ -1944,7 +1597,7 @@ mod tests {
                 |chips, cx| chips.fail("refused", cx),
                 Some("refused"),
             ),
-            ("the session is shown again", show_deleted, Some("books")),
+            ("the session is shown again", show_roles, Some("books")),
             (
                 "a change is refused and a reading fails after it",
                 |chips, cx| {

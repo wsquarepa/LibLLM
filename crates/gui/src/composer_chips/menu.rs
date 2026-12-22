@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use adamantine_app::prompt::Activation;
 use adamantine_app::session_prompt::CardSlot;
-use adamantine_core::group_chat::ChatMode;
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, Focusable as _,
     Image, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollHandle,
@@ -38,7 +37,7 @@ use uuid::Uuid;
 use super::note::NoteSection;
 use super::{
     CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ComposerChips, MENU_PORTRAIT_WIDTH,
-    NAME_LINE_HEIGHT, cast, prompt, row_text, world_books,
+    NAME_LINE_HEIGHT, prompt, row_text, world_books,
 };
 use crate::dialog_controls::scroll_to;
 use crate::keyboard::{
@@ -103,7 +102,6 @@ pub(super) struct NewRow {
 /// What only one menu has, below everything else.
 pub(super) enum Footer {
     None,
-    SpeakerMode(ChatMode),
     ActiveEntries(Vec<Activation>),
     Prompt {
         linked: Uuid,
@@ -118,12 +116,11 @@ pub(super) struct Row {
     pub(super) selector: String,
     /// The row's name, which is what the filter matches.
     pub(super) label: SharedString,
-    /// What a screen reader announces instead of the label, when that says more.
     pub(super) announced: Option<SharedString>,
     pub(super) picture: Option<Picture>,
-    pub(super) second: Option<SecondLine>,
+    pub(super) second: Option<SharedString>,
     pub(super) check: Check,
-    pub(super) mark: Option<Mark>,
+    pub(super) every_session: Option<Uuid>,
     /// What picking the row reports, when it can be picked.
     pub(super) pick: Option<ChipEvent>,
     pub(super) edit: Option<RowAction>,
@@ -133,27 +130,10 @@ pub(super) struct Row {
 /// The portrait of a row, a monogram of its label without an image.
 pub(super) struct Picture(pub(super) Option<Arc<Image>>);
 
-/// What stands under a row's name.
-pub(super) enum SecondLine {
-    Text(SharedString),
-    /// A bar as long as the talkativeness, from 0 to 1.
-    Talkativeness(f32),
-}
-
-/// What stands between a row's text and its buttons, with the id of what the row shows.
-pub(super) enum Mark {
-    NextLikely(Uuid),
-    Speaking(Uuid),
-    /// A member of the cast that is neither, whose name is cut as short as a marked one's.
-    Unmarked,
-    EverySession(Uuid),
-}
-
 /// What a row does besides being picked.
 pub(super) struct RowAction {
-    /// Names the button that does it; `None` leaves it to the key, for a row that picking does
-    /// the same for.
-    pub(super) button: Option<String>,
+    /// Names the button that does it.
+    pub(super) button: String,
     pub(super) event: ChipEvent,
 }
 
@@ -185,10 +165,7 @@ impl Menu {
             Footer::Prompt {
                 note: Some(note), ..
             } if note.expanded => Some(note.text_field()),
-            Footer::Prompt { .. }
-            | Footer::None
-            | Footer::SpeakerMode(_)
-            | Footer::ActiveEntries(_) => None,
+            Footer::Prompt { .. } | Footer::None | Footer::ActiveEntries(_) => None,
         }
     }
 }
@@ -341,7 +318,7 @@ impl ComposerChips {
 
     /// What the open menu holds.
     fn open_contents(&self, cx: &App) -> Option<Menu> {
-        self.contents(self.open_menu_kind()?, cx)
+        self.contents(self.menu.as_ref()?.target, cx)
     }
 
     /// The open menu's rows that the filter shows, and those of them the highlight stops on.
@@ -583,7 +560,6 @@ fn with_rows(
     let nothing_matches = shown.is_empty();
     let footer = match &menu.footer {
         Footer::None => Vec::new(),
-        Footer::SpeakerMode(mode) => cast::footer(*mode, chips, cx),
         Footer::ActiveEntries(active) => vec![world_books::active_section(active, chips, cx)],
         Footer::Prompt { linked, card, note } => {
             vec![prompt::footer(*linked, card, note.as_ref(), chips, cx)]
@@ -678,17 +654,11 @@ fn render_row(
     let filled = highlighted.map_or(checked, |highlighted| highlighted == index);
     let hovering = chips.clone();
     let clicked = chips.clone();
-    let text = match &row.second {
-        None => row_text(row.label.clone(), None, cx),
-        Some(SecondLine::Text(second)) => row_text(row.label.clone(), Some(second.clone()), cx),
-        Some(SecondLine::Talkativeness(talkativeness)) => {
-            cast::name_and_bar(row.label.clone(), *talkativeness, cx)
-        }
-    };
+    let text = row_text(row.label.clone(), row.second.clone(), cx);
     let button = |action: &Option<RowAction>, verb, icon: Icon| {
         let action = action.as_ref()?;
         Some(row_action(
-            action.button.clone()?,
+            action.button.clone(),
             verb,
             icon,
             &row.label,
@@ -759,7 +729,7 @@ fn render_row(
                 .map(|Picture(image)| portrait(&row.label, image.clone(), MENU_PORTRAIT_WIDTH)),
         )
         .child(text.when(fixed, |text| text.text_color(theme.muted_foreground)))
-        .children(row.mark.as_ref().map(|mark| render_mark(mark, cx)))
+        .children(row.every_session.map(|mark| render_every_session(mark, cx)))
         .children(button(&row.edit, "Edit", Icon::new(ExtraIcon::Pencil)))
         .children(button(
             &row.duplicate,
@@ -768,14 +738,11 @@ fn render_row(
         ))
 }
 
-fn render_mark(mark: &Mark, cx: &App) -> Div {
-    let slot = h_flex().flex_shrink_0();
-    match mark {
-        Mark::Unmarked => slot,
-        Mark::NextLikely(id) => slot.child(cast::next_likely_mark(*id, cx)),
-        Mark::Speaking(id) => slot.child(cast::speaking_mark(*id, cx)),
-        Mark::EverySession(id) => slot.child(world_books::every_session_mark(*id, cx)),
-    }
+fn render_every_session(id: Uuid, cx: &App) -> Div {
+    h_flex()
+        .justify_end()
+        .flex_shrink_0()
+        .child(world_books::every_session_mark(id, cx))
 }
 
 /// A small icon button on a row that leads away from the menu with `event`. `subject` names the

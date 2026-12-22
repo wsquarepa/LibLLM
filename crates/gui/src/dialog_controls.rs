@@ -1,4 +1,4 @@
-//! The modal frame of the Library, Settings, the new-chat wizard and Edit group…, the parts each of
+//! The modal frame of the Library, Settings and the new-chat wizard, the parts each of
 //! them is built from, and the 32 px controls in those.
 //!
 //! What a modal shows is a column: a [`header_bar`] and a [`footer_bar`], which keep their height

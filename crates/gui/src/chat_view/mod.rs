@@ -85,7 +85,7 @@ pub(crate) use self::unsaved::CloseRefusal;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
 use self::unsaved::{Progress, Unsaved};
 use self::unsent::{AtRisk, Unsent};
-use crate::composer_chips::{ChipKind, ComposerChips};
+use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::prepare;
@@ -422,6 +422,7 @@ pub struct ShownSession {
     pub(crate) speaker_mode: Option<ChatMode>,
     /// Who speaks first in a new round of the group's turn chain.
     pub(crate) next_speaker: NextSpeaker,
+    pub(crate) character_deleted: bool,
     pub(crate) role_problem: Option<SharedString>,
 }
 
@@ -970,10 +971,15 @@ impl ChatView {
         let changed = cx.observe_in(&cx.entity(), window, |view, _, window, cx| {
             view.keep_focus_on_drawn_rows(window, cx);
             view.keep_focus_off_disabled_send(window, cx);
-            view.show_chain_turn(cx);
             view.drop_stale_note(cx);
         });
         let composer_focus = composer.focus_handle(cx);
+        let chips = cx.new(|cx| ComposerChips::new(composer_focus, cx));
+        let chips_changed = cx.observe(&chips, |view, _, cx| {
+            if view.character_deleted(cx) {
+                cx.notify();
+            }
+        });
         Self {
             display,
             open: Open::default(),
@@ -995,7 +1001,7 @@ impl ChatView {
             send_with_enter: true,
             chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
-            chips: cx.new(|cx| ComposerChips::new(composer_focus, cx)),
+            chips,
             active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
             viewer: None,
@@ -1013,7 +1019,7 @@ impl ChatView {
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
             files: FilesConfig::default(),
-            _subscriptions: vec![subscription, changed],
+            _subscriptions: vec![subscription, changed, chips_changed],
         }
     }
 
@@ -1063,16 +1069,6 @@ impl ChatView {
     /// The chips of the composer footer.
     pub fn chips(&self) -> &Entity<ComposerChips> {
         &self.chips
-    }
-
-    /// Opens a chip's menu, or says under the messages why the chip is disabled.
-    pub fn open_chip_menu(&mut self, kind: ChipKind, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = self
-            .chips
-            .update(cx, |chips, cx| chips.open_menu(kind, window, cx));
-        if let Err(reason) = opened {
-            self.show_note(reason, cx);
-        }
     }
 
     /// Changes how messages are shown. A session already shown keeps its text until it is shown
@@ -1358,6 +1354,16 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.chips.update(cx, |chips, cx| {
+            chips.show_session(
+                shown.is_some(),
+                shown
+                    .as_ref()
+                    .is_some_and(|session| session.character_deleted),
+                window,
+                cx,
+            );
+        });
         self.branch_moved = false;
         self.close_stored_edit(window, cx);
         let mut next = None;
@@ -1579,10 +1585,7 @@ impl ChatView {
     /// Whether every character of the open session is a deleted character, which leaves it
     /// unable to ask for a reply until another character is chosen.
     pub(super) fn character_deleted(&self, cx: &App) -> bool {
-        self.chips
-            .read(cx)
-            .chosen()
-            .is_some_and(|chosen| chosen.deleted)
+        self.chips.read(cx).character_deleted()
     }
 
     /// Asks again for the reply that failed, without sending its message twice.
@@ -2498,7 +2501,7 @@ impl Render for ChatView {
                     .child(reason),
             )
         });
-        let docked = self.docked_element(cx);
+        let docked = self.docked_element(window, cx);
 
         // What is docked under the messages keeps its own padding, apart from the lane's.
         let dock = v_flex()
@@ -2559,6 +2562,7 @@ mod tests {
             authors: MessageAuthors::default(),
             speaker_mode: None,
             next_speaker: NextSpeaker::Nobody,
+            character_deleted: false,
             role_problem: None,
         }
     }

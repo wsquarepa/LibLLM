@@ -1,7 +1,6 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
-use std::rc::Rc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
@@ -70,7 +69,7 @@ impl AppView {
     /// edit or a reply that is not stored on screen, or a message not sent in any session, keeps the
     /// window open once, so that it can be kept, and the next goes on without it.
     ///
-    /// A Library draft or Edit group… that changed comes first: the request is refused and the
+    /// A changed Library draft comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
     /// the request again. A request while a save runs waits for its answer, and a further one
     /// closes at once, so a save that never ends does not hold the app open. A guard already open
@@ -148,7 +147,7 @@ impl AppView {
     }
 
     fn asks_before_closing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.asks_before(Leave::CloseWindow, Rc::new(Self::close_window), window, cx)
+        self.asks_before(Leave::CloseWindow, window, cx)
     }
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]

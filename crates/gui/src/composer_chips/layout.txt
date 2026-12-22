@@ -1,85 +1,45 @@
 # loading
-character-chip | 747,732 100.5x28 | 342,332 35x28
-character-chip-chevron-down | 823,741 10x10 | 364,341 10x10
-persona-chip | 847.5,732 92.5x28 | 377,332 22x28
-sampling-chip | 940,732 82x28 | 399,332 35x28
-sampling-chip-chevron-down | 962,741 10x10 | 421,341 10x10
-world-books-chip | 1022,732 70.5x28 | 434,332 35x28
-world-books-chip-chevron-down | 1044,741 10x10 | 456,341 10x10
-prompt-chip | 1092.5,732 91.5x28 | 469,332 35x28
-prompt-chip-chevron-down | 1114.5,741 10x10 | 491,341 10x10
-Button "Character: Deleted" expanded=false
-Label "Persona: No persona"
-Button "Sampling preset: No preset" expanded=false
+world-books-chip | 1055,732 39x28 | 375,332 39x28
+world-books-chip-chevron-down | 1079,741 10x10 | 399,341 10x10
+sampling-chip | 1100,732 39x28 | 420,332 39x28
+sampling-chip-chevron-down | 1124,741 10x10 | 444,341 10x10
+prompt-chip | 1145,732 39x28 | 465,332 39x28
+prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
 Button "World books: The World books are loading" expanded=false
-Button "Prompt: The system prompts are loading" expanded=false
-# failed
-character-chip | 747,732 100.5x28 | 342,332 35x28
-persona-chip | 847.5,732 92.5x28 | 377,332 22x28
-sampling-chip | 940,732 82x28 | 399,332 35x28
-sampling-chip-chevron-down | 962,741 10x10 | 421,341 10x10
-world-books-chip | 1022,732 70.5x28 | 434,332 35x28
-world-books-chip-chevron-down | 1044,741 10x10 | 456,341 10x10
-prompt-chip | 1092.5,732 91.5x28 | 469,332 35x28
-prompt-chip-chevron-down | 1114.5,741 10x10 | 491,341 10x10
-composer-chips-error | 1013,761 166x18 | 333,361 166x18
-Label "Character: No character"
-Label "Persona: No persona"
 Button "Sampling preset: No preset" expanded=false
+Button "Prompt: The system prompts are loading" expanded=false
+# ready
+world-books-chip | 966,732 64x28 | 375,332 39x28
+world-books-chip-chevron-down | 1015,741 10x10 | 399,341 10x10
+sampling-chip | 1036,732 71x28 | 420,332 39x28
+sampling-chip-chevron-down | 1092,741 10x10 | 444,341 10x10
+prompt-chip | 1113,732 71x28 | 465,332 39x28
+prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
+Button "World books: 2 · 1 active" expanded=false
+Button "Sampling preset: Warm" expanded=false
+Button "Prompt: Muse" expanded=false
+# failed
+world-books-chip | 1055,732 39x28 | 375,332 39x28
+world-books-chip-chevron-down | 1079,741 10x10 | 399,341 10x10
+sampling-chip | 1100,732 39x28 | 420,332 39x28
+sampling-chip-chevron-down | 1124,741 10x10 | 444,341 10x10
+prompt-chip | 1145,732 39x28 | 465,332 39x28
+prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
+composer-chips-error | 1013,761 166x18 | 333,361 166x18
 Button "World books: 0" expanded=false
+Button "Sampling preset: No preset" expanded=false
 Button "Prompt: No prompt" expanded=false
-# deleted character
-chip-menu | 527,470 320x253 | 57,70 320x253
-CHARACTER | 532,475 310x27 | 62,75 310x27
-character-option-#1 | 532,530 310x48 | 62,130 310x48
-character-chip-edit-#1 | 808,541 26x26 | 338,141 26x26
-character-option-#2 | 532,580 310x48 | 62,180 310x48
-character-option-#3 | 532,630 310x48 | 62,230 310x48
-character-chip-edit-#3 | 808,641 26x26 | 338,241 26x26
-character-chip-new | 532,683 310x35 | 62,283 310x35
-Button "Edit Ada Lovelace"
-ListBoxOption "Ada Lovelace"
-ListBoxOption "Bob Builder"
-Button "Edit Cyd Marsh of the very long name that no row has room for"
-ListBoxOption "Cyd Marsh of the very long name that no row has room for"
-Button "New character…"
-# cast
-chip-menu | 527,458 320x264.5 | 57,58 320x264.5
-CAST | 532,463 310x27 | 62,63 310x27
-cast-member-#1 | 532,492 310x48 | 62,92 310x48
-cast-next-likely-#1 | 742,506 92x19.5 | 272,106 92x19.5
-cast-member-#2 | 532,542 310x48 | 62,142 310x48
-cast-member-#3 | 532,592 310x48 | 62,192 310x48
-Speaker mode: By talkativeness | 540,653 294x19.5 | 70,253 294x19.5
-cast-edit-group | 532,682.5 310x35 | 62,282.5 310x35
-ListBoxOption "Ada Lovelace, talkativeness 50%, next likely"
-ListBoxOption "Bob Builder, talkativeness 100%"
-ListBoxOption "Cyd Marsh of the very long name that no row has room for, talkativeness 0%"
-Button "Edit group…"
-# speaking cast
-chip-menu | 527,458 320x264.5 | 57,58 320x264.5
-CAST | 532,463 310x27 | 62,63 310x27
-cast-member-#1 | 532,492 310x48 | 62,92 310x48
-cast-member-#2 | 532,542 310x48 | 62,142 310x48
-cast-member-#3 | 532,592 310x48 | 62,192 310x48
-cast-speaking-#3 | 764,606 70x19.5 | 294,206 70x19.5
-Speaker mode: By talkativeness | 540,653 294x19.5 | 70,253 294x19.5
-cast-edit-group | 532,682.5 310x35 | 62,282.5 310x35
-ListBoxOption "Ada Lovelace, talkativeness 50%"
-ListBoxOption "Bob Builder, talkativeness 100%"
-ListBoxOption "Cyd Marsh of the very long name that no row has room for, talkativeness 0%, speaking"
-Button "Edit group…"
 # sampling
-chip-menu | 702,546 320x177 | 114,146 320x177
-SAMPLING PRESET | 707,551 310x27 | 119,151 310x27
-chip-menu-checked-choice | 715,647 14x14 | 127,247 14x14
-sampling-option-#1 | 707,580 310x48 | 119,180 310x48
-sampling-edit-#1 | 949,591 26x26 | 361,191 26x26
-sampling-duplicate-#1 | 983,591 26x26 | 395,191 26x26
-sampling-option-#2 | 707,630 310x48 | 119,230 310x48
-sampling-edit-#2 | 949,641 26x26 | 361,241 26x26
-sampling-duplicate-#2 | 983,641 26x26 | 395,241 26x26
-sampling-new | 707,683 310x35 | 119,283 310x35
+chip-menu | 819,546 320x177 | 139,146 320x177
+SAMPLING PRESET | 824,551 310x27 | 144,151 310x27
+chip-menu-checked-choice | 832,647 14x14 | 152,247 14x14
+sampling-option-#1 | 824,580 310x48 | 144,180 310x48
+sampling-edit-#1 | 1066,591 26x26 | 386,191 26x26
+sampling-duplicate-#1 | 1100,591 26x26 | 420,191 26x26
+sampling-option-#2 | 824,630 310x48 | 144,230 310x48
+sampling-edit-#2 | 1066,641 26x26 | 386,241 26x26
+sampling-duplicate-#2 | 1100,641 26x26 | 420,241 26x26
+sampling-new | 824,683 310x35 | 144,283 310x35
 Button "Edit Default"
 Button "Duplicate Default"
 ListBoxOption "Default"
@@ -88,19 +48,19 @@ Button "Duplicate Warm"
 ListBoxOption "Warm"
 Button "New preset…"
 # scrolling sampling
-chip-menu | 702,346 320x377 | 114,8 320x315
-SAMPLING PRESET | 707,351 310x27 | 119,13 310x27
-chip-menu-checked-choice | 715,447 14x14 | 127,109 14x14
-sampling-option-#1 | 707,380 310x48 | 119,42 310x48
-sampling-edit-#1 | 949,391 26x26 | 361,53 26x26
-sampling-duplicate-#1 | 983,391 26x26 | 395,53 26x26
-sampling-option-#2 | 707,430 310x48 | 119,92 310x48
-sampling-edit-#2 | 949,441 26x26 | 361,103 26x26
-sampling-duplicate-#2 | 983,441 26x26 | 395,103 26x26
-sampling-option-#3 | 707,480 310x48 | 119,142 310x48
-sampling-edit-#3 | 949,491 26x26 | 361,153 26x26
-sampling-duplicate-#3 | 983,491 26x26 | 395,153 26x26
-sampling-new | 707,683 310x35 | 119,283 310x35
+chip-menu | 819,346 320x377 | 139,8 320x315
+SAMPLING PRESET | 824,351 310x27 | 144,13 310x27
+chip-menu-checked-choice | 832,447 14x14 | 152,109 14x14
+sampling-option-#1 | 824,380 310x48 | 144,42 310x48
+sampling-edit-#1 | 1066,391 26x26 | 386,53 26x26
+sampling-duplicate-#1 | 1100,391 26x26 | 420,53 26x26
+sampling-option-#2 | 824,430 310x48 | 144,92 310x48
+sampling-edit-#2 | 1066,441 26x26 | 386,103 26x26
+sampling-duplicate-#2 | 1100,441 26x26 | 420,103 26x26
+sampling-option-#3 | 824,480 310x48 | 144,142 310x48
+sampling-edit-#3 | 1066,491 26x26 | 386,153 26x26
+sampling-duplicate-#3 | 1100,491 26x26 | 420,153 26x26
+sampling-new | 824,683 310x35 | 144,283 310x35
 Button "Edit A"
 Button "Duplicate A"
 ListBoxOption "A"
@@ -124,20 +84,20 @@ Button "Duplicate G"
 ListBoxOption "G"
 Button "New preset…"
 # world books
-chip-menu | 772,396 320x327 | 149,8 320x315
-WORLD BOOKS IN THIS SESSION | 777,401 310x27 | 154,13 310x27
-chip-menu-checked-choice | 785,573 14x14 | 162,185 14x14
-world-book-option-#1 | 777,456 310x48 | 154,68 310x48
-world-book-edit-#1 | 1053,467 26x26 | 430,79 26x26
-world-book-option-#2 | 777,506 310x48 | 154,118 310x48
-world-book-edit-#2 | 1053,517 26x26 | 430,129 26x26
-world-book-option-#3 | 777,556 310x48 | 154,168 310x48
-world-book-every-session-#3 | 958,570 87x19.5 | 335,182 87x19.5
-world-book-edit-#3 | 1053,567 26x26 | 430,179 26x26
-world-book-new | 777,609 310x35 | 154,209 310x35
-world-book-active-entries | 777,646 310x72 | 154,246 310x72
-ACTIVE IN LAST TURN (1) | 777,647 310x27 | 154,247 310x27
-world-book-active-open-0 | 1053,683 26x26 | 430,283 26x26
+chip-menu | 706,396 320x327 | 94,8 320x315
+WORLD BOOKS IN THIS SESSION | 711,401 310x27 | 99,13 310x27
+chip-menu-checked-choice | 719,573 14x14 | 107,185 14x14
+world-book-option-#1 | 711,456 310x48 | 99,68 310x48
+world-book-edit-#1 | 987,467 26x26 | 375,79 26x26
+world-book-option-#2 | 711,506 310x48 | 99,118 310x48
+world-book-edit-#2 | 987,517 26x26 | 375,129 26x26
+world-book-option-#3 | 711,556 310x48 | 99,168 310x48
+world-book-every-session-#3 | 892,570 87x19.5 | 280,182 87x19.5
+world-book-edit-#3 | 987,567 26x26 | 375,179 26x26
+world-book-new | 711,609 310x35 | 99,209 310x35
+world-book-active-entries | 711,646 310x72 | 99,246 310x72
+ACTIVE IN LAST TURN (1) | 711,647 310x27 | 99,247 310x27
+world-book-active-open-0 | 987,683 26x26 | 375,283 26x26
 Button "Edit Alpha"
 ListBoxOption "Alpha" toggled="True"
 Button "Edit Beta"
@@ -148,22 +108,22 @@ Button "New World book…"
 Button "Open Harbour"
 ListItem "Harbour, Beta"
 # prompt
-chip-menu | 863.5,174 320x548.5 | 184,8 320x315
-PROMPT | 868.5,179 310x27 | 189,13 310x27
-chip-menu-checked-choice | 876.5,275 14x14 | 197,109 14x14
-prompt-option-#1 | 868.5,208 310x48 | 189,42 310x48
-prompt-option-#2 | 868.5,258 310x48 | 189,92 310x48
-prompt-edit | 876.5,315 68x24 | 197,149 68x24
-prompt-duplicate | 948.5,315 110x24 | 269,149 110x24
-prompt-new | 1062.5,315 127x24 | 383,149 127x24
-prompt-card-line | 868.5,345 310x39 | 189,179 310x39
-prompt-edit-character | 1027.5,352.5 143x24 | 348,186.5 143x24
-prompt-note | 876.5,431 294x78 | 197,265 294x78
-prompt-note-depth | 992.5,555 72x24 | 313,389 72x24
-prompt-note-pin | 876.5,587 36x20 | 197,421 36x20
-prompt-card-note | 876.5,613 294x71 | 197,447 294x71
-prompt-card-note-edit-character | 876.5,660 294x24 | 197,494 294x24
-prompt-footer | 868.5,690 310x27.5 | 189,524 310x27.5
+chip-menu | 864,174 320x548.5 | 184,8 320x315
+PROMPT | 869,179 310x27 | 189,13 310x27
+chip-menu-checked-choice | 877,275 14x14 | 197,109 14x14
+prompt-option-#1 | 869,208 310x48 | 189,42 310x48
+prompt-option-#2 | 869,258 310x48 | 189,92 310x48
+prompt-edit | 877,315 68x24 | 197,149 68x24
+prompt-duplicate | 949,315 110x24 | 269,149 110x24
+prompt-new | 1063,315 127x24 | 383,149 127x24
+prompt-card-line | 869,345 310x39 | 189,179 310x39
+prompt-edit-character | 1028,352.5 143x24 | 348,186.5 143x24
+prompt-note | 877,431 294x78 | 197,265 294x78
+prompt-note-depth | 993,555 72x24 | 313,389 72x24
+prompt-note-pin | 877,587 36x20 | 197,421 36x20
+prompt-card-note | 877,613 294x71 | 197,447 294x71
+prompt-card-note-edit-character | 877,660 294x24 | 197,494 294x24
+prompt-footer | 869,690 310x27.5 | 189,524 310x27.5
 ListBoxOption "Assistant"
 ListBoxOption "Muse"
 Button "Edit"

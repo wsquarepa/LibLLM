@@ -1,4 +1,4 @@
-//! The one slot that the Library, Settings, the new-chat wizard and Edit group… open in, and the
+//! The one slot that the Library, Settings and the new-chat wizard open in, and the
 //! one way they go from it, whatever makes them go.
 
 use std::mem;
@@ -15,7 +15,6 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 use super::AppView;
 use super::work::Read;
 use crate::dialog_controls::modal_frame;
-use crate::edit_group::{EditGroupDialog, Next};
 use crate::library::Library;
 use crate::library::editing::Leave;
 use crate::new_chat::NewChatWizard;
@@ -27,7 +26,6 @@ pub(super) enum Modal {
     Library(Entity<Library>),
     Settings(Entity<SettingsModal>),
     NewChat(Entity<NewChatWizard>),
-    EditGroup(Entity<EditGroupDialog>),
 }
 
 impl Modal {
@@ -36,7 +34,6 @@ impl Modal {
             Self::Library(view) => view.clone().into(),
             Self::Settings(view) => view.clone().into(),
             Self::NewChat(view) => view.clone().into(),
-            Self::EditGroup(view) => view.clone().into(),
         }
     }
 
@@ -51,7 +48,6 @@ impl Modal {
             Self::Library(view) => view.update(cx, |view, cx| view.dismissed(window, cx)),
             Self::Settings(view) => !view.read(cx).is_changing_passkey(cx),
             Self::NewChat(_) => true,
-            Self::EditGroup(view) => view.update(cx, |view, cx| view.dismissed(window, cx)),
         }
     }
 
@@ -59,12 +55,12 @@ impl Modal {
         let minimum = match self {
             Self::Library(_) => library::DIALOG_MINIMUM_SIZE,
             Self::Settings(_) => settings_modal::DIALOG_MINIMUM_SIZE,
-            Self::NewChat(_) | Self::EditGroup(_) => new_chat::DIALOG_MINIMUM_SIZE,
+            Self::NewChat(_) => new_chat::DIALOG_MINIMUM_SIZE,
         };
         let dialog = modal_frame(dialog, minimum, self.view(), window, cx);
         match self {
             Self::Settings(_) => dialog.bg(cx.theme().popover),
-            Self::Library(_) | Self::NewChat(_) | Self::EditGroup(_) => dialog,
+            Self::Library(_) | Self::NewChat(_) => dialog,
         }
     }
 }
@@ -107,15 +103,7 @@ impl AppView {
         })
     }
 
-    /// The Edit group… dialog, while it is open.
-    pub fn edit_group_dialog(&self) -> Option<&Entity<EditGroupDialog>> {
-        self.modals.iter().find_map(|open| match &open.modal {
-            Modal::EditGroup(view) => Some(view),
-            _ => None,
-        })
-    }
-
-    /// Reads what the Library, the wizard or Edit group… opens with and gives it to `open`, unless
+    /// Reads what the Library or the wizard opens with and gives it to `open`, unless
     /// another of them is asked for meanwhile: the last one asked for opens.
     ///
     /// An import stores outside the queue that reads wait for, so the lists are read once more
@@ -218,13 +206,10 @@ impl AppView {
                 .is_some_and(|settings| settings.read(cx).is_changing_passkey(cx))
     }
 
-    /// Whether the unsaved-changes guard asks first about what `leave` would drop, a changed
-    /// Library draft or a change in Edit group…, and goes on to `leave` itself, which is what
-    /// `next` does.
+    /// Whether the unsaved-changes guard asks about a Library draft before leaving.
     pub(super) fn asks_before(
         &self,
         leave: Leave,
-        next: Next,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -236,7 +221,7 @@ impl AppView {
                 library.update(cx, |library, cx| library.request_leave(leave, window, cx));
                 true
             }
-            None => self.group_asks_before(next, window, cx),
+            None => false,
         }
     }
 
@@ -280,7 +265,7 @@ impl AppView {
                 }
             }
             Modal::Settings(settings) => self.save_typed_settings(settings, window, cx),
-            Modal::NewChat(_) | Modal::EditGroup(_) => {}
+            Modal::NewChat(_) => {}
         }
         cx.notify();
     }

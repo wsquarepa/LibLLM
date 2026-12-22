@@ -15,7 +15,7 @@ use adamantine_config::ConfigError;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
-use adamantine_core::session::{NodeId, Session};
+use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
 use gpui::{App, Context, EntityId, Window};
@@ -25,9 +25,7 @@ use super::roles::ReadPicture;
 use super::work::{Asked, Read};
 use super::{AppView, feedback};
 use crate::chat_view::{ChatMessage, MESSAGE_NOT_SENT, Save, ShownSession, visible_messages};
-use crate::composer_chips::{CastMember, Chosen, ChosenGroup, ChosenRole};
 use crate::confirm;
-use crate::group_settings::GroupChoices;
 use crate::new_chat::MISSING_DEFAULT_PERSONA;
 use crate::portrait::PortraitId;
 
@@ -68,25 +66,10 @@ fn load_open_session(
         }
     };
     let shown = shown_branch(&session, &authors, display);
-    let group = session.is_group().then(|| ChosenGroup {
-        cast: chosen_cast(&id, &session, &authors),
-        chat_mode: session.chat_mode,
-        next_speaker: next_speaker(&session),
-    });
     Ok(OpenSession {
         id,
-        chosen: Chosen {
-            character: ChosenRole {
-                id: session.character().cloned(),
-                name: authors.character_name().map(str::to_owned),
-            },
-            persona: ChosenRole {
-                id: session.persona.clone(),
-                name: authors.persona_name().map(str::to_owned),
-            },
-            group,
-            deleted,
-        },
+        character_deleted: deleted,
+        next_speaker: next_speaker(&session),
         message_count: session.tree.node_count(),
         messages: visible_messages(&session, shown),
         authors,
@@ -95,36 +78,11 @@ fn load_open_session(
     })
 }
 
-/// The live members of the group `id` in cast order, each with the name `authors` holds for it.
-/// A deleted member, which only a group stored before a deletion left every cast can hold, is
-/// left out and logged.
-fn chosen_cast(id: &str, session: &Session, authors: &MessageAuthors) -> Vec<CastMember> {
-    let names = authors.cast_members();
-    session
-        .characters
-        .iter()
-        .filter(|member| {
-            let deleted = authors.is_deleted_member(&member.id);
-            if deleted {
-                tracing::warn!(session_id = id, character_id = %member.id, "app_view.cast_member_deleted");
-            }
-            !deleted
-        })
-        .map(|member| CastMember {
-            id: member.id.clone(),
-            name: names
-                .iter()
-                .find(|(id, _)| **id == member.id)
-                .map_or_else(String::new, |(_, name)| (*name).to_owned()),
-            talkativeness: member.talkativeness,
-        })
-        .collect()
-}
-
 /// The session the chat pane shows.
 pub(super) struct OpenSession {
     pub(super) id: String,
-    pub(super) chosen: Chosen,
+    character_deleted: bool,
+    next_speaker: NextSpeaker,
     message_count: usize,
     messages: Vec<ChatMessage>,
     authors: MessageAuthors,
@@ -249,10 +207,6 @@ pub(super) enum SessionWrite {
     JumpTo {
         session: String,
         message: NodeId,
-    },
-    EditGroup {
-        session: String,
-        choices: GroupChoices,
     },
     ReplaceDeletedCharacter {
         session: String,
@@ -722,11 +676,8 @@ impl AppView {
                     messages: open.messages.clone(),
                     authors: open.authors.clone(),
                     speaker_mode: open.speaker_mode,
-                    next_speaker: open
-                        .chosen
-                        .group
-                        .as_ref()
-                        .map_or(NextSpeaker::Nobody, |group| group.next_speaker.clone()),
+                    next_speaker: open.next_speaker.clone(),
+                    character_deleted: open.character_deleted,
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });

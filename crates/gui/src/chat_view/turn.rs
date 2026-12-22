@@ -19,7 +19,6 @@ use super::{
     TurnState,
 };
 use crate::app_view::feedback;
-use crate::composer_chips::ChainTurn;
 
 const EMPTY_REPLY: &str = "The model returned an empty reply";
 const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
@@ -178,18 +177,6 @@ impl ChatView {
     /// The member the reply on screen is by, in a group.
     pub(super) fn draft_speaker(&self) -> Option<&CharacterId> {
         self.open.turn.draft()?.speaker.as_ref()
-    }
-
-    /// Gives the Cast menu where the group's turn chain is.
-    pub(super) fn show_chain_turn(&self, cx: &mut Context<Self>) {
-        let turn = match self.open.turn.running() {
-            Some(_) if self.answerer() == Answerer::Cast => ChainTurn::Running {
-                speaking: self.draft_speaker().cloned(),
-            },
-            _ => ChainTurn::Idle,
-        };
-        self.chips
-            .update(cx, |chips, cx| chips.show_chain_turn(turn, cx));
     }
 
     /// Shows the reply streaming in as the message stored as `node_id`, as it streamed, until

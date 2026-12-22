@@ -532,7 +532,7 @@ pub struct PersonaUsage {
 /// What deleting a persona changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonaDeletion {
-    /// How many chats used it, which go on without a persona.
+    /// How many chats used it, which keep its name.
     pub chats: usize,
     /// Whether it was the default persona, which `config.toml` no longer names.
     pub default_cleared: bool,
@@ -582,7 +582,7 @@ pub fn persona_usage(
     })
 }
 
-/// Deletes the persona `id`: every chat that used it goes on without a persona, and when the
+/// Deletes the persona `id`: every chat that used it keeps its name, and when the
 /// config at `config_path` names it the default persona, the config stops naming one. The
 /// config is written once the database has committed, so a failed write leaves a default that
 /// names no stored persona, which a new chat reports.
@@ -1560,7 +1560,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn deleting_a_persona_clears_it_from_its_chats_and_from_the_default() {
+    fn deleting_a_persona_keeps_chat_links_and_clears_the_default() {
         let (dir, mut db) = database();
         let config_path = dir.path().join("config.toml");
         let ada = import_card(&db, "Ada", "", "");
@@ -1623,8 +1623,11 @@ pub(crate) mod tests {
             }
         );
 
-        for chat in &chats {
-            assert_eq!(open_session(&db, chat).expect("opens").persona, None);
+        for (chat, expected) in chats.iter().zip([&me, &me, &other]) {
+            assert_eq!(
+                open_session(&db, chat).expect("opens").persona.as_ref(),
+                Some(expected)
+            );
         }
         assert_eq!(
             adamantine_config::load_at(&config_path)

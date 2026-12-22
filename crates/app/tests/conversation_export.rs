@@ -715,8 +715,8 @@ fn deleted_references_are_left_out_of_the_metadata() {
     }
     assert_eq!(
         jsonl_names(&jsonl),
-        ["User", "Ada", "System"],
-        "a deleted character's reply keeps the name the chat shows it under"
+        ["Ben", "Ada", "System"],
+        "deleted authors keep their names on messages"
     );
     assert_eq!(
         jsonl_messages(&jsonl),

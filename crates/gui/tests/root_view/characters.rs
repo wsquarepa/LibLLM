@@ -1001,7 +1001,7 @@ async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptie
 }
 
 #[gpui::test]
-async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_the_config(
+async fn deleting_the_default_persona_keeps_its_chat_link_and_clears_the_config(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -1024,8 +1024,7 @@ async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_t
         [(
             "Delete persona",
             "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-             session; it continues without a persona. It is also the default persona for new \
-             sessions."
+             session; it keeps the name. It is also the default persona for new sessions."
                 .to_owned()
         )]
     );
@@ -1049,11 +1048,12 @@ async fn deleting_the_default_persona_says_so_and_clears_it_from_its_chats_and_t
             .expect("read")
             .is_none()
     );
-    assert!(stored_sessions().iter().all(|summary| {
+    assert!(stored_sessions().iter().any(|summary| {
         sessions_store::open_session(&stored_database(), &summary.id)
             .expect("opens")
             .persona
-            .is_none()
+            .as_ref()
+            == Some(&charles)
     }));
     assert_eq!(saved_config().default_persona, None);
 }

@@ -76,6 +76,9 @@ An extra opening message on a character card. A new one-character session stores
 The user's own identity as presented to the model.
 _Avoid_: user profile
 
+**Deleted persona**:
+A persona whose UUID and name remain on its sessions. Its picture and description are gone. Its sessions can still send, and `{{user}}` keeps the name.
+
 **System prompt**:
 Standing instructions placed at the top of every turn prompt. An authored object in the Library; every session links one, Assistant or Roleplay by default, and edits reach every linked session from its next turn. A character card's own system prompt overrides it, or extends it through `{{original}}`.
 

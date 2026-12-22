@@ -49,14 +49,16 @@ fn candidates(session: &Session) -> Option<Candidates> {
     )
 }
 
-/// The session's persona, or `None` when it has none or the persona no longer exists. A persona
+/// The session's persona, including a deleted persona with only its name, or `None` if missing. A persona
 /// that exists but cannot be read is the error.
 pub fn load_active_persona(
     session: &Session,
     db: &Database,
 ) -> Result<Option<PersonaFile>, DbError> {
     match &session.persona {
-        Some(id) => optional(db.load_persona(id)),
+        Some(id) => {
+            optional(db.resolve_persona(id)).map(|resolved| resolved.map(|(persona, _)| persona))
+        }
         None => Ok(None),
     }
 }

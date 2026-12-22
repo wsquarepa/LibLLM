@@ -73,6 +73,8 @@ Escape or the close button closes the wizard without creating anything. While no
 
 The character and persona are the session's for good: the prompt is built from the current card at every turn and the messages do not record who spoke, so changing either later would rewrite the conversation. The one exception is a deleted character, which the banner's **Choose a character…** button replaces.
 
+Deleting a persona removes its picture and description for good. Existing sessions keep the name on messages and in `{{user}}` and can still send without the description. A new persona can use the same name, but cannot take its place in those sessions.
+
 ### Group chats
 
 For a group, the last step also sets each member's talkativeness, the speaker mode (By talkativeness, Weighted random, Round robin or Directed) and an optional scenario. After each message the members reply one at a time, each under their own name and portrait, until the mode hands the turn back. Stop ends the whole run of replies.

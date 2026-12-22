@@ -42,7 +42,7 @@ use crate::error::{Result, query_error};
 
 pub use v25::{LegacyMacro, legacy_macros};
 
-pub const CURRENT_VERSION: i64 = 28;
+pub const CURRENT_VERSION: i64 = 29;
 
 /// The migrations SQLite only allows with foreign keys off (see [`without_foreign_keys`]): adding
 /// a column referencing another table with a non-NULL default, and rebuilding a table that
@@ -199,6 +199,10 @@ const MIGRATIONS: &[(i64, Step)] = &[
             sql_steps::V28,
             "failed to move the sessions' characters into their casts",
         ),
+    ),
+    (
+        29,
+        sql(sql_steps::V29, "failed to preserve deleted personas"),
     ),
 ];
 
@@ -1016,8 +1020,8 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(
-            columns.iter().rev().take(2).collect::<Vec<_>>(),
-            ["picture_png", "picture_key"],
+            columns.iter().rev().take(3).collect::<Vec<_>>(),
+            ["deleted_at", "picture_png", "picture_key"],
             "{columns:?}"
         );
     }
@@ -1108,7 +1112,9 @@ mod tests {
 
     #[test]
     fn a_solo_chat_of_every_earlier_schema_keeps_its_character() {
-        for version in 1..CURRENT_VERSION {
+        /// The version that moves a solo chat's character out of `sessions`.
+        const CAST_HOLDS_SOLO_CHARACTER: i64 = 28;
+        for version in 1..CAST_HOLDS_SOLO_CHARACTER {
             let conn = Connection::open_in_memory().unwrap();
             run_migrations_through(&conn, version);
             conn.execute_batch(if version < 22 {
@@ -1152,6 +1158,29 @@ mod tests {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+    }
+
+    #[test]
+    fn v29_preserves_live_personas_and_session_links() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations_through(&conn, 28);
+        conn.execute_batch(
+            "INSERT INTO personas (id, name, name_key, persona, created_at, updated_at)
+            VALUES ('me', 'Me', 'me', 'Writer', 'then', 'then');
+            INSERT INTO sessions (id, persona_id, created_at, updated_at)
+            VALUES ('chat', 'me', 'then', 'then');",
+        )
+        .unwrap();
+        run_migrations(&conn).unwrap();
+        let description: String = conn
+            .query_row(
+                "SELECT persona FROM personas p JOIN sessions s ON s.persona_id = p.id
+                 WHERE p.deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(description, "Writer");
     }
 
     #[test]

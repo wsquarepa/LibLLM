@@ -2174,7 +2174,7 @@ async fn check_unsaved_reply(body: &str, stdout: &[u8], error: &str) -> anyhow::
 }
 
 #[tokio::test]
-async fn a_continued_character_session_fills_character_and_persona_names_in_the_prompt() {
+async fn a_continued_session_fills_the_deleted_persona_name_without_its_description() {
     let data = tempfile::tempdir().unwrap();
     let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
     let ada_lovelace_id = db
@@ -2188,7 +2188,7 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
     let charles_babbage_persona_id = db
         .insert_persona(&adamantine_core::persona::PersonaFile {
             name: "Charles Babbage".to_owned(),
-            persona: String::new(),
+            persona: "Builds engines.".to_owned(),
         })
         .unwrap();
     let session_id = adamantine_app::sessions_store::create_chat(
@@ -2200,6 +2200,7 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
         },
     )
     .unwrap();
+    db.delete_persona(&charles_babbage_persona_id).unwrap();
     drop(db);
 
     let mut command = plaintext_run(data.path());
@@ -2207,6 +2208,7 @@ async fn a_continued_character_session_fills_character_and_persona_names_in_the_
     let (_, body) = send_one_message(command).await;
     let prompt = body["prompt"].as_str().unwrap();
 
+    assert!(!prompt.contains("Builds engines."), "{prompt}");
     assert!(
         prompt.contains("Ada Lovelace writes to Charles Babbage."),
         "{prompt}"
@@ -2320,6 +2322,27 @@ fn a_continued_chat_refuses_the_flags_of_another_character_or_persona() {
     let db = Database::open_for_reading(&data.path().join("data.db"), None).unwrap();
     assert_eq!(db.list_sessions().unwrap().len(), 1, "no session was added");
     assert_eq!(db.load_session(&id).unwrap().tree.node_count(), 0);
+}
+
+#[test]
+fn a_deleted_persona_stays_locked_even_when_its_name_is_reused() {
+    let data = tempfile::tempdir().unwrap();
+    let id = chat_with_ada(data.path(), true).unwrap();
+    let mut db = Database::open(&data.path().join("data.db"), None).unwrap();
+    let original = db.load_session(&id).unwrap().persona.unwrap();
+    db.delete_persona(&original).unwrap();
+    db.insert_persona(&adamantine_core::persona::PersonaFile {
+        name: "CHARLES".to_owned(),
+        persona: String::new(),
+    })
+    .unwrap();
+    drop(db);
+    for name in ["Charles", "Babbage"] {
+        let output = continue_with_flags(data.path(), &id, &["-p", name]).unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("deleted persona \"Charles\""), "{stderr}");
+    }
 }
 
 #[test]

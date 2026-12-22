@@ -1,5 +1,4 @@
-//! Persona rows keyed by UUID (ADR-0018). Deleting a persona removes its row, and the database
-//! sets every session's link to it to null.
+//! Persona rows keyed by UUID (ADR-0018). Deleted personas retain their names for session history.
 
 use rusqlite::{TransactionBehavior, params};
 
@@ -13,7 +12,7 @@ use adamantine_core::text::folded_name;
 const PERSONAS: NamedTable<(PersonaId, String)> = NamedTable {
     kind: ObjectKind::Persona,
     table: "personas",
-    live: "TRUE",
+    live: super::named_rows::LIVE_AUTHOR,
     entry: |id, name| (PersonaId::from_uuid(id), name),
 };
 
@@ -69,15 +68,28 @@ impl Database {
 
     /// The persona `id`. Errors with [`DbError::NotFound`] when there is none.
     pub fn load_persona(&self, id: &PersonaId) -> Result<PersonaFile> {
+        let (persona, deleted) = self.resolve_persona(id)?;
+        if deleted {
+            return Err(DbError::NotFound {
+                kind: PERSONAS.kind,
+                id: id.uuid(),
+            });
+        }
+        Ok(persona)
+    }
+
+    /// Returns the session identity and whether it was deleted. Deleted personas have empty text.
+    /// Errors with [`DbError::NotFound`] for an unknown UUID.
+    pub fn resolve_persona(&self, id: &PersonaId) -> Result<(PersonaFile, bool)> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.load", id = tracing::field::display(id) ; {
             self.conn.query_row(
-                "SELECT name, persona FROM personas WHERE id = ?1",
+                "SELECT name, persona, deleted_at IS NOT NULL FROM personas WHERE id = ?1",
                 params![id.to_string()],
                 |row| {
-                    Ok(PersonaFile {
+                    Ok((PersonaFile {
                         name: row.get(0)?,
                         persona: row.get(1)?,
-                    })
+                    }, row.get(2)?))
                 },
             )
             .map_err(|source| match source {
@@ -126,7 +138,7 @@ impl Database {
                 .execute(
                     "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, picture_png = NULL,
                          picture_key = NULL, updated_at = ?4
-                     WHERE id = ?5",
+                     WHERE id = ?5 AND deleted_at IS NULL",
                     params![name, folded_name(name), persona.persona, now_iso8601(), id.to_string()],
                 )
                 .map_err(PERSONAS.write_error(&self.conn, id.uuid(), name, "replace"))?;
@@ -152,7 +164,7 @@ impl Database {
                     "UPDATE personas SET name = ?1, name_key = ?2, persona = ?3, updated_at = ?4,
                          picture_png = COALESCE(?5, picture_png),
                          picture_key = COALESCE(?6, picture_key)
-                     WHERE id = ?7",
+                     WHERE id = ?7 AND deleted_at IS NULL",
                     params![
                         name,
                         folded_name(name),
@@ -168,7 +180,7 @@ impl Database {
         })
     }
 
-    /// Removes the persona `id`; every session that used it is left without a persona. Returns
+    /// Clears the description and picture, keeping the name for linked sessions. Returns
     /// how many sessions used it. Errors with [`DbError::NotFound`] when there is none.
     pub fn delete_persona(&mut self, id: &PersonaId) -> Result<usize> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.persona.delete", id = tracing::field::display(id) ; {
@@ -178,7 +190,8 @@ impl Database {
                 .map_err(failed("begin deleting"))?;
             let sessions = super::session_usage::with_persona(&tx, id)?;
             let changed = tx
-                .execute("DELETE FROM personas WHERE id = ?1", params![id.to_string()])
+                .execute("UPDATE personas SET persona = '', picture_png = NULL, picture_key = NULL,
+                    updated_at = ?2, deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", params![id.to_string(), now_iso8601()])
                 .map_err(failed("delete"))?;
             require_row(changed, PERSONAS.kind, id.uuid())?;
             tx.commit().map_err(failed("commit deleting"))?;
@@ -379,7 +392,13 @@ mod tests {
             ))
             .unwrap();
 
+        db.set_persona_picture(&alice, b"portrait").unwrap();
         assert_eq!(db.delete_persona(&alice).unwrap(), 2);
+        assert_eq!(db.load_persona_picture(&alice).unwrap(), None);
+        assert_eq!(db.load_persona_picture_key(&alice).unwrap(), None);
+        assert!(db.set_persona_picture(&alice, b"new").is_err());
+        assert!(db.list_personas().unwrap().is_empty());
+        assert!(db.library_personas().unwrap().is_empty());
         assert!(db.load_persona(&alice).is_err());
         let linked: i64 = db
             .conn()
@@ -389,10 +408,15 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(
-            linked, 0,
-            "every session that used it is left without a persona"
-        );
+        assert_eq!(linked, 2);
+        let (kept, deleted) = db.resolve_persona(&alice).unwrap();
+        assert!(deleted && kept.persona.is_empty());
+        assert!(db.find_persona(&kept.name).unwrap().is_none());
+        let replacement = db
+            .insert_persona(&persona(&kept.name.to_lowercase(), "New"))
+            .unwrap();
+        assert_ne!(replacement, alice);
+        assert!(db.replace_persona(&alice, &persona("Other", "")).is_err());
         assert!(matches!(
             db.delete_persona(&alice),
             Err(DbError::NotFound { kind: ObjectKind::Persona, id }) if id == alice.uuid()

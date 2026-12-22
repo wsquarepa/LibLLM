@@ -110,10 +110,8 @@ fn persona_question(usage: &PersonaUsage) -> String {
     );
     match usage.chats {
         0 => {}
-        1 => question.push_str(" Used by 1 session; it continues without a persona."),
-        count => question.push_str(&format!(
-            " Used by {count} sessions; they continue without a persona."
-        )),
+        1 => question.push_str(" Used by 1 session; it keeps the name."),
+        count => question.push_str(&format!(" Used by {count} sessions; they keep the name.")),
     }
     if usage.is_default {
         question.push_str(" It is also the default persona for new sessions.");
@@ -232,13 +230,12 @@ mod tests {
             (
                 persona(2, false),
                 "Delete \"Charles\"? The persona and its picture are removed for good. Used by 2 \
-                 sessions; they continue without a persona.",
+                 sessions; they keep the name.",
             ),
             (
                 persona(1, true),
                 "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-                 session; it continues without a persona. It is also the default persona for new \
-                 sessions.",
+                 session; it keeps the name. It is also the default persona for new sessions.",
             ),
             (
                 world_book(0, false),

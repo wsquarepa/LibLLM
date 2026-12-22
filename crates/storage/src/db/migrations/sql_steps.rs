@@ -198,3 +198,7 @@ pub(super) const V28: &str = "UPDATE sessions SET character_id = NULL
          SELECT id, character_id, 0, 0.5, 0 FROM sessions WHERE character_id IS NOT NULL;
 
          ALTER TABLE sessions DROP COLUMN character_id;";
+
+pub(super) const V29: &str = "ALTER TABLE personas ADD COLUMN deleted_at TEXT;
+    DROP INDEX idx_personas_name_key;
+    CREATE UNIQUE INDEX idx_personas_name_key ON personas(name_key) WHERE deleted_at IS NULL;";

@@ -10,7 +10,14 @@ use super::CURRENT_VERSION;
 pub const OLDEST_REWINDABLE_VERSION: i64 = 11;
 
 /// The statements that undo each migration's schema change, newest first.
-const UNDO: [(i64, &str); 17] = [
+const UNDO: [(i64, &str); 18] = [
+    (
+        29,
+        "DELETE FROM personas WHERE deleted_at IS NOT NULL;
+          DROP INDEX idx_personas_name_key;
+          ALTER TABLE personas DROP COLUMN deleted_at;
+          CREATE UNIQUE INDEX idx_personas_name_key ON personas(name_key);",
+    ),
     (
         28,
         "ALTER TABLE sessions ADD COLUMN character_id TEXT REFERENCES characters(id);

@@ -638,7 +638,7 @@ async fn the_passkey_forms_submit_on_enter_and_refuse_an_empty_field_in_place(
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     assert_form_keys(
         &mut visual,
-        7,
+        6,
         CHANGE_PASSKEY_SELECTOR,
         PASSKEY_DIALOG_ERROR_SELECTOR,
     );

@@ -113,6 +113,10 @@ pub enum OneShotError {
         kept: String,
         requested: String,
     },
+    #[error(
+        "omit -p for session {id}, which keeps deleted persona {name:?} on messages and drops its description from prompts"
+    )]
+    DeletedPersonaLocked { id: String, name: String },
     #[error("persona not found: {name}")]
     PersonaNotFound { name: String },
     /// A speaker was named for a chat that is not a group.
@@ -610,14 +614,22 @@ fn keep_continued_roles(
         overrides.characters.clear();
     }
     if let Some(name) = &overrides.persona {
+        let kept = session
+            .persona
+            .as_ref()
+            .map(|id| db.resolve_persona(id))
+            .transpose()?;
+        if let Some((persona, true)) = &kept {
+            return Err(OneShotError::DeletedPersonaLocked {
+                id: id.to_owned(),
+                name: persona.name.clone(),
+            });
+        }
         let (requested, _) = db
             .find_persona(name)?
             .ok_or_else(|| OneShotError::PersonaNotFound { name: name.clone() })?;
         if session.persona.as_ref() != Some(&requested) {
-            let kept = match &session.persona {
-                Some(kept) => vec![db.load_persona(kept)?.name],
-                None => Vec::new(),
-            };
+            let kept: Vec<_> = kept.into_iter().map(|(persona, _)| persona.name).collect();
             return Err(OneShotError::RoleLocked {
                 id: id.to_owned(),
                 role: ChatRole::Persona,

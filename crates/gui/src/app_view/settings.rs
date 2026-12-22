@@ -99,13 +99,17 @@ impl AppView {
             None => feedback::Toast::withdraw(feedback::THEME_FALLBACK, window, cx),
         }
         self.theme_fallback = fallback;
+        if self.reportable_invalid_theme_count() == 0 {
+            feedback::Toast::withdraw(feedback::THEMES_NOT_LOADED, window, cx);
+        }
     }
 
     /// The toasts about the themes read as the window opened: how many files could not be
     /// loaded, if any, and the fallback, if the window shows one.
     pub(super) fn raise_startup_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.themes.invalid().is_empty() {
-            feedback::themes_not_loaded(self.themes.invalid(), cx.weak_entity()).show(window, cx);
+        let count = self.reportable_invalid_theme_count();
+        if count > 0 {
+            feedback::themes_not_loaded(count, cx.weak_entity()).show(window, cx);
         }
         if let Some(fallback) = &self.theme_fallback {
             feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx);
@@ -122,18 +126,21 @@ impl AppView {
     ) {
         match read {
             Ok(file) => {
+                self.settings_load_error = None;
                 let previous = self
                     .settings
                     .update(cx, |settings, cx| settings.adopt(file, cx));
                 self.show_changed_settings(&previous, window, cx);
             }
             Err(error) => {
-                tracing::error!(error = %error_chain(&error), "app_view.settings_load");
+                let message = error_chain(&error);
+                tracing::error!(error = %message, "app_view.settings_load");
                 if self.probed_connection.is_none() {
-                    self.chat
-                        .update(cx, |chat, cx| chat.disconnect(error_chain(&error), cx));
+                    self.settings_load_error = Some(message);
+                    self.connect_chat(cx);
+                } else {
+                    self.show_settings_error(message, cx);
                 }
-                self.show_settings_error(error_chain(&error), cx);
             }
         }
     }

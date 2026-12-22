@@ -223,7 +223,7 @@ A custom theme is a gpui-component theme file in the data directory's `themes/` 
 - Colours it leaves out are derived from its own base colours, such as `background` and `primary.background`. A derived `primary.foreground` that would read below 4.5:1 on the primary button becomes black or white instead.
 - Names are unique without regard to case, and none may be Default, Light or Dark.
 
-A file that is not a valid theme is not offered: the Library lists it with the file, key and value at fault, and a notification says how many themes could not be loaded. When `theme` names a custom theme that is missing or invalid, the window shows the built-in that matches the operating system's appearance and a notification names both; the config is not rewritten, so fixing the file brings the theme back. A theme that turns invalid while it is shown stays on screen as its last valid version.
+A file that is not a valid theme is not offered: the Library lists it with the file, key and value at fault, and a notification says how many themes could not be loaded. When `theme` names a custom theme that is missing or invalid, the window shows the built-in that matches the operating system's appearance and a notification names both; the config is not rewritten, so fixing the file brings the theme back. If the chosen theme is the only invalid file and the app shows a built-in instead, the fallback notification also serves as the warning about that file. A theme that turns invalid while it is shown stays on screen as its last valid version.
 
 ## Composer And Messages
 

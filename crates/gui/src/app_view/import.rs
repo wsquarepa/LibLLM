@@ -30,9 +30,13 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 
 /// What the Replace confirmation says: the stored item and the sessions that use it.
 fn replace_consequence(kind: ObjectKind, name: &str, sessions: usize) -> String {
-    let used = usage_label(sessions);
+    let used = if sessions == 0 {
+        String::new()
+    } else {
+        format!(" {}.", usage_label(sessions))
+    };
     format!(
-        "Replace the {} \"{name}\" with the imported one? {used}. Every field is overwritten, \
+        "Replace the {} \"{name}\" with the imported one?{used} Every field is overwritten, \
          and a backup is taken before the import.",
         kind_in_sentence(kind)
     )
@@ -515,7 +519,7 @@ mod tests {
         let used = |sessions| replace_consequence(ObjectKind::Worldbook, "Lore", sessions);
         assert_eq!(
             used(0),
-            "Replace the World book \"Lore\" with the imported one? Used by no sessions. Every \
+            "Replace the World book \"Lore\" with the imported one? Every \
              field is overwritten, and a backup is taken before the import."
         );
         assert!(used(1).contains("? Used by 1 session. "), "{}", used(1));

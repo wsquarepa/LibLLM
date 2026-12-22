@@ -402,6 +402,14 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
     .expect("the chat says why it cannot send");
     assert!(note.contains("config.toml"), "{note}");
     assert!(note.contains("failed to parse"), "{note}");
+    assert_eq!(sidebar_error(&view, &visual), None);
+    open_settings(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(sidebar_error(&view, &visual), None);
+    assert_eq!(
+        send_unavailable(&view, &visual).as_deref(),
+        Some(note.as_str())
+    );
     let reason = bounds_of(&mut visual, UNAVAILABLE_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     let gap = card.top() - reason.bottom();

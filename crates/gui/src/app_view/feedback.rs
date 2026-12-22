@@ -23,7 +23,7 @@ use gpui_component::{
 use super::AppView;
 use crate::edit_group::Next;
 use crate::settings_modal::Section;
-use crate::theme::{Fallback, FallbackCause, InvalidTheme};
+use crate::theme::{Fallback, FallbackCause};
 
 pub const FEEDBACK_CLOSE_SELECTOR: &str = "feedback-close";
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
@@ -437,17 +437,21 @@ pub(super) fn import_ended(
     ))
 }
 
-/// One failure toast that names every preset file the import left on disk, and why.
+/// A sticky count with a report naming each preset file left on disk and why.
 pub(super) fn presets_not_imported(rejected: &[RejectedPresetFile]) -> Toast {
     const TITLE: &str = "Preset files were not imported";
     let files: Vec<String> = rejected
         .iter()
         .map(|file| format!("{}: {}", file.path.display(), error_chain(&file.reason)))
         .collect();
-    let report: SharedString = format!("These files stay on disk.\n{}", files.join("\n")).into();
-    Toast::new(Level::Error, report.clone())
+    let summary = match rejected.len() {
+        1 => "1 file stays on disk.".to_owned(),
+        count => format!("{count} files stay on disk."),
+    };
+    let report = format!("{summary}\n{}", files.join("\n"));
+    Toast::new(Level::Error, summary)
         .heading(TITLE)
-        .action(ToastAction::details(TITLE, report))
+        .action(ToastAction::details(TITLE, report.into()))
 }
 
 /// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
@@ -515,10 +519,8 @@ pub(super) fn regex_rules_skipped(count: usize, view: WeakEntity<AppView>) -> To
     ))
 }
 
-/// The sticky toast for the `invalid` files of the themes folder; raise it only when there is at
-/// least one (ADR-0012).
-pub(super) fn themes_not_loaded(invalid: &[Rc<InvalidTheme>], view: WeakEntity<AppView>) -> Toast {
-    let count = invalid.len();
+/// The sticky toast for the reportable count of invalid theme files (ADR-0012).
+pub(super) fn themes_not_loaded(count: usize, view: WeakEntity<AppView>) -> Toast {
     let noun = if count == 1 { "theme" } else { "themes" };
     Toast::new(
         Level::Warning,

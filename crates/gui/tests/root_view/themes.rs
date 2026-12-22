@@ -985,7 +985,7 @@ async fn a_missing_custom_theme_falls_back_to_the_system_built_in_with_a_sticky_
 }
 
 #[gpui::test]
-async fn an_invalid_custom_theme_falls_back_to_the_system_built_in_and_both_toasts_stay(
+async fn an_invalid_custom_theme_falls_back_to_the_system_built_in_with_one_sticky_toast(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -1007,16 +1007,13 @@ async fn an_invalid_custom_theme_falls_back_to_the_system_built_in_and_both_toas
     assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
-        [
-            "1 theme could not be loaded",
-            r#"The theme "night" could not be loaded, so Light is shown"#
-        ]
+        [r#"The theme "night" could not be loaded, so Light is shown"#]
     );
     advance_feedback_clock(&visual, Duration::from_secs(6));
     assert_eq!(
         toast_count(&mut visual),
-        2,
-        "both toasts stay until dismissed"
+        1,
+        "the fallback toast stays until dismissed"
     );
     assert_eq!(
         config_text(),
@@ -1261,10 +1258,7 @@ async fn an_invalid_chosen_theme_falls_back_and_its_toast_opens_themes(cx: &mut 
     assert_eq!(shown_theme(&mut visual), "Light");
     assert_eq!(
         toasts(&shown),
-        [
-            "1 theme could not be loaded",
-            r#"The theme "Paper" could not be loaded, so Light is shown"#
-        ]
+        [r#"The theme "Paper" could not be loaded, so Light is shown"#]
     );
     assert_eq!(config_text(), written);
     allow_library_reads(&visual);
@@ -1549,6 +1543,36 @@ fn wait_for_reload(
         draw_again(visual);
         done(visual)
     });
+}
+
+#[gpui::test]
+async fn reloading_one_invalid_chosen_theme_shows_only_the_fallback_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme = custom("Paper");
+    let Opened {
+        mut visual, shown, ..
+    } = open_with_theme_files(cx, config, &[]);
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" is missing, so Light is shown"#]
+    );
+    shown.borrow_mut().clear();
+
+    save_theme_file("paper.json", paper("not a colour"));
+
+    wait_for_reload(&mut visual, |_| !toasts(&shown).is_empty());
+    assert_eq!(
+        toasts(&shown),
+        [r#"The theme "Paper" could not be loaded, so Light is shown"#]
+    );
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 1);
+
+    save_theme_file("other.json", b"not-json".to_vec());
+
+    wait_for_reload(&mut visual, |_| toasts(&shown).len() == 2);
+    assert_eq!(toasts(&shown)[1], "2 themes could not be loaded");
 }
 
 #[gpui::test]

@@ -220,6 +220,8 @@ pub struct AppView {
     /// The connection the latest probe asked about. `None` until `config.toml` is read with the
     /// directory open.
     probed_connection: Option<Connection>,
+    /// The startup config error to restore over the composer after reconnect attempts.
+    settings_load_error: Option<String>,
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
     probe: Option<Task<()>>,
@@ -424,6 +426,7 @@ impl AppView {
             process,
             token_counter: None,
             probed_connection: None,
+            settings_load_error: None,
             probe: None,
             server_template: ServerTemplate::default(),
             modals: Vec::new(),

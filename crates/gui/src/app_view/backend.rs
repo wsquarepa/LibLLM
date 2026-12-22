@@ -81,6 +81,9 @@ impl AppView {
     /// Probes the backend of the connection in effect, unless the latest probe already asked about
     /// it. What an earlier probe learned is forgotten, the Server template match included.
     pub(super) fn probe_new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_load_error.is_some() {
+            return;
+        }
         let settings = self.settings.read(cx);
         if self.probed_connection.as_ref() == Some(settings.connection()) {
             return;

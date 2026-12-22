@@ -338,7 +338,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let (outcome, file) = match written {
-            Ok((outcome, file)) => (outcome.map_err(Into::into), Some(file)),
+            Ok((outcome, file)) => {
+                self.settings_load_error = None;
+                (outcome.map_err(Into::into), Some(file))
+            }
             Err(error) => (Err(error), None),
         };
         let previous = self

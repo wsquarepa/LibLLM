@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::sessions_store;
+use adamantine_app::settings::SettingChange;
 use adamantine_core::character::CharacterCard;
 use adamantine_core::config::{AuthKind, Config, SummarizationConfig};
 use adamantine_core::persona::{PersonaFile, PersonaId};
@@ -423,6 +424,17 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
             .iter()
             .all(|request| request.url.path() != "/v1/completions"),
         "nothing was sent"
+    );
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change_setting(SettingChange::ShowThinking(true), window, cx);
+        });
+    });
+    settle_stored_work(&mut visual);
+    assert_eq!(
+        send_unavailable(&view, &visual).as_deref(),
+        Some(note.as_str())
     );
 
     std::fs::write(

@@ -431,9 +431,8 @@ impl AppView {
         self.opening_reports.push(report);
     }
 
-    /// Says which preset files the import left on disk, which `[[regex]]` entries were removed
-    /// from the config unimported, and which `[macros]` entries were renamed or removed
-    /// unimported, once each.
+    /// Reports presets left on disk, regex entries removed from the config unimported, and
+    /// macro entries renamed or removed unimported, once each.
     pub(super) fn report_skipped_imports(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for report in std::mem::take(&mut self.opening_reports) {
             let OpeningReport {

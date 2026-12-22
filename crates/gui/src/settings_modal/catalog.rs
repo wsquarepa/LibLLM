@@ -128,7 +128,7 @@ impl Row {
             Row::Theme => "Theme",
             Row::ChatWidth => "Chat width",
             Row::ApiUrl => Field::ApiUrl.label(),
-            Row::Authentication => "Authentication",
+            Row::Authentication => "Method",
             Row::AuthField(field) => field.label(),
             Row::TlsSkipVerify => "Skip TLS certificate verification",
             Row::TestConnection => "Test connection",
@@ -174,8 +174,7 @@ impl Row {
     pub(super) fn heading(self) -> &'static str {
         match self {
             Row::SendWithEnter | Row::ShowThinking | Row::DefaultPersona => "Sessions",
-            Row::Theme => "Themes",
-            Row::ChatWidth => "Layout",
+            Row::Theme | Row::ChatWidth => "Look and layout",
             Row::ApiUrl => "Server",
             Row::Authentication | Row::AuthField(_) => "Authentication",
             Row::TlsSkipVerify | Row::TestConnection => "Verification",
@@ -228,18 +227,18 @@ impl Row {
             Row::DefaultPersona => "The persona new sessions start with",
             Row::Theme => "Default follows the OS appearance",
             Row::ChatWidth => "How much of the width the messages and composer take",
-            Row::ApiUrl => Field::ApiUrl.description(),
+            Row::ApiUrl => "Where to reach your llama.cpp server",
             Row::Authentication => "How requests sign in to the server",
-            Row::AuthField(field) => field.description(),
-            Row::TlsSkipVerify => "Accept certificates that cannot be verified",
-            Row::TestConnection => "Check that the server answers",
+            Row::AuthField(_) => "",
+            Row::TlsSkipVerify => "",
+            Row::TestConnection => "",
             Row::DefaultPreset(PresetKind::Instruct) => "The chat template of every prompt",
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
             Row::ServerTemplateMatch => "Suggest or switch instruct presets",
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
             Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
-            Row::Number(NumberSetting::PerFileBytes) => "The largest single file",
+            Row::Number(NumberSetting::PerFileBytes) => "",
             Row::Number(NumberSetting::PerMessageBytes) => "The most one message's files may total",
             Row::Prompt(PromptKind::File) => {
                 "How a file is summarized when a conversation is condensed"
@@ -266,7 +265,7 @@ impl Row {
                 .into();
             }
             Row::SummaryApiUrl => "Empty uses the main API URL",
-            Row::Prompt(PromptKind::Conversation) => "How the conversation is summarized",
+            Row::Prompt(PromptKind::Conversation) => "",
             Row::Prompt(PromptKind::SpeakerNudge) => {
                 "Sent before each group reply; empty sends none"
             }
@@ -285,7 +284,7 @@ impl Row {
                 "Loads a copy made by Export database or admc db dump, after taking a backup"
             }
             Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
-            Row::BackupPoints => "Newest first",
+            Row::BackupPoints => "",
             Row::BackupsEnabled => "On closing, and every hour while the app runs",
             Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
@@ -302,7 +301,7 @@ impl Row {
             Row::Number(NumberSetting::RebaseHardCeiling) => {
                 "A full backup is taken after this many"
             }
-            Row::Version => "The release of this app you are running",
+            Row::Version => "",
             Row::UpdateChannel => "Which releases update checks look at",
         };
         text.into()
@@ -311,8 +310,7 @@ impl Row {
     /// What a search matches besides the title.
     fn keywords(self) -> &'static str {
         match self {
-            // "Password" or "Token" alone does not say what it belongs to.
-            Row::AuthField(_) => Row::Authentication.title(),
+            Row::Authentication | Row::AuthField(_) => self.heading(),
             Row::RememberedDevice => "Forget this device",
             _ => "",
         }

@@ -777,12 +777,7 @@ async fn import_in_themes_reads_a_json_file_as_a_theme_set(cx: &mut TestAppConte
 
     assert_eq!(
         row_summaries(&rows),
-        [(
-            Some(ImportKind::Theme),
-            "Ocean",
-            "Theme · Dark",
-            &RowState::Ready
-        )]
+        [(Some(ImportKind::Theme), "Ocean", "Dark", &RowState::Ready)]
     );
     commit_import(&view, &mut visual);
     assert_eq!(
@@ -1773,18 +1768,8 @@ async fn a_two_theme_set_shows_a_row_per_theme_and_commits_each_as_its_own_file(
     assert_eq!(
         row_summaries(&rows),
         [
-            (
-                Some(ImportKind::Theme),
-                "Ocean",
-                "Theme · Dark",
-                &RowState::Ready
-            ),
-            (
-                Some(ImportKind::Theme),
-                "Paper",
-                "Theme · Light",
-                &RowState::Ready
-            ),
+            (Some(ImportKind::Theme), "Ocean", "Dark", &RowState::Ready),
+            (Some(ImportKind::Theme), "Paper", "Light", &RowState::Ready),
         ]
     );
 
@@ -1825,12 +1810,7 @@ async fn a_theme_set_is_detected_ahead_of_the_character_card_detector(cx: &mut T
 
     assert_eq!(
         row_summaries(&rows),
-        [(
-            Some(ImportKind::Theme),
-            "Ocean",
-            "Theme · Dark",
-            &RowState::Ready
-        )],
+        [(Some(ImportKind::Theme), "Ocean", "Dark", &RowState::Ready)],
         "a theme set with a Character card field is still a theme set"
     );
 }
@@ -2039,14 +2019,7 @@ async fn a_theme_row_that_fails_validation_shows_why_and_is_not_written(cx: &mut
         .iter()
         .map(|row| (row.name.as_str(), row.preview.as_str()))
         .collect();
-    assert_eq!(
-        shown,
-        [
-            ("Ocean", "Theme · Dark"),
-            ("Murky", "Theme · Dark"),
-            ("Odd", "Theme")
-        ]
-    );
+    assert_eq!(shown, [("Ocean", "Dark"), ("Murky", "Dark"), ("Odd", "")]);
     assert_eq!(rows[0].state, RowState::Ready);
     let reason = |row: &ImportRow| match &row.state {
         RowState::Unreadable(reason) => reason.clone(),
@@ -2325,25 +2298,25 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
             (
                 Some(INSTRUCT),
                 "Master ChatML",
-                "Instruct \u{b7} 1 stop sequence",
+                "1 stop sequence",
                 &RowState::Ready
             ),
             (
                 Some(CONTEXT),
                 "Master Story",
-                "Context \u{b7} story string, 2 variables",
+                "story string, 2 variables",
                 &RowState::Ready
             ),
             (
                 Some(SYSTEM_PROMPT),
                 "Master Prompt",
-                "System prompt \u{b7} 28 characters",
+                "28 characters",
                 &RowState::Ready
             ),
             (
                 Some(REASONING),
                 "Master Think",
-                "Reasoning \u{b7} <think>\u{2026}</think>",
+                "<think>\u{2026}</think>",
                 &RowState::Ready
             ),
         ]

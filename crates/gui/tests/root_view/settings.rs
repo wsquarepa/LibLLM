@@ -330,7 +330,7 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut TestAppContext) {
+async fn settings_rows_reserve_the_supporting_line_only_where_it_is_used(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
@@ -345,7 +345,11 @@ async fn every_settings_row_without_a_note_fits_the_frames_row_height(cx: &mut T
         {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
-            assert_eq!(bounds.size.height, px(60.), "{row:?}");
+            if matches!(row, Row::TlsSkipVerify | Row::Version) {
+                assert!(bounds.size.height < px(60.), "{row:?}: {bounds:?}");
+            } else {
+                assert_eq!(bounds.size.height, px(60.), "{row:?}");
+            }
         }
     }
 }
@@ -406,10 +410,7 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
             "settings-heading-Verification",
         ],
     ),
-    (
-        Section::Appearance,
-        &["settings-heading-Themes", "settings-heading-Layout"],
-    ),
+    (Section::Appearance, &["settings-heading-Look and layout"]),
     (
         Section::Generation,
         &[

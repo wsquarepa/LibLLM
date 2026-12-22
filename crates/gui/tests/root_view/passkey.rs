@@ -25,8 +25,8 @@ use adamantine_gui::passkey_dialog::{
 };
 use adamantine_gui::screens::{REMEMBER_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row,
-    SETTINGS_BACK_SELECTOR, SETTINGS_SELECTOR, Section,
+    BACK_UP_NOW_SELECTOR, CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SETTINGS_SELECTOR,
+    Section,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -44,7 +44,7 @@ fn open_passkey_form_in_settings(cx: &mut TestAppContext) -> (Entity<AppView>, V
 }
 
 #[gpui::test]
-async fn change_passkey_opens_in_place_in_settings_and_back_returns_to_its_button(
+async fn change_passkey_opens_in_place_in_settings_and_cancel_returns_to_its_button(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -60,7 +60,7 @@ async fn change_passkey_opens_in_place_in_settings_and_back_returns_to_its_butto
         "the form takes the rows' place"
     );
 
-    click(&mut visual, SETTINGS_BACK_SELECTOR);
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
 
     assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
     assert_eq!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR), None);
@@ -161,7 +161,7 @@ async fn a_passkey_changed_in_settings_cannot_be_abandoned_midway_and_returns_to
     click(&mut visual, CHANGE_PASSKEY_SELECTOR);
     assert_eq!(buttons.map(|button| bounds_of(&mut visual, button)), idle);
     keys(&mut visual, "enter escape");
-    click(&mut visual, SETTINGS_BACK_SELECTOR);
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
     click(&mut visual, CLOSE_SELECTOR);
     assert!(form.read_with(&visual, |form, _| form.is_busy()));
     assert!(rendered(&mut visual, PASSKEY_DIALOG_SELECTOR).is_some());

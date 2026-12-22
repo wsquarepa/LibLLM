@@ -64,10 +64,10 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError>
     }))
 }
 
-/// "Sampling · temperature T, top-p P".
+/// "temperature T, top-p P".
 pub(super) fn preview(preset: &SamplingDocument) -> String {
     format!(
-        "Sampling \u{b7} temperature {}, top-p {}",
+        "temperature {}, top-p {}",
         preset.params.temperature, preset.params.top_p
     )
 }

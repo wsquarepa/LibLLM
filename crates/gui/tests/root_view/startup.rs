@@ -1078,7 +1078,7 @@ fn leave_unimportable_presets_for_the_next_open() {
     }
 }
 
-/// One sticky toast names both files and why each was left, and its Details repeats them.
+/// One sticky toast counts the files and Details names each file and its problem.
 fn assert_unimported_presets_are_named(
     visual: &mut VisualTestContext,
     feedback: &RefCell<Vec<FeedbackText>>,
@@ -1091,7 +1091,7 @@ fn assert_unimported_presets_are_named(
     ];
     advance_feedback_clock(visual, Duration::from_secs(60));
     assert_eq!(toast_count(visual), 1);
-    assert_toast_mentions(feedback, &expected);
+    assert_toast_text(feedback, "2 files stay on disk.");
     click(visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(feedback, "Preset files were not imported", &expected);
     for (file, _) in UNIMPORTABLE_PRESETS {

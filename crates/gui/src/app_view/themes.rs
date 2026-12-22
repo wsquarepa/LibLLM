@@ -14,7 +14,7 @@ use adamantine_core::character::slugify;
 use adamantine_core::config::{Config, RESERVED_THEME_NAMES, ThemeChoice};
 use adamantine_core::text::error_chain;
 use anyhow::Context as _;
-use gpui::{Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 
 use super::export::report_export_failure;
 use super::work::{DATABASE_CLOSED, Exported, Read};
@@ -26,7 +26,7 @@ use crate::library::theme_editor::{StoredThemeDraft, ThemeDraft, ThemeEditor};
 use crate::library::theme_list::{ThemeEditorStart, ThemeRequest};
 use crate::library::{Kind, Library, ThemeDraftRequest};
 use crate::settings_modal::Section;
-use crate::theme::{self, ThemeSource};
+use crate::theme::{self, FallbackCause, ThemeSource};
 
 const THEME_EXPORT_FAILED: &str = "Could not export the theme";
 
@@ -193,39 +193,58 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(WrittenThemes { listing, settings }) = written {
+            let previous_count = self.reportable_invalid_theme_count();
             // The choice names a theme of the new listing, so that is there first.
-            self.take_listed_themes(listing, window, cx);
+            self.take_listed_themes(listing, cx);
             if let Some(settings) = settings {
                 self.settings_read(settings, window, cx);
             }
             self.show_themes(window, cx);
+            self.update_invalid_theme_toast(previous_count, window, cx);
         }
         self.reload_themes(cx);
     }
 
     /// Shows `listing`, the themes folder as just read.
     fn show_listed_themes(&mut self, listing: Listed, window: &mut Window, cx: &mut Context<Self>) {
-        self.take_listed_themes(listing, window, cx);
+        let previous_count = self.reportable_invalid_theme_count();
+        self.take_listed_themes(listing, cx);
         self.show_themes(window, cx);
+        self.update_invalid_theme_toast(previous_count, window, cx);
     }
 
-    /// Takes up `listing`, the themes folder as just read, and raises the "could not be loaded"
-    /// toast again whenever the number of invalid files changes, so the toast shows the new count,
-    /// and withdraws it once none is left. An unchanged count leaves the toast as it is, so a
-    /// dismissed one stays dismissed.
-    fn take_listed_themes(&mut self, listing: Listed, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_listed_themes(&mut self, listing: Listed, cx: &App) {
         let previous = std::mem::take(&mut self.themes);
-        let previous_invalid = previous.invalid().len();
         self.themes = theme::load_custom(listing, cx);
         self.themes
             .keep_last_valid(previous, &self.saved(cx).appearance);
+    }
+
+    /// A single invalid file needs no count toast if the active fallback already names it.
+    pub(super) fn reportable_invalid_theme_count(&self) -> usize {
         let invalid = self.themes.invalid();
-        if invalid.len() != previous_invalid {
-            if invalid.is_empty() {
-                feedback::Toast::withdraw(feedback::THEMES_NOT_LOADED, window, cx);
-            } else {
-                feedback::themes_not_loaded(invalid, cx.weak_entity()).show(window, cx);
-            }
+        if let ([file], Some(fallback)) = (invalid, &self.theme_fallback)
+            && fallback.cause == FallbackCause::Invalid
+            && file
+                .name()
+                .is_some_and(|name| same_theme_name(name, &fallback.configured))
+        {
+            return 0;
+        }
+        invalid.len()
+    }
+
+    /// An unchanged count leaves a dismissed toast dismissed.
+    fn update_invalid_theme_toast(
+        &self,
+        previous_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.reportable_invalid_theme_count() {
+            count if count == previous_count => {}
+            0 => feedback::Toast::withdraw(feedback::THEMES_NOT_LOADED, window, cx),
+            count => feedback::themes_not_loaded(count, cx.weak_entity()).show(window, cx),
         }
     }
 

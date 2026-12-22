@@ -4,11 +4,11 @@ use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::MAX_GROUP_SIZE;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Subscription, Window, div,
-    prelude::*, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Subscription, Window, prelude::*,
+    px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::{ActiveTheme as _, Disableable as _, v_flex};
+use gpui_component::{Disableable as _, v_flex};
 
 use super::picker::{CardPicker, PickerWords};
 use super::{
@@ -24,9 +24,7 @@ const WORDS: PickerWords = PickerWords {
     kind: CardKind::Character,
     search: "Search characters",
     this_card: "This card",
-    nothing_listed: "No character to show",
 };
-const WAYS_ON: &str = "Start right away, or add a character first.";
 /// The column of the ways on from a Library without characters, and between them.
 const WAYS_ON_WIDTH: Pixels = px(280.);
 const WAYS_ON_GAP: Pixels = px(12.);
@@ -141,12 +139,6 @@ impl NewChatWizard {
             v_flex()
                 .w(WAYS_ON_WIDTH)
                 .gap(WAYS_ON_GAP)
-                .child(
-                    div()
-                        .text_center()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(WAYS_ON),
-                )
                 .child(
                     way_on(
                         WIZARD_WITHOUT_CHARACTER_SELECTOR,

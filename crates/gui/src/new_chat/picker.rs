@@ -13,7 +13,6 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::persona_step::WITHOUT_DESCRIPTION;
 use super::{
     DIALOG_MINIMUM_SIZE, UnreadableCards, WIZARD_DETAIL_SELECTOR, WIZARD_FILTER_SELECTOR,
     WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_NOTE_SELECTOR, new_chat_card_selector,
@@ -54,7 +53,6 @@ pub(super) struct PickerWords {
     pub(super) search: &'static str,
     /// Opens the sentence about a card that cannot be read, as in "This card".
     pub(super) this_card: &'static str,
-    pub(super) nothing_listed: &'static str,
 }
 
 pub(crate) enum PickerEvent {
@@ -296,13 +294,15 @@ impl CardPicker {
                 "{id}-{}",
                 self.card_element_selector(self.words.kind, &card.id)
             );
+            contents.push(self.identity(card, cx));
+        }
+        if let Some(card) = self.described.as_ref().filter(|card| card.id.is_some()) {
             let text = &self.detail_text;
             let code_copy = CodeCopy::new(
                 self.code_copied.as_ref(),
                 |picker| &mut picker.code_copied,
                 cx,
             );
-            contents.push(self.identity(card, cx));
             contents.extend(self.problem(&card.id).map(|problem| {
                 div()
                     .text_size(SUPPORTING_SIZE)
@@ -311,13 +311,15 @@ impl CardPicker {
                     .into_any_element()
             }));
             contents.push(section_label(self.words.kind.text_heading(), cx).into_any_element());
-            let missing = match card.id {
-                Some(_) => self.words.kind.no_text(),
-                None => WITHOUT_DESCRIPTION,
-            };
             contents.push(
-                detail_panel::body_text(text.about.as_ref(), missing, &code_copy, window, cx)
-                    .into_any_element(),
+                detail_panel::body_text(
+                    text.about.as_ref(),
+                    self.words.kind.no_text(),
+                    &code_copy,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
             );
             if let Some(message) = &text.first_message {
                 let picture = self.picture_of(card);
@@ -331,8 +333,6 @@ impl CardPicker {
                     .into_any_element(),
                 );
             }
-        } else {
-            contents.push(detail_panel::hint(self.words.nothing_listed, cx).into_any_element());
         }
         detail_panel::column(DETAIL_WIDTH, cx)
             .debug_selector(|| WIZARD_DETAIL_SELECTOR.to_owned())

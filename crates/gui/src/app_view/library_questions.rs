@@ -157,7 +157,7 @@ fn global_preset_question(kind: PresetKind, name: &str, fallback: Option<&str>) 
 
 fn system_prompt_question(name: &str, sessions: usize) -> String {
     let moved = match sessions {
-        0 => "",
+        0 => return format!("Delete \"{name}\"?"),
         1 => "; it moves to Assistant or Roleplay",
         _ => "; they move to Assistant or Roleplay",
     };
@@ -282,10 +282,7 @@ mod tests {
                 "Delete the instruct preset \"Mine\"? It is the default in Settings; the default \
                  becomes \"ChatML\". This cannot be undone.",
             ),
-            (
-                system_prompt_question("Muse", 0),
-                "Delete \"Muse\"? Used by no sessions",
-            ),
+            (system_prompt_question("Muse", 0), "Delete \"Muse\"?"),
             (
                 system_prompt_question("Muse", 1),
                 "Delete \"Muse\"? Used by 1 session; it moves to Assistant or Roleplay",

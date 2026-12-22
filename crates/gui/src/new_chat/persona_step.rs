@@ -14,10 +14,8 @@ const WORDS: PickerWords = PickerWords {
     kind: CardKind::Persona,
     search: "Search personas",
     this_card: "This persona",
-    nothing_listed: "No persona to show",
 };
 pub(super) const WITHOUT_LABEL: &str = "No persona";
-pub(super) const WITHOUT_DESCRIPTION: &str = "The session starts without a persona.";
 
 /// The persona chosen for the new chat.
 #[derive(Clone, Debug, PartialEq, Eq)]

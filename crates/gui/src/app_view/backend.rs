@@ -41,6 +41,11 @@ impl AppView {
     /// library read here. Without an open database, as while a passkey change re-keys it or a
     /// restore replaces it and nothing else may use it, the chat has no connection.
     pub(super) fn connect_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(error) = &self.settings_load_error {
+            self.chat
+                .update(cx, |chat, cx| chat.disconnect(error.clone(), cx));
+            return;
+        }
         let connection = match (
             self.session.open.as_ref(),
             self.client(cx).cloned(),
@@ -76,6 +81,9 @@ impl AppView {
     /// Probes the backend of the connection in effect, unless the latest probe already asked about
     /// it. What an earlier probe learned is forgotten, the Server template match included.
     pub(super) fn probe_new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_load_error.is_some() {
+            return;
+        }
         let settings = self.settings.read(cx);
         if self.probed_connection.as_ref() == Some(settings.connection()) {
             return;

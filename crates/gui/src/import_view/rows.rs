@@ -28,9 +28,8 @@ const BUTTON_MIN_WIDTH: Pixels = px(96.);
 /// The word beside a row's name. Why a row cannot be stored is told under the name.
 fn state_word(state: &RowState) -> Option<&'static str> {
     match state {
-        RowState::Ready | RowState::Unreadable(_) => None,
+        RowState::Ready | RowState::Skipped | RowState::Unreadable(_) => None,
         RowState::Reading => Some("Reading…"),
-        RowState::Skipped => Some("Skipped"),
         RowState::Importing => Some("Importing…"),
         RowState::Imported => Some("Imported"),
         RowState::Failed(_) => Some("Failed"),

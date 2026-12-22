@@ -1546,14 +1546,7 @@ async fn a_note_open_when_another_chip_menu_opens_is_stored_first(cx: &mut TestA
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
 
-    let chips = composer_chips(&view, &visual);
-    visual
-        .update(|window, cx| {
-            chips.update(cx, |chips, cx| {
-                chips.open_menu(ChipKind::Sampling, window, cx)
-            })
-        })
-        .expect("the sampling menu opens");
+    click(&mut visual, SAMPLING_CHIP_SELECTOR);
     settle_stored_work(&mut visual);
 
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::Sampling));

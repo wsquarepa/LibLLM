@@ -2466,7 +2466,7 @@ async fn a_config_that_cannot_be_read_disables_the_chip_and_says_why(cx: &mut Te
 }
 
 #[gpui::test]
-async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut TestAppContext) {
+async fn while_another_sessions_books_load_the_chip_says_so(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -2474,24 +2474,11 @@ async fn while_another_sessions_books_load_the_chip_and_its_menu_say_so(cx: &mut
     let chips = composer_chips(&view, &visual);
     let labels = Rc::new(RefCell::new(Vec::new()));
     let seen = labels.clone();
-    let _watch = visual.update(|window, cx| {
-        let window = window.window_handle();
+    let _watch = visual.update(|_, cx| {
         cx.observe(&chips, move |chips, cx| {
             let loading = chips.read(cx).is_loading(ChipKind::WorldBooks);
             let label = chips.read(cx).label(ChipKind::WorldBooks).to_string();
-            let first_while_loading = loading && !seen.borrow().contains(&(true, label.clone()));
             seen.borrow_mut().push((loading, label));
-            if first_while_loading {
-                // Opening the chip's menu through the chat view, before the books that are being read can land.
-                window
-                    .update(cx, |_, window, cx| {
-                        let result = chips.update(cx, |chips, cx| {
-                            chips.open_menu(ChipKind::WorldBooks, window, cx)
-                        });
-                        assert_eq!(result, Err("The World books are loading"));
-                    })
-                    .expect("the window is open");
-            }
         })
     });
 

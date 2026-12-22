@@ -587,25 +587,6 @@ impl ComposerChips {
         cx.notify();
     }
 
-    /// Focuses a chip and opens its menu, or returns the reason it is disabled.
-    pub fn open_menu(
-        &mut self,
-        kind: ChipKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), &'static str> {
-        if let Some(reason) = self.disabled_reason(kind) {
-            return Err(reason);
-        }
-        // Focus moves into the menu once the popover opens, and the popover returns it to what
-        // holds it now when it closes.
-        window.focus(self.focus(kind), cx);
-        self.drop_menu(cx);
-        self.menu = Some(self.new_menu(MenuTarget::Chip(kind), window, cx));
-        cx.notify();
-        Ok(())
-    }
-
     fn new_menu(
         &self,
         target: MenuTarget,
@@ -1244,11 +1225,9 @@ mod tests {
         visual.update(|window, _| window.activate_window());
         visual.run_until_parked();
         if let Some(kind) = open {
-            chips
-                .update_in(&mut visual, |chips, window, cx| {
-                    chips.open_menu(kind, window, cx)
-                })
-                .expect("the chip opens its menu");
+            chips.update_in(&mut visual, |chips, window, cx| {
+                chips.menu_toggled(MenuTarget::Chip(kind), true, window, cx);
+            });
             visual.run_until_parked();
         }
         (chips, visual)

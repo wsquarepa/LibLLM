@@ -239,7 +239,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(DUPLICATE_ITEM_KEYS, DuplicateItem, Some(CHIP_MENU_CONTEXT)),
         KeyBinding::new(NEW_ITEM_KEYS, NewItem, Some(CHIP_MENU_CONTEXT)),
         KeyBinding::new("enter", NoAction, Some(CHIP_ROW_ACTION_CONTEXT)),
-        // As in the Library, Enter belongs to the focused control and confirms nothing.
         KeyBinding::new("up", PreviousItem, Some(RADIO_CONTEXT)),
         KeyBinding::new("left", PreviousItem, Some(RADIO_CONTEXT)),
         KeyBinding::new("down", NextItem, Some(RADIO_CONTEXT)),

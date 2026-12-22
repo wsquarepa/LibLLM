@@ -479,9 +479,7 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn the_authors_note_keeps_its_depth_and_pin_and_blank_text_is_no_note(
-    cx: &mut TestAppContext,
-) {
+async fn the_authors_note_keeps_its_depth_and_blank_text_is_no_note(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);

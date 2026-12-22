@@ -364,8 +364,7 @@ impl CharacterEditor {
         self.depth.read(cx).value().to_string()
     }
 
-    /// Why the depth field holds no depth a note can be inserted at. A pinned note has no depth,
-    /// so it has no error either.
+    /// Why the depth field holds no depth a note can be inserted at.
     pub fn depth_error(&self, cx: &App) -> Option<String> {
         self.typed_depth(cx).err().map(|error| error.to_string())
     }

@@ -76,8 +76,8 @@ pub struct PromptChoices {
     /// The built-in of the session's type, which is what a new session of it links.
     pub built_in: Uuid,
     pub card: CardSlot,
-    /// The session's own note, whose text is empty when it has none. Its depth and pin are kept
-    /// either way.
+    /// The session's own note, whose text is empty when it has none. Its depth is kept either
+    /// way.
     pub note: AuthorNote,
     pub card_note: CardNote,
 }

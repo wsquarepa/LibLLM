@@ -10,10 +10,10 @@ use adamantine_core::session::{Message, MessageTree, Role, Session, generate_ses
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, STATUS_STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, drawer_row_selector, edit_selector, header_portrait_selector,
-    message_selector, shown_actions_selector,
+    MESSAGE_LIST_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
+    author_selector, body_selector, display_rules_badge_selector, drawer_name_selector,
+    drawer_row_selector, edit_selector, header_portrait_selector, message_selector,
+    shown_actions_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::SIDEBAR_SELECTOR;
@@ -213,10 +213,11 @@ async fn the_status_line_cuts_the_name_and_never_what_its_owner_does(cx: &mut Te
     resize(&mut visual, NARROWEST);
 
     let activity = bounds_of(&mut visual, WRITING_ACTIVITY_SELECTOR);
-    let stop = bounds_of(&mut visual, STATUS_STOP_SELECTOR);
+    let stop = bounds_of(&mut visual, STOP_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
     assert_eq!(activity.size, whole);
-    assert!(activity.right() <= stop.left(), "{activity:?} {stop:?}");
+    assert!(activity.right() <= card.right(), "{activity:?} {card:?}");
+    assert!(stop.top() >= activity.bottom(), "{stop:?} {activity:?}");
     assert!(stop.right() <= card.right(), "{stop:?} {card:?}");
 }
 

@@ -1435,6 +1435,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
     );
     assert!(rendered(&mut visual, "Cora never lies.").is_some());
     assert!(rendered(&mut visual, PROMPT_EACH_SPEAKER_NOTE).is_none());
+    assert!(rendered(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR).is_none());
     assert_eq!(stored_note(&id).text, "");
     click(&mut visual, PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR);
     wait_until(&mut visual, |visual| !library_closed(&view, visual));

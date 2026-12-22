@@ -146,11 +146,11 @@ pub(super) fn footer(
             cx,
         ))
         .into_any_element();
+    let edited_character = match card {
+        CardSlot::Overridden { id, .. } | CardSlot::Extended { id, .. } => Some(id),
+        CardSlot::Linked | CardSlot::EachSpeaker | CardSlot::Unreadable => None,
+    };
     let card_line = card_line(card).map(|line| {
-        let edited_character = match card {
-            CardSlot::Overridden { id, .. } | CardSlot::Extended { id, .. } => Some(id.clone()),
-            CardSlot::Linked | CardSlot::EachSpeaker | CardSlot::Unreadable => None,
-        };
         h_flex()
             .debug_selector(|| PROMPT_CARD_LINE_SELECTOR.to_owned())
             .px(SECTION_PADDING)
@@ -163,7 +163,7 @@ pub(super) fn footer(
                     PROMPT_EDIT_CHARACTER_SELECTOR,
                     "Edit character\u{2026}",
                     None,
-                    ChipEvent::EditStoredCharacter(id),
+                    ChipEvent::EditStoredCharacter(id.clone()),
                     chips,
                     cx,
                 ))
@@ -180,7 +180,7 @@ pub(super) fn footer(
     body.extend(card_line);
     if let Some(note) = note {
         body.push(divider(cx).into_any_element());
-        body.extend(note.drawn(chips, cx));
+        body.extend(note.drawn(edited_character, chips, cx));
     }
     body.push(footer);
     v_flex()

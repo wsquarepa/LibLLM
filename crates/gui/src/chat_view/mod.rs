@@ -46,8 +46,7 @@ use tokio::sync::oneshot;
 pub use self::attach::thumbnail_selector;
 use self::attachment_viewer::AttachmentViewer;
 pub use self::attachment_viewer::{
-    ATTACHMENT_VIEWER_CLOSE_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
-    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_COPY_SELECTOR, ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, ViewedAttachment,
 };
@@ -58,8 +57,8 @@ use self::condensing::ActiveCondensing;
 use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
-    DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_category_selector,
-    drawer_name_selector, drawer_row_selector,
+    DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR, drawer_name_selector,
+    drawer_row_selector,
 };
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
@@ -178,8 +177,6 @@ pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
 pub const WRITING_ACTIVITY_SELECTOR: &str = "chat-writing-activity";
 /// Names the live region of that line that announces who is replying in a group.
 pub const REPLYING_STATUS_SELECTOR: &str = "chat-replying-status";
-/// Names the "Stop (Esc)" text of that line.
-pub const STATUS_STOP_SELECTOR: &str = "chat-writing-status-stop";
 pub const DRAFT_BODY_SELECTOR: &str = "chat-draft-body";
 /// Names the mark on a reply that arrived but could not be stored.
 pub const UNSAVED_DRAFT_SELECTOR: &str = "chat-draft-unsaved";

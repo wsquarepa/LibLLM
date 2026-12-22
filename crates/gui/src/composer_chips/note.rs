@@ -233,7 +233,14 @@ impl NoteSection {
     }
 
     /// The note's field, the depth, then the card's note or what stands in its place.
-    pub(super) fn drawn(&self, chips: &WeakEntity<ComposerChips>, cx: &App) -> Vec<AnyElement> {
+    /// The card's note offers to edit the card only where `offered_above`, the character the menu
+    /// already offers to edit, is `None`.
+    pub(super) fn drawn(
+        &self,
+        offered_above: Option<&CharacterId>,
+        chips: &WeakEntity<ComposerChips>,
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let depth = h_flex()
             .gap(SECTION_PADDING)
             .items_center()
@@ -268,7 +275,10 @@ impl NoteSection {
             CardNote::EachSpeaker => {
                 Some(muted_line(PROMPT_EACH_SPEAKER_NOTE.into(), cx).into_any_element())
             }
-            CardNote::Card { id, note } => Some(card_note(id, note, chips, cx)),
+            CardNote::Card { id, note } => {
+                let edited = offered_above.is_none().then_some(id);
+                Some(card_note(edited, note, chips, cx))
+            }
             CardNote::Unreadable => {
                 Some(muted_line(UNREADABLE_CARD_NOTE.into(), cx).into_any_element())
             }
@@ -289,9 +299,9 @@ impl NoteSection {
     }
 }
 
-/// The card's note, read-only, with where it lands and the way to the card.
+/// The card's note, read-only, with where it lands, and with the way to the card `edited` names.
 fn card_note(
-    id: &CharacterId,
+    edited: Option<&CharacterId>,
     note: &AuthorNote,
     chips: &WeakEntity<ComposerChips>,
     cx: &App,
@@ -316,14 +326,16 @@ fn card_note(
                 .text_size(SECONDARY_SIZE)
                 .child(note.text.clone()),
         )
-        .child(super::prompt::action(
-            PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
-            "Edit character\u{2026}",
-            None,
-            ChipEvent::EditStoredCharacter(id.clone()),
-            chips,
-            cx,
-        ))
+        .children(edited.map(|id| {
+            super::prompt::action(
+                PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
+                "Edit character\u{2026}",
+                None,
+                ChipEvent::EditStoredCharacter(id.clone()),
+                chips,
+                cx,
+            )
+        }))
         .into_any_element()
 }
 

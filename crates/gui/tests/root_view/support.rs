@@ -3993,7 +3993,6 @@ pub(crate) fn viewed(
 
 pub(crate) const SUMMARIZE_NOW: &str = "Summarize now";
 pub(crate) const REGENERATE: &str = "Regenerate";
-pub(crate) const NOT_SUMMARIZED: &str = "Not summarized yet";
 pub(crate) const SUMMARIZING: &str = "Summarizing\u{2026}";
 pub(crate) const STORED_TEXT: &str = "zebra zebra";
 pub(crate) const FIRST_SUMMARY: &str = "The notes are about zebras.";
@@ -4022,6 +4021,13 @@ pub(crate) fn wait_for_summary(
 ) {
     wait_until(visual, |visual| {
         summary_shown(view, visual).0.as_deref() == Some(wanted)
+    });
+}
+
+/// Waits for a file with no summary yet: the action and nothing to read beside it.
+pub(crate) fn wait_for_summarize_offer(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| {
+        summary_shown(view, visual) == (None, Some(SUMMARIZE_NOW))
     });
 }
 

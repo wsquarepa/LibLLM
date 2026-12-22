@@ -26,7 +26,7 @@ use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use super::ChatView;
 use super::dock::docked_surface;
 use super::drawer::{Accept, Beneath, Drawer, Row, Unlisted, commands_over_draft, drawer_for};
-use crate::theme::type_scale::{BADGE_SIZE, SECONDARY_SIZE, SECTION_LABEL_SIZE};
+use crate::theme::type_scale::{SECONDARY_SIZE, SECTION_LABEL_SIZE};
 
 pub const DRAWER_SELECTOR: &str = "composer-drawer";
 pub const DRAWER_HEADING_SELECTOR: &str = "composer-drawer-heading";
@@ -44,10 +44,6 @@ const ROW_RADIUS: Pixels = px(8.);
 const ROW_GAP: Pixels = px(10.);
 const ROW_LINE_HEIGHT: Pixels = px(17.);
 const ICON_SIZE: Pixels = px(16.);
-const CATEGORY_PADDING_X: Pixels = px(6.);
-const CATEGORY_PADDING_Y: Pixels = px(1.);
-const CATEGORY_RADIUS: Pixels = px(4.);
-const CATEGORY_LINE_HEIGHT: Pixels = px(15.);
 const HEADING_GAP: Pixels = px(4.);
 
 /// Names the drawer row called `name`: a command with its slash, a Macro or a character.
@@ -60,34 +56,11 @@ pub fn drawer_name_selector(name: &str) -> String {
     format!("composer-drawer-name-{name}")
 }
 
-/// Names the category at the right end of the drawer row of the command called `name`.
-pub fn drawer_category_selector(name: &str) -> String {
-    format!("composer-drawer-category-{name}")
-}
-
-/// What `row` shows: its icon, its name, its detail, which is cut short first when the drawer is
-/// narrow, and its category.
+/// The icon, name and optional detail. The detail gives way first in a narrow drawer.
 fn row_content(row: &Row, cx: &App) -> Div {
     let theme = cx.theme();
     let row_selector = drawer_row_selector(&row.name);
     let name_selector = drawer_name_selector(&row.name);
-    let category = row.category.map(|category| {
-        let selector = drawer_category_selector(&row.name);
-        div()
-            .debug_selector(move || selector)
-            // In a narrow chat the description gives way first, and then this.
-            .min_w_0()
-            .truncate()
-            .px(CATEGORY_PADDING_X)
-            .py(CATEGORY_PADDING_Y)
-            .rounded(CATEGORY_RADIUS)
-            .bg(theme.muted)
-            .text_size(BADGE_SIZE)
-            .line_height(CATEGORY_LINE_HEIGHT)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .child(category)
-    });
     h_flex()
         .debug_selector(move || row_selector)
         .flex_1()
@@ -111,15 +84,16 @@ fn row_content(row: &Row, cx: &App) -> Div {
                 .text_color(theme.foreground)
                 .child(row.name.clone()),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(row.detail.clone()),
-        )
-        .children(category)
+        .when(!row.detail.is_empty(), |content| {
+            content.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(row.detail.clone()),
+            )
+        })
 }
 
 /// The heading over the list, in line with the rows' own left edge.

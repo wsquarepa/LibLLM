@@ -1,6 +1,7 @@
 //! The World books chip's menu: a checkbox row per stored book with its entry count and an Edit
-//! action, and "+ New World book…" below them. A book attached to every session is checked and
-//! cannot be unchecked here; it keeps its Edit. Under them, the "Active in last turn" section
+//! action, and "+ New World book…" below them. With no book stored the menu has no filter. A book
+//! attached to every session is checked and cannot be unchecked here; it keeps its Edit. Under
+//! them, the "Active in last turn" section
 //! lists the open session's Active entries, each with Open, when the last turn had any.
 //!
 //! The chip's label is the number of books that apply to the open session, then how many
@@ -66,7 +67,7 @@ fn entry_count(book: &SessionBook) -> SharedString {
 pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
     Menu {
         heading: "WORLD BOOKS IN THIS SESSION",
-        filter: Some("Filter World books"),
+        filter: (!books.is_empty()).then_some("Filter World books"),
         multi_select: true,
         rows: books.iter().map(row).collect(),
         new: Some(NewRow {

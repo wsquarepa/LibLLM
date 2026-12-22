@@ -5,7 +5,7 @@ use adamantine_app::condensing::CONDENSING_STATUS;
 use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight,
+    AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
     InteractiveElement as _, MouseButton, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
@@ -20,8 +20,8 @@ use super::dock::{floating_layer, note_element};
 use super::{
     Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR,
-    RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STATUS_STOP_SELECTOR, STOP_SELECTOR,
-    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR,
+    RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
+    WRITING_STATUS_SELECTOR,
 };
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
@@ -67,10 +67,8 @@ const HINT_WIDTH: Pixels = px(270.);
 const COMPOSER_GAP: Pixels = px(6.);
 
 const FAILURE_REPORT_TITLE: &str = "What went wrong";
-const STATUS_STOP_LABEL: &str = "Stop (Esc)";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
-const STATUS_SEPARATOR: &str = "\u{b7}";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 
@@ -102,13 +100,14 @@ impl ChatView {
     /// The token count under the composer, as the context strip shows it: the next prompt's
     /// tokens, with the draft and its attached files in it, against
     /// [`NextPrompt::context_limit`], the limit that prompt is trimmed to, which a server's
-    /// report can only lower from the configured size. A prompt not yet counted, as in a chat
-    /// with no connection, shows an ellipsis for its count and no limit. `None` while no session is
-    /// open, which has no prompt to count.
+    /// report can only lower from the configured size. A prompt not yet counted shows an ellipsis
+    /// for its count and no limit. `None` while no session is open or there is no connection, as
+    /// nothing is then being counted.
     ///
     /// [`NextPrompt::context_limit`]: adamantine_app::chat::NextPrompt::context_limit
     pub fn context_strip(&self) -> Option<String> {
         self.open.session.as_ref()?;
+        self.connection.as_ref()?;
         Some(context_strip_label(
             self.open.prompt_tokens,
             self.open.context_limit,
@@ -538,21 +537,6 @@ impl ChatView {
 
     fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let stop = Button::new(STATUS_STOP_SELECTOR)
-            .text()
-            // Escape and the round button already stop from the keyboard, and a stop here
-            // would come before the field in the Tab order.
-            .tab_stop(false)
-            .accessibility_label(STATUS_STOP_LABEL)
-            .child(
-                div()
-                    .text_size(SECONDARY_SIZE)
-                    .line_height(STATUS_LINE_HEIGHT)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .child(STATUS_STOP_LABEL),
-            )
-            .on_click(cx.listener(|view, _, _, _| view.stop_generation()));
         h_flex()
             .debug_selector(|| WRITING_STATUS_SELECTOR.to_owned())
             .h(STATUS_HEIGHT)
@@ -590,13 +574,6 @@ impl ChatView {
                         .debug_selector(|| REPLYING_STATUS_SELECTOR.to_owned()),
                 )
             })
-            .child(STATUS_SEPARATOR)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .debug_selector(|| STATUS_STOP_SELECTOR.to_owned())
-                    .child(stop),
-            )
     }
 
     fn context_strip_row(&self, window: &Window, cx: &App) -> Div {

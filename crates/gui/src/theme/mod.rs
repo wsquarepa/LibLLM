@@ -283,8 +283,6 @@ pub(crate) mod type_scale {
     /// panel.
     pub(crate) const HEADING_SIZE: Pixels = px(16.);
     pub(crate) const CONTEXT_STRIP_SIZE: Pixels = px(11.);
-    /// The text of a small filled tag, like the category on a command drawer row.
-    pub(crate) const BADGE_SIZE: Pixels = px(11.);
 }
 
 /// Builds the built-in Light and Dark for [`apply`]. Call once, after the toolkit is

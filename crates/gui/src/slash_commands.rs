@@ -9,24 +9,14 @@ pub fn group_only(command: &CommandInfo) -> bool {
     command.action == Action::Next
 }
 
-const SESSION: &str = "Session";
-
-/// What a command's row in the command drawer shows beside its name and description.
-pub(crate) struct Listing {
-    pub(crate) icon: IconName,
-    /// The part of the app the command acts on.
-    pub(crate) category: &'static str,
-}
-
-pub(crate) fn listing_of(action: Action) -> Listing {
-    let (icon, category) = match action {
-        Action::NewChat => (IconName::SquarePen, SESSION),
-        Action::Retry => (IconName::RotateCcw, SESSION),
-        Action::Continue => (IconName::StepForward, SESSION),
-        Action::Macro => (IconName::SquareTerminal, "Macros"),
-        Action::Next => (IconName::SkipForward, "Group"),
-    };
-    Listing { icon, category }
+pub(crate) fn icon_for(action: Action) -> IconName {
+    match action {
+        Action::NewChat => IconName::SquarePen,
+        Action::Retry => IconName::RotateCcw,
+        Action::Continue => IconName::StepForward,
+        Action::Macro => IconName::SquareTerminal,
+        Action::Next => IconName::SkipForward,
+    }
 }
 
 #[cfg(test)]
@@ -38,11 +28,9 @@ mod tests {
     use crate::assets::AppAssets;
 
     #[test]
-    fn every_command_is_listed_with_a_category_and_a_bundled_icon() {
+    fn every_command_is_listed_with_a_bundled_icon() {
         for command in COMMANDS {
-            let listing = listing_of(command.action);
-            assert!(!listing.category.is_empty(), "{}", command.name);
-            let path = listing.icon.path();
+            let path = icon_for(command.action).path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");
             assert!(loaded.is_some_and(|svg| !svg.is_empty()), "{path}");
         }

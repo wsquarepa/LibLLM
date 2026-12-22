@@ -11,7 +11,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::attach::read_context;
 use super::file_rows::AttachedFile;
 
-pub(super) const NOT_SUMMARIZED: &str = "Not summarized yet";
 pub(super) const REGENERATING: &str = "Regenerating\u{2026}";
 pub(super) const SUMMARIZING: &str = "Summarizing\u{2026}";
 pub(super) const SUMMARIZE_NOW: &str = "Summarize now";
@@ -39,11 +38,11 @@ pub(super) enum SummaryState {
 }
 
 impl SummaryState {
-    /// The section's text, or `None` while it is absent.
+    /// The section's text, or `None` while it has none: absent, or not summarized yet, where the
+    /// action alone says so.
     pub(super) fn text(&self) -> Option<String> {
         match self {
-            Self::Absent => None,
-            Self::NotYet => Some(NOT_SUMMARIZED.to_owned()),
+            Self::Absent | Self::NotYet => None,
             Self::Summarizing => Some(SUMMARIZING.to_owned()),
             Self::Done(summary) => Some(summary.clone()),
             Self::Failed(reason) => Some(failure_text(reason)),

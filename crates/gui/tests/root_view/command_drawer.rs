@@ -10,7 +10,7 @@ use adamantine_gui::chat_view::{
     BANNER_DISMISS_SELECTOR, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     DOCKED_BANNER_SELECTOR, DRAWER_HEADING_SELECTOR, DRAWER_SELECTOR, DRAWER_UNLISTED_SELECTOR,
     MESSAGE_LIST_SELECTOR, NEW_MACRO_LABEL, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR, Unlisted,
-    WRITING_STATUS_SELECTOR, drawer_category_selector, drawer_row_selector,
+    WRITING_STATUS_SELECTOR, drawer_row_selector,
 };
 use adamantine_gui::composer_chips::SAMPLING_CHIP_SELECTOR;
 use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -354,43 +354,6 @@ async fn opening_the_drawer_leaves_the_message_list_where_it_was(cx: &mut TestAp
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
 }
 
-/// The height of a category's badge: the 11 px text's line and 1 px of padding over and under it.
-const CATEGORY_BADGE_HEIGHT: Pixels = px(17.);
-
-#[gpui::test]
-async fn every_drawer_row_ends_in_its_category(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    open_drawer_with_keys(&view, &mut visual);
-
-    let heading = bounds_of(&mut visual, DRAWER_HEADING_SELECTOR);
-    let first = leak(drawer_row_selector(drawer_commands(&view, &visual)[0]));
-    assert!(heading.bottom() <= bounds_of(&mut visual, first).top());
-
-    for command in solo_commands() {
-        replace_composer_text(&mut visual, command.name);
-
-        let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
-        let category = bounds_of(&mut visual, leak(drawer_category_selector(command.name)));
-        assert_eq!(category.right(), row.right(), "{}", command.name);
-        assert_eq!(
-            category.size.height, CATEGORY_BADGE_HEIGHT,
-            "{}",
-            command.name
-        );
-        assert!(
-            category.left() > row.center().x,
-            "{}: {category:?} {row:?}",
-            command.name
-        );
-        assert!(
-            category.top() >= row.top() && category.bottom() <= row.bottom(),
-            "{}: {category:?} {row:?}",
-            command.name
-        );
-    }
-}
-
 #[gpui::test]
 async fn the_drawer_scrolls_to_keep_the_highlighted_row_in_view(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -461,17 +424,9 @@ async fn the_drawer_stays_inside_the_chat_in_the_smallest_window(cx: &mut TestAp
     assert!(drawer.top() >= chat.top(), "{drawer:?} {chat:?}");
     assert_docked_on_the_card(&mut visual, DRAWER_SELECTOR);
 
-    for command in solo_commands() {
-        replace_composer_text(&mut visual, command.name);
-
-        let row = bounds_of(&mut visual, leak(drawer_row_selector(command.name)));
-        let category = bounds_of(&mut visual, leak(drawer_category_selector(command.name)));
-        assert!(
-            category.right() <= row.right(),
-            "{}: {category:?} {row:?}",
-            command.name
-        );
-    }
+    let heading = bounds_of(&mut visual, DRAWER_HEADING_SELECTOR);
+    let first = leak(drawer_row_selector(drawer_commands(&view, &visual)[0]));
+    assert!(heading.bottom() <= bounds_of(&mut visual, first).top());
 }
 
 /// The sampling preset the chat with the unreadable persona can be switched to.

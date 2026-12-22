@@ -1172,6 +1172,10 @@ mod tests {
         chips.show_active_entries(vec![active], cx);
     }
 
+    fn show_no_books(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
+        chips.show_world_books(Ok(Vec::new()), cx);
+    }
+
     fn show_prompts(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
         let prompt = |number: u128, name: &str| SystemPrompt {
             id: uuid(number),
@@ -1382,7 +1386,7 @@ mod tests {
         let chips = chip_selectors();
         let menus = menu_selectors();
         let sampling = Some(ChipKind::Sampling);
-        let cases: [(&str, Show, Option<ChipKind>, &[String]); 7] = [
+        let cases: [(&str, Show, Option<ChipKind>, &[String]); 8] = [
             (
                 "loading",
                 ComposerChips::forget_active_sampling,
@@ -1405,6 +1409,12 @@ mod tests {
                 &menus,
             ),
             ("prompt", show_prompts, Some(ChipKind::Prompt), &menus),
+            (
+                "no world books",
+                show_no_books,
+                Some(ChipKind::WorldBooks),
+                &menus,
+            ),
         ];
         let actual: Vec<String> = cases
             .into_iter()
@@ -1505,7 +1515,7 @@ mod tests {
         };
         // Enter, F2 and the like do nothing before a row is highlighted, the arrows go round and
         // pass over an unreadable card, and a focused button keeps Enter to itself.
-        let cases: [(Show, ChipKind, &[Press]); 3] = [
+        let cases: [(Show, ChipKind, &[Press]); 4] = [
             (
                 show_presets,
                 ChipKind::Sampling,
@@ -1535,6 +1545,14 @@ mod tests {
                     (duplicate, None),
                     (NEW_ITEM_KEYS, Some(NewWorldBook)),
                     ("down tab tab enter", Some(EditWorldBook(two))),
+                ],
+            ),
+            (
+                show_no_books,
+                ChipKind::WorldBooks,
+                &[
+                    (NEW_ITEM_KEYS, Some(NewWorldBook)),
+                    ("tab enter", Some(NewWorldBook)),
                 ],
             ),
             (

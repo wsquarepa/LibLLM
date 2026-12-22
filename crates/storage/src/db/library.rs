@@ -55,6 +55,7 @@ impl Database {
              )
              SELECT p.id, p.name, COALESCE(counts.n, 0), p.persona, NULL, p.picture_key
              FROM personas p LEFT JOIN counts ON counts.persona_id = p.id
+             WHERE p.deleted_at IS NULL
              ORDER BY p.name_key, p.name",
             "failed to list Library personas",
             PersonaId::from_uuid,

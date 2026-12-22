@@ -16,7 +16,7 @@ use adamantine_core::text::folded_name;
 const CHARACTERS: NamedTable<(CharacterId, String)> = NamedTable {
     kind: ObjectKind::Character,
     table: "characters",
-    live: "deleted_at IS NULL",
+    live: super::named_rows::LIVE_AUTHOR,
     entry: |id, name| (CharacterId::from_uuid(id), name),
 };
 

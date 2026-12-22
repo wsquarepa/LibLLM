@@ -60,6 +60,8 @@ pub(super) fn require_row(changed: usize, kind: ObjectKind, id: Uuid) -> Result<
     }
 }
 
+pub(super) const LIVE_AUTHOR: &str = "deleted_at IS NULL";
+
 /// A table whose rows are found and listed by name alone, as `entry` makes of their id and name.
 pub(super) struct NamedTable<T> {
     pub(super) kind: ObjectKind,

@@ -12,9 +12,8 @@ use adamantine_core::session::{Message, MessageTree, Role, Session, generate_ses
 use adamantine_core::worldinfo::{Entry, WorldBook};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    ATTACHMENT_VIEWER_CLOSE_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
-    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_TEXT_SELECTOR,
+    ATTACHMENT_VIEWER_COPY_SELECTOR, ATTACHMENT_VIEWER_NAME_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_TEXT_SELECTOR,
 };
 use adamantine_gui::group_settings::{
     SCENARIO_EXPAND_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
@@ -537,10 +536,7 @@ fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
         case: "attachment".to_owned(),
         surface: "dialog-0",
         header: &[ATTACHMENT_VIEWER_NAME_SELECTOR],
-        footer: &[
-            ATTACHMENT_VIEWER_COPY_SELECTOR,
-            ATTACHMENT_VIEWER_CLOSE_SELECTOR,
-        ],
+        footer: &[ATTACHMENT_VIEWER_COPY_SELECTOR],
         content: vec![
             ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
             ATTACHMENT_VIEWER_TEXT_SELECTOR,

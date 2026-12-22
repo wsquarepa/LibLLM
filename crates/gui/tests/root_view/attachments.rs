@@ -11,10 +11,11 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
-    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile,
-    COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR,
-    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector,
-    author_selector, body_selector, thumbnail_selector,
+    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR,
+    DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
+    RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
+    thumbnail_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::import_view::{
@@ -877,6 +878,32 @@ async fn a_click_on_a_thumbnail_opens_the_viewer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_long_file_name_in_the_viewers_title_stays_clear_of_the_close_button(
+    cx: &mut TestAppContext,
+) {
+    /// The close button's inset from the dialog's right edge, and its width.
+    const CLOSE_BUTTON_REACH: gpui::Pixels = gpui::px(8. + 24.);
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let name = format!("{}.md", "zebra ".repeat(30));
+    let (_files, paths) = files_on_disk(&[(&name, "zebra")]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, leak(thumbnail_selector(0))).is_some()
+    });
+
+    click(&mut visual, leak(thumbnail_selector(0)));
+
+    let title = bounds_of(&mut visual, ATTACHMENT_VIEWER_NAME_SELECTOR);
+    let dialog = bounds_of(&mut visual, "dialog-0");
+    assert!(
+        title.right() <= dialog.right() - CLOSE_BUTTON_REACH,
+        "{title:?} {dialog:?}"
+    );
+}
+
+#[gpui::test]
 async fn a_stored_chip_opens_the_viewer_with_a_token_count_and_gives_the_focus_back(
     cx: &mut TestAppContext,
 ) {
@@ -1130,8 +1157,7 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
     let (view, mut visual, id, _server) =
         open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
     open_stored_viewer(&view, &mut visual);
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
-    assert_eq!(summary_shown(&view, &visual).1, Some(SUMMARIZE_NOW));
+    wait_for_summarize_offer(&view, &mut visual);
     assert!(
         held.prompts().is_empty(),
         "opening the viewer asks for nothing"
@@ -1194,7 +1220,7 @@ async fn a_restored_database_asks_for_its_own_summary_while_one_for_the_old_is_u
     let point = indexed_points_newest_first().remove(0);
     let summarize = |visual: &mut VisualTestContext| {
         open_stored_viewer(&view, visual);
-        wait_for_summary(&view, visual, NOT_SUMMARIZED);
+        wait_for_summarize_offer(&view, visual);
         click(visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     };
     summarize(&mut visual);
@@ -1225,7 +1251,7 @@ async fn a_failed_summary_shows_its_reason_and_summarize_now_tries_again(cx: &mu
     file_summaries(&runtime, &server, crashed, Some(3));
     file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
     open_stored_viewer(&view, &mut visual);
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    wait_for_summarize_offer(&view, &mut visual);
 
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
 
@@ -1301,7 +1327,7 @@ async fn with_condensing_off_the_viewer_has_no_summary_section(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn a_pending_thumbnail_says_not_summarized_yet_and_offers_no_action(cx: &mut TestAppContext) {
+async fn a_pending_thumbnail_without_a_summary_has_no_summary_section(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
@@ -1315,9 +1341,12 @@ async fn a_pending_thumbnail_says_not_summarized_yet_and_offers_no_action(cx: &m
     });
 
     click(&mut visual, leak(thumbnail_selector(0)));
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    wait_until(&mut visual, |visual| {
+        viewed(&view, visual).is_some_and(|viewed| viewed.details.ends_with("tokens"))
+    });
 
-    assert_eq!(summary_shown(&view, &visual).1, None);
+    assert_eq!(summary_shown(&view, &visual), (None, None));
+    assert!(rendered(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR).is_none());
     assert_eq!(file_summary_requests(&runtime, &server), 0);
 }
 
@@ -1339,8 +1368,7 @@ async fn a_summary_an_earlier_build_never_finished_is_offered_again(cx: &mut Tes
 
     open_stored_viewer(&view, &mut visual);
 
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
-    assert_eq!(summary_shown(&view, &visual).1, Some(SUMMARIZE_NOW));
+    wait_for_summarize_offer(&view, &mut visual);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
     assert_eq!(file_summary_requests(&runtime, &server), 1);
@@ -1849,7 +1877,7 @@ async fn summarize_now_after_condensing_was_turned_off_asks_for_nothing_and_drop
         open_chat_over_stored_file(cx, &runtime, Config::default());
     file_summaries(&runtime, &server, file_summary_reply(FIRST_SUMMARY), None);
     open_stored_viewer(&view, &mut visual);
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    wait_for_summarize_offer(&view, &mut visual);
     let mut config = saved_config();
     config.summarization.enabled = false;
     adamantine_config::save(&config).expect("config is saved");
@@ -2080,7 +2108,7 @@ async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary
     assert!(!dialog_open(&mut visual), "Settings closes");
 
     open_stored_viewer(&view, &mut visual);
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    wait_for_summarize_offer(&view, &mut visual);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     wait_for_summary(&view, &mut visual, FIRST_SUMMARY);
 
@@ -2109,7 +2137,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_long_chat_over_stored_file(cx, &held, &server);
     open_stored_viewer(&view, &mut visual);
-    wait_for_summary(&view, &mut visual, NOT_SUMMARIZED);
+    wait_for_summarize_offer(&view, &mut visual);
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     wait_until(&mut visual, |_| held.prompts().len() == 1);
     press(&mut visual, "escape");

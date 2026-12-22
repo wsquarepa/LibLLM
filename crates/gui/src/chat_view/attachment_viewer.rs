@@ -5,7 +5,8 @@
 //! scrolls without being laid out whole.
 //!
 //! While condensing is on, the file's summary state sits between the details line and the text
-//! (see [`super::viewer_summary`]), with the action that asks for a summary.
+//! (see [`super::viewer_summary`]), with the action that asks for a summary. A file with no summary
+//! and no action, as a pending one not yet summarized is, has no such section.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Editor, EditorState};
-use gpui_component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use super::ChatView;
 use super::attach::{NOT_CONNECTED, read_context};
@@ -32,20 +33,19 @@ use crate::tokio_bridge;
 
 /// Names the viewer's content.
 pub const ATTACHMENT_VIEWER_SELECTOR: &str = "attachment-viewer";
-/// Names the file name at the top of the viewer.
+/// Names the dialog's title, which is the file's name.
 pub const ATTACHMENT_VIEWER_NAME_SELECTOR: &str = "attachment-viewer-name";
 /// Names the extracted text view.
 pub const ATTACHMENT_VIEWER_TEXT_SELECTOR: &str = "attachment-viewer-text";
 /// Names the button that copies the extracted text.
 pub const ATTACHMENT_VIEWER_COPY_SELECTOR: &str = "attachment-viewer-copy";
-/// Names the button that closes the viewer.
-pub const ATTACHMENT_VIEWER_CLOSE_SELECTOR: &str = "attachment-viewer-close";
 /// Names the file summary section.
 pub const ATTACHMENT_VIEWER_SUMMARY_SELECTOR: &str = "attachment-viewer-summary";
 /// Names the Summarize now or Regenerate button.
 pub const ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR: &str = "attachment-viewer-summarize";
 
-const DIALOG_TITLE: &str = "Attachment";
+/// Keeps the title clear of the dialog's close button, which lies over its right end.
+const CLOSE_BUTTON_ROOM: Pixels = px(24.);
 const DIALOG_WIDTH: Pixels = px(720.);
 /// Less where the window is too low for it, down to [`TEXT_MIN_HEIGHT`].
 const TEXT_HEIGHT: Pixels = px(420.);
@@ -71,7 +71,7 @@ pub struct ViewedAttachment {
     pub text: String,
     /// The rows of the text view laid out last, `None` before its first layout.
     pub shown_rows: Option<Range<usize>>,
-    /// The file summary state as it reads, `None` while the section is absent.
+    /// The file summary state as it reads, `None` while there is nothing to read.
     pub summary: Option<String>,
     /// The label of the summary action, `None` while there is none.
     pub summary_action: Option<&'static str>,
@@ -229,8 +229,12 @@ impl AttachmentViewer {
     }
 
     fn summary_section(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let text = self.summary.text()?;
-        let action = self.summary_action().map(|label| {
+        let text = self.summary.text();
+        let action = self.summary_action();
+        if text.is_none() && action.is_none() {
+            return None;
+        }
+        let action = action.map(|label| {
             div()
                 .debug_selector(|| ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR.to_owned())
                 .child(
@@ -264,7 +268,7 @@ impl AttachmentViewer {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(viewer_summary::REGENERATING)
                         }))
-                        .child(text),
+                        .children(text),
                 )
                 .children(action),
         )
@@ -305,25 +309,18 @@ impl Render for AttachmentViewer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = format!("Extracted text of {}", self.file.name);
         v_flex()
+            .id(ATTACHMENT_VIEWER_SELECTOR)
             .debug_selector(|| ATTACHMENT_VIEWER_SELECTOR.to_owned())
+            // The toolkit names a dialog only from a plain-text title, which it cannot cut short.
+            .role(gpui::Role::Group)
+            .aria_label(self.file.name.clone())
             .min_h_0()
             .gap_3()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .debug_selector(|| ATTACHMENT_VIEWER_NAME_SELECTOR.to_owned())
-                            .font_semibold()
-                            .truncate()
-                            .child(self.file.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(SECONDARY_SIZE)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.details()),
-                    ),
+                div()
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.details()),
             )
             .children(self.summary_section(cx))
             .child(
@@ -393,6 +390,7 @@ impl ChatView {
         window.focus(return_focus, cx);
         let text_focus = viewer.read(cx).text_view.focus_handle(cx);
         let shown = viewer.clone();
+        let name = SharedString::from(viewer.read(cx).file.name.clone());
         window.open_dialog(cx, move |dialog, _, _| {
             let shown = shown.clone();
             let copied = copied.clone();
@@ -402,15 +400,18 @@ impl ChatView {
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
                 });
-            let close = Button::new(ATTACHMENT_VIEWER_CLOSE_SELECTOR)
-                .debug_selector(|| ATTACHMENT_VIEWER_CLOSE_SELECTOR.to_owned())
-                .label("Close")
-                .on_click(|_, window, cx| window.close_dialog(cx));
             dialog
-                .title(DIALOG_TITLE)
+                .title(
+                    div().pr(CLOSE_BUTTON_ROOM).child(
+                        div()
+                            .debug_selector(|| ATTACHMENT_VIEWER_NAME_SELECTOR.to_owned())
+                            .truncate()
+                            .child(name.clone()),
+                    ),
+                )
                 .w(DIALOG_WIDTH)
                 .content(move |body, _, _| body.min_h_0().child(shown.clone()))
-                .footer(h_flex().gap_2().justify_end().child(copy).child(close))
+                .footer(h_flex().justify_end().child(copy))
         });
         window.focus(&text_focus, cx);
     }

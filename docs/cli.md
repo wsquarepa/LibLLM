@@ -221,8 +221,8 @@ admc preset forget-dismissals
 Direct database inspection and repair.
 
 ```sh
-admc db sql "SELECT id, name FROM personas;"
-admc db sql --write "UPDATE personas SET name = 'Me', name_key = 'me' WHERE name_key = 'user';"
+admc db sql "SELECT id, name FROM personas WHERE deleted_at IS NULL;"
+admc db sql --write "UPDATE personas SET name = 'Me', name_key = 'me' WHERE name_key = 'user' AND deleted_at IS NULL;"
 admc db shell
 admc db shell --write
 admc db dump backup.db
@@ -233,7 +233,7 @@ admc db import edited.db
 
 `shell` has dot-commands; `.help` lists them. In a plaintext directory it keeps your SQL statements in `<data_dir>/.db_shell_history`, except one that starts with a space; `--private` keeps none. In an encrypted directory statements are kept only until you leave the shell. Earlier versions kept them on disk there too: if that file is still there, `shell` says so when it starts. It is **not encrypted**, so delete it if you do not need it.
 
-Characters and personas are keyed by UUID (`id`); their `name_key` is the trimmed, lowercased `name` that keeps names unique regardless of case, so a manual rename sets both. A deleted character keeps its row with `deleted_at` set.
+Characters and personas are keyed by UUID (`id`); their `name_key` is the trimmed, lowercased `name` that keeps names unique regardless of case, so a manual rename sets both. A deleted character or persona keeps its row and name with `deleted_at` set, and its name can be used again, so leave those rows out as above.
 
 `dump` writes a **decrypted** SQLite copy, and `import` replaces the live database from such a file after it takes a backup, with your `[backup]` settings. Both ask before they replace something; `--yes` skips the question.
 

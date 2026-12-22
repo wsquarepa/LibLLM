@@ -1,6 +1,7 @@
 //! The instruct preset editor's form: a name, every sequence and suffix grouped by the turn it
 //! wraps, the first and last overrides, the separator, the stop sequences as ordered rows, and
-//! the two switches, and the draft they spell.
+//! the two switches, and the draft they spell. System same as user disables the System fields
+//! while retaining their values.
 
 use adamantine_core::preset::{InstructPreset, StopSequence};
 use gpui::{
@@ -63,13 +64,15 @@ impl InstructField {
     /// The field's label inside its group.
     fn label(self) -> &'static str {
         match self {
-            Self::InputSequence | Self::OutputSequence | Self::SystemSequence => "Sequence",
+            Self::InputSequence
+            | Self::OutputSequence
+            | Self::SystemSequence
+            | Self::SeparatorSequence => "Sequence",
             Self::InputSuffix | Self::OutputSuffix | Self::SystemSuffix => "Suffix",
             Self::FirstInputSequence => "First input",
             Self::LastInputSequence => "Last input",
             Self::FirstOutputSequence => "First output",
             Self::LastOutputSequence => "Last output",
-            Self::SeparatorSequence => "Separator",
         }
     }
 
@@ -297,7 +300,12 @@ impl InstructEditor {
         self.changed(cx);
     }
 
-    fn group(&self, title: &'static str, fields: &[InstructField]) -> impl IntoElement + use<> {
+    fn group(
+        &self,
+        title: &'static str,
+        fields: &[InstructField],
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         v_flex()
             .gap_1()
             .child(div().text_sm().font_medium().child(title))
@@ -305,20 +313,36 @@ impl InstructEditor {
                 h_flex()
                     .gap_3()
                     .items_start()
-                    .children(fields.iter().map(|&field| self.field(field))),
+                    .children(fields.iter().map(|&field| self.field(field, cx))),
             )
     }
 
-    fn field(&self, field: InstructField) -> impl IntoElement + use<> {
+    fn field(&self, field: InstructField, cx: &App) -> impl IntoElement + use<> {
         let selector = instruct_field_selector(field);
+        let disabled = self.system_same_as_user
+            && matches!(
+                field,
+                InstructField::SystemSequence | InstructField::SystemSuffix
+            );
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(div().text_xs().child(field.label()))
-            .child(div().debug_selector(move || selector.to_owned()).child(
-                Textarea::new(&self.fields[field.index()]).aria_label(field.accessible_name()),
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .when(disabled, |label| {
+                        label.text_color(cx.theme().muted_foreground)
+                    })
+                    .child(field.label()),
+            )
+            .child(
+                div().debug_selector(move || selector.to_owned()).child(
+                    Textarea::new(&self.fields[field.index()])
+                        .disabled(disabled)
+                        .aria_label(field.accessible_name()),
+                ),
+            )
     }
 
     fn stop_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -363,12 +387,6 @@ impl InstructEditor {
         v_flex()
             .gap_1()
             .child(div().text_sm().font_medium().child("Stop sequences"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Each row stops generation where it appears. Empty rows are dropped."),
-            )
             .child(v_flex().flex_shrink_0().child(OrderedList::render(
                 &self.stop_list,
                 rows,
@@ -461,7 +479,7 @@ impl Render for InstructEditor {
             .children(
                 GROUPS
                     .iter()
-                    .map(|(title, fields)| self.group(title, fields)),
+                    .map(|(title, fields)| self.group(title, fields, cx)),
             )
             .child(self.stop_section(cx))
             .child(self.switches(cx));

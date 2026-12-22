@@ -13,7 +13,6 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::library::regex_editor::{
     REGEX_EDITOR_ENABLED_SELECTOR, REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
@@ -24,8 +23,8 @@ use adamantine_gui::library::regex_editor::{
 use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, EMPTY_SELECTOR,
-    IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR, object_selector, rail_selector,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind,
+    LIBRARY_SELECTOR, NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
@@ -192,7 +191,6 @@ async fn a_kind_with_no_rules_says_so_and_offers_new_but_no_import(cx: &mut Test
     let (_view, mut visual, _) = open_regex_rules(cx, &[]);
 
     assert!(rendered(&mut visual, EMPTY_SELECTOR).is_some());
-    assert!(rendered(&mut visual, EMPTY_NEW_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, IMPORT_SELECTOR), None);
 }
 
@@ -1014,13 +1012,11 @@ async fn new_opens_an_editor_whose_save_appends_the_rule_and_the_chat_shows_it(
 }
 
 #[gpui::test]
-async fn ctrl_n_and_the_empty_states_new_open_the_editor_and_cancel_leaves_it(
-    cx: &mut TestAppContext,
-) {
+async fn ctrl_n_and_toolbar_new_open_the_editor_and_cancel_leaves_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_regex_rules(cx, &[]);
 
-    click(&mut visual, EMPTY_NEW_SELECTOR);
+    click(&mut visual, NEW_SELECTOR);
     assert!(editor_open(&view, &visual));
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!editor_open(&view, &visual));
@@ -1053,7 +1049,7 @@ async fn edit_opens_the_rule_from_f2_the_detail_panel_and_the_context_menu(
         )),
         ("colour".to_owned(), "color".to_owned())
     );
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!editor_open(&view, &visual));
 
     click(&mut visual, action(Kind::RegexRule, Act::Edit));
@@ -1175,7 +1171,7 @@ async fn the_sample_is_never_saved_and_does_not_make_the_draft_changed(cx: &mut 
 
     type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "A colour");
     assert_eq!(preview(&view, &visual).as_deref(), Some("A color"));
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
 
     assert!(!editor_open(&view, &visual));
     assert!(!guard_open(&mut visual));
@@ -1242,7 +1238,7 @@ async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &m
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_regex_rules(cx, &three_rules());
     click(&mut visual, NEW_SELECTOR);
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!guard_open(&mut visual));
     assert!(!editor_open(&view, &visual));
 
@@ -1260,7 +1256,7 @@ async fn leaving_a_changed_draft_asks_first_and_an_unchanged_one_does_not(cx: &m
     click(&mut visual, NEW_SELECTOR);
     type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "kept");
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "red");
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     click(&mut visual, UNSAVED_SAVE_SELECTOR);
     assert!(!editor_open(&view, &visual));
     assert_eq!(

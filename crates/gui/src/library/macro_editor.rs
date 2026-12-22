@@ -46,7 +46,7 @@ impl EventEmitter<EditorEvent> for MacroEditor {}
 
 impl MacroEditor {
     pub(super) fn new(original: MacroDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let head = DraftHead::new(&original.stored.name, "New macro", "", window, cx);
+        let head = DraftHead::new(&original.stored.name, "New macro", window, cx);
         let template = cx.new(|cx| {
             LongTextField::new(
                 &original.stored.template,

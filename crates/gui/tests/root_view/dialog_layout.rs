@@ -23,7 +23,6 @@ use adamantine_gui::import_view::{IMPORT_COMMIT_SELECTOR, row_selector};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::character_editor::CHARACTER_EDITOR_PIN_SELECTOR;
 use adamantine_gui::library::context_editor::CONTEXT_EDITOR_EXPAND_SELECTOR;
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_SAVE_SELECTOR};
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 use adamantine_gui::library::instruct_editor::INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR;
@@ -344,7 +343,7 @@ fn last_fields(kind: Kind) -> Vec<&'static str> {
     }
 }
 
-const EDITOR_HEADER: &[&str] = &[EDITOR_BACK_SELECTOR, CLOSE_SELECTOR];
+const EDITOR_HEADER: &[&str] = &[CLOSE_SELECTOR];
 const EDITOR_FOOTER: &[&str] = &[EDITOR_CANCEL_SELECTOR, EDITOR_SAVE_SELECTOR];
 
 /// The Library's details, editors and import page, one after another.

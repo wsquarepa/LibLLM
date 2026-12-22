@@ -50,7 +50,6 @@ const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
 const NEW_CHARACTER_TITLE: &str = "New character";
-const NO_ALTERNATE_GREETINGS: &str = "No alternate greetings";
 const GREETING_LABEL: &str = "Alternate greeting";
 const REMOVE_GREETING: &str = "Remove greeting";
 
@@ -267,13 +266,7 @@ impl CharacterEditor {
             document: card,
             picture,
         } = draft;
-        let head = DraftHead::new(
-            &card.name,
-            NEW_CHARACTER_TITLE,
-            "Character name",
-            window,
-            cx,
-        );
+        let head = DraftHead::new(&card.name, NEW_CHARACTER_TITLE, window, cx);
         let mut subscriptions = Vec::new();
         let fields = CharacterField::ALL.map(|field| {
             let (text, changes) = long_text(
@@ -283,6 +276,9 @@ impl CharacterEditor {
                 window,
                 cx,
             );
+            if field == CharacterField::About {
+                text.update(cx, |text, _| text.hide_token_count());
+            }
             subscriptions.push(changes);
             text
         });
@@ -333,11 +329,6 @@ impl CharacterEditor {
     /// The text `field` holds.
     pub fn value(&self, field: CharacterField, cx: &App) -> String {
         self.field(field).read(cx).value(cx)
-    }
-
-    /// The live token count under `field`.
-    pub fn token_line(&self, field: CharacterField, cx: &App) -> String {
-        self.field(field).read(cx).token_line(cx)
     }
 
     /// The field that fills the editor, if one does.
@@ -587,14 +578,6 @@ impl CharacterEditor {
             .aria_label("Alternate greetings")
             .gap_1()
             .child(div().child("Alternate greetings"))
-            .when(self.greetings.is_empty(), |list| {
-                list.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(NO_ALTERNATE_GREETINGS),
-                )
-            })
             // A block, not a flex column, so the list is as tall as its rows on the scrolling page
             // rather than shrinking to fit it.
             .child(div().child(OrderedList::render(

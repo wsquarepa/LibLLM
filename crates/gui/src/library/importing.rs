@@ -227,6 +227,6 @@ impl Library {
             .on_click(cx.listener(move |library, _, window, cx| {
                 library.leave_import(finished, window, cx);
             }));
-        self.header_back(back, "Library / Import".to_owned(), cx)
+        self.breadcrumb_header(Some(back), "Library / Import".to_owned(), cx)
     }
 }

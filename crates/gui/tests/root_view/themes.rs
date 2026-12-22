@@ -1861,7 +1861,7 @@ async fn a_draft_of_the_other_mode_previews_in_its_mode_and_back_or_escape_resto
     let preview = active_look(&mut visual);
     assert_eq!(preview.mode, ToolkitThemeMode::Dark);
     assert_eq!(preview.colors.background, rgb(0x002b36).into());
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert_eq!(active_look(&mut visual), light);
 
@@ -2263,7 +2263,7 @@ async fn leaving_a_changed_theme_draft_asks_first(cx: &mut TestAppContext) {
         Some("Library / Themes / Paper")
     );
 
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(guard_open(&mut visual));
     click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
@@ -2287,6 +2287,7 @@ async fn edit_beside_the_appearance_select_opens_the_chosen_theme_or_a_duplicate
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / Paper")
     );
+    assert!(rendered(&mut visual, EDITOR_BACK_SELECTOR).is_some());
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Appearance");
@@ -2584,7 +2585,7 @@ async fn a_hand_edit_to_the_edited_themes_file_offers_reload_which_loads_it_in_p
     let reloaded = active_look(&mut visual);
     assert_eq!(reloaded.colors.background, rgb(0xabcdef).into());
     assert_ne!(reloaded.colors.foreground, rgb(0x111111).into());
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(!guard_open(&mut visual), "the reloaded form is the file");
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert_eq!(

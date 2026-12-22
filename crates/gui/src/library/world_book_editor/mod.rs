@@ -165,7 +165,7 @@ impl WorldBookEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let head = DraftHead::new(&original.name, NEW_BOOK_NAME, "World book name", window, cx);
+        let head = DraftHead::new(&original.name, NEW_BOOK_NAME, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter entries"));
         let list = cx.new(|_| OrderedList::default());
         let form = EntryForm::new(window, cx);
@@ -297,7 +297,7 @@ impl WorldBookEditor {
     pub fn form_placeholder(&self) -> Option<&'static str> {
         match (self.selected, self.entries.is_empty()) {
             (Some(_), _) => None,
-            (None, true) => Some("No entries. Add one with + New entry."),
+            (None, true) => Some("No entries."),
             (None, false) => Some("No entry selected."),
         }
     }
@@ -308,7 +308,7 @@ impl WorldBookEditor {
     }
 
     /// The live token count under the content field.
-    pub fn token_line(&self, cx: &App) -> String {
+    pub fn token_line(&self, cx: &App) -> Option<String> {
         self.form.content.read(cx).token_line(cx)
     }
 

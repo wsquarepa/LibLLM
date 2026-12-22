@@ -24,8 +24,7 @@ use adamantine_gui::library::character_editor::{
 };
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
 use adamantine_gui::library::{
-    BACK_SELECTOR, CLOSE_SELECTOR, DETAIL_SELECTOR, EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR,
-    rail_selector,
+    BACK_SELECTOR, CLOSE_SELECTOR, DETAIL_SELECTOR, Kind, NEW_SELECTOR, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
@@ -145,9 +144,6 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
     );
 
     press(&mut visual, "tab");
-    let tokens_before = in_editor(&view, &visual, |editor, cx| {
-        editor.token_line(CharacterField::About, cx)
-    });
     press(&mut visual, SELECT_ALL_KEYS);
     type_into_focus(
         &mut visual,
@@ -157,12 +153,6 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
         in_editor(&view, &visual, |editor, cx| editor
             .value(CharacterField::About, cx)),
         "Countess of Lovelace, who wrote the first program."
-    );
-    assert_ne!(
-        in_editor(&view, &visual, |editor, cx| editor
-            .token_line(CharacterField::About, cx)),
-        tokens_before,
-        "the token count follows the text"
     );
 
     press(&mut visual, EXPAND_FIELD_KEYS);
@@ -346,12 +336,7 @@ async fn every_way_out_of_a_changed_character_draft_asks_first(cx: &mut TestAppC
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     let ada = character_id(ADA_NAME);
 
-    for route in [
-        Route::Back,
-        Route::Cancel,
-        Route::Escape,
-        Route::CloseButton,
-    ] {
+    for route in [Route::Cancel, Route::Escape, Route::CloseButton] {
         edit_ada(&mut visual);
         write_field(&mut visual, CharacterField::Personality, "Curious.");
 
@@ -748,9 +733,7 @@ async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn new_is_offered_in_the_toolbar_and_the_empty_state_and_an_abandoned_draft_stores_nothing(
-    cx: &mut TestAppContext,
-) {
+async fn abandoning_a_new_character_draft_stores_nothing(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -766,7 +749,7 @@ async fn new_is_offered_in_the_toolbar_and_the_empty_state_and_an_abandoned_draf
         "an untouched draft closes at once"
     );
 
-    for route in [Route::Back, Route::Cancel, Route::Escape] {
+    for route in [Route::Cancel, Route::Escape] {
         click(&mut visual, NEW_SELECTOR);
         type_into_focus(&mut visual, "Grace Hopper");
         take_route(&mut visual, route, EDITOR_CANCEL_SELECTOR);
@@ -782,9 +765,8 @@ async fn new_is_offered_in_the_toolbar_and_the_empty_state_and_an_abandoned_draf
 async fn new_in_an_empty_characters_list_opens_an_unsaved_draft(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
-    assert!(rendered(&mut visual, EMPTY_NEW_SELECTOR).is_some());
 
-    click(&mut visual, EMPTY_NEW_SELECTOR);
+    click(&mut visual, NEW_SELECTOR);
     assert!(editor_open(&view, &visual));
     type_into_focus(&mut visual, "Grace Hopper");
     save(&mut visual);

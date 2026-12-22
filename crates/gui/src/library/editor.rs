@@ -110,12 +110,11 @@ impl DraftHead {
     pub(super) fn new<E: LibraryEditor>(
         name: &str,
         untitled: &'static str,
-        placeholder: &'static str,
         window: &mut Window,
         cx: &mut Context<E>,
     ) -> Self {
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(placeholder);
+            let mut input = InputState::new(window, cx);
             input.set_value(name.to_owned(), window, cx);
             input
         });

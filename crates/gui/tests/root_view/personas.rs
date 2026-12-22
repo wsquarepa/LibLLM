@@ -10,7 +10,7 @@ use adamantine_gui::library::persona_editor::{
     PERSONA_EDITOR_DESCRIPTION_SELECTOR, PERSONA_EDITOR_PICTURE_ERROR_SELECTOR,
     PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor,
 };
-use adamantine_gui::library::{EMPTY_NEW_SELECTOR, Kind, NEW_SELECTOR, rail_selector};
+use adamantine_gui::library::{Kind, NEW_SELECTOR, rail_selector};
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use gpui::{App, Entity, TestAppContext, VisualTestContext};
@@ -225,12 +225,7 @@ async fn every_way_out_of_a_changed_persona_draft_asks_first(cx: &mut TestAppCon
     let (view, mut visual) = open_personas(cx);
     let charles = persona_id(CHARLES_NAME);
 
-    for route in [
-        Route::Back,
-        Route::Cancel,
-        Route::Escape,
-        Route::CloseButton,
-    ] {
+    for route in [Route::Cancel, Route::Escape, Route::CloseButton] {
         edit_charles(&mut visual);
         press(&mut visual, SELECT_ALL_KEYS);
         type_into_focus(&mut visual, "Changed");
@@ -390,9 +385,8 @@ async fn new_in_an_empty_personas_list_opens_an_unsaved_draft(cx: &mut TestAppCo
     let _data_dir = isolated_data_dir();
     let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert!(rendered(&mut visual, EMPTY_NEW_SELECTOR).is_some());
 
-    click(&mut visual, EMPTY_NEW_SELECTOR);
+    click(&mut visual, NEW_SELECTOR);
     assert!(editor_open(&view, &visual));
     type_into_focus(&mut visual, "Grace Hopper");
     save(&mut visual);

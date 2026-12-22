@@ -15,9 +15,8 @@ use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::character_editor::{
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor,
 };
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{
-    EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_SAVE_SELECTOR,
+    EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_SAVE_SELECTOR,
 };
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 #[cfg(unix)]
@@ -404,7 +403,7 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
             type_into_focus(&mut visual, "N");
             assert_eq!(editor_name(&view, &visual), "N", "{kind:?} has the focus");
             assert_eq!(name_error(&view, &visual), None, "{kind:?}");
-            click(&mut visual, EDITOR_BACK_SELECTOR);
+            click(&mut visual, EDITOR_CANCEL_SELECTOR);
             click(&mut visual, UNSAVED_DISCARD_SELECTOR);
             (kind, shown)
         })
@@ -580,7 +579,7 @@ async fn new_is_refused_over_an_import_view_in_every_section(cx: &mut TestAppCon
             import_view(&view, &visual).is_some(),
         );
         if shown.1.is_some() {
-            click(&mut visual, EDITOR_BACK_SELECTOR);
+            click(&mut visual, EDITOR_CANCEL_SELECTOR);
         }
         click(&mut visual, IMPORT_BACK_SELECTOR);
         shown
@@ -593,7 +592,7 @@ async fn new_is_refused_over_an_import_view_in_every_section(cx: &mut TestAppCon
 #[derive(Clone, Copy, Debug)]
 enum Way {
     Escape,
-    Back,
+    Cancel,
     CloseButton,
     DroppedFile,
     WindowClose,
@@ -603,11 +602,11 @@ impl Way {
     /// One for each of [`STORED_KINDS`]. The window closes once.
     const PER_KIND: [Self; STORED_KINDS.len()] = [
         Self::Escape,
-        Self::Back,
+        Self::Cancel,
         Self::CloseButton,
         Self::DroppedFile,
         Self::Escape,
-        Self::Back,
+        Self::Cancel,
         Self::CloseButton,
         Self::DroppedFile,
         Self::Escape,
@@ -617,7 +616,7 @@ impl Way {
     fn take(self, visual: &mut VisualTestContext, files: &[PathBuf]) {
         match self {
             Self::Escape => press_unsettled(visual, "escape"),
-            Self::Back => click_unsettled(visual, EDITOR_BACK_SELECTOR),
+            Self::Cancel => click_unsettled(visual, EDITOR_CANCEL_SELECTOR),
             Self::CloseButton => click_unsettled(visual, CLOSE_SELECTOR),
             Self::DroppedFile => {
                 let position = bounds_of(visual, LIBRARY_SELECTOR).center();
@@ -632,7 +631,7 @@ impl Way {
     /// Asserts that the way out was taken, and shows the Library's list again.
     fn assert_taken(self, view: &Entity<AppView>, visual: &mut VisualTestContext, case: &str) {
         match self {
-            Self::Escape | Self::Back => {}
+            Self::Escape | Self::Cancel => {}
             Self::CloseButton => {
                 assert!(library_closed(view, visual), "{case}");
                 press_library_button(visual);

@@ -471,14 +471,16 @@ impl Library {
         cx.notify();
     }
 
-    /// The header over an editor, with the way back to the list.
-    pub(super) fn editor_header(&self, cx: &Context<Self>) -> Div {
-        let back = Button::new(EDITOR_BACK_SELECTOR)
-            .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
-            .on_click(cx.listener(|library, _, window, cx| {
-                library.request_leave(Leave::ToList, window, cx);
-            }));
-        self.header_back(back, self.breadcrumb(cx).unwrap_or_default(), cx)
+    /// The breadcrumb and, when Cancel goes elsewhere, the way to the list.
+    pub(super) fn editor_header(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {
+        let back = (editor.arrival != Arrival::List).then(|| {
+            Button::new(EDITOR_BACK_SELECTOR)
+                .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
+                .on_click(cx.listener(|library, _, window, cx| {
+                    library.request_leave(Leave::ToList, window, cx);
+                }))
+        });
+        self.breadcrumb_header(back, self.breadcrumb(cx).unwrap_or_default(), cx)
     }
 
     pub(super) fn editor_body(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {

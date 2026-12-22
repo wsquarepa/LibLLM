@@ -40,7 +40,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | **Library** | |
 | Enter | Open the selected item (in a narrow window, show its details) |
 | Ctrl+N / Ctrl+D | New item, or duplicate the selected one |
-| F2 | Edit a character, persona, regex rule, macro or theme; rename any other item |
+| F2 | Edit a character, persona, system prompt, regex rule, macro or theme; rename any other item |
 | Delete | Ask to delete the selected item |
 | Space | Switch the selected regex rule on or off |
 | Alt+Up / Alt+Down | Move the selected regex rule |
@@ -167,7 +167,9 @@ A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent
 
 The Library, opened from the sidebar, holds your characters, personas, World books, system prompts, presets, regex rules, macros and themes. Create, edit, duplicate, rename and delete them there. World books, macros, themes and instruct, context and reasoning presets can be exported to a file, and characters and personas can have a picture. Names are free text, and no two items of a kind share one.
 
-Leaving an editor with changes that are not saved asks whether to save or discard them, including when you close the window.
+Cancel returns to where you opened the editor. When you open an editor from a session chip or Settings, Back takes you to the Library list. Leaving an editor with changes that are not saved asks whether to save or discard them, including when you close the window.
+
+In an instruct preset, **System same as user** makes system turns use the Input sequence and suffix. The System fields are disabled while the switch is on, and their values are kept.
 
 Built-in instruct, context and reasoning presets can be edited, except Raw and Off. **Restore built-in** puts an edited one back, and **Restore deleted built-ins** on their lists brings deleted ones back.
 

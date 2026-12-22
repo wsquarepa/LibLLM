@@ -79,7 +79,7 @@ impl ItemId {
     }
 }
 
-pub(super) fn entry_count(entries: usize) -> String {
+fn entry_count(entries: usize) -> String {
     match entries {
         1 => "1 entry".to_owned(),
         count => format!("{count} entries"),
@@ -235,8 +235,7 @@ impl Item {
                     return vec![Action::opens(Act::Edit, edit), new, duplicate];
                 }
                 vec![
-                    Action::opens(Act::Edit, edit.clone()),
-                    Action::opens(Act::Rename, edit),
+                    Action::opens(Act::Edit, edit),
                     new,
                     duplicate,
                     Action::deletes(ItemId::SystemPrompt(id)),
@@ -333,7 +332,11 @@ impl Library {
     /// The muted line under the name in the row of `item`, for a kind whose rows have one.
     pub(super) fn row_summary(&self, item: &Item, cx: &App) -> Option<String> {
         match item {
-            Item::WorldBook(book) => Some(entry_count(book.entries)),
+            Item::WorldBook(book) => Some(format!(
+                "{}, {} enabled",
+                entry_count(book.entries),
+                book.enabled
+            )),
             Item::SamplingPreset(preset) => Some(sampling_summary(&preset.params)),
             Item::GlobalPreset(entry) => Some(self.badges(entry, cx)),
             Item::Macro(listed) => Some(

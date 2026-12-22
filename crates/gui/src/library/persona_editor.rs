@@ -65,7 +65,7 @@ impl PersonaEditor {
             document: persona,
             picture,
         } = draft;
-        let head = DraftHead::new(&persona.name, NEW_PERSONA_TITLE, "Persona name", window, cx);
+        let head = DraftHead::new(&persona.name, NEW_PERSONA_TITLE, window, cx);
         let (description, description_changes) = long_text(
             &persona.persona,
             "Description",
@@ -89,7 +89,7 @@ impl PersonaEditor {
     }
 
     /// The live token count under the Description field.
-    pub fn token_line(&self, cx: &App) -> String {
+    pub fn token_line(&self, cx: &App) -> Option<String> {
         self.description.read(cx).token_line(cx)
     }
 

@@ -4076,7 +4076,6 @@ pub(crate) fn summary_failure(
 /// A way out of an open editor.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Route {
-    Back,
     Cancel,
     Escape,
     CloseButton,
@@ -4085,10 +4084,6 @@ pub(crate) enum Route {
 /// Leaves the open editor by `route`, where Cancel is the button named `cancel`.
 pub(crate) fn take_route(visual: &mut VisualTestContext, route: Route, cancel: &'static str) {
     match route {
-        Route::Back => click(
-            visual,
-            adamantine_gui::library::editing::EDITOR_BACK_SELECTOR,
-        ),
         Route::Cancel => click(visual, cancel),
         Route::Escape => press(visual, "escape"),
         Route::CloseButton => click(visual, adamantine_gui::library::CLOSE_SELECTOR),

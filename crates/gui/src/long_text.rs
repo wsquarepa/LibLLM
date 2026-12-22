@@ -1,6 +1,6 @@
 //! The long-text field of the editors and the Prompt chip: a multiline plain-text field capped
-//! at about eight lines that scrolls, with a live token count under it and an Expand control
-//! (button and Ctrl/Cmd+Shift+E) that enlarges it until Esc or Collapse.
+//! at about eight lines that scrolls, with a live token estimate for nonempty prompt text and an
+//! Expand control (button and Ctrl/Cmd+Shift+E) that enlarges it until Esc or Collapse.
 
 use adamantine_protocol::tokenizer::HeuristicTokenizer;
 use gpui::{
@@ -14,6 +14,7 @@ use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::keyboard::LONG_TEXT_CONTEXT;
+use crate::theme::type_scale::SUPPORTING_LINE_HEIGHT;
 
 actions!(long_text, [ExpandLongText]);
 
@@ -53,6 +54,7 @@ pub(crate) struct LongTextField {
     /// How tall the field is while expanded, or `None` for as tall as its parent allows.
     expanded_height: Option<Pixels>,
     expanded: bool,
+    counts_tokens: bool,
     _subscription: Subscription,
 }
 
@@ -86,6 +88,7 @@ impl LongTextField {
             selectors,
             expanded_height,
             expanded: false,
+            counts_tokens: true,
             _subscription: subscription,
         }
     }
@@ -118,13 +121,22 @@ impl LongTextField {
         cx.notify();
     }
 
-    /// The live token count shown under the text.
-    pub(crate) fn token_line(&self, cx: &App) -> String {
+    /// Omits token estimates for text that never enters the prompt.
+    pub(crate) fn hide_token_count(&mut self) {
+        self.counts_tokens = false;
+    }
+
+    /// The live token estimate, when this field counts tokens and has text.
+    pub(crate) fn token_line(&self, cx: &App) -> Option<String> {
+        let value = self.text.read(cx).value();
+        if !self.counts_tokens || value.is_empty() {
+            return None;
+        }
         // A deliberate estimate: the heuristic counts without a server round trip per edit. The
         // composer's probed `TokenCounter` gives exact counts when the server exposes a tokenizer,
         // and is the upgrade path if every long-text field should match the composer.
-        let count = HeuristicTokenizer::standard().count(self.text.read(cx).value().as_str(), 0);
-        format!("≈{count} tokens")
+        let count = HeuristicTokenizer::standard().count(value.as_str(), 0);
+        Some(format!("≈{count} tokens"))
     }
 
     /// Replaces the text, collapsed, for a field that now shows another object's text. Leaves
@@ -196,9 +208,12 @@ impl Render for LongTextField {
                     .justify_between()
                     .child(
                         div()
+                            .min_h(SUPPORTING_LINE_HEIGHT)
+                            .line_height(SUPPORTING_LINE_HEIGHT)
                             .text_sm()
+                            .whitespace_nowrap()
                             .text_color(cx.theme().muted_foreground)
-                            .child(tokens),
+                            .children(tokens),
                     )
                     .child(
                         Button::new(selectors.expand.clone())

@@ -1,4 +1,4 @@
-//! The form of the selected entry: Title, Keys and Secondary keys, Content with its token count
+//! The form of the selected entry: Title, Keys and Secondary keys, Content with a token estimate when filled
 //! and Expand, the switches, Depth and Order.
 
 use adamantine_core::worldinfo::Entry;

@@ -77,7 +77,7 @@ impl SystemPromptEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let head = DraftHead::new(&draft.name, "New system prompt", "", window, cx);
+        let head = DraftHead::new(&draft.name, "New system prompt", window, cx);
         let (body, body_changes) = long_text(&draft.content, "Body", BODY_SELECTORS, window, cx);
         Self {
             original: draft,
@@ -156,7 +156,7 @@ impl Render for SystemPromptEditor {
             room().p(PADDING).child(self.body.clone())
         } else {
             let name = Input::new(self.head.input()).readonly(self.builtin);
-            let usage = self.usage.map(|usage| {
+            let usage = self.usage.filter(|&usage| usage > 0).map(|usage| {
                 div()
                     .debug_selector(|| USAGE.to_owned())
                     .text_sm()

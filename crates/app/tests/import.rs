@@ -1508,25 +1508,17 @@ fn a_master_export_yields_one_item_per_contained_object_with_its_own_preview() {
     assert_eq!(
         items,
         [
-            (
-                INSTRUCT,
-                "Master ChatML",
-                "Instruct \u{b7} 1 stop sequence".to_owned()
-            ),
+            (INSTRUCT, "Master ChatML", "1 stop sequence".to_owned()),
             (
                 CONTEXT,
                 "Master Story",
-                "Context \u{b7} story string, 2 variables".to_owned()
+                "story string, 2 variables".to_owned()
             ),
-            (
-                SYSTEM_PROMPT,
-                "Master Prompt",
-                "System prompt \u{b7} 28 characters".to_owned()
-            ),
+            (SYSTEM_PROMPT, "Master Prompt", "28 characters".to_owned()),
             (
                 REASONING,
                 "Master Think",
-                "Reasoning \u{b7} <think>\u{2026}</think>".to_owned()
+                "<think>\u{2026}</think>".to_owned()
             ),
         ]
     );
@@ -1626,16 +1618,10 @@ fn unknown_keys_are_ignored_missing_keys_default_and_a_missing_name_takes_the_fi
 fn each_preset_kind_previews_its_content_in_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let previews = [
-        (INSTRUCT_FIXTURE, "Instruct \u{b7} 2 stop sequences"),
-        (CONTEXT_FIXTURE, "Context \u{b7} story string, 3 variables"),
-        (
-            REASONING_FIXTURE,
-            "Reasoning \u{b7} <think>\u{2026}</think>",
-        ),
-        (
-            SAMPLING_FIXTURE,
-            "Sampling \u{b7} temperature 1.2, top-p 0.9",
-        ),
+        (INSTRUCT_FIXTURE, "2 stop sequences"),
+        (CONTEXT_FIXTURE, "story string, 3 variables"),
+        (REASONING_FIXTURE, "<think>\u{2026}</think>"),
+        (SAMPLING_FIXTURE, "temperature 1.2, top-p 0.9"),
     ];
 
     for (json, preview) in previews {

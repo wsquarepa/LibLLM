@@ -68,12 +68,12 @@ pub(super) fn set_name(theme: &mut Value, name: String) {
     }
 }
 
-/// "Theme · Light" or "Theme · Dark" after the theme's mode, or "Theme" when its mode is neither.
+/// The declared mode, or an empty string when the mode is unrecognised or missing.
 pub(super) fn preview(theme: &Value) -> String {
     match theme.get(MODE_KEY).and_then(Value::as_str) {
-        Some("light") => "Theme · Light".to_owned(),
-        Some("dark") => "Theme · Dark".to_owned(),
-        _ => "Theme".to_owned(),
+        Some("light") => "Light".to_owned(),
+        Some("dark") => "Dark".to_owned(),
+        _ => String::new(),
     }
 }
 

@@ -234,7 +234,7 @@ _Avoid_: find
 The modal holding every authored object: characters, personas, world books, system prompts, presets, regex rules, macros, and themes.
 
 **Import view**:
-The Library's review step for imported files: one row per item with its detected kind, name and preview, where name collisions are resolved before anything is stored.
+The Library's review step for imported files: one row per item with its detected kind, name and preview, where name collisions are resolved before anything is stored. The preview describes the item’s contents and the row’s collision choice shows whether the item will be skipped.
 
 **Settings**:
 The modal holding configuration values only. A setting that picks an authored object links into the Library to edit it.

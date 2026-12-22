@@ -11,12 +11,9 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
     })
 }
 
-/// "Instruct · N stop sequences", the count of the preset's stop sequences.
+/// "N stop sequences", the count of the preset's stop sequences.
 pub(super) fn preview(preset: &InstructPreset) -> String {
-    format!(
-        "Instruct \u{b7} {}",
-        counted(preset.stop_sequence.as_vec().len(), "stop sequence")
-    )
+    counted(preset.stop_sequence.as_vec().len(), "stop sequence")
 }
 
 /// Reads the preset from `object`, a file's top-level object or the master export's member.

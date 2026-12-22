@@ -413,10 +413,9 @@ impl ImportObject {
             Self::Context(preset) => context::preview(preset),
             Self::Reasoning(preset) => reasoning::preview(preset),
             Self::Sampling(preset) => sampling::preview(preset),
-            Self::ExportedSystemPrompt(prompt) => format!(
-                "System prompt \u{b7} {}",
+            Self::ExportedSystemPrompt(prompt) => {
                 counted(prompt.content.chars().count(), "character")
-            ),
+            }
             Self::Macro(stored) => first_line(&stored.template),
         };
         match self.left_out() {

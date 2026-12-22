@@ -11,12 +11,9 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
         .is_some_and(|object| object.contains_key("prefix") && object.contains_key("suffix"))
 }
 
-/// "Reasoning · <prefix>…<suffix>".
+/// "<prefix>…<suffix>".
 pub(super) fn preview(preset: &ReasoningPreset) -> String {
-    format!(
-        "Reasoning \u{b7} {}\u{2026}{}",
-        preset.prefix, preset.suffix
-    )
+    format!("{}\u{2026}{}", preset.prefix, preset.suffix)
 }
 
 /// Reads the preset from `object`, a file's top-level object or the master export's member.

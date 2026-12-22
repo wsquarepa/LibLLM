@@ -270,10 +270,9 @@ pub async fn run() -> anyhow::Result<()> {
         return Ok(());
     };
     let mut overrides = args.cli_overrides();
-    if !args.character.is_empty() {
+    if let Some(talkativeness) = args.talkativeness.as_deref() {
         overrides.talkativeness =
-            cli::parse_talkativeness(args.talkativeness.as_deref().unwrap_or(""))
-                .context("parsing --talkativeness")?;
+            cli::parse_talkativeness(talkativeness).context("parsing --talkativeness")?;
     }
     // The warning comes before any passkey prompt opening the database may show, so it is
     // read from the file as it stands; the settings themselves are read once the database is open.
@@ -357,7 +356,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
         Err(
             error @ (OneShotError::RoleLocked { .. }
-            | OneShotError::ScenarioLocked { .. }
+            | OneShotError::GroupSettingLocked { .. }
             | OneShotError::CharacterNotFound { .. }
             | OneShotError::SpeakerOutsideGroup { .. }
             | OneShotError::SpeakerNotInCast { .. }),

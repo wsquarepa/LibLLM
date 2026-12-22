@@ -156,11 +156,15 @@ pub enum OneShotError {
     /// A one-character chat's request did not complete, so none of the turn is stored.
     #[error("{0}")]
     Completion(ReplyFailure),
-    /// The run's scenario would change a continued group's scenario.
+    /// `flag` would change a `setting` of a continued group, which is fixed at creation.
     #[error(
-        "session {id} is a group and keeps the scenario it was created with. Leave out --scenario"
+        "session {id} is a group and keeps the {setting} it was created with. Leave out {flag}"
     )]
-    ScenarioLocked { id: String },
+    GroupSettingLocked {
+        id: String,
+        setting: &'static str,
+        flag: &'static str,
+    },
     #[error(transparent)]
     Chain(#[from] ChatError),
     /// A group reply's request did not complete. What the chain stored before it stays stored,
@@ -221,8 +225,9 @@ pub enum OneShotError {
 /// written as a line of the speaker's name, `: ` and the stored reply. A new group is stored before
 /// the chain starts, and what the chain stores stays stored when a later reply fails; the error of
 /// a failed reply names the session. In Directed mode no member replies, and a hint goes to
-/// `diagnostics`, as it does when no member is eligible. A continued group's scenario is not
-/// changed: `--scenario` is refused with [`OneShotError::ScenarioLocked`].
+/// `diagnostics`, as it does when no member is eligible. A continued group keeps its
+/// scenario, speaker mode and talkativeness: a flag for one is refused with
+/// [`OneShotError::GroupSettingLocked`].
 ///
 /// With `request.speaker` the turn is a forced group turn: that cast member replies once, with
 /// no action value changed. It is refused with [`OneShotError::SpeakerOutsideGroup`] when the
@@ -274,8 +279,15 @@ pub async fn send_one_shot(
     }
     if let Some(id) = continue_session {
         keep_continued_roles(id, &session, db, &mut overrides)?;
-        if session.is_group() && overrides.scenario.is_some() {
-            return Err(OneShotError::ScenarioLocked { id: id.to_owned() });
+        if session.is_group()
+            && overrides.characters.is_empty()
+            && let Some((setting, flag)) = group_setting_flag(&overrides)
+        {
+            return Err(OneShotError::GroupSettingLocked {
+                id: id.to_owned(),
+                setting,
+                flag,
+            });
         }
     }
     let instruct = match overrides.template.as_deref() {
@@ -616,6 +628,21 @@ fn keep_continued_roles(
         overrides.persona = None;
     }
     Ok(())
+}
+
+/// The first group setting that `overrides` gives, with the `admc` flag that gives it.
+fn group_setting_flag(overrides: &CliOverrides) -> Option<(&'static str, &'static str)> {
+    [
+        (overrides.scenario.is_some(), "scenario", "--scenario"),
+        (overrides.chat_mode.is_some(), "speaker mode", "--chat-mode"),
+        (
+            !overrides.talkativeness.is_empty(),
+            "talkativeness",
+            "--talkativeness",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(given, setting, flag)| given.then_some((setting, flag)))
 }
 
 /// The member of the group `session`'s cast named `name`. Errors with

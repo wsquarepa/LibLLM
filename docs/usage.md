@@ -242,7 +242,7 @@ If the reply breaks off, `admc` prints why and exits with status 1, and neither 
 
 When the next message would take a continued session past `[summarization] trigger_percent` of its context, `admc` condenses the older messages into a summary first, as the desktop app does, and says so on stderr. If condensing fails, it prints a warning and sends with the oldest messages left out, and the exit status is still 0. `--no-summarize` skips condensing for one run.
 
-A session keeps the persona and characters it was created with, so `--continue` with `-p` or `-c` is accepted only when it names the session's own, and otherwise exits with status 2. A session whose characters were all deleted instead takes `-c` and saves its turn as a new session with them.
+A session keeps the persona and characters it was created with, so `--continue` with `-p` or `-c` is accepted only when it names the session's own, and otherwise exits with status 2. A group also keeps its settings: `--continue` with `--scenario`, `--chat-mode` or `--talkativeness` exits with status 2. A session whose characters were all deleted instead takes `-c` and saves its turn as a new session with them.
 
 ### Group chats from the terminal
 

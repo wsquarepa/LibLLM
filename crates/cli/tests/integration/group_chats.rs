@@ -571,7 +571,7 @@ async fn directed_mode_without_a_speaker_posts_the_message_prints_no_reply_and_h
 }
 
 #[tokio::test]
-async fn continuing_a_group_with_another_cast_persona_or_scenario_exits_2_and_changes_nothing() {
+async fn continuing_a_group_with_another_cast_persona_or_setting_exits_2_and_changes_nothing() {
     let ws = workspace_with(
         &[("alice", "Alice"), ("bob", "Bob"), ("carol", "Carol")],
         Some("me"),
@@ -622,17 +622,28 @@ async fn continuing_a_group_with_another_cast_persona_or_scenario_exits_2_and_ch
         &["--continue", &group, "-p", "you", "-m", "x"],
     )
     .await;
-    let rescene = run(
-        ws.path(),
-        &server,
-        &["--continue", &group, "--scenario", "A cave.", "-m", "x"],
-    )
-    .await;
+    let mut refused = vec![recast, repersona];
+    for (flag, value, kept) in [
+        ("--scenario", "A cave.", "scenario"),
+        ("--chat-mode", "round-robin", "speaker mode"),
+        ("--talkativeness", "alice=0.9", "talkativeness"),
+    ] {
+        let output = run(
+            ws.path(),
+            &server,
+            &["--continue", &group, flag, value, "-m", "x"],
+        )
+        .await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("keeps the {kept} it was created with"))
+                && stderr.contains(flag),
+            "{flag}: {stderr}"
+        );
+        refused.push(output);
+    }
 
-    assert!(
-        String::from_utf8_lossy(&rescene.stderr).contains("keeps the scenario it was created with")
-    );
-    for output in [&recast, &repersona, &rescene] {
+    for output in &refused {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
         assert!(output.stdout.is_empty());

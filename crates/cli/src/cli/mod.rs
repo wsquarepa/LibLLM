@@ -461,11 +461,11 @@ pub struct Args {
     #[arg(short = 'c', long, requires = "persona", num_args = 1)]
     pub character: Vec<String>,
 
-    /// Speaker mode of a group chat: how the next speaker is picked
-    #[arg(long, value_enum, default_value_t = ChatModeArg::ActionValue)]
-    pub chat_mode: ChatModeArg,
+    /// Speaker mode of a new group chat: how the next speaker is picked [default: action-value]
+    #[arg(long, value_enum)]
+    pub chat_mode: Option<ChatModeArg>,
 
-    /// Per-character talkativeness override (e.g. "alice=0.7,bob=0.3")
+    /// Per-character talkativeness of a new group chat (e.g. "alice=0.7,bob=0.3")
     #[arg(long)]
     pub talkativeness: Option<String>,
 
@@ -554,11 +554,7 @@ impl Args {
             system_prompt: self.system_prompt.clone(),
             persona: self.persona.clone(),
             characters: self.character.clone(),
-            chat_mode: if !self.character.is_empty() {
-                Some(self.chat_mode.into())
-            } else {
-                None
-            },
+            chat_mode: self.chat_mode.map(Into::into),
             scenario: self.scenario.clone(),
             talkativeness: HashMap::new(),
             author_note: self.note.clone(),
@@ -619,12 +615,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_mode_default_action_value() {
-        let args = Args::try_parse_from(["admc", "-c", "alice", "-c", "bob", "-p", "me"]).unwrap();
-        assert!(matches!(args.chat_mode, ChatModeArg::ActionValue));
-    }
-
-    #[test]
     fn chat_mode_weighted_random_parses() {
         let args = Args::try_parse_from([
             "admc",
@@ -638,7 +628,7 @@ mod tests {
             "weighted-random",
         ])
         .unwrap();
-        assert!(matches!(args.chat_mode, ChatModeArg::WeightedRandom));
+        assert!(matches!(args.chat_mode, Some(ChatModeArg::WeightedRandom)));
     }
 
     #[test]
@@ -655,6 +645,6 @@ mod tests {
             "directed",
         ])
         .unwrap();
-        assert!(matches!(args.chat_mode, ChatModeArg::Directed));
+        assert!(matches!(args.chat_mode, Some(ChatModeArg::Directed)));
     }
 }

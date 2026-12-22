@@ -85,7 +85,7 @@ impl EventEmitter<EditorEvent> for SamplingEditor {}
 impl SamplingEditor {
     /// A form that starts as `original` and is unchanged until the user changes it.
     pub(super) fn new(original: PresetDraft, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let head = DraftHead::new(&original.name, NEW_PRESET_TITLE, "Preset name", window, cx);
+        let head = DraftHead::new(&original.name, NEW_PRESET_TITLE, window, cx);
         let mut subscriptions = Vec::new();
         let rows = Parameter::ALL.map(|parameter| {
             let range = parameter.slider();

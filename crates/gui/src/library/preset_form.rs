@@ -60,13 +60,7 @@ impl<T: GlobalPreset + Into<AnyPreset>> PresetForm<T> {
         window: &mut Window,
         cx: &mut Context<E>,
     ) -> Self {
-        let head = DraftHead::new(
-            original.preset.name(),
-            NEW_PRESET_TITLE,
-            "Preset name",
-            window,
-            cx,
-        );
+        let head = DraftHead::new(original.preset.name(), NEW_PRESET_TITLE, window, cx);
         let (preview, relay) = editor_preview(original.preset.clone().into(), window, cx);
         Self {
             original,

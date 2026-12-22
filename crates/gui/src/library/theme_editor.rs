@@ -177,7 +177,7 @@ impl EventEmitter<EditorEvent> for ThemeEditor {}
 
 impl ThemeEditor {
     pub(super) fn new(start: ThemeStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let head = DraftHead::new(&start.name, NEW_THEME_TITLE, "Theme name", window, cx);
+        let head = DraftHead::new(&start.name, NEW_THEME_TITLE, window, cx);
         let colours = cx.new(|cx| ThemeColours::new(&start.theme, &BASE_COLOURS, window, cx));
         let colour_changes =
             cx.subscribe(&colours, |editor: &mut Self, _, _: &ColourChanged, cx| {

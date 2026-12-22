@@ -31,7 +31,6 @@ use adamantine_gui::keyboard::{
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
@@ -176,14 +175,6 @@ fn book_row(id: Uuid) -> &'static str {
     leak(object_selector(Kind::WorldBook, id))
 }
 
-fn book_details(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<[String; 3]> {
-    library(view, visual).read_with(visual, |library, _| library.world_book_details())
-}
-
-fn details(counts: &str, chats: &str, switch: &str) -> Option<[String; 3]> {
-    Some([counts.to_owned(), chats.to_owned(), switch.to_owned()])
-}
-
 #[gpui::test]
 async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboard(
     cx: &mut TestAppContext,
@@ -195,33 +186,24 @@ async fn the_world_book_list_is_in_name_order_filtered_and_driven_by_the_keyboar
 
     assert_eq!(
         row_labels(&view, &visual),
-        ["Alpha, 3 entries", "beta, 1 entry", "Coastline, 0 entries"]
+        [
+            "Alpha, 3 entries, 2 enabled",
+            "beta, 1 entry, 1 enabled",
+            "Coastline, 0 entries, 0 enabled"
+        ]
     );
     press(&mut visual, filter_shortcut());
     type_into_focus(&mut visual, "COAST");
-    assert_eq!(row_labels(&view, &visual), ["Coastline, 0 entries"]);
+    assert_eq!(
+        row_labels(&view, &visual),
+        ["Coastline, 0 entries, 0 enabled"]
+    );
     press(&mut visual, "ctrl-a backspace");
 
     click(&mut visual, book_row(books.alpha));
     assert_eq!(selected_row(&view, &visual), Some(books.alpha));
-    assert_eq!(
-        book_details(&view, &visual),
-        details(
-            "3 entries, 2 enabled",
-            "Used by 1 session",
-            "Attach Alpha to every session"
-        )
-    );
     press(&mut visual, "down");
     assert_eq!(selected_row(&view, &visual), Some(books.beta));
-    assert_eq!(
-        book_details(&view, &visual),
-        details(
-            "1 entry, 1 enabled",
-            "Used by no sessions",
-            "Attach beta to every session"
-        )
-    );
     press(&mut visual, "down");
     assert_eq!(selected_row(&view, &visual), Some(books.coastline));
     press(&mut visual, "up up");
@@ -344,12 +326,12 @@ async fn a_duplicate_takes_the_next_free_copy_name_and_no_attachments(cx: &mut T
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "Alpha, 3 entries",
-            "Alpha (copy 2), 3 entries",
-            "Alpha (copy 3), 3 entries",
-            "alpha (COPY), 0 entries",
-            "beta, 1 entry",
-            "Coastline, 0 entries"
+            "Alpha, 3 entries, 2 enabled",
+            "Alpha (copy 2), 3 entries, 2 enabled",
+            "Alpha (copy 3), 3 entries, 2 enabled",
+            "alpha (COPY), 0 entries, 0 enabled",
+            "beta, 1 entry, 1 enabled",
+            "Coastline, 0 entries, 0 enabled"
         ]
     );
 }
@@ -401,9 +383,9 @@ async fn renaming_a_book_keeps_its_attachments_and_refuses_a_name_taken_in_any_c
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "beta, 1 entry",
-            "Coastline, 0 entries",
-            "Middle Earth, 3 entries"
+            "beta, 1 entry, 1 enabled",
+            "Coastline, 0 entries, 0 enabled",
+            "Middle Earth, 3 entries, 2 enabled"
         ]
     );
     press(&mut visual, "up");
@@ -489,7 +471,10 @@ async fn deleting_a_book_asks_with_its_counts_and_removes_it_from_every_chat_and
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
         row_labels(&view, &visual),
-        ["beta, 1 entry", "Coastline, 0 entries"]
+        [
+            "beta, 1 entry, 1 enabled",
+            "Coastline, 0 entries, 0 enabled"
+        ]
     );
     assert_eq!(chats_with(books.alpha), 0);
     assert!(attached_books(&books.with_alpha).is_empty());
@@ -588,7 +573,7 @@ async fn each_book_row_has_a_context_menu_by_pointer_and_by_keyboard(cx: &mut Te
     activate_focused(&mut visual);
     assert_eq!(menu_row(&view, &visual), None);
     assert!(
-        row_labels(&view, &visual).contains(&"beta (copy), 1 entry".to_owned()),
+        row_labels(&view, &visual).contains(&"beta (copy), 1 entry, 1 enabled".to_owned()),
         "{:?}",
         row_labels(&view, &visual)
     );
@@ -855,7 +840,7 @@ async fn a_book_opens_in_the_editor_from_its_menu_its_row_and_a_double_click(
         editor_open(&view, &visual),
         "the menu's first entry is Edit"
     );
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(
         !editor_open(&view, &visual),
         "an unchanged draft leaves at once"
@@ -864,7 +849,7 @@ async fn a_book_opens_in_the_editor_from_its_menu_its_row_and_a_double_click(
     click(&mut visual, book_row(atlas));
     press(&mut visual, "enter");
     assert!(editor_open(&view, &visual), "Enter on the list edits");
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
 
     double_click(&mut visual, book_row(atlas));
     assert!(editor_open(&view, &visual), "a double click edits");
@@ -921,7 +906,7 @@ async fn a_name_that_is_empty_or_taken_is_refused_inline_and_nothing_is_stored(
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_book(atlas).name, "Atlas of the coast");
     assert!(
-        row_labels(&view, &visual).contains(&"Atlas of the coast, 3 entries".to_owned()),
+        row_labels(&view, &visual).contains(&"Atlas of the coast, 3 entries, 3 enabled".to_owned()),
         "{:?}",
         row_labels(&view, &visual)
     );
@@ -987,12 +972,7 @@ async fn leaving_a_changed_draft_by_any_route_asks_first(cx: &mut TestAppContext
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
 
-    for route in [
-        Route::Back,
-        Route::Cancel,
-        Route::Escape,
-        Route::CloseButton,
-    ] {
+    for route in [Route::Cancel, Route::Escape, Route::CloseButton] {
         edit_book(&mut visual, atlas);
         type_into(&mut visual, ENTRY_TITLE_SELECTOR, "Changed");
 
@@ -1029,7 +1009,7 @@ async fn saving_from_the_guard_stores_the_draft_and_returns_to_the_list(cx: &mut
     edit_book(&mut visual, atlas);
     type_into(&mut visual, ENTRY_TITLE_SELECTOR, "Changed");
 
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     click(&mut visual, UNSAVED_SAVE_SELECTOR);
 
     assert!(!editor_open(&view, &visual));
@@ -1385,7 +1365,7 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
 
     assert_eq!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "≈4 tokens"
+        Some("≈4 tokens".to_owned())
     );
     replace_text(
         &mut visual,
@@ -1394,7 +1374,7 @@ async fn expand_fills_the_editor_with_the_content_and_escape_returns_to_the_form
     );
     assert_ne!(
         editor_value(&view, &visual, |editor, cx| editor.token_line(cx)),
-        "≈4 tokens",
+        Some("≈4 tokens".to_owned()),
         "the count follows the text"
     );
 
@@ -1530,7 +1510,7 @@ async fn a_narrow_list_of_entries_scrolls_with_the_name_and_follows_the_arrows(
         press(&mut visual, "down");
     }
 
-    let header = bounds_of(&mut visual, EDITOR_BACK_SELECTOR);
+    let header = bounds_of(&mut visual, LIBRARY_CLOSE_SELECTOR);
     let tools = bounds_of(&mut visual, NEW_ENTRY_SELECTOR);
     let top = header.bottom().max(tools.bottom());
     let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR).top();
@@ -1564,10 +1544,10 @@ async fn escape_keeps_the_focus_in_the_form_or_takes_it_to_the_list_across_the_w
     press(&mut visual, "escape");
     assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::EntryList));
 
-    // Two steps back from Title are the Library's own buttons, then come Save, Cancel and Entries.
-    for steps in 3..=5 {
+    // Escape outside the form still goes to the entry list.
+    for steps in 3..=4 {
         press(&mut visual, "enter");
-        press(&mut visual, &["shift-tab"; 5][..steps].join(" "));
+        press(&mut visual, &["shift-tab"; 4][..steps].join(" "));
         assert_eq!(editor_part(&view, &mut visual), None, "{steps} back");
         press(&mut visual, "escape");
         assert!(editor_open(&view, &visual), "{steps} back");
@@ -1771,7 +1751,7 @@ async fn deleting_under_a_filter_selects_the_next_shown_entry(cx: &mut TestAppCo
     edit_book(&mut visual, books.coastline);
     assert_eq!(
         form_placeholder(&view, &visual),
-        Some("No entries. Add one with + New entry."),
+        Some("No entries."),
         "a book without entries says so"
     );
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
@@ -1832,7 +1812,7 @@ async fn import_in_world_books_reads_the_files_as_world_books_and_lists_the_new_
     commit_import(&view, &mut visual);
     click(&mut visual, IMPORT_BACK_SELECTOR);
     wait_until(&mut visual, |visual| {
-        row_labels(&view, visual).contains(&"Lore, 2 entries".to_owned())
+        row_labels(&view, visual).contains(&"Lore, 2 entries, 2 enabled".to_owned())
     });
     assert_eq!(
         stored_book_named("lore").map(|book| contents(&book)),

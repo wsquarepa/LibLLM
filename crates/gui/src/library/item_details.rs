@@ -12,25 +12,19 @@ use uuid::Uuid;
 
 use super::detail::marked;
 use super::editor::editor_error;
-use super::items::{Item, entry_count, kept_reason};
+use super::items::{Item, kept_reason};
 use super::regex_list::{scope_label, target_label};
 use super::request::LibraryRequest;
 use super::theme_list::{COLOUR_LABELS, ListedTheme, swatch};
 use super::turn_prompt_preview::TurnPromptPreviewPane;
 use super::{Library, usage_label};
 use crate::detail_panel::{self, section_label};
-use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
 pub const WORLD_BOOK_GLOBAL_SELECTOR: &str = "library-world-book-global";
 pub const WORLD_BOOK_NOTE_SELECTOR: &str = "library-world-book-note";
-pub const GLOBAL_PRESET_BADGES_SELECTOR: &str = "library-global-preset-badges";
 
 const NO_REPLACEMENT: &str = "Nothing: matches are removed";
-
-fn counts_line(book: &WorldBookSummary) -> String {
-    format!("{}, {} enabled", entry_count(book.entries), book.enabled)
-}
 
 fn switch_label(book: &WorldBookSummary) -> String {
     format!("Attach {} to every session", book.name)
@@ -58,9 +52,6 @@ fn rule_details(rule: &RegexRule, cx: &App) -> Vec<AnyElement> {
     } else {
         monospace(&rule.replacement, cx)
     };
-    let enabled = div()
-        .text_size(SUPPORTING_SIZE)
-        .child(if rule.enabled { "On" } else { "Off" });
     [
         ("PATTERN", monospace(&rule.pattern, cx)),
         ("REPLACEMENT", replacement),
@@ -72,7 +63,6 @@ fn rule_details(rule: &RegexRule, cx: &App) -> Vec<AnyElement> {
             "TARGETS",
             lines(rule.targets.iter().copied().map(target_label), cx),
         ),
-        ("ENABLED", enabled),
     ]
     .into_iter()
     .flat_map(|(label, contents)| [section_label(label, cx), contents])
@@ -91,10 +81,7 @@ fn theme_details(theme: &ListedTheme, cx: &App) -> Vec<AnyElement> {
                     .child(detail_panel::hint(label, cx))
                     .child(swatch(selector, label, colour, cx).w_full().h(px(32.)))
             });
-            std::iter::once(detail_panel::hint(mode_label(preview.mode), cx))
-                .chain(colours)
-                .map(IntoElement::into_any_element)
-                .collect()
+            colours.map(IntoElement::into_any_element).collect()
         }
         ListedTheme::Invalid { error, .. } => vec![
             div()
@@ -107,19 +94,6 @@ fn theme_details(theme: &ListedTheme, cx: &App) -> Vec<AnyElement> {
 }
 
 impl Library {
-    /// What the panel says about the World book at the cursor: its entry counts, how many sessions
-    /// use it and the accessible label of its switch.
-    pub fn world_book_details(&self) -> Option<[String; 3]> {
-        match self.browser.selected()? {
-            Item::WorldBook(book) => Some([
-                counts_line(book),
-                usage_label(book.chats),
-                switch_label(book),
-            ]),
-            _ => None,
-        }
-    }
-
     /// The preview the details of an instruct, context or reasoning preset show.
     pub fn detail_preview(&self) -> &Entity<TurnPromptPreviewPane> {
         &self.detail_preview
@@ -183,21 +157,11 @@ impl Library {
                     .map(IntoElement::into_any_element)
                     .collect()
             }
-            Item::GlobalPreset(entry) => {
-                let badges = Some(self.badges(entry, cx)).filter(|badges| !badges.is_empty());
-                let badges = badges.map(|badges| {
-                    marked(
-                        GLOBAL_PRESET_BADGES_SELECTOR,
-                        detail_panel::hint(badges, cx),
-                    )
-                });
-                badges
-                    .into_iter()
-                    .chain(kept)
-                    .map(IntoElement::into_any_element)
-                    .chain([self.detail_preview.clone().into_any_element()])
-                    .collect()
-            }
+            Item::GlobalPreset(_) => kept
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .chain([self.detail_preview.clone().into_any_element()])
+                .collect(),
             Item::SystemPrompt(entry) => vec![
                 div()
                     .text_sm()
@@ -248,9 +212,14 @@ impl Library {
                 .text_color(cx.theme().danger)
                 .child(note)
         });
+        let usage = if book.global && book.chats == 0 {
+            // Reserve a line so toggling the switch leaves it under the pointer.
+            "\u{a0}".to_owned()
+        } else {
+            usage_label(book.chats)
+        };
         [
-            detail_panel::hint(counts_line(book), cx),
-            detail_panel::hint(usage_label(book.chats), cx),
+            detail_panel::hint(usage, cx),
             marked(WORLD_BOOK_GLOBAL_SELECTOR, switch),
         ]
         .map(IntoElement::into_any_element)

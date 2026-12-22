@@ -102,7 +102,6 @@ pub const PICTURE_ERROR_SELECTOR: &str = "library-picture-error";
 pub const EMPTY_SELECTOR: &str = "library-empty";
 pub const FIRST_MESSAGE_SELECTOR: &str = "library-first-message";
 pub const NEW_SELECTOR: &str = "library-new";
-pub const EMPTY_NEW_SELECTOR: &str = "library-empty-new";
 pub const IMPORT_SELECTOR: &str = "library-import";
 pub const FILTER_SELECTOR: &str = "library-filter";
 
@@ -822,19 +821,18 @@ impl Library {
         header_bar(title, close, cx)
     }
 
-    /// The header over what is open in place of the list, with `back`, the way back to that, and
-    /// the `trail` that leads to what is open.
-    fn header_back(&self, back: Button, trail: String, cx: &Context<Self>) -> Div {
+    /// The header over the open editor or import, with an optional way to the list.
+    fn breadcrumb_header(&self, back: Option<Button>, trail: String, cx: &Context<Self>) -> Div {
         let trail = SharedString::from(trail);
         let title = h_flex()
             .gap(HEADER_GAP)
-            .child(
+            .children(back.map(|back| {
                 back.small()
                     .ghost()
                     .flex_shrink_0()
                     .icon(IconName::ArrowLeft)
-                    .label("Back"),
-            )
+                    .label("Back")
+            }))
             .child(
                 div()
                     .id("library-breadcrumb")
@@ -919,11 +917,11 @@ impl Library {
                     | Kind::SamplingPreset
                     | Kind::InstructPreset
                     | Kind::ContextPreset
-                    | Kind::ReasoningPreset
-                    | Kind::SystemPrompt => Act::Rename,
+                    | Kind::ReasoningPreset => Act::Rename,
                     Kind::Character
                     | Kind::Persona
                     | Kind::RegexRule
+                    | Kind::SystemPrompt
                     | Kind::Macro
                     | Kind::Theme => Act::Edit,
                 };
@@ -1045,7 +1043,7 @@ impl Render for Library {
 
         let overlay = self.drop_overlay(window, cx);
         let (header, body) = match (&self.editor, &self.import) {
-            (Some(editor), _) => (self.editor_header(cx), self.editor_body(editor, cx)),
+            (Some(editor), _) => (self.editor_header(editor, cx), self.editor_body(editor, cx)),
             (None, Some(import)) => (
                 self.import_header(import, cx),
                 room().child(import.view.clone()),

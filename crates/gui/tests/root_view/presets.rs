@@ -121,7 +121,7 @@ async fn the_preset_list_is_in_name_order_filtered_and_driven_by_the_keyboard(
     );
     assert_eq!(editor_name(&view, &visual), "Creative");
     assert_eq!(editor_value(&view, &visual, Parameter::Temperature), "1.3");
-    assert!(rendered(&mut visual, EDITOR_BACK_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, EDITOR_BACK_SELECTOR), None);
     assert_eq!(
         rendered(&mut visual, leak(rail_selector(Kind::SamplingPreset))),
         None,
@@ -134,12 +134,10 @@ async fn leaving_an_unchanged_draft_asks_nothing(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
 
-    for route in [EDITOR_BACK_SELECTOR, EDITOR_CANCEL_SELECTOR] {
-        edit_from_list(&mut visual, creative);
-        click(&mut visual, route);
-        assert_eq!(editor_breadcrumb(&view, &visual), None, "{route}");
-        assert!(!guard_open(&mut visual), "{route}");
-    }
+    edit_from_list(&mut visual, creative);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert!(!guard_open(&mut visual));
     edit_from_list(&mut visual, creative);
     set_parameter(&mut visual, Parameter::Temperature, "1.30");
     press(&mut visual, "escape");
@@ -299,12 +297,7 @@ async fn every_way_out_of_a_changed_draft_asks_first(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, creative) = open_preset_library(cx, WIDE_WINDOW);
 
-    for route in [
-        Route::Back,
-        Route::Cancel,
-        Route::Escape,
-        Route::CloseButton,
-    ] {
+    for route in [Route::Cancel, Route::Escape, Route::CloseButton] {
         edit_from_list(&mut visual, creative);
         set_parameter(&mut visual, Parameter::Temperature, "0.1");
 
@@ -441,7 +434,7 @@ async fn a_save_from_the_guard_that_is_refused_keeps_the_editor(cx: &mut TestApp
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     type_into_focus(&mut visual, "Default");
 
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     click(&mut visual, UNSAVED_SAVE_SELECTOR);
 
     assert!(!guard_open(&mut visual));
@@ -1372,6 +1365,66 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
         "{:?}",
         row_labels(&view, &visual)
     );
+}
+
+#[gpui::test]
+async fn system_same_as_user_disables_both_system_fields_in_place(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
+    let editor = library(&view, &visual).read_with(&visual, |library, _| {
+        library
+            .editor::<InstructEditor>()
+            .expect("the editor is open")
+    });
+    let fields = [InstructField::SystemSequence, InstructField::SystemSuffix];
+    let selectors = fields.map(instruct_field_selector);
+
+    for selector in selectors {
+        click_in_instruct_editor(&mut visual, selector);
+        keys(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, selector);
+    }
+    let show_system = |visual: &mut VisualTestContext| {
+        let footer = bounds_of(visual, EDITOR_CANCEL_SELECTOR);
+        let form_x = bounds_of(visual, EDITOR_NAME_SELECTOR).center().x;
+        visual.simulate_event(ScrollEvent {
+            position: point(form_x, footer.top() - px(40.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(2000.))),
+            ..ScrollEvent::default()
+        });
+        visual.run_until_parked();
+    };
+    show_system(&mut visual);
+    let before = selectors.map(|selector| bounds_of(&mut visual, selector));
+    click_in_instruct_editor(&mut visual, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR);
+    show_system(&mut visual);
+    assert_eq!(
+        selectors.map(|selector| bounds_of(&mut visual, selector)),
+        before
+    );
+
+    for (field, selector) in fields.into_iter().zip(selectors) {
+        click(&mut visual, selector);
+        type_into_focus(&mut visual, "ignored");
+        assert_eq!(
+            editor.read_with(&visual, |editor, cx| editor.value(field, cx)),
+            selector
+        );
+    }
+
+    click_in_instruct_editor(&mut visual, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR);
+    show_system(&mut visual);
+    for (field, selector) in fields.into_iter().zip(selectors) {
+        click(&mut visual, selector);
+        keys(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "editable again");
+        assert_eq!(
+            editor.read_with(&visual, |editor, cx| editor.value(field, cx)),
+            "editable again"
+        );
+    }
 }
 
 fn instruct_preview(

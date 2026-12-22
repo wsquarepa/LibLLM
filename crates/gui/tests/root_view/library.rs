@@ -24,13 +24,15 @@ use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KE
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
-use adamantine_gui::library::editor::{EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR};
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
+};
 use adamantine_gui::library::macro_editor::MacroEditor;
 use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_NEW_SELECTOR,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     EMPTY_SELECTOR as LIBRARY_EMPTY_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
     IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
@@ -361,25 +363,21 @@ async fn library_toolbar_names_the_kind_and_offers_import_for_cards_and_new_for_
 }
 
 #[gpui::test]
-async fn an_empty_library_kind_shows_its_message_and_new_in_place_of_its_cards(
-    cx: &mut TestAppContext,
-) {
+async fn an_empty_library_kind_shows_its_message_and_keeps_toolbar_new(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) = open_library(cx, many_characters_startup(1), WIDE_WINDOW);
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
-    for selector in [LIBRARY_NEW_SELECTOR, EMPTY_NEW_SELECTOR] {
-        assert!(rendered(&mut visual, selector).is_some(), "{selector}");
-    }
+    assert!(rendered(&mut visual, LIBRARY_NEW_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, LIBRARY_DETAIL_SELECTOR), None);
-    // The filter, the toolbar's Import and New, the empty space's New, the rail and Close.
-    assert_eq!(tab_stop_count(&mut visual), 6);
+    // The filter, the toolbar's Import and New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 5);
 }
 
 #[gpui::test]
-async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut TestAppContext) {
+async fn toolbar_new_opens_an_editor_in_an_empty_library_kind(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
     drop(set_up_plaintext(&dir).expect("plaintext database is created"));
@@ -396,12 +394,9 @@ async fn an_empty_library_kind_with_new_offers_it_in_place_of_the_list(cx: &mut 
         rendered(visual, LIBRARY_EMPTY_SELECTOR).is_some()
     });
 
-    let empty = bounds_of(&mut visual, LIBRARY_EMPTY_SELECTOR);
-    let create = bounds_of(&mut visual, EMPTY_NEW_SELECTOR);
-    assert!(empty.contains(&create.center()));
-    // The filter, the toolbar's New, the empty space's New, the rail and Close.
-    assert_eq!(tab_stop_count(&mut visual), 5);
-    click(&mut visual, EMPTY_NEW_SELECTOR);
+    // The filter, the toolbar's New, the rail and Close.
+    assert_eq!(tab_stop_count(&mut visual), 4);
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
     assert!(editor_breadcrumb(&view, &visual).is_some());
 }
 
@@ -413,7 +408,6 @@ async fn a_library_filter_with_no_match_is_not_an_empty_kind(cx: &mut TestAppCon
     type_text(&mut visual, "zzz");
 
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, EMPTY_NEW_SELECTOR), None);
 }
 
 #[gpui::test]
@@ -1275,7 +1269,11 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     db.insert_session("plain", &Session::default(), None)
         .unwrap();
     link_prompt_for_fixture(created.id);
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
     let row = system_prompt_row(created.id);
+    wait_until(&mut visual, |visual| rendered(visual, row).is_some());
     click(&mut visual, row);
     keys(&mut visual, "f2");
     assert!(rendered(&mut visual, PROMPT_USAGE).is_some());
@@ -1405,7 +1403,12 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
     wait_until(&mut visual, |visual| rendered(visual, assistant).is_some());
     click(&mut visual, assistant);
     keys(&mut visual, "f2");
-    assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant")
+    );
+    assert_eq!(rendered(&mut visual, EDITOR_BACK_SELECTOR), None);
+    keys(&mut visual, "escape");
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -1438,7 +1441,7 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
 }
 
 #[gpui::test]
-async fn system_prompt_shortcuts_work_from_the_filter_and_back_returns_to_the_list(
+async fn system_prompt_shortcuts_work_from_the_filter_and_cancel_returns_to_the_list(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -1449,13 +1452,12 @@ async fn system_prompt_shortcuts_work_from_the_filter_and_back_returns_to_the_li
     wait_until(&mut visual, |visual| rendered(visual, assistant).is_some());
     click(&mut visual, assistant);
     click(&mut visual, LIBRARY_FILTER_SELECTOR);
-
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / Assistant (copy)")
     );
-    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert!(!library_closed(&view, &visual));
 

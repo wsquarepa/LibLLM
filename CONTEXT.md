@@ -59,7 +59,7 @@ A reply from a named cast member, asked for with `@Name`, `admc --speaker` or th
 ### Prompt shaping
 
 **Character card**:
-An imported character definition (name, description, scenario, greetings) that the model speaks as. Its description is the model-facing definition; its human-facing summary, shown in the app, is its About text.
+An imported character definition (name, description, scenario, greetings) that the model speaks as. Its description is the model-facing definition; its human-facing summary, shown in the app, is its About text. About never enters the prompt.
 _Avoid_: bot, agent
 
 **Authored object**:
@@ -92,7 +92,7 @@ One item of a world book: its keys, its content, and the depth and order at whic
 _Avoid_: lore item, world info
 
 **Global world book**:
-A world book attached to every session by the "Attach to every session" switch in its Library detail panel, in addition to each session's own attachments.
+A world book attached to every session by the "Attach to every session" switch in its Library detail panel, in addition to each session's own attachments. The usage count in the panel measures only direct attachments and is hidden for a global World book with none.
 _Avoid_: default world book
 
 **Active entry**:

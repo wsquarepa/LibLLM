@@ -11,8 +11,7 @@ use gpui_kit_assets::IconName;
 use super::grid::Layout;
 use super::request::LibraryRequest;
 use super::{
-    EMPTY_NEW_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Library, LibraryEvent,
-    NEW_SELECTOR,
+    EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Library, LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
@@ -20,7 +19,6 @@ use crate::tooltip::tooltipped;
 pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 const GAP: Pixels = px(8.);
-const EMPTY_GAP: Pixels = px(12.);
 
 /// A toolbar button marked `selector`: its icon and `label`, or only the icon, named by its
 /// tooltip, when `icon_only`. `finish` styles the button and gives it its action.
@@ -42,13 +40,8 @@ fn toolbar_button(
 
 impl Library {
     /// New, which every kind the Library shows can create.
-    fn new_button(
-        &self,
-        selector: &'static str,
-        icon_only: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        toolbar_button(selector, IconName::Plus, "New", icon_only, |button| {
+    fn new_button(&self, icon_only: bool, cx: &Context<Self>) -> Stateful<Div> {
+        toolbar_button(NEW_SELECTOR, IconName::Plus, "New", icon_only, |button| {
             button
                 .primary()
                 .on_click(cx.listener(|library, _, window, cx| library.new_item(window, cx)))
@@ -110,7 +103,7 @@ impl Library {
             )
             .children(self.restore_deleted_button(icon_only, cx))
             .children(self.import_button(icon_only, cx))
-            .child(self.new_button(NEW_SELECTOR, icon_only, cx))
+            .child(self.new_button(icon_only, cx))
     }
 
     /// What stands where the cards or rows would, for a kind with nothing stored.
@@ -122,12 +115,10 @@ impl Library {
             .min_h_0()
             .items_center()
             .justify_center()
-            .gap(EMPTY_GAP)
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.browser.kind.empty_label()),
             )
-            .child(self.new_button(EMPTY_NEW_SELECTOR, false, cx))
     }
 }

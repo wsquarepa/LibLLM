@@ -133,8 +133,8 @@ impl RegexEditor {
     ) -> Self {
         original.rule.name = original.rule.name.trim().to_owned();
         let rule = &original.rule;
-        let head = DraftHead::new(&rule.name, NEW_RULE_TITLE, "Rule name", window, cx);
-        let pattern = cx.new(|cx| InputState::new(window, cx).placeholder("Pattern"));
+        let head = DraftHead::new(&rule.name, NEW_RULE_TITLE, window, cx);
+        let pattern = cx.new(|cx| InputState::new(window, cx));
         pattern.update(cx, |pattern, cx| {
             pattern.set_value(rule.pattern.clone(), window, cx);
         });

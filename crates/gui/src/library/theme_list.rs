@@ -9,7 +9,9 @@ use std::sync::Arc;
 use adamantine_app::theme_store::{Mode, same_theme_name};
 use adamantine_core::config::{AppearanceConfig, ThemeChoice};
 use adamantine_core::text::{copy_name, error_chain};
-use gpui::{App, Context, Div, Pixels, Role, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Div, Hsla, Pixels, Role, SharedString, Stateful, Window, div, prelude::*, px,
+};
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeToken, h_flex};
 
 use super::editing::{Arrival, OpenEditor};
@@ -23,8 +25,7 @@ use crate::tooltip::tooltipped;
 
 const ROW_HEIGHT: Pixels = px(60.);
 const INVALID_ROW_HEIGHT: Pixels = px(88.);
-/// The share of the text colour in a swatch's edge, which then stands apart from the panel and the
-/// selected row even where the swatch has their colour.
+/// The share of the text colour in [`swatch_edge`].
 const SWATCH_EDGE_OPACITY: f32 = 0.3;
 pub(super) const COLOUR_LABELS: [&str; 4] = ["Background", "Foreground", "Primary", "Accent"];
 
@@ -248,6 +249,12 @@ impl From<ThemeRequest> for LibraryEvent {
     }
 }
 
+/// The colour of a swatch's edge, which then stands apart from the page, the panel and the selected
+/// row even where the swatch has their colour.
+pub(super) fn swatch_edge(cx: &App) -> Hsla {
+    cx.theme().foreground.opacity(SWATCH_EDGE_OPACITY)
+}
+
 pub(super) fn swatch(
     selector: String,
     label: &'static str,
@@ -260,7 +267,7 @@ pub(super) fn swatch(
         .role(Role::Image)
         .aria_label(label)
         .border_1()
-        .border_color(cx.theme().foreground.opacity(SWATCH_EDGE_OPACITY))
+        .border_color(swatch_edge(cx))
         .rounded_sm()
         .bg(colour.background)
 }

@@ -51,7 +51,7 @@ pub(super) struct ColourField {
     colour: ColourKey,
     input: Entity<InputState>,
     picker: Entity<ColorPickerState>,
-    /// Why the input cannot be read, shown once the user left it.
+    /// Why the input cannot be read, found once the user left it and shown while they are away.
     error: Option<SharedString>,
     _subscriptions: [Subscription; 3],
 }
@@ -82,8 +82,10 @@ impl ColourField {
                 InputEvent::Blur => {
                     field.check(cx);
                     cx.emit(ColourFieldEvent::Blurred);
+                    cx.notify();
                 }
-                InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                InputEvent::Focus => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
             },
         );
         let picked = cx.subscribe_in(
@@ -217,7 +219,7 @@ fn plain_colour(value: &str) -> Option<Hsla> {
 }
 
 impl Render for ColourField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.colour.key;
         let label = self.colour.label;
         let value = self.value(cx);
@@ -229,6 +231,7 @@ impl Render for ColourField {
         let swatch = colour_swatch_selector(key);
         let input = colour_field_selector(key);
         let error = colour_error_selector(key);
+        let error_shown = self.error.clone().filter(|_| !self.is_focused(window, cx));
         v_flex().gap_1().child(
             h_flex()
                 .gap_3()
@@ -261,8 +264,8 @@ impl Render for ColourField {
                                 .debug_selector(move || input)
                                 .child(Input::new(&self.input).aria_label(label)),
                         )
-                        // Over the end of the input, which a colour is too short to reach.
-                        .children(self.error.clone().map(|message| {
+                        // Over the end of the input, so not while the user types there.
+                        .children(error_shown.map(|message| {
                             h_flex()
                                 .absolute()
                                 .top(ERROR_INSET)

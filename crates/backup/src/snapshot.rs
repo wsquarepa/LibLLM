@@ -61,6 +61,16 @@ impl Snapshot {
     }
 }
 
+/// Whether there is a database in the file `path`. An empty file counts as none: a database in use
+/// holds at least its first page, and SQLite would start a new one in it.
+pub fn holds_database(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(file) => Ok(file.len() > 0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// [`create_snapshot`], unless the database's plaintext hash matches the newest index entry's.
 /// The comparison reuses the hash the snapshot computes, so it costs no extra read.
 pub fn create_snapshot_if_changed(

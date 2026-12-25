@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use adamantine_backup::index::{backup_file_ids, load_index};
+use adamantine_backup::snapshot::holds_database;
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{
     self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set, with_suffix,
@@ -150,16 +151,6 @@ impl DatabaseLost {
             path: path.to_path_buf(),
             way_back,
         }))
-    }
-}
-
-/// Whether there is a database in the file `path`. An empty file counts as none: a database in use
-/// holds at least its first page, and SQLite would start a new one in it.
-pub(crate) fn holds_database(path: &Path) -> io::Result<bool> {
-    match std::fs::metadata(path) {
-        Ok(file) => Ok(file.len() > 0),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
     }
 }
 

@@ -24,6 +24,7 @@ use crate::index::{
 };
 use crate::kill_point;
 use crate::restore::read_backup_file;
+use crate::snapshot::holds_database;
 
 pub const JOURNAL_FILENAME: &str = ".rekey.journal";
 /// The index from before the change. Older builds copied it aside, because they saved the new
@@ -134,9 +135,12 @@ pub fn prepare_rekey(data_dir: &Path, old_keys: &KeySet, new_keys: &KeySet) -> R
 /// again.
 ///
 /// Which way to settle rests on which passkey opens the database, so `keys` are tried on it first.
-/// Without a database file, either passkey the journal names will do. With a journal, this errors
-/// with [`BackupError::RekeyJournalDamaged`] when it does not parse, with
-/// [`BackupError::RekeyJournalNoKek`] when there are no `keys`, with
+/// Without a database file, either passkey the journal names will do. Without a journal either, only
+/// the backups can show a mistyped one: while `keys` open no chain, the copy of the index that an
+/// older build left stays, since it can hold the only keys under the right one.
+///
+/// With a journal, this errors with [`BackupError::RekeyJournalDamaged`] when it does not parse,
+/// with [`BackupError::RekeyJournalNoKek`] when there are no `keys`, with
 /// [`BackupError::RekeyWrongPasskey`] when they do not open the database, and with
 /// [`BackupError::RekeyJournalUnresolvable`] when they do but the journal names another two
 /// passkeys. Each of them, and a failure to read or write a file, leaves the journal in place.
@@ -144,20 +148,23 @@ pub fn settle_rekey(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     let backups_dir = data_dir.join("backups");
     let sidecar = sidecar_path(&backups_dir);
     let journal = read_journal(&backups_dir)?;
-    if journal.is_none() && !sidecar.exists() {
+    let has_journal = journal.is_some();
+    if !has_journal && !sidecar.exists() {
         return Ok(());
     }
     let database = data_dir.join("data.db");
     let proven = match keys {
         None => Err(BackupError::RekeyJournalNoKek),
         Some(keys) if opens_database(&database, keys)? => Ok(keys.backup_key()),
-        Some(_) => Err(BackupError::RekeyWrongPasskey { database }),
+        Some(_) => Err(BackupError::RekeyWrongPasskey {
+            database: database.clone(),
+        }),
     };
     let kek = match proven {
         Ok(kek) => kek,
         // Only a sidecar, which an older build left before its journal or after removing it:
         // nothing is blocked, so it waits for the passkey that opens the database.
-        Err(_) if journal.is_none() => return Ok(()),
+        Err(_) if !has_journal => return Ok(()),
         Err(refusal) => return Err(refusal),
     };
     let current = compute_kek_fingerprint(kek);
@@ -180,13 +187,28 @@ pub fn settle_rekey(data_dir: &Path, keys: Option<&KeySet>) -> Result<()> {
     restore_headers(&backups_dir, kek)?;
     adopt_headers(&backups_dir, kek, &current)?;
     sync(&backups_dir)?;
+    let settled = load_index(&backups_dir.join("index.json"))?;
+    let opens_a_chain = settled
+        .entries
+        .iter()
+        .any(|entry| is_base_under(entry, &current));
+    if !has_journal && !opens_a_chain && !has_database(&database)? {
+        return Ok(());
+    }
     remove(&sidecar, "sidecar removed")?;
     remove(&journal_path(&backups_dir), "journal removed")
 }
 
-/// Whether `keys` open the database at `path`, or there is none. An empty file is none: it opens
-/// with any key. Only the first page is read, so damage further in does not hide which key is the
-/// right one. Damage to the first page cannot be told from a wrong key.
+fn has_database(path: &Path) -> Result<bool> {
+    holds_database(path).map_err(BackupError::io(
+        "the database could not be looked for",
+        path,
+    ))
+}
+
+/// Whether `keys` open the database at `path`, or there is none (see [`holds_database`]). Only the
+/// first page is read, so damage further in does not hide which key is the right one. Damage to the
+/// first page cannot be told from a wrong key.
 fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
     let probe = || {
         let connection =
@@ -194,11 +216,7 @@ fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
         connection.execute_batch(&keys.db_key().key_pragma())?;
         connection.query_row("PRAGMA schema_version", [], |_| Ok(()))
     };
-    let exists = path.try_exists().map_err(BackupError::io(
-        "the database could not be looked for",
-        path,
-    ))?;
-    if !exists {
+    if !has_database(path)? {
         return Ok(true);
     }
     match probe() {

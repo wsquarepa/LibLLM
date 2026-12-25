@@ -275,6 +275,31 @@ fn a_change_an_older_build_was_killed_in_settles_to_the_passkey_that_opens_the_d
 }
 
 /// Re-keys the database of `dir` the way the app does, after `prepare_rekey`.
+/// The copy of the index is the only place with the keys under the old passkey here, and without a
+/// database nothing but the backups tells a typo from the right passkey.
+#[test]
+fn a_mistyped_passkey_keeps_the_copy_of_the_index_while_the_database_is_lost() {
+    for emptied in [false, true] {
+        let dir = older_directory(&OLDER_STOPS[5]);
+        let (dir, state) = (dir.path(), format!("emptied: {emptied}"));
+        let database = dir.join("data.db");
+        if emptied {
+            std::fs::write(&database, "").unwrap();
+        } else {
+            std::fs::remove_file(&database).unwrap();
+        }
+        let copy = dir.join("backups").join(PRE_REKEY_SIDECAR);
+
+        settle_rekey(dir, Some(&keys(dir, "typo"))).unwrap();
+
+        assert!(copy.exists(), "{state}");
+        let old = keys(dir, FIXTURE_OLD);
+        settle_rekey(dir, Some(&old)).unwrap();
+        assert!(!copy.exists(), "{state}");
+        assert_points_restore(dir, &old, None, &state);
+    }
+}
+
 fn rekey_database(dir: &Path, old: &KeySet, new: &KeySet) {
     let conn = rusqlite::Connection::open(dir.join("data.db")).unwrap();
     conn.execute_batch(&old.db_key().key_pragma()).unwrap();

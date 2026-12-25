@@ -652,6 +652,38 @@ async fn what_is_typed_while_a_closing_save_runs_is_asked_about_by_the_next_clos
 }
 
 #[gpui::test]
+async fn what_is_typed_after_the_guards_save_is_asked_about_by_escape(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    press_library_button(&mut visual);
+    show_presets(&mut visual);
+    edit_from_list(&mut visual, creative);
+    let type_temperature = |visual: &mut VisualTestContext, value: &str| {
+        click_unsettled(visual, parameter_selector(Parameter::Temperature));
+        press_unsettled(visual, SELECT_ALL_KEYS);
+        type_into_focus(visual, value);
+    };
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    let held = hold_write_lock();
+    click_unsettled(&mut visual, UNSAVED_SAVE_SELECTOR);
+    type_temperature(&mut visual, "0.7");
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    click_unsettled(&mut visual, UNSAVED_SAVE_SELECTOR);
+    type_temperature(&mut visual, "0.3");
+
+    press_unsettled(&mut visual, "escape");
+    store_what_waits(held, &mut visual);
+
+    wait_until(&mut visual, guard_open);
+    assert_eq!(stored_preset(creative).params.temperature, 0.1);
+}
+
+#[gpui::test]
 async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

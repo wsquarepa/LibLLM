@@ -332,6 +332,7 @@ impl Library {
         }
         if let Some(saving) = &mut editor.saving {
             saving.leaving = Some(leave);
+            saving.saves_rest = false;
         } else if editor.form.is_dirty(cx) {
             self.ask_to_leave(leave, window, cx);
         } else {

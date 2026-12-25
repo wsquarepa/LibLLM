@@ -827,6 +827,32 @@ async fn a_backup_index_that_then_fails_for_another_reason_shows_that_failure_an
 }
 
 #[gpui::test]
+async fn a_damaged_list_keeps_the_programs_reason_under_details_at_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    std::fs::create_dir_all(adamantine_config::data_dir().join("backups"))
+        .expect("the backups folder is made");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual).is_some()
+            && rendered(visual, "settings-backup-points-status-details").is_some()
+    });
+
+    click_in_settings(&mut visual, "settings-backup-points-status-details");
+
+    assert_report_text(
+        &shown,
+        "Backup points",
+        &["Use Rebuild index", "failed to parse index file"],
+    );
+}
+
+#[gpui::test]
 async fn a_list_that_fails_to_read_for_another_reason_keeps_the_reason(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

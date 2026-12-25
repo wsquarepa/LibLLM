@@ -184,7 +184,7 @@ impl RenderOnce for FeedbackLine {
 
 /// The Details button beside text that does not show all of `report`. It opens the whole of it
 /// under the heading `title`.
-fn details_button(
+pub(crate) fn details_button(
     selector: SharedString,
     title: &'static str,
     report: SharedString,

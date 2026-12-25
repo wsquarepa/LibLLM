@@ -32,7 +32,7 @@ use gpui_kit_assets::IconName;
 use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
 use super::rows::{RowStatus, narrow_below};
 use super::{SettingsEvent, SettingsModal};
-use crate::feedback_line::{FeedbackLine, Tone, feedback_line, summed_up_line};
+use crate::feedback_line::{FeedbackLine, Tone, details_button, details_selector, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
     SETTINGS_BACKUPS_CONTEXT, cursor_index,
@@ -44,7 +44,6 @@ use crate::tooltip::tooltipped;
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
-const BACKUP_POINTS_FAILURE_SELECTOR: &str = "settings-backup-points-failure";
 /// Names why the backup index cannot open and the steps that fix it.
 pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
 
@@ -436,16 +435,23 @@ impl SettingsModal {
                 .text_size(SECONDARY_SIZE)
                 .text_color(cx.theme().muted_foreground);
             return list.child(match tone {
-                // Two lines, so that what to do about it shows in the smallest window.
-                Tone::Failed => said.child(
-                    feedback_line(
-                        BACKUP_POINTS_FAILURE_SELECTOR,
-                        BACKUP_POINTS_HEADING,
-                        text,
-                        tone,
-                    )
-                    .two_lines(),
-                ),
+                // Wraps rather than being cut, so that what to do about it shows at any width.
+                // The list is the last group, so nothing is below it to move.
+                Tone::Failed => {
+                    let report = SharedString::from(text);
+                    let summary = report.lines().next().unwrap_or_default().to_owned();
+                    let details = (summary != report.as_ref()).then(|| {
+                        h_flex().child(details_button(
+                            details_selector(BACKUP_POINTS_STATUS_ID).into(),
+                            BACKUP_POINTS_HEADING,
+                            report,
+                        ))
+                    });
+                    said.role(Role::Alert)
+                        .text_color(cx.theme().danger)
+                        .child(summary)
+                        .children(details)
+                }
                 Tone::Quiet => said.child(text),
             });
         }

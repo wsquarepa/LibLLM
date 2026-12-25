@@ -157,7 +157,8 @@ impl SettingsModal {
         // the restore ended.
         let word = match status.tone {
             Tone::Failed => "Failed",
-            Tone::Quiet | Tone::Warning => "Done",
+            Tone::Warning => "Restored",
+            Tone::Quiet => "Done",
         };
         let sentence = status.text.lines().next().unwrap_or_default().to_owned();
         let line = summed_up_line(

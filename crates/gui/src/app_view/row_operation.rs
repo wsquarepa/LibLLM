@@ -45,7 +45,8 @@ impl RowReport {
             Self::Reported { level, report, .. } => {
                 let tone = match level {
                     Level::Error => Tone::Failed,
-                    Level::Info | Level::Success | Level::Warning => Tone::Quiet,
+                    Level::Warning => Tone::Warning,
+                    Level::Info | Level::Success => Tone::Quiet,
                 };
                 (report.clone(), tone, None)
             }
@@ -207,5 +208,26 @@ impl AppView {
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |_, cx| cx.notify());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_with_a_warning_is_neither_quiet_nor_failed_in_its_row() {
+        let tone = |level| {
+            let report = RowReport::Reported {
+                level,
+                title: "",
+                report: String::new(),
+            };
+            report.result().status.tone
+        };
+
+        assert!(tone(Level::Success) == Tone::Quiet);
+        assert!(tone(Level::Warning) == Tone::Warning);
+        assert!(tone(Level::Error) == Tone::Failed);
     }
 }

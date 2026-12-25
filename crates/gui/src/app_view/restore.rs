@@ -15,6 +15,7 @@ use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Window};
+use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
 use super::row_operation::RowReport;
@@ -25,6 +26,7 @@ const RESTORE_PROGRESS: &str =
     "Restoring the backup point… The window takes input again when it is done.";
 const STREAMING_NOTE: &str = "Wait for the reply to finish before restoring a backup point.";
 const RESTORED: &str = "The backup point is restored. The replaced data is kept as a safety copy.";
+const RESTORED_WITH_WARNING: &str = "The backup was restored with a warning";
 const NOT_RUN: &str = "The restore did not run";
 const DISCARD_TITLE: &str = "Discard newer data";
 const DISCARD_VERB: &str = "Restore and discard";
@@ -113,19 +115,26 @@ fn plain_reason(error: &RestoreError) -> Option<String> {
     }
 }
 
-/// The title and the reason for a restore that ended in `error`: the restore did not run, or it
-/// ran and then could not be made safe on disk. A reason whose first line is not the whole error
-/// has the whole below it.
-fn failure_notice(error: &RestoreError) -> (&'static str, String) {
+/// What to say of a restore that ended in `error`: that it did not run, or that it ran and then
+/// could not be made safe on disk, which is a warning. A reason whose first line is not the whole
+/// error has the whole below it.
+fn report_of(error: &RestoreError) -> RowReport {
     let chain = error_chain(error);
     let reason = match plain_reason(error) {
         Some(plain) => format!("{plain}\n{chain}"),
         None => chain,
     };
     if error.is_restored() {
-        ("The backup was restored with a warning", reason)
+        RowReport::Reported {
+            level: Level::Warning,
+            title: RESTORED_WITH_WARNING,
+            report: format!("{RESTORED_WITH_WARNING}: {reason}"),
+        }
     } else {
-        (NOT_RUN, reason)
+        RowReport::Failed {
+            title: NOT_RUN,
+            reason,
+        }
     }
 }
 
@@ -153,15 +162,12 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 }
 
 impl AppView {
-    /// Says why a restore did not start or failed, under `title`, beside the backup points.
-    fn report_restore_problem(
-        &self,
-        title: &'static str,
-        reason: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let report = RowReport::Failed { title, reason };
+    /// Says why a restore did not start, beside the backup points.
+    fn report_not_run(&self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
+        let report = RowReport::Failed {
+            title: NOT_RUN,
+            reason,
+        };
         self.finish_row_operation(Row::BackupPoints, report, window, cx);
     }
 
@@ -174,7 +180,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
-            self.report_restore_problem(NOT_RUN, note, window, cx);
+            self.report_not_run(note, window, cx);
             return;
         }
         let this = cx.weak_entity();
@@ -283,8 +289,8 @@ impl AppView {
             }
             Err(error) => {
                 tracing::error!(point_id = %point_id, error = %error_chain(&error), "app_view.restore");
-                let (title, message) = failure_notice(&error);
-                self.report_restore_problem(title, message, window, cx);
+                let report = report_of(&error);
+                self.finish_row_operation(Row::BackupPoints, report, window, cx);
                 return;
             }
         };
@@ -323,7 +329,7 @@ impl AppView {
         let operation = match self.begin_loan(DataOperation::Restore, STREAMING_NOTE, cx) {
             Ok(operation) => operation,
             Err(note) => {
-                self.report_restore_problem(NOT_RUN, note, window, cx);
+                self.report_not_run(note, window, cx);
                 return;
             }
         };
@@ -373,10 +379,12 @@ mod tests {
             ),
             (write, "the list of backup points could not be written"),
         ] {
-            let (_, message) = failure_notice(&error.into());
+            let RowReport::Failed { reason, .. } = report_of(&error.into()) else {
+                panic!("the restore did not run: {said}");
+            };
 
             assert_eq!(
-                message.lines().next(),
+                reason.lines().next(),
                 Some(format!("{said}: no space").as_str())
             );
         }
@@ -386,9 +394,18 @@ mod tests {
     fn a_restore_that_is_not_yet_on_disk_is_not_said_to_have_failed() {
         let unflushed = BackupError::FlushReplacedDatabase(std::io::Error::other("no space"));
 
-        let (title, message) = failure_notice(&unflushed.into());
+        let RowReport::Reported {
+            level: Level::Warning,
+            report,
+            ..
+        } = report_of(&unflushed.into())
+        else {
+            panic!("the restored backup is reported with a warning");
+        };
 
-        assert_eq!(title, "The backup was restored with a warning");
-        assert!(message.starts_with("the backup was restored"), "{message}");
+        assert!(
+            report.starts_with("The backup was restored with a warning: the backup was restored"),
+            "{report}"
+        );
     }
 }

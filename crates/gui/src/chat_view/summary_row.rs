@@ -3,17 +3,17 @@
 
 use adamantine_app::message_header::role_name;
 use adamantine_core::context::condensed_count;
-use adamantine_core::session::{NodeId, Role};
+use adamantine_core::session::Role;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, SharedString, Styled as _, StyledText, TextLayout, div, prelude::FluentBuilder as _,
-    px,
+    Pixels, Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
 
+use super::message_list::height_of;
+use super::message_row::{in_column, row_box};
 use super::{ChatView, body_selector};
-use crate::cut_text::watch_cut;
 use crate::feedback_line::{Tone, kept_line, summed_up_line};
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE};
 
@@ -106,7 +106,30 @@ impl ChatView {
         Some(room.into_any_element())
     }
 
-    /// Whether the Summary at row `index` was cut short when last drawn collapsed. Its toggle is
+    /// Finds out whether the Summary at row `index`, which is about to be laid out collapsed, is cut
+    /// short, so that it has its toggle from the first frame on.
+    pub(super) fn sync_summary_cut(&mut self, index: usize, window: &mut Window, cx: &mut App) {
+        let (Some(message), Some(list)) = (self.messages().get(index), self.list_bounds) else {
+            return;
+        };
+        let (Some(node_id), Role::Summary) = (message.node_id, message.role) else {
+            return;
+        };
+        if self.is_summary_expanded(index) {
+            return;
+        }
+        let text = StyledText::new(message.text.clone());
+        let layout = text.layout().clone();
+        let row = row_box(cx).child(summary_text(text, false).flex_1().min_w_0());
+        let row = in_column(row, self.chat_width).into_any_element();
+        height_of(row, self.list.viewport(list).size.width, window, cx);
+        let cut = layout.text() != message.text;
+        if cut != self.is_summary_cut(index) {
+            self.look_mut(node_id).cut = cut;
+        }
+    }
+
+    /// Whether the Summary at row `index` was cut short when last laid out collapsed. Its toggle is
     /// offered only then, or while it is expanded.
     pub fn is_summary_cut(&self, index: usize) -> bool {
         self.look(index).is_some_and(|look| look.cut)
@@ -121,22 +144,11 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let expanded = self.is_summary_expanded(index);
-        let shown = StyledText::new(text.to_owned());
-        let layout = shown.layout().clone();
-        let body = div()
-            .debug_selector(|| body_selector(index))
-            .text_size(MESSAGE_BODY_SIZE)
-            .line_height(MESSAGE_LINE_HEIGHT)
-            .when(!expanded, |body| {
-                body.line_clamp(COLLAPSED_LINES).text_ellipsis()
-            })
-            .child(shown);
-        let mut parts = vec![body.into_any_element()];
-        if let Some(node_id) = self.message_node(index)
-            && !expanded
-        {
-            parts.push(self.cut_watch(node_id, text.to_owned().into(), layout, cx));
-        }
+        let mut parts = vec![
+            summary_text(StyledText::new(text.to_owned()), expanded)
+                .debug_selector(|| body_selector(index))
+                .into_any_element(),
+        ];
         if !expanded && !self.is_summary_cut(index) {
             return parts;
         }
@@ -162,27 +174,15 @@ impl ChatView {
         parts.push(toggle.into_any_element());
         parts
     }
+}
 
-    /// Records whether `layout` cut the collapsed Summary `node_id` short, and draws the view
-    /// again when that changed.
-    fn cut_watch(
-        &self,
-        node_id: NodeId,
-        text: SharedString,
-        layout: TextLayout,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let view = cx.entity().downgrade();
-        let look = self.open.looks.get(&node_id);
-        let was_cut = look.is_some_and(|look| look.cut);
-        watch_cut(layout, text, was_cut, move |cut, cx| {
-            // Nothing to record once the view has gone.
-            view.update(cx, |view, cx| {
-                view.look_mut(node_id).cut = cut;
-                cx.notify();
-            })
-            .ok();
+/// The text of a Summary, cut to its first lines unless `expanded`.
+fn summary_text(text: StyledText, expanded: bool) -> Div {
+    div()
+        .text_size(MESSAGE_BODY_SIZE)
+        .line_height(MESSAGE_LINE_HEIGHT)
+        .when(!expanded, |body| {
+            body.line_clamp(COLLAPSED_LINES).text_ellipsis()
         })
-        .into_any_element()
-    }
+        .child(text)
 }

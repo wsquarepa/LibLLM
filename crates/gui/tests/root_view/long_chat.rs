@@ -210,6 +210,42 @@ fn rows_in_view(visual: &mut VisualTestContext, count: usize) -> Vec<(usize, Pix
         .collect()
 }
 
+/// Scrolls up to the first of `count` messages, and fails once a step of the wheel moves a message
+/// by another distance than its own.
+fn assert_scrolls_up_evenly(visual: &mut VisualTestContext, count: usize) {
+    const STEP: f32 = 100.;
+    for step in 0..1000 {
+        let before = rows_in_view(visual, count);
+        wheel(visual, STEP);
+        draw_next_frame(visual);
+        let after = rows_in_view(visual, count);
+        if after[0].0 == 0 {
+            return;
+        }
+        let (index, from) = before[0];
+        let to = after.iter().find(|(row, _)| *row == index);
+        let moved = to.map(|(_, to)| (*to - from).as_f32());
+        assert!(
+            moved.is_some_and(|moved| (moved - STEP).abs() <= 1.),
+            "step {step} moved message {index} by {moved:?}"
+        );
+    }
+    panic!("the first message is never reached");
+}
+
+#[gpui::test]
+async fn long_summaries_scroll_into_view_as_high_as_they_are(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let summary = "They met at the harbour. ".repeat(60);
+    let round = [(Role::Summary, summary.as_str())]
+        .into_iter()
+        .chain([(Role::User, TEXT); 9]);
+    let messages: Vec<_> = round.cycle().take(80).collect();
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    resize(&mut visual, WIDE);
+    assert_scrolls_up_evenly(&mut visual, 80);
+}
+
 #[gpui::test]
 async fn the_rail_marks_where_a_scroll_came_to_rest_without_another_event(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

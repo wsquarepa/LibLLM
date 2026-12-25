@@ -389,6 +389,7 @@ impl ChatView {
                 .into_any_element();
         }
         self.sync_markdown(item, cx);
+        self.sync_summary_cut(item, window, cx);
         let row = match self.messages().get(item) {
             Some(message) => Some(self.stored_row(item, message, window, cx)),
             None => self.streaming_row(window, cx),
@@ -564,7 +565,13 @@ impl ChatView {
     }
 }
 
-fn height_of(mut element: AnyElement, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+/// How high `element` is in `width`.
+pub(super) fn height_of(
+    mut element: AnyElement,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
     let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
     element.layout_as_root(space, window, cx).height
 }

@@ -112,6 +112,17 @@ pub(super) fn in_column(row: impl IntoElement, width: ChatWidth) -> Div {
     )
 }
 
+/// What every message row is drawn in: its focus ring, not shown, and its padding.
+pub(super) fn row_box(cx: &App) -> Div {
+    theme::focus_ring(h_flex(), false, cx)
+        .flex_shrink_0()
+        .px(ROW_PADDING_X)
+        .pt(row_padding_top())
+        .pb(ROW_PADDING_BOTTOM)
+        .items_start()
+        .gap(PORTRAIT_GAP)
+}
+
 /// The space over the first row that has what it draws, inside its own focus ring and padding, keep
 /// the lane's padding.
 pub(super) fn lane_padding_top() -> Pixels {
@@ -560,9 +571,8 @@ impl ChatView {
                 pill.right_0()
             }
         });
-        h_flex()
+        row_box(cx)
             .id(("chat-message", index))
-            .flex_shrink_0()
             .role(gpui::Role::Article)
             // Only the rows in view are in the accessibility tree.
             .aria_position_in_set(index + 1)
@@ -570,15 +580,9 @@ impl ChatView {
             .when_some(label, |row, label| row.aria_label(label))
             .when(index < self.open.unsent, |row| row.opacity(UNSENT_OPACITY))
             .track_focus(&self.open.rows[index].focus)
-            .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
             .when(edited, |row| row.bg(cx.theme().accent))
-            .px(ROW_PADDING_X)
-            .pt(row_padding_top())
-            .pb(ROW_PADDING_BOTTOM)
-            .items_start()
-            .gap(PORTRAIT_GAP)
             .when(mirrored, |row| row.flex_row_reverse())
             .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
                 view.hover_row(index, *hovered, cx);

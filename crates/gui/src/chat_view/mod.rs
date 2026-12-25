@@ -927,7 +927,7 @@ struct MessageLook {
     reasoning_open: Option<bool>,
     /// Whether the whole text of a Summary is shown rather than its first lines.
     expanded: bool,
-    /// Whether the first lines of a Summary, as last drawn, leave some of its text out.
+    /// Whether the first lines of a Summary, as last laid out, leave some of its text out.
     cut: bool,
     /// Why the last regeneration of a Summary failed, until it is regenerated or edited.
     summary_failure: Option<CondenseFailure>,

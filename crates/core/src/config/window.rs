@@ -28,7 +28,7 @@ pub struct WindowConfig {
     pub sidebar_collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<String>,
-    /// The release hidden with Dismiss in the desktop update popover.
+    /// The release hidden with Skip this version in the desktop update popover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dismissed_release: Option<String>,
 }

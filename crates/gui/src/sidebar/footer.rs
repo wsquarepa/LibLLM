@@ -108,7 +108,7 @@ impl Sidebar {
                             .child(
                                 Button::new(DISMISS_UPDATE_SELECTOR)
                                     .debug_selector(|| DISMISS_UPDATE_SELECTOR.to_owned())
-                                    .label("Dismiss")
+                                    .label("Skip this version")
                                     .on_click(cx.listener(move |state, _, window, cx| {
                                         state.dismiss(window, cx);
                                         sidebar.update(cx, Sidebar::dismiss_update).ok();

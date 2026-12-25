@@ -1,5 +1,6 @@
 //! Drag and keyboard reordering for lists whose rows and order belong to a host view.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -51,23 +52,16 @@ pub fn handle_selector(position: usize) -> String {
 
 #[derive(Default)]
 pub(crate) struct OrderedList {
-    moved: Option<Moved>,
+    /// In a cell, as drawing the list is what finds that the rows of a move are gone.
+    moved: RefCell<Option<Moved>>,
 }
 
 /// The announcement of the last move, and the rows it was made over. It speaks of positions among
-/// those rows, so it goes once a row is added or removed.
+/// those rows, so it is dropped once the list shows others, be it by a row added or removed or by a
+/// filter.
 struct Moved {
     announcement: SharedString,
     rows: HashSet<ElementId>,
-}
-
-impl Moved {
-    /// What to announce while the list shows the rows `ids`: nothing unless they are the rows the
-    /// move was made over.
-    fn over(&self, ids: &[ElementId]) -> Option<SharedString> {
-        (ids.len() == self.rows.len() && ids.iter().all(|id| self.rows.contains(id)))
-            .then(|| self.announcement.clone())
-    }
 }
 
 impl EventEmitter<RowMoved> for OrderedList {}
@@ -109,12 +103,7 @@ impl OrderedList {
         let rows: Vec<_> = rows.into_iter().collect();
         let ids: Rc<[_]> = rows.iter().map(|row| ElementId::from(&row.focus)).collect();
         let list_id = list.entity_id();
-        let announced = list
-            .read(cx)
-            .moved
-            .as_ref()
-            .and_then(|moved| moved.over(&ids))
-            .unwrap_or_default();
+        let announced = list.read(cx).announced(&ids);
         let items = rows.into_iter().enumerate().map(|(index, row)| {
             let OrderedRow {
                 focus,
@@ -210,9 +199,25 @@ impl OrderedList {
 }
 
 impl OrderedList {
+    /// What to announce while the list shows the rows `ids`: the last move, or nothing once they
+    /// are not the rows it was made over, which also forgets it.
+    fn announced(&self, ids: &[ElementId]) -> SharedString {
+        let mut moved = self.moved.borrow_mut();
+        let same_rows = moved.as_ref().is_some_and(|moved| {
+            ids.len() == moved.rows.len() && ids.iter().all(|id| moved.rows.contains(id))
+        });
+        if !same_rows {
+            *moved = None;
+        }
+        moved
+            .as_ref()
+            .map(|moved| moved.announcement.clone())
+            .unwrap_or_default()
+    }
+
     /// Withdraws the move announcement, for a move the host could not keep.
     pub(crate) fn clear_status(&mut self, cx: &mut Context<Self>) {
-        self.moved = None;
+        self.moved.take();
         cx.notify();
     }
 }
@@ -248,10 +253,10 @@ fn report_move(
     cx: &mut App,
 ) {
     list.update(cx, |list, cx| {
-        list.moved = Some(Moved {
+        list.moved.replace(Some(Moved {
             announcement: announcement(ids.len(), to).into(),
             rows: ids.iter().cloned().collect(),
-        });
+        }));
         cx.emit(RowMoved(from, to));
         cx.notify();
     });
@@ -406,6 +411,24 @@ mod tests {
         });
         visual.run_until_parked();
         assert!(visual.debug_bounds("Moved to position 2 of 3").is_none());
+    }
+
+    #[gpui::test]
+    fn an_announcement_a_filter_withdrew_stays_withdrawn(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        visual.simulate_keystrokes("alt-down");
+        assert!(visual.debug_bounds("Moved to position 2 of 3").is_some());
+
+        for filtering in [Filtering::HidesRows, Filtering::ShowsAll] {
+            host.update(visual, |host, cx| {
+                host.filtering = filtering;
+                cx.notify();
+            });
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("Moved to position 2 of 3").is_none());
+        }
     }
 
     #[gpui::test]

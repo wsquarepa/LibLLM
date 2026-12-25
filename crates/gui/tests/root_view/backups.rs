@@ -560,6 +560,106 @@ async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestApp
     assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
 }
 
+/// Opens the app on a plaintext directory whose only full backup is damaged, with a change to back
+/// up.
+fn open_with_a_damaged_full_backup(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, VisualTestContext) {
+    let startup = plaintext_startup();
+    take_points(1);
+    damage_the_newest_point();
+    let (view, visual) = open_visual_app_with(cx, startup);
+    change_the_database(&view, &visual);
+    (view, visual)
+}
+
+fn damage_the_newest_point() {
+    let backups = adamantine_config::data_dir().join("backups");
+    let index =
+        adamantine_backup::index::load_index(&backups.join("index.json")).expect("the index reads");
+    let newest = index.entries.last().expect("a point is taken");
+    std::fs::write(backups.join(&newest.filename), "damaged").expect("the point is damaged");
+}
+
+#[gpui::test]
+async fn an_hourly_backup_after_a_damaged_full_one_is_taken_and_warns_once(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_damaged_full_backup(cx);
+
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+
+    assert_eq!(indexed_points_newest_first().len(), 2);
+    assert_toast_text(
+        &feedback,
+        "A new full backup was taken, because the last one cannot be read. Check backups shows \
+         which points are lost.",
+    );
+    view.read_with(&visual, |view, _| {
+        view.database()
+            .expect("the database is open")
+            .insert_system_prompt(uuid::Uuid::new_v4(), "another change", "text")
+            .expect("a system prompt is stored");
+    });
+    advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
+    assert_eq!(indexed_points_newest_first().len(), 3);
+    assert_eq!(
+        toast_count(&mut visual),
+        1,
+        "the next backup has a new base"
+    );
+}
+
+#[gpui::test]
+async fn back_up_now_after_a_damaged_full_backup_says_so_in_its_row_and_moves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_damaged_full_backup(cx);
+    for window in [
+        size(px(1200.), px(800.)),
+        size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+    ] {
+        visual.simulate_resize(window);
+        open_settings_at(&mut visual, Section::DataSecurity);
+        scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
+        let idle = reporting_rows(&mut visual);
+
+        click(&mut visual, BACK_UP_NOW_SELECTOR);
+
+        assert_eq!(
+            backup_note(&view, &visual).as_deref(),
+            Some(
+                "A full backup point was taken, because the last full backup cannot be read. \
+                 Check backups shows which points are lost."
+            )
+        );
+        assert_eq!(reporting_rows(&mut visual), idle);
+        damage_the_newest_point();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn closing_after_a_damaged_full_backup_takes_a_new_one_and_asks_nothing(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_with_a_damaged_full_backup(cx);
+
+    assert!(!visual.simulate_close(), "the backup is taken first");
+    wait_until(&mut visual, |_| {
+        cx.update(|cx| cx.windows().is_empty()) || !feedback.borrow().is_empty()
+    });
+
+    assert_eq!(*feedback.borrow(), []);
+    assert_eq!(indexed_points_newest_first().len(), 2);
+}
+
 /// As [`interrupted_passkey_change_startup`], with a journal that names two other passkeys, so
 /// it matches neither the passkey that unlocks nor the one before it.
 fn unresolvable_passkey_change_startup() -> Startup {

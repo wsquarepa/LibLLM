@@ -175,6 +175,10 @@ mod tests {
         assert_eq!(decide_hourly_backup(&state), HourlyBackupDecision::Off);
     }
 
+    const TAKEN: Snapshot = Snapshot::Taken {
+        base_unreadable: false,
+    };
+
     #[test]
     fn a_point_is_taken_only_when_the_plaintext_hash_differs_from_the_newest_points() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -193,12 +197,12 @@ mod tests {
         let unchanged = take_hourly_backup(dir.path(), None, &config).expect("the second backup");
         assert_eq!(
             (first, unchanged, points()),
-            (Snapshot::Taken, Snapshot::Unchanged, 1)
+            (TAKEN, Snapshot::Unchanged, 1)
         );
 
         change_the_database(&database);
         let changed = take_hourly_backup(dir.path(), None, &config).expect("the third backup");
-        assert_eq!((changed, points()), (Snapshot::Taken, 2));
+        assert_eq!((changed, points()), (TAKEN, 2));
     }
 
     fn change_the_database(database: &Database) {

@@ -13,7 +13,11 @@ use crate::data_dir::{DATABASE_FILE, SALT_FILE};
 /// What [`snapshot_session`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionBackup {
-    Taken,
+    Taken {
+        /// The last full backup could not be read, so the point is a new full one (see
+        /// [`Snapshot::Taken`]).
+        base_unreadable: bool,
+    },
     /// The database's plaintext hash matches the newest backup point's, so no point was added.
     Unchanged,
     /// No backup was tried: backups are off, there is no database yet, or the directory is
@@ -34,7 +38,7 @@ pub fn snapshot_session(
         return Ok(SessionBackup::Skipped);
     }
     Ok(match create_snapshot_if_changed(data_dir, keys, config)? {
-        Snapshot::Taken => SessionBackup::Taken,
+        Snapshot::Taken { base_unreadable } => SessionBackup::Taken { base_unreadable },
         Snapshot::Unchanged => SessionBackup::Unchanged,
     })
 }
@@ -48,6 +52,10 @@ mod tests {
 
     use super::{SessionBackup, snapshot_session};
     use crate::data_dir::set_up_passkey;
+
+    const TAKEN: SessionBackup = SessionBackup::Taken {
+        base_unreadable: false,
+    };
 
     #[test]
     fn a_session_that_changed_nothing_since_the_newest_point_adds_none() {
@@ -65,7 +73,7 @@ mod tests {
                 .len()
         };
 
-        assert_eq!((end_session(), points()), (SessionBackup::Taken, 1));
+        assert_eq!((end_session(), points()), (TAKEN, 1));
         assert_eq!((end_session(), points()), (SessionBackup::Unchanged, 1));
 
         opened
@@ -75,6 +83,6 @@ mod tests {
                 persona: "curious".to_owned(),
             })
             .expect("a persona is stored");
-        assert_eq!((end_session(), points()), (SessionBackup::Taken, 2));
+        assert_eq!((end_session(), points()), (TAKEN, 2));
     }
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use adamantine_app::data_dir::cli_command;
-use adamantine_backup::index::{BackupIndex, save_index};
+use adamantine_backup::index::{BackupIndex, load_index, save_index};
 use adamantine_backup::rekey::settle_rekey;
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
@@ -336,4 +336,51 @@ fn the_messages_lead_back_in_the_default_directory() {
         assert!(!transcript.contains("--data"), "{transcript}");
         std::fs::remove_dir_all(&data_dir).unwrap();
     }
+}
+
+/// Runs `admc` on a message whose reply comes from a mock server, and returns its stderr.
+#[expect(clippy::unwrap_used, reason = "a run that fails fails the test")]
+async fn send_a_message(data_dir: &Path) -> String {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_string("data: {\"choices\":[{\"text\":\"Hi.\"}]}\n\ndata: [DONE]\n\n"),
+        )
+        .mount(&server)
+        .await;
+    let (data_dir, api_url) = (data_dir.to_owned(), server.uri());
+    let output = tokio::task::spawn_blocking(move || {
+        let arguments = ["--no-encrypt", "--api-url", &api_url, "-m", "hello"];
+        admc(&data_dir, None, &arguments)
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[tokio::test]
+async fn a_session_after_a_damaged_full_backup_takes_a_new_one_and_names_the_check() {
+    let dir = common::temp_dir();
+    let backups = dir.path().join("backups");
+    send_a_message(dir.path()).await;
+    let index = load_index(&backups.join("index.json")).unwrap();
+    let damaged = &index.entries[0].filename;
+    std::fs::write(backups.join(damaged), "damaged").unwrap();
+
+    let stderr = send_a_message(dir.path()).await;
+
+    let check = format!("{} recover verify", cli_command(dir.path()));
+    let warning = format!(
+        "Warning: a new full backup was taken, because the last one cannot be read; run `{check}` \
+         to see which backups are lost\n"
+    );
+    assert!(stderr.contains(&warning), "{stderr}");
+    let verified = admc(dir.path(), None, &["--no-encrypt", "recover", "verify"]);
+    let named = String::from_utf8_lossy(&verified.stderr).into_owned()
+        + &String::from_utf8_lossy(&verified.stdout);
+    assert!(named.contains(&index.entries[0].id), "{named}");
+    let next = send_a_message(dir.path()).await;
+    assert!(!next.contains("Warning"), "{next}");
 }

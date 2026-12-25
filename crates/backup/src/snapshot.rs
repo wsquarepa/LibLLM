@@ -19,26 +19,32 @@ use crate::index::{
     backup_file_ids, backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename,
     load_index, open_index, parse_backup_filename,
 };
-use crate::restore::ChainReplayer;
+use crate::restore::{ChainReplayer, OpenedBase};
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
 ///
 /// Automatically decides between a base and diff snapshot based on the rebase threshold
-/// and hard ceiling in `config`, and writes a base when a diff could not be restored. Runs
-/// retention thinning after writing the snapshot.
+/// and hard ceiling in `config`, and writes a base when a diff could not be restored, or when the
+/// latest base cannot be opened: its file and its entry are then left as they are, since a good copy
+/// may be put back. Runs retention thinning after writing the snapshot.
 pub fn create_snapshot(
     data_dir: &Path,
     keys: Option<&KeySet>,
     config: &BackupConfig,
-) -> Result<()> {
-    snapshot(data_dir, keys, config, false).map(drop)
+) -> Result<Snapshot> {
+    snapshot(data_dir, keys, config, false)
 }
 
-/// What [`create_snapshot_if_changed`] did.
+/// What [`create_snapshot`] or [`create_snapshot_if_changed`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Snapshot {
-    Taken,
+    Taken {
+        /// The latest base could not be opened, so the point is a new base. That one and every
+        /// diff made from it are lost unless a good copy of its file is put back.
+        base_unreadable: bool,
+    },
     /// The database's plaintext hash matches the newest entry's, so nothing was written.
+    /// [`create_snapshot`] writes a point all the same.
     Unchanged,
 }
 
@@ -54,7 +60,8 @@ pub fn create_snapshot_if_changed(
 
 #[expect(
     clippy::expect_used,
-    reason = "an encrypted diff is built against a base whose key was unwrapped above"
+    reason = "in an encrypted directory a diff is made only against an encrypted base, and \
+              opening one gives its key"
 )]
 fn snapshot(
     data_dir: &Path,
@@ -76,28 +83,37 @@ fn snapshot(
     // Only a chain the index has under this passkey is continued. After any other, such as one
     // whose key a rebuild could not name, a new one starts.
     let current = backup_key.map(|kek| FingerprintField::Known(compute_kek_fingerprint(kek)));
-    let chain = match (index.latest_base(), backup_key) {
-        (Some(base), Some(kek)) if base.kek_fingerprint == current => {
-            let dek =
-                unwrap_chain_dek(base, kek).map_err(|error| newest_unreadable(base, error))?;
-            Some((base, Some(dek)))
-        }
-        (Some(base), None) if !base.encrypted => Some((base, None)),
-        _ => None,
-    };
+    let latest_base = index
+        .latest_base()
+        .filter(|base| base.encrypted == backup_key.is_some() && base.kek_fingerprint == current);
 
     let plaintext = crate::export::export_plaintext_db(&data_dir.join("data.db"), db_key)?;
     let plaintext_hash = hash_bytes(&plaintext);
     let newest = index.entries.iter().max_by_key(|entry| entry.created_at);
     if only_when_changed
-        && chain.is_some()
+        && latest_base.is_some()
         && newest.is_some_and(|entry| entry.plaintext_hash == plaintext_hash)
     {
         return Ok(Snapshot::Unchanged);
     }
 
-    let (kind, compressed) = build_payload(&plaintext, &index, &backups_dir, chain, config)?;
-    let chain_dek = chain.and_then(|(_, dek)| dek);
+    let opened = latest_base
+        .filter(|_| index.diffs_since_last_base() < config.rebase_hard_ceiling as usize)
+        .map(|base| {
+            OpenedBase::open(&backups_dir, Point::of_base(base), backup_key).inspect_err(|error| {
+                tracing::warn!(
+                    base_id = %base.id,
+                    error = %error_chain(error),
+                    "backup.snapshot.base_unreadable"
+                );
+            })
+        });
+    // Were it an error, every later backup would fail with it too: the base stays the latest one until
+    // a new one is stored.
+    let base_unreadable = matches!(opened, Some(Err(_)));
+    let base = opened.and_then(Result::ok);
+    let (kind, compressed) = build_payload(&plaintext, base.as_ref(), config)?;
+    let chain_dek = base.and_then(|base| base.chain_dek);
 
     let entry_type = kind.backup_type();
     let (stored, wrapped_dek, kek_fingerprint) = match (backup_key, entry_type) {
@@ -146,7 +162,7 @@ fn snapshot(
     crate::retention::run_retention(index, config, &index_path)?;
     crate::kill_point::reached("backup point index");
 
-    Ok(Snapshot::Taken)
+    Ok(Snapshot::Taken { base_unreadable })
 }
 
 /// Returns a (id, filename, file_path) triple whose id no backup file in `backups_dir` uses
@@ -176,55 +192,28 @@ fn unique_backup_id(
     Ok((id, filename, path))
 }
 
-/// Returns the kind of file to write, a diff naming the latest base, and its payload, already
-/// zstd-compressed.
-///
-/// `chain` is the latest base with the DEK of its chain, or with `None` when it is not encrypted.
-/// Without one to continue, the file is a new base.
+/// Returns the kind of file to write, a diff of `base` or a new base, and its payload, already
+/// zstd-compressed. Without a `base` to continue from, the file is a new one.
 fn build_payload(
     plaintext: &[u8],
-    index: &BackupIndex,
-    backups_dir: &Path,
-    chain: Option<(&BackupEntry, Option<[u8; 32]>)>,
+    base: Option<&OpenedBase>,
     config: &BackupConfig,
 ) -> Result<(BackupFileKind, Vec<u8>)> {
-    let Some((latest_base, chain_dek)) = chain else {
+    let Some(base) = base else {
         return base_payload(plaintext);
     };
 
-    if index.diffs_since_last_base() >= config.rebase_hard_ceiling as usize {
-        return base_payload(plaintext);
-    }
-
-    let base_file_path = backups_dir.join(&latest_base.filename);
-    let base_file_bytes = std::fs::read(&base_file_path).map_err(BackupError::io(
-        "failed to read backup file",
-        &base_file_path,
-    ))?;
-
-    let decrypted = match chain_dek {
-        Some(dek) => {
-            let payload = match decode_base_blob(&base_file_bytes) {
-                Some((_, payload)) => payload,
-                None => &base_file_bytes,
-            };
-            decrypt_payload(payload, &dek).map_err(|error| newest_unreadable(latest_base, error))?
-        }
-        None => base_file_bytes,
-    };
-    let base_plaintext = crate::diff::decompress(&decrypted)?;
-
-    let patch = crate::diff::compute_diff(&base_plaintext, plaintext);
+    let patch = crate::diff::compute_diff(&base.plaintext, plaintext);
     let compressed_patch = crate::diff::compress(&patch)?;
     drop(patch);
 
-    let threshold = (latest_base.plaintext_size * config.rebase_threshold_percent as u64) / 100;
+    let threshold = (base.plaintext.len() as u64 * config.rebase_threshold_percent as u64) / 100;
     if compressed_patch.len() as u64 > threshold {
         return base_payload(plaintext);
     }
     checked_diff_payload(
-        &latest_base.id,
-        &base_plaintext,
+        &base.base_id,
+        &base.plaintext,
         compressed_patch,
         plaintext,
         crate::diff::MAX_DECOMPRESSED_BYTES,
@@ -728,13 +717,6 @@ impl Rebuild<'_> {
     }
 }
 
-fn newest_unreadable(base: &BackupEntry, source: BackupError) -> BackupError {
-    BackupError::NewestBaseUnreadable {
-        id: base.id.clone(),
-        source: Box::new(source),
-    }
-}
-
 /// Unwraps the data-encryption key of the chain whose base is `base` with `kek`.
 fn unwrap_chain_dek(base: &BackupEntry, kek: &[u8; 32]) -> Result<[u8; 32]> {
     let wrapped = base
@@ -861,6 +843,135 @@ mod tests {
         let idx = load_test_index(dir.path());
         assert_eq!(idx.entries.len(), 4);
         assert_eq!(idx.entries[3].entry_type, BackupType::Base);
+    }
+
+    /// Damages the newest base in each way a file can be damaged, and checks that the next backup is
+    /// a new base that restores, and that the one after that continues from it.
+    fn a_backup_goes_on_after_an_unreadable_base(passkey: Option<&str>) {
+        type Damage = fn(&std::path::Path);
+        let damages: [(&str, Damage); 4] = [
+            ("overwritten", |file| {
+                std::fs::write(file, b"damaged").unwrap();
+            }),
+            ("cut short", |file| {
+                let bytes = std::fs::read(file).unwrap();
+                std::fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
+            }),
+            ("removed", |file| std::fs::remove_file(file).unwrap()),
+            ("a folder", |file| {
+                std::fs::remove_file(file).unwrap();
+                std::fs::create_dir(file).unwrap();
+            }),
+        ];
+        for (case, damage) in damages {
+            let dir = tempfile::TempDir::new().unwrap();
+            let keys = passkey.map(|passkey| key_set(dir.path(), passkey));
+            match passkey {
+                Some(passkey) => setup_encrypted_test_db(dir.path(), passkey),
+                None => setup_test_db(dir.path()),
+            };
+            let database = dir.path().join("data.db");
+            let change = || match passkey {
+                Some(passkey) => modify_encrypted_test_db(&database, passkey),
+                None => modify_test_db(&database),
+            };
+            let back_up =
+                || create_snapshot(dir.path(), keys.as_ref(), &BackupConfig::default()).unwrap();
+            back_up();
+            change();
+            back_up();
+            let before = load_test_index(dir.path());
+            let base_file = dir.path().join("backups").join(&before.entries[0].filename);
+            damage(&base_file);
+            let damaged = std::fs::read(&base_file).ok();
+            change();
+
+            let taken = back_up();
+
+            assert_eq!(
+                taken,
+                Snapshot::Taken {
+                    base_unreadable: true
+                },
+                "{case}"
+            );
+            let after = load_test_index(dir.path());
+            let [base, diff, new_base] = after.entries.as_slice() else {
+                panic!("{case}: {:?}", after.entries);
+            };
+            assert_eq!(
+                format!("{:?}", [base, diff]),
+                format!("{:?}", before.entries),
+                "{case}"
+            );
+            assert_eq!(std::fs::read(&base_file).ok(), damaged, "{case}");
+            assert_eq!(new_base.entry_type, BackupType::Base, "{case}");
+
+            change();
+            assert_eq!(
+                back_up(),
+                Snapshot::Taken {
+                    base_unreadable: false
+                },
+                "{case}"
+            );
+            let continued = load_test_index(dir.path());
+            let newest = &continued.entries[3];
+            assert_eq!(newest.base_id.as_ref(), Some(&new_base.id), "{case}");
+            for point in [new_base, newest] {
+                crate::restore::replay_point(dir.path(), &point.id, keys.as_ref(), None)
+                    .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_plaintext_backup_goes_on_after_an_unreadable_base() {
+        a_backup_goes_on_after_an_unreadable_base(None);
+    }
+
+    #[test]
+    fn an_encrypted_backup_goes_on_after_an_unreadable_base() {
+        a_backup_goes_on_after_an_unreadable_base(Some("pw"));
+    }
+
+    #[test]
+    fn a_backup_goes_on_when_the_index_has_no_usable_key_for_the_newest_base() {
+        type Edit = fn(&mut BackupEntry);
+        let edits: [(&str, bool, Edit); 3] = [
+            ("no key", false, |base| base.wrapped_dek = None),
+            ("a damaged key", false, |base| {
+                base.wrapped_dek.as_mut().unwrap().blob = vec![0; 72];
+            }),
+            // Nothing is ever stored in the clear beside encrypted files.
+            ("said to be unencrypted", true, |base| {
+                base.encrypted = false
+            }),
+        ];
+        for (case, starts_a_chain, edit) in edits {
+            let dir = tempfile::TempDir::new().unwrap();
+            let database = setup_encrypted_test_db(dir.path(), "pw");
+            let keys = key_set(dir.path(), "pw");
+            let back_up =
+                || create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
+            back_up();
+            let mut index = load_test_index(dir.path());
+            edit(&mut index.entries[0]);
+            index::save_index(&dir.path().join("backups/index.json"), &index).unwrap();
+            modify_encrypted_test_db(&database, "pw");
+
+            back_up();
+
+            let newest = &load_test_index(dir.path()).entries[1];
+            assert_eq!(
+                newest.entry_type == BackupType::Base,
+                starts_a_chain,
+                "{case}"
+            );
+            assert!(newest.encrypted, "{case}");
+            crate::restore::replay_point(dir.path(), &newest.id, Some(&keys), None)
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        }
     }
 
     #[test]

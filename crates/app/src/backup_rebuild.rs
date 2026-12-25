@@ -150,7 +150,7 @@ impl RebuiltIndex {
     /// Whether saving it may lose points, so that it needs to be confirmed first: the rebuild
     /// found fewer than the old index held, or it could use none of the backup files, where an
     /// old index that cannot be read may have held some. Without such a save a directory whose
-    /// only chain is damaged could never take a backup again.
+    /// index cannot be read and whose backup files are all damaged could never take a backup again.
     pub fn needs_confirming(&self) -> bool {
         self.loses_known_points() || (self.points() == 0 && !self.warnings.is_empty())
     }
@@ -448,7 +448,9 @@ mod tests {
                 std::fs::write(&index, b"damaged").expect("the index is damaged");
             }
             let old = index_bytes(dir.path());
-            back_up().expect_err(&case);
+            if !readable {
+                back_up().expect_err(&case);
+            }
 
             let Rebuild::Ready(rebuilt) =
                 rebuild_backup_index(dir.path(), keys.as_ref(), &OperationProgress::default())

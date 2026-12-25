@@ -96,18 +96,22 @@ fn require_key(backups_dir: &Path, point: Point<'_>, backup_key: Option<&[u8; 32
 }
 
 /// The base of a chain, unpacked, with what its diffs need.
-struct OpenedBase {
-    base_id: String,
+pub(crate) struct OpenedBase {
+    pub(crate) base_id: String,
     /// The backup key it was opened with.
     key: Option<Zeroizing<[u8; 32]>>,
-    plaintext: Vec<u8>,
+    pub(crate) plaintext: Vec<u8>,
     /// The key of the chain's files, or `None` when they are not encrypted.
-    chain_dek: Option<Zeroizing<[u8; 32]>>,
+    pub(crate) chain_dek: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl OpenedBase {
     /// Opens the base of `point`, which errors name.
-    fn open(backups_dir: &Path, point: Point<'_>, backup_key: Option<&[u8; 32]>) -> Result<Self> {
+    pub(crate) fn open(
+        backups_dir: &Path,
+        point: Point<'_>,
+        backup_key: Option<&[u8; 32]>,
+    ) -> Result<Self> {
         let path = backups_dir.join(&point.base.filename);
         let file = read_backup_file(&path)?;
         let (plaintext, chain_dek) = match backup_key {

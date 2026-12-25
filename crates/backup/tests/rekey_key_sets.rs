@@ -9,7 +9,7 @@ use std::path::Path;
 
 use adamantine_backup::crypto::wrap_dek;
 use adamantine_backup::error::BackupError;
-use adamantine_backup::index::{BackupIndex, load_index, open_index, save_index};
+use adamantine_backup::index::{BackupIndex, BackupType, load_index, open_index, save_index};
 use adamantine_backup::kill_point::recording::{State, states_during};
 use adamantine_backup::rekey::{JOURNAL_FILENAME, PRE_REKEY_SIDECAR, prepare_rekey, settle_rekey};
 use adamantine_backup::restore::restore_to_point;
@@ -269,7 +269,13 @@ fn a_copy_of_the_index_that_a_power_cut_shortened_locks_nobody_out() {
                 // The same data is in a point, but in none that this passkey opens.
                 let taken =
                     create_snapshot_if_changed(dir.path(), Some(&old), &BackupConfig::default());
-                assert_eq!(taken.unwrap(), Snapshot::Taken, "{state}");
+                assert_eq!(
+                    taken.unwrap(),
+                    Snapshot::Taken {
+                        base_unreadable: false
+                    },
+                    "{state}"
+                );
             }
             assert_not_locked_out(dir.path(), &old, &state);
         }
@@ -413,21 +419,46 @@ fn a_damaged_database_settles_a_pending_change_only_while_it_shows_its_passkey()
     }
 }
 
-#[test]
-fn a_wrong_key_in_the_index_for_the_newest_chain_says_to_rebuild_and_that_ends_it() {
+/// The fixture with another key in the index for the newest chain than the header of its base has,
+/// and the passkey's keys.
+fn directory_with_a_wrong_key_in_the_index() -> (tempfile::TempDir, KeySet) {
     let dir = older_directory(&OLDER_STOPS[0]);
     let old = keys(dir.path(), FIXTURE_OLD);
     let mut index = open_index_as(dir.path(), &old).unwrap();
     let newest = index.entries.last_mut().unwrap();
     newest.wrapped_dek = Some(wrap_dek(&[1; 32], old.backup_key()).unwrap());
     save_index(&dir.path().join("backups/index.json"), &index).unwrap();
+    (dir, old)
+}
 
-    let refusal = create_snapshot(dir.path(), Some(&old), &BackupConfig::default())
-        .unwrap_err()
-        .to_string();
-    assert!(refusal.contains("rebuild the backup index"), "{refusal}");
+#[test]
+fn a_wrong_key_in_the_index_for_the_newest_chain_stops_no_backup() {
+    let (dir, old) = directory_with_a_wrong_key_in_the_index();
+    let continuing = BackupConfig {
+        rebase_threshold_percent: u32::MAX,
+        ..BackupConfig::default()
+    };
+
+    let taken = create_snapshot(dir.path(), Some(&old), &continuing).unwrap();
+
+    assert_eq!(
+        taken,
+        Snapshot::Taken {
+            base_unreadable: false
+        }
+    );
+    let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+    let newest = index.entries.last().unwrap();
+    assert_eq!(newest.entry_type, BackupType::Diff);
+    restore_to_point(dir.path(), &newest.id, Some(&old), None).unwrap();
+}
+
+#[test]
+fn a_rebuild_mends_a_wrong_key_in_the_index_for_the_newest_chain() {
+    let (dir, old) = directory_with_a_wrong_key_in_the_index();
 
     rebuild_and_save(dir.path(), &old).unwrap();
+
     assert_points_restore(dir.path(), &old, None, "rebuilt");
     assert_not_locked_out(dir.path(), &old, "rebuilt");
 }

@@ -239,14 +239,6 @@ pub enum BackupError {
     #[error("wrapped DEK too large for base header: {len} bytes exceeds u16::MAX")]
     WrappedDekTooLarge { len: usize },
 
-    /// The key the index holds for the newest chain does not decrypt its base.
-    #[error("the newest full backup {id} cannot be read; rebuild the backup index, then try again")]
-    NewestBaseUnreadable {
-        id: String,
-        #[source]
-        source: Box<BackupError>,
-    },
-
     // ---- rekey ----
     /// The header of an active base holds another key than the index.
     #[error(

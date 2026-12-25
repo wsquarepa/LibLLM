@@ -391,6 +391,11 @@ pub(super) fn success(message: impl Into<SharedString>, window: &mut Window, cx:
     Toast::new(Level::Success, message).show(window, cx);
 }
 
+/// A toast that stays until it is closed, for something to set right that stopped nothing.
+pub(super) fn warning(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    Toast::new(Level::Warning, message).show(window, cx);
+}
+
 pub(crate) fn failure(
     title: &'static str,
     report: impl Into<SharedString>,

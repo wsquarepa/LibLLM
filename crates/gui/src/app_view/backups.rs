@@ -7,6 +7,7 @@ use std::sync::Arc;
 use adamantine_app::backup_points::{self, BackupPoint, ListBackupPointsError};
 use adamantine_app::data_dir::OpenedDataDir;
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard, DataOperations};
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -15,6 +16,9 @@ use gpui::{Context, Task, Window};
 use super::AppView;
 use super::row_operation::RowReport;
 use crate::settings_modal::Row;
+
+const TAKEN_IN_FULL: &str = "A full backup point was taken, because the last full backup cannot be \
+                             read. Check backups shows which points are lost.";
 
 /// What a read of the backup points found.
 pub(super) type PointsRead = Result<Vec<BackupPoint>, ListBackupPointsError>;
@@ -173,14 +177,24 @@ impl AppView {
     /// Says how Back up now went. An open Settings also lists the new point.
     fn finish_back_up_now(
         &mut self,
-        outcome: anyhow::Result<()>,
+        outcome: anyhow::Result<Snapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let report = match outcome {
-            Ok(()) => {
-                tracing::info!(result = "ok", "app_view.back_up_now");
-                RowReport::Said("A backup point was taken.".to_owned())
+            Ok(backup) => {
+                tracing::info!(outcome = ?backup, "app_view.back_up_now");
+                match backup {
+                    Snapshot::Taken {
+                        base_unreadable: true,
+                    } => RowReport::Warned(TAKEN_IN_FULL),
+                    Snapshot::Taken {
+                        base_unreadable: false,
+                    }
+                    | Snapshot::Unchanged => {
+                        RowReport::Said("A backup point was taken.".to_owned())
+                    }
+                }
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.back_up_now");

@@ -17,6 +17,9 @@ use super::{AppView, feedback};
 /// one tick later.
 const TICK: Duration = Duration::from_secs(60);
 
+const TAKEN_IN_FULL: &str = "A new full backup was taken, because the last one cannot be read. \
+                             Check backups shows which points are lost.";
+
 /// The running timer and when the last hourly attempt started.
 pub(super) struct HourlyBackupTimer {
     last_attempt: Instant,
@@ -87,8 +90,9 @@ impl AppView {
         );
     }
 
-    /// Lists a new point in the open Settings, or shows a failure toast. Whatever the outcome,
-    /// redraws what waited for the operation to end.
+    /// Lists a new point in the open Settings, with a warning toast when the last full backup cannot
+    /// be read, or shows a failure toast. Whatever the outcome, redraws what waited for the operation
+    /// to end.
     fn finish_hourly_backup(
         &mut self,
         outcome: anyhow::Result<Snapshot>,
@@ -98,8 +102,11 @@ impl AppView {
         match outcome {
             Ok(backup) => {
                 tracing::info!(outcome = ?backup, "app_view.hourly_backup");
-                if backup == Snapshot::Taken {
+                if let Snapshot::Taken { base_unreadable } = backup {
                     self.load_backup_points(cx);
+                    if base_unreadable {
+                        feedback::warning(TAKEN_IN_FULL, window, cx);
+                    }
                 }
             }
             Err(error) => {

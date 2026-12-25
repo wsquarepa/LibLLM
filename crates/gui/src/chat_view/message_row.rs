@@ -290,11 +290,15 @@ fn header_line(
                 .child(sent_at.unwrap_or_else(|| sent_label(&now_iso8601()))),
         );
     let places_beside = places.clone();
+    // A rule can first match while a reply streams, so a header keeps the icon's room. One with
+    // chips does not: only a sent message has files, and the room would part them from the time.
+    let keeps_badge_room = badge.is_some() || chips.is_none();
     // One piece, so that the icon stays beside the time.
     let beside_name = mirrored(h_flex())
         .on_children_prepainted(move |bounds, _, _| {
-            if let [time, badge] = bounds[..] {
-                places_beside.beside_name.set(Some([time, badge]));
+            if let [time, rest @ ..] = bounds.as_slice() {
+                let badge = rest.first().unwrap_or(time);
+                places_beside.beside_name.set(Some([*time, *badge]));
             }
         })
         .items_baseline()
@@ -303,14 +307,16 @@ fn header_line(
         .child(time)
         // Text of the name's size, so that the room is the name's line and the icon in it is
         // centred on that.
-        .child(
-            div()
-                .relative()
-                .w(BADGE_ROOM)
-                .text_size(cx.theme().font_size)
-                .child("\u{a0}")
-                .children(badge),
-        );
+        .when(keeps_badge_room, |beside| {
+            beside.child(
+                div()
+                    .relative()
+                    .w(BADGE_ROOM)
+                    .text_size(cx.theme().font_size)
+                    .child("\u{a0}")
+                    .children(badge),
+            )
+        });
     h_flex()
         .on_children_prepainted(move |bounds, _, _| {
             places.name.set(bounds.first().copied());
@@ -356,6 +362,7 @@ fn header_line(
         .when_some(chips, |line, chips| {
             line.child(
                 mirrored(h_flex())
+                    .self_center()
                     .max_w_full()
                     .pl(indent)
                     .child(

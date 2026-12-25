@@ -17,6 +17,7 @@ use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR,
     MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR, RETRY_SELECTOR,
     STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
+    timestamp_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::copy_feedback::COPIED_SELECTOR;
@@ -545,7 +546,15 @@ async fn a_sent_message_shows_its_files_as_header_chips_and_no_file_snapshot_row
         chip.bottom() <= body.top(),
         "the chip is in the header: {chip:?} {body:?}"
     );
-    assert!(chip.top() < author.bottom(), "{chip:?} {author:?}");
+    assert!(
+        (chip.center().y - author.center().y).abs() <= px(2.),
+        "the chip is on the name's line: {chip:?} {author:?}"
+    );
+    let time = rendered(&mut visual, leak(timestamp_selector(0))).expect("the time renders");
+    assert!(
+        time.left() - chip.right() < px(12.),
+        "the chip is beside the time: {chip:?} {time:?}"
+    );
 }
 
 #[gpui::test]

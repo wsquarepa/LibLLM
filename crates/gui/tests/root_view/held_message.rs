@@ -712,6 +712,46 @@ async fn the_caret_stays_in_view_once_the_dock_grew_over_the_end(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn typing_shows_the_caret_after_another_message_pushed_it_out_of_view(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let other = REPLY;
+    let edited = REPLY + 2;
+    let (view, mut visual) = open_tree(cx, NO_SERVER, &["Ada"], &[], |tree| {
+        // One line, and many as stored text.
+        let link = format!("[Link](http://127.0.0.1/{})", "long".repeat(800));
+        let asked = push_rounds(tree);
+        let reply = push(tree, Some(asked), Role::Assistant, &link);
+        let asked = push(tree, Some(reply), Role::User, "And then?");
+        push(tree, Some(asked), Role::Assistant, "Words");
+    });
+    let frames = count_frames(&view, &mut visual);
+    resize(&mut visual, WIDE);
+    for (key, times) in [("shift-enter", 40), ("delete", 1), ("down", 1)] {
+        wheel(&mut visual, -100_000.);
+        let pencil = button(&mut visual, edited, edit_selector(edited));
+        click_at(&mut visual, pencil.center());
+        press(&mut visual, "shift-enter shift-enter up");
+        let toggle = button(&mut visual, other, raw_toggle_selector(other));
+        click_at(&mut visual, toggle.center());
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        assert!(bounds_of(&mut visual, leak(message_selector(edited))).top() > list.bottom());
+
+        for _ in 0..times {
+            frames.set(0);
+            press(&mut visual, key);
+        }
+
+        // The caret is on it.
+        assert_last_line_shown(&mut visual, key);
+        press(&mut visual, "escape");
+        show_header(&mut visual, other);
+        click(&mut visual, leak(raw_toggle_selector(other)));
+    }
+}
+
+#[gpui::test]
 async fn the_view_comes_to_rest_after_the_caret_moves_at_a_scale_between_whole_ones(
     cx: &mut TestAppContext,
 ) {

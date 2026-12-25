@@ -133,14 +133,22 @@ impl ChatView {
     /// and of the rows after it. A row out of view has no place to keep, and a list that follows a
     /// reply being written goes on doing so.
     pub(super) fn hold_row(&mut self, row: usize) {
-        if (self.is_following() && self.is_generating()) || !self.row_in_view(row) {
+        if self.row_in_view(row) {
+            self.hold_drawn_row(row);
+        }
+    }
+
+    /// Holds row `row` where it was last drawn, in view or not, unless the list follows a reply
+    /// being written.
+    fn hold_drawn_row(&mut self, row: usize) {
+        if self.is_following() && self.is_generating() {
             return;
         }
         if let Some(top) = self.child_top(self.list_child_index(row)) {
             self.open.place = Place::Held(Hold {
                 row,
                 top,
-                offset: None,
+                offset: Some(self.scroll.offset().y),
                 follows_end: false,
                 row_layout: Laid::default(),
                 room_layout: Laid::default(),
@@ -315,26 +323,35 @@ impl ChatView {
     }
 
     /// Moves the row held in place, once the list in `list` is placed, as little as brings the line
-    /// of the caret into view when the row is open in its editor. The editor knows where the caret
-    /// is only then, so the next frame shows it.
+    /// of the caret into view when the row is open in its editor. While another row is held, typing
+    /// or moving the caret has the one with the editor held instead. The editor knows where the
+    /// caret is only once it is placed, so the next frame shows it.
     pub(super) fn keep_caret_in_view(
         &mut self,
         list: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Place::Held(Hold { row, .. }) = self.open.place else {
+        let Some(editing) = self.open.editing.as_mut() else {
             return;
         };
-        let caret = self
-            .open
-            .editing
-            .as_ref()
-            .filter(|editing| self.message_node(row) == Some(editing.node_id))
-            .and_then(|editing| {
-                let editor = editing.state.read(cx);
-                editor.range_to_bounds(&(editor.cursor()..editor.cursor()))
-            });
+        let editor = editing.state.read(cx);
+        let cursor = editor.cursor();
+        let caret = editor.range_to_bounds(&(cursor..cursor));
+        let edited = editing.caret.replace(cursor) != Some(cursor);
+        let node_id = editing.node_id;
+        let Place::Held(Hold { row: held, .. }) = self.open.place else {
+            return;
+        };
+        let Some(row) = self.row_of(node_id) else {
+            return;
+        };
+        if row != held {
+            if !edited {
+                return;
+            }
+            self.hold_drawn_row(row);
+        }
         let top = self.child_top(self.list_child_index(row));
         let (Some(caret), Some(top)) = (caret, top) else {
             return;
@@ -345,6 +362,7 @@ impl ChatView {
             px(1. / window.scale_factor()),
         );
         if let Place::Held(hold) = &mut self.open.place
+            && hold.row == row
             && let Some(moved) = moved
         {
             hold.top = top + moved;

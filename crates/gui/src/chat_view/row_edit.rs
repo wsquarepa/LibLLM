@@ -24,6 +24,8 @@ pub(super) struct Editing {
     role: Role,
     original: String,
     pub(super) state: Entity<TextareaState>,
+    /// Where the caret was in the last frame, or `None` once the text has changed since.
+    pub(super) caret: Option<usize>,
     progress: Progress,
     _subscription: Subscription,
 }
@@ -94,18 +96,27 @@ impl ChatView {
             // The column is clamped to the line's end, which puts the caret after the text.
             state.set_cursor_position(Position::new(last_line, u32::MAX), window, cx);
         });
-        let subscription =
-            cx.subscribe_in(&state, window, |view, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    view.commit_edit(window, cx);
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            |view, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => view.commit_edit(window, cx),
+                InputEvent::Change => {
+                    if let Some(editing) = view.open.editing.as_mut() {
+                        editing.caret = None;
+                    }
                 }
-            });
+                _ => {}
+            },
+        );
+        let caret = Some(state.read(cx).cursor());
         window.focus(&state.read(cx).focus_handle(cx), cx);
         self.open.editing = Some(Editing {
             node_id,
             role,
             original,
             state,
+            caret,
             progress: Progress::NotSaving,
             _subscription: subscription,
         });

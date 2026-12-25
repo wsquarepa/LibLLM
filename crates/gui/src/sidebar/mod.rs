@@ -3,8 +3,11 @@
 //!
 //! The view owns what it displays and reports what the user asked for as a [`SidebarEvent`].
 //! [`AppView`](crate::app_view::AppView) owns the database, does the work and then calls
-//! [`Sidebar::show`] with the result. Rows are plain elements, not a virtual list, so a very long
-//! session history renders every row; switch to `gpui_component::list` if that ever measures slow.
+//! [`Sidebar::show`] with the result. The window reuses the sidebar's last frame until the sidebar
+//! is notified, so every change to what it draws has to notify. Only the ages change by themselves,
+//! and `AppView` refreshes the whole window for them. Rows are plain elements, not a virtual list,
+//! so a frame that does redraw the sidebar renders every row; switch to `gpui_component::list` if
+//! that ever measures slow.
 
 mod footer;
 mod header;

@@ -687,6 +687,26 @@ async fn the_query_and_results_remain_after_a_jump(cx: &mut TestAppContext) {
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
 }
 
+#[gpui::test]
+async fn entering_a_hit_clears_the_sidebar_error_while_its_jump_waits_for_the_database(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_branched(cx);
+    let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    sidebar.update(&mut visual, |sidebar, cx| sidebar.fail("Not renamed", cx));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "sidebar-error").is_some());
+    let held = hold_write_lock();
+
+    press_unsettled(&mut visual, "enter");
+
+    assert_eq!(rendered(&mut visual, "sidebar-error"), None);
+    store_what_waits(held, &mut visual);
+}
+
 /// A reply that thought about the lighthouse and answers about the beacon.
 const THOUGHTFUL: [(Role, &str); 2] = [
     (Role::User, "Why?"),

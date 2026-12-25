@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, Pixels,
+    StyleRefinement, Window, div, prelude::*, px,
 };
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::{WindowExt as _, window_paddings};
@@ -13,6 +13,7 @@ use gpui_component::{WindowExt as _, window_paddings};
 use super::{AppView, Screen};
 use crate::keyboard::Pane;
 use crate::panes::{CHAT_MIN_WIDTH, SIDEBAR_MIN_WIDTH};
+use crate::sidebar::Sidebar;
 
 const SIDEBAR_MAX_WIDTH: Pixels = px(480.);
 
@@ -33,6 +34,21 @@ pub(super) fn panes(sidebar_width: f32, cx: &mut Context<ResizableState>) -> Res
     let mut panes = ResizableState::default();
     panes.insert_panel(Some(px(sidebar_width)), Some(SIDEBAR_PANEL), cx);
     panes
+}
+
+/// The sidebar, reusing its last frame until it is notified, so that streaming and typing in the
+/// chat do not rebuild every session row.
+fn sidebar_view(sidebar: &Entity<Sidebar>, window: &Window) -> AnyElement {
+    // A reused gpui view leaves its nodes out of the accessibility tree, which is built anew for
+    // each frame, so a screen reader would lose the sidebar.
+    if window.is_a11y_active() {
+        sidebar.clone().into_any_element()
+    } else {
+        sidebar
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
+    }
 }
 
 impl AppView {
@@ -170,7 +186,7 @@ impl AppView {
             .size_range(width_range)
             .fixed()
             .visible(!layout.sidebar_collapsed)
-            .child(self.sidebar.clone());
+            .child(sidebar_view(&self.sidebar, window));
         let chat = resizable_panel()
             .size_range(px(CHAT_MIN_WIDTH)..Pixels::MAX)
             .child(self.chat.clone());

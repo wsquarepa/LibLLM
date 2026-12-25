@@ -69,7 +69,7 @@ pub(super) fn deletion_question(
                 position + 1
             )
         }
-        ItemId::Macro(name) => format!("Delete the macro {name:?}? This cannot be undone."),
+        ItemId::Macro(name) => macro_question(name),
     })
 }
 
@@ -174,6 +174,10 @@ fn system_prompt_question(name: &str, sessions: usize) -> String {
         count => format!(" Used by {count} sessions; they move to Assistant or Roleplay."),
     };
     format!("Delete the system prompt \"{name}\"?{moved} This cannot be undone.")
+}
+
+fn macro_question(name: &str) -> String {
+    format!("Delete the macro \"{name}\"? This cannot be undone.")
 }
 
 fn restored_preset_question(kind: PresetKind, name: &str, original: &str) -> String {
@@ -314,6 +318,10 @@ mod tests {
                 system_prompt_question("Muse", 2),
                 "Delete the system prompt \"Muse\"? Used by 2 sessions; they move to Assistant or \
                  Roleplay. This cannot be undone.",
+            ),
+            (
+                macro_question(r#"a"b\c"#),
+                r#"Delete the macro "a"b\c"? This cannot be undone."#,
             ),
             (
                 restored_preset_question(instruct, "ChatML", "ChatML"),

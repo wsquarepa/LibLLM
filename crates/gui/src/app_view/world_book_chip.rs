@@ -63,7 +63,10 @@ impl AppView {
                 attached,
             },
             move |db| worldbooks::set_attached(db, &session_id, book, attached),
-            |view, (), _, cx| view.publish_world_book_chip(cx),
+            |view, (), _, cx| {
+                view.chip_change_stored(cx);
+                view.publish_world_book_chip(cx);
+            },
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );

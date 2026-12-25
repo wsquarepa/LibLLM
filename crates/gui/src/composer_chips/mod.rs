@@ -311,8 +311,8 @@ pub struct ComposerChips {
     active: Vec<Activation>,
     prompt: Loadable<SessionPrompt>,
     pending_note: Option<PendingNote>,
-    /// Why the last change asked for from a chip was refused, until the open session is shown
-    /// again or a reading fails.
+    /// Why the last change asked for from a chip was refused, until [`Self::forget_refusal`] or a
+    /// reading that fails.
     refused: Option<SharedString>,
     menu: Option<OpenMenu>,
     /// Where each chip was last drawn, in the order of [`ChipKind::ALL`]. A menu is no taller
@@ -544,7 +544,6 @@ impl ComposerChips {
         if !deleted {
             self.replacements = Loadable::Loading { failed: None };
         }
-        self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
     }
@@ -575,6 +574,12 @@ impl ComposerChips {
     /// Shows why the last change was refused.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.refused = Some(message.into());
+        cx.notify();
+    }
+
+    /// Drops why the last change was refused, once one is stored or the session is shown anew.
+    pub(crate) fn forget_refusal(&mut self, cx: &mut Context<Self>) {
+        self.refused = None;
         cx.notify();
     }
 
@@ -1641,8 +1646,8 @@ mod tests {
                 Some("refused"),
             ),
             (
-                "the session is shown again",
-                |chips, window, cx| chips.show_session(true, true, window, cx),
+                "a change is stored",
+                |chips, _, cx| chips.forget_refusal(cx),
                 Some("books"),
             ),
             (

@@ -67,7 +67,10 @@ impl AppView {
                 prompt: prompt_id,
             },
             move |db| db.set_session_system_prompt(&session_id, prompt_id),
-            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, (), _, cx| {
+                view.chip_change_stored(cx);
+                view.refresh_open_session(cx);
+            },
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
@@ -90,7 +93,10 @@ impl AppView {
                 note: note.clone(),
             },
             move |db| db.set_session_author_note(&session_id, &note),
-            |view, (), _, cx| view.publish_prompt_chip(cx),
+            |view, (), _, cx| {
+                view.chip_change_stored(cx);
+                view.publish_prompt_chip(cx);
+            },
             move |view, message, _, cx| {
                 let (session_id, note) = unstored;
                 view.composer_chips(cx)

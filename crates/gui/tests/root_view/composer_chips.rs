@@ -1645,6 +1645,59 @@ async fn a_note_that_was_not_stored_is_stored_again_when_the_menu_closes(cx: &mu
 }
 
 #[gpui::test]
+async fn why_a_change_was_refused_during_a_round_is_said_until_one_is_stored(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    let refused = |visual: &VisualTestContext| {
+        chips_value(&view, visual, |chips| {
+            chips
+                .error()
+                .is_some_and(|error| error.contains("refused by test"))
+        })
+    };
+    stored_database()
+        .execute_batch(
+            "CREATE TRIGGER refuse_prompt BEFORE UPDATE OF system_prompt_id ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused by test'); END;",
+        )
+        .expect("the trigger is created");
+    send(&mut visual, "Hello both");
+    wait_for_draft(&view, &mut visual, "A1");
+    let assistant = prompt_option(ASSISTANT_SYSTEM_PROMPT_ID);
+    pick(&mut visual, PROMPT_CHIP_SELECTOR, assistant.clone());
+    settle_stored_work(&mut visual);
+    assert!(refused(&visual));
+
+    replies.release();
+    wait_for_draft(&view, &mut visual, "B1");
+    settle_stored_work(&mut visual);
+
+    assert!(refused(&visual), "a stored reply says nothing about it");
+
+    stored_database()
+        .execute_batch("DROP TRIGGER refuse_prompt")
+        .expect("the trigger is dropped");
+    pick(&mut visual, PROMPT_CHIP_SELECTOR, assistant);
+    settle_stored_work(&mut visual);
+
+    assert!(is_generating(&view, &visual));
+    assert!(!refused(&visual), "the change is stored now");
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
 async fn the_prompt_chip_names_no_prompt_while_another_sessions_prompts_load(
     cx: &mut TestAppContext,
 ) {

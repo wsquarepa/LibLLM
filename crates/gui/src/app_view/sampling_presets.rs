@@ -69,7 +69,10 @@ impl AppView {
                 preset: preset_id,
             },
             move |db| db.set_session_sampling_preset(&session_id, preset_id),
-            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, (), _, cx| {
+                view.chip_change_stored(cx);
+                view.refresh_open_session(cx);
+            },
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );

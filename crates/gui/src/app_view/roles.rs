@@ -169,10 +169,19 @@ impl AppView {
                 character: character.clone(),
             },
             move |db| characters::replace_deleted_character(db, &id, &character),
-            |view, (), _, cx| view.refresh_open_session(cx),
+            |view, (), _, cx| {
+                view.chip_change_stored(cx);
+                view.refresh_open_session(cx);
+            },
             |view, message, _, cx| view.report_chip_failure(message, cx),
             cx,
         );
+    }
+
+    /// Takes back what [`Self::report_chip_failure`] said, as a change asked for since is stored.
+    pub(super) fn chip_change_stored(&mut self, cx: &mut Context<Self>) {
+        self.composer_chips(cx)
+            .update(cx, |chips, cx| chips.forget_refusal(cx));
     }
 
     /// Shows under the composer chips why a change asked for from one of them failed.

@@ -1447,7 +1447,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.listing_received = true;
+        let same_session =
+            self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id);
+        let in_a_turn = same_session && self.is_generating();
         self.chips.update(cx, |chips, cx| {
+            // What a turn stores says nothing about a change the user asked for meanwhile.
+            if !in_a_turn {
+                chips.forget_refusal(cx);
+            }
             chips.show_session(
                 shown.is_some(),
                 shown
@@ -1460,7 +1467,7 @@ impl ChatView {
         self.branch_moved = false;
         self.close_stored_edit(window, cx);
         let mut next = None;
-        if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
+        if same_session {
             next = self.reloaded();
             self.show_again(shown);
         } else {

@@ -11,7 +11,7 @@ use adamantine_core::session::{NodeId, Role, Session, generate_session_id};
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::{Database, LastMessage};
 use adamantine_storage::{DbError, ObjectKind};
-use chrono::{DateTime, FixedOffset, Local, TimeZone};
+use chrono::{DateTime, Datelike as _, FixedOffset, Local, TimeZone};
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
 use thiserror::Error;
@@ -27,8 +27,10 @@ use crate::prompt::{RoleNames, persona_name};
 /// out a long unbroken reply.
 const PREVIEW_CHARS: usize = 200;
 
-/// Who a preview names as the speaker of a reply in a session without a character.
-const ASSISTANT_SPEAKER: &str = "Assistant";
+const LONGEST_AGE_DAYS: i64 = 7;
+
+/// Who a preview names as the speaker of a group reply whose card cannot be read.
+const UNREADABLE_SPEAKER: &str = "Assistant";
 
 /// A role a chat fixes when it is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,15 +99,6 @@ impl From<DbError> for SessionStoreError {
     }
 }
 
-/// A group's cast as the session list shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListedCast {
-    /// The first two members, in cast order.
-    pub first: [ListedMember; 2],
-    /// How many members the cast has besides those two.
-    pub others: usize,
-}
-
 /// A cast member as the session list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedMember {
@@ -128,11 +121,12 @@ pub struct SessionSummary {
     pub character_id: Option<CharacterId>,
     /// A content key for the solo character's picture, if present.
     pub character_picture_key: Option<String>,
-    /// A group's cast as its row shows it. `None` for any other session.
-    pub cast: Option<ListedCast>,
-    /// Who sent the last message and the first line of its text as the chat shows it, without
-    /// the Markdown formatting marks: `Mira: The lamp flickers.` or `You: Then I flip the
-    /// table.` `None` for a session with no message, or one whose last message shows no text.
+    /// The first two members of a group, in cast order. `None` for any other session.
+    pub cast: Option<[ListedMember; 2]>,
+    /// The first line of the last message as the chat shows it, without the Markdown formatting
+    /// marks, after who sent it: `You: Then I flip the table.` or, in a group, `Mira: The lamp
+    /// flickers.` A reply in any other session names nobody. `None` for a session with no
+    /// message, or one whose last message shows no text.
     pub preview: Option<String>,
     /// RFC 3339 timestamp of the last message, if the session has one.
     pub last_message_at: Option<String>,
@@ -145,7 +139,8 @@ pub struct SessionSummary {
 
 impl SessionSummary {
     /// How long ago the last message was sent, or the session last changed where it has no
-    /// message: `now`, `5m`, `2h` or `3d`, and `?` when the stored timestamp cannot be read.
+    /// message: `now`, `5m`, `2h` or `3d`. After a week its date, `Nov 10`, or `Nov 10, 2025` in
+    /// another year. `?` when the stored timestamp cannot be read.
     pub fn age_label(&self) -> String {
         self.age_label_at(&Local::now())
     }
@@ -153,30 +148,44 @@ impl SessionSummary {
     fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
         self.age_timestamp.as_ref().map_or_else(
             || "?".to_owned(),
-            |sent| age_between(&sent.with_timezone(&now.timezone()), now),
+            |sent| age_or_date(&sent.with_timezone(&now.timezone()), now),
         )
     }
 }
 
 /// How long ago `sent` was, in the format of [`SessionSummary::age_label`].
 pub fn age_label_since(sent: SystemTime) -> String {
-    age_between(&DateTime::<Local>::from(sent), &Local::now())
+    age_or_date(&DateTime::<Local>::from(sent), &Local::now())
+}
+
+fn age_or_date<Tz: TimeZone>(sent: &DateTime<Tz>, now: &DateTime<Tz>) -> String {
+    age_between(sent, now).unwrap_or_else(|| {
+        let (sent, now) = (sent.date_naive(), now.date_naive());
+        let format = if sent.year() == now.year() {
+            "%b %-d"
+        } else {
+            "%b %-d, %Y"
+        };
+        sent.format(format).to_string()
+    })
 }
 
 /// The age at `now` of `sent`: `now` under a minute (including future times), then `5m`,
-/// `2h`, or from a full day on the number of local dates between them, as `3d`.
-pub(crate) fn age_between<Tz: TimeZone>(sent: &DateTime<Tz>, now: &DateTime<Tz>) -> String {
+/// `2h`, or from a full day on the number of local dates between them, as `3d`. `None` once
+/// that is more than [`LONGEST_AGE_DAYS`], from when on a date says more.
+pub(crate) fn age_between<Tz: TimeZone>(sent: &DateTime<Tz>, now: &DateTime<Tz>) -> Option<String> {
     let elapsed = now.clone().signed_duration_since(sent);
     if elapsed.num_days() > 0 {
         let dates = now.date_naive().signed_duration_since(sent.date_naive());
         // A date lasts 25 hours when the clocks fall back, so a full day can pass within one.
-        format!("{}d", dates.num_days().max(1))
+        let days = dates.num_days().max(1);
+        (days <= LONGEST_AGE_DAYS).then(|| format!("{days}d"))
     } else if elapsed.num_hours() > 0 {
-        format!("{}h", elapsed.num_hours())
+        Some(format!("{}h", elapsed.num_hours()))
     } else if elapsed.num_minutes() > 0 {
-        format!("{}m", elapsed.num_minutes())
+        Some(format!("{}m", elapsed.num_minutes()))
     } else {
-        "now".to_owned()
+        Some("now".to_owned())
     }
 }
 
@@ -248,23 +257,26 @@ fn push_children(node: &Node, plain: &mut String) {
     }
 }
 
-/// The preview of `message`, said by `author` when it is a reply: the name of the session's
-/// character, or of a group reply's speaker, if there is one.
+/// The preview of `message`. `member` is who spoke when it is a reply in a group; a reply in any
+/// other session names nobody, because the session has one speaker.
 fn preview_of(
     message: &LastMessage,
-    author: Option<&str>,
+    member: Option<&str>,
     names: Option<&RoleNames>,
     display: &DisplaySettings,
 ) -> Option<String> {
     let shown = display.shown(message.role, &message.content, names).text;
     let line = preview_line(&without_markdown(&shown))?;
     let speaker = match message.role {
-        Role::User => UNNAMED_USER,
-        Role::Assistant => author.unwrap_or(ASSISTANT_SPEAKER),
-        Role::System => "System",
-        Role::Summary => "Summary",
+        Role::User => Some(UNNAMED_USER),
+        Role::Assistant => member,
+        Role::System => Some("System"),
+        Role::Summary => Some("Summary"),
     };
-    Some(format!("{speaker}: {line}"))
+    Some(match speaker {
+        Some(speaker) => format!("{speaker}: {line}"),
+        None => line,
+    })
 }
 
 /// What the session list takes from one character card.
@@ -342,19 +354,16 @@ pub fn list_sessions(
             let (character, cast) = match entry.characters.as_slice() {
                 [] => (None, None),
                 [only] => (Some(only), None),
-                [first, second, others @ ..] => (
+                [first, second, ..] => (
                     None,
-                    Some(ListedCast {
-                        first: [first, second].map(|id| {
-                            let card = cached_card(&mut cards, db, id);
-                            ListedMember {
-                                id: id.clone(),
-                                name: card.map(|card| card.name.clone()),
-                                picture_key: card.and_then(|card| card.picture_key.clone()),
-                            }
-                        }),
-                        others: others.len(),
-                    }),
+                    Some([first, second].map(|id| {
+                        let card = cached_card(&mut cards, db, id);
+                        ListedMember {
+                            id: id.clone(),
+                            name: card.map(|card| card.name.clone()),
+                            picture_key: card.and_then(|card| card.picture_key.clone()),
+                        }
+                    })),
                 ),
             };
             // A one-character chat's messages are all filled with its character's name; in a group
@@ -384,8 +393,9 @@ pub fn list_sessions(
                     (true, None, Some(user)) => Some(RoleNames::without_character(user)),
                     _ => None,
                 };
-                let author = author.map(|author| author.name.as_str());
-                preview_of(message, author, names.as_ref(), display)
+                let member = in_group
+                    .then(|| author.map_or(UNREADABLE_SPEAKER, |author| author.name.as_str()));
+                preview_of(message, member, names.as_ref(), display)
             });
             let has_branch_path = entry.last_message.is_some();
             let last_message_at = entry.last_message.map(|message| message.timestamp);
@@ -840,10 +850,9 @@ mod tests {
             .as_ref()
             .expect("a group is listed with its cast");
         assert_eq!(
-            cast.first.each_ref().map(|member| member.name.as_deref()),
+            cast.each_ref().map(|member| member.name.as_deref()),
             [Some("Bob"), Some("Ada")]
         );
-        assert_eq!(cast.others, 0);
     }
 
     #[test]
@@ -1028,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_age_counts_in_its_largest_whole_unit() {
+    fn an_age_counts_in_its_largest_whole_unit_and_is_a_date_after_a_week() {
         let now = two_hours_east("2026-03-04T12:00:00Z");
 
         for (sent, age) in [
@@ -1039,10 +1048,12 @@ mod tests {
             ("2026-03-04T11:00:00Z", "1h"),
             ("2026-03-03T12:00:01Z", "23h"),
             ("2026-03-03T12:00:00Z", "1d"),
-            ("2026-02-02T12:00:00Z", "30d"),
+            ("2026-02-25T12:00:00Z", "7d"),
+            ("2026-02-24T12:00:00Z", "Feb 24"),
+            ("2025-11-10T12:00:00Z", "Nov 10, 2025"),
             ("2026-03-04T12:05:00Z", "now"),
         ] {
-            assert_eq!(age_between(&two_hours_east(sent), &now), age, "{sent}");
+            assert_eq!(age_or_date(&two_hours_east(sent), &now), age, "{sent}");
         }
     }
 
@@ -1053,7 +1064,7 @@ mod tests {
         let now = two_hours_east("2026-03-03T22:30:00Z");
 
         assert_eq!(
-            age_between(&two_hours_east("2026-03-02T20:15:00Z"), &now),
+            age_or_date(&two_hours_east("2026-03-02T20:15:00Z"), &now),
             "2d"
         );
     }
@@ -1099,7 +1110,7 @@ mod tests {
             .with_timezone(&ClocksFallBack);
 
         assert_eq!(
-            age_between(
+            age_or_date(
                 &two_hours_east("2026-10-24T22:10:00Z").with_timezone(&ClocksFallBack),
                 &now
             ),
@@ -1191,7 +1202,7 @@ mod tests {
 
         assert_eq!(
             listed[0].preview.as_deref(),
-            Some("Ada: Of course, Charles. I am Ada.")
+            Some("Of course, Charles. I am Ada.")
         );
         assert_eq!(listed[0].last_message_at.as_deref(), Some(sent_at.as_str()));
     }
@@ -1288,7 +1299,7 @@ mod tests {
             .collect();
         assert_eq!(
             rows,
-            [(Some("Ada"), None, Some("Ada: I am {{char}}, {{user}}."))]
+            [(Some("Ada"), None, Some("I am {{char}}, {{user}}."))]
         );
     }
 
@@ -1314,7 +1325,7 @@ mod tests {
             .iter()
             .map(|row| (row.character.as_deref(), row.preview.as_deref()))
             .collect();
-        assert_eq!(rows, [(Some("Ada"), Some("Ada: I am {{char}}, {{user}}."))]);
+        assert_eq!(rows, [(Some("Ada"), Some("I am {{char}}, {{user}}."))]);
     }
 
     #[test]
@@ -1334,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_names_its_speaker_and_drops_the_markdown_marks() {
+    fn a_preview_names_the_user_but_not_the_one_who_replies_and_drops_the_markdown_marks() {
         let (_dir, mut db) = database();
         let slug = import_card(&db, "Mira", "", "");
         let mut replied = Session {
@@ -1369,23 +1380,8 @@ mod tests {
             previews,
             [
                 Some("You: Then I flip the table, loudly."),
-                Some("Mira: She stares at the empty room."),
+                Some("She stares at the empty room."),
             ]
-        );
-    }
-
-    #[test]
-    fn a_reply_without_a_character_is_the_assistants() {
-        let message = LastMessage {
-            role: Role::Assistant,
-            content: "# Hello\n\nthere".to_owned(),
-            timestamp: String::new(),
-            speaker: None,
-        };
-
-        assert_eq!(
-            preview_of(&message, None, None, &plain()).as_deref(),
-            Some("Assistant: Hello")
         );
     }
 

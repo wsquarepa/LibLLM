@@ -70,6 +70,8 @@ pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
+/// The line in place of a row's preview saying why the name typed is not taken.
+pub const RENAME_ERROR_SELECTOR: &str = "rename-error";
 
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {
@@ -85,11 +87,6 @@ pub fn portrait_selector(id: &str) -> String {
 /// find it.
 pub fn member_portrait_selector(id: &str, position: usize) -> String {
     format!("session-member-portrait-{id}-{position}")
-}
-
-/// Names the "+N" in a group's row so headless tests can find it.
-pub fn more_members_selector(id: &str) -> String {
-    format!("session-more-members-{id}")
 }
 
 /// Names the title in a session row so headless tests can find it.
@@ -151,7 +148,9 @@ pub enum SidebarEvent {
 struct Renaming {
     id: String,
     input: Entity<InputState>,
-    _commit_on_enter: Subscription,
+    /// Whether Enter was pressed on what the field holds, which is no name.
+    refused: bool,
+    _typed: Subscription,
 }
 
 /// What the line below the session list says, and which part of the app said it.
@@ -368,15 +367,6 @@ impl Sidebar {
         self.pictures.get(character)
     }
 
-    /// The "+N" after a group row's portraits, for a cast of more than the two shown.
-    pub fn more_members_label(&self, session_id: &str) -> Option<String> {
-        let summary = self
-            .sessions
-            .iter()
-            .find(|summary| summary.id == session_id)?;
-        row::more_label(summary.cast.as_ref()?)
-    }
-
     pub fn open_id(&self) -> Option<&str> {
         self.open.as_deref()
     }
@@ -460,17 +450,26 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Ends the rename of the session `id` to `name`, which was stored. A name typed since stays
-    /// as it is.
-    pub(crate) fn finish_rename(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        if self
+    /// Ends the rename of the session `id` to `name`, which was stored, and hands the keyboard from
+    /// the field to the row. A name typed since stays as it is.
+    pub(crate) fn finish_rename(
+        &mut self,
+        id: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(renaming) = self
             .renaming
             .take_if(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
-            .is_some()
-        {
-            self.error = None;
-            cx.notify();
+        else {
+            return;
+        };
+        self.error = None;
+        if renaming.input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.row_focus[id], cx);
         }
+        cx.notify();
     }
 
     /// The focus of every result the cursor runs through, sessions then message hits, each with
@@ -577,34 +576,42 @@ impl Sidebar {
             state.set_selected_range(all, cx);
             state.focus(window, cx);
         });
-        let commit_on_enter = cx.subscribe_in(
-            &input,
-            window,
-            |sidebar, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    sidebar.commit_rename(window, cx);
-                }
-            },
-        );
+        let typed = cx.subscribe(&input, |sidebar, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => sidebar.commit_rename(cx),
+            InputEvent::Change => sidebar.refuse_name(false, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        });
         self.error = None;
         self.renaming = Some(Renaming {
             id: id.to_owned(),
             input,
-            _commit_on_enter: commit_on_enter,
+            refused: false,
+            _typed: typed,
         });
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for the name typed, which the field keeps, with the keyboard, until it is stored.
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(renaming) = &self.renaming else {
             return;
         };
         let name = renaming.input.read(cx).text().to_string();
-        window.focus(&self.row_focus[&renaming.id], cx);
+        if name.trim().is_empty() {
+            self.refuse_name(true, cx);
+            return;
+        }
         cx.emit(SidebarEvent::Rename {
             id: renaming.id.clone(),
             name,
         });
+    }
+
+    fn refuse_name(&mut self, refused: bool, cx: &mut Context<Self>) {
+        if let Some(renaming) = &mut self.renaming {
+            renaming.refused = refused;
+            cx.notify();
+        }
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -621,7 +628,7 @@ impl Sidebar {
             return;
         };
         let consequence = format!(
-            "Delete the session \"{}\"? Its messages are removed for good. This cannot be undone.",
+            "Delete the session \"{}\" and its messages? This cannot be undone.",
             summary.name
         );
         // The dialog gives the focus back to what has it now, which for a menu's Delete would

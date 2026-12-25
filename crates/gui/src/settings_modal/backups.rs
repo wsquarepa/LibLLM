@@ -484,12 +484,14 @@ impl SettingsModal {
         let selector = backup_point_selector(&point.id);
         let when = listed_when_label(self.backups.listed(), position);
         let age = point.age_label();
-        let label = SharedString::from(format!(
-            "{when}, {age}, {}, {}, {}",
-            point.kind_label(),
-            point.size_label(),
-            point.key_status_label()
-        ));
+        let said = [
+            Some(when.clone()),
+            age.clone(),
+            Some(point.kind_label().to_owned()),
+            Some(point.size_label()),
+            Some(point.key_status_label().to_owned()),
+        ];
+        let label = SharedString::from(said.into_iter().flatten().collect::<Vec<_>>().join(", "));
         let taken = h_flex()
             .gap(COLUMN_GAP)
             .child(
@@ -500,7 +502,7 @@ impl SettingsModal {
                     })
                     .child(when),
             )
-            .child(div().text_color(cx.theme().muted_foreground).child(age));
+            .children(age.map(|age| div().text_color(cx.theme().muted_foreground).child(age)));
         let exception = point.exception_label(self.encrypted).map(|exception| {
             let status = backup_point_status_selector(&point.id);
             div()

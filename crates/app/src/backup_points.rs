@@ -58,13 +58,14 @@ impl BackupPoint {
         created.format("%Y-%m-%d %H:%M").to_string()
     }
 
-    /// How long ago the point was taken: "now", "5m", "3h" or "2d".
-    pub fn age_label(&self) -> String {
+    /// How long ago the point was taken: "now", "5m", "3h" or "2d". `None` once that is more than
+    /// a week, from when on the date alone says it.
+    pub fn age_label(&self) -> Option<String> {
         self.age_label_at(&Local::now())
     }
 
     /// [`Self::age_label`] at `now`, counting days in the time zone of `now`.
-    fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String {
+    fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Option<String> {
         age_between(&self.created_at.with_timezone(&now.timezone()), now)
     }
 
@@ -534,7 +535,13 @@ mod tests {
         let now = at("2026-11-30T12:10:00Z").with_timezone(&two_hours_east);
 
         assert_eq!(point.when_label_at(&now.timezone()), "2026-11-30 11:05");
-        assert_eq!(point.age_label_at(&now), "3h");
+        assert_eq!(point.age_label_at(&now).as_deref(), Some("3h"));
+        let weeks_later = now + chrono::Duration::days(20);
+        assert_eq!(
+            point.age_label_at(&weeks_later),
+            None,
+            "the date is not said twice"
+        );
         assert_eq!(point.storage_label(), "Stored in full, 1.5 KB");
     }
 

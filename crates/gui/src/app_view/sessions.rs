@@ -146,7 +146,7 @@ fn read_sessions(
             let members = session
                 .cast
                 .iter()
-                .flat_map(|cast| &cast.first)
+                .flatten()
                 .filter_map(|member| Some((&member.id, member.picture_key.as_ref()?)));
             solo.into_iter().chain(members)
         })
@@ -633,9 +633,9 @@ impl AppView {
                 name: name.clone(),
             },
             move |db| sessions_store::rename_session(db, &id, &name),
-            move |view, (), _, cx| {
+            move |view, (), window, cx| {
                 view.sidebar.update(cx, |sidebar, cx| {
-                    sidebar.finish_rename(&renamed, &typed, cx)
+                    sidebar.finish_rename(&renamed, &typed, window, cx)
                 });
                 view.relist_sessions(cx);
             },

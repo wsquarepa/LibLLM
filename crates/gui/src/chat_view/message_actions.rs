@@ -582,7 +582,8 @@ impl ChatView {
     fn row_menu_position(&self, index: usize) -> Option<Point<Pixels>> {
         // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
         // A child is the row's wrapper in the message column, which pads the row from its edge.
-        let wrapper = self.scroll.bounds_for_item(index)?.origin + self.scroll.offset();
+        let child = self.list_child_index(index);
+        let wrapper = self.scroll.bounds_for_item(child)?.origin + self.scroll.offset();
         Some(point(
             wrapper.x + message_row::column_padding(),
             wrapper.y.max(self.scroll.bounds().top()),

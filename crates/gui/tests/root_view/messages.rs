@@ -1119,6 +1119,30 @@ async fn a_message_menu_offers_the_branches_it_can_move_to(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_menu_opened_by_key_sits_at_its_row_under_the_not_sent_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let messages = [
+        (Role::User, "Before"),
+        (Role::Summary, "Earlier."),
+        (Role::User, "After"),
+    ];
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+
+    for index in [1, 2] {
+        focus_message(&mut visual, index);
+        draw_again(&mut visual);
+        keys(&mut visual, "shift-f10");
+        let row = rendered(&mut visual, leak(message_selector(index))).expect("the row is drawn");
+        let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the menu is open");
+        assert!(
+            (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+            "row {index}: menu {menu:?}, row {row:?}"
+        );
+        keys(&mut visual, "escape");
+    }
+}
+
+#[gpui::test]
 async fn the_menu_opens_where_it_was_asked_for(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let messages: Vec<(Role, String)> = (0..30)

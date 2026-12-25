@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::characters::{require_character, start_with_greetings};
 use crate::display::DisplaySettings;
 use crate::group_cast::{CastError, validate_cast};
+use crate::message_header::UNNAMED_USER;
 use crate::prompt::{RoleNames, persona_name};
 
 /// The most of a preview that is kept, which is more than a row can show and spares it laying
@@ -27,7 +28,6 @@ use crate::prompt::{RoleNames, persona_name};
 const PREVIEW_CHARS: usize = 200;
 
 /// Who a preview names as the speaker of the user's messages.
-const USER_SPEAKER: &str = "You";
 /// Who a preview names as the speaker of a reply in a session without a character.
 const ASSISTANT_SPEAKER: &str = "Assistant";
 
@@ -260,7 +260,7 @@ fn preview_of(
     let shown = display.shown(message.role, &message.content, names).text;
     let line = preview_line(&without_markdown(&shown))?;
     let speaker = match message.role {
-        Role::User => USER_SPEAKER,
+        Role::User => UNNAMED_USER,
         Role::Assistant => author.unwrap_or(ASSISTANT_SPEAKER),
         Role::System => "System",
         Role::Summary => "Summary",

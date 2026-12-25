@@ -15,9 +15,13 @@ use chrono::{DateTime, Local, TimeZone};
 
 use crate::prompt::{RoleNames, user_name};
 
-/// The name a message of `role` goes by when nobody is known to have written it: a message from
-/// a session's user who has no persona, a reply no character is known to have written, or a
-/// system or summary message, which nobody writes.
+/// What the app calls the user of a session without a persona where it says who wrote a
+/// message. An export and `{{user}}` name that user by role instead.
+pub const UNNAMED_USER: &str = "You";
+
+/// The name of `role`: what a reply no character is known to have written goes by, as a system
+/// or summary message does, which nobody writes. A user without a persona goes by it in an
+/// export and where `{{user}}` is filled.
 pub fn role_name(role: Role) -> &'static str {
     match role {
         Role::User => "User",
@@ -264,7 +268,8 @@ impl MessageAuthors {
     /// Who a message of `role` is from. `speaker` is the character a reply records as having
     /// written it, which a group chat's replies do; without one a reply is the cast member at
     /// position 0 in a group, else the solo character's. A speaker none of the session's
-    /// messages records goes by the role's name.
+    /// messages records goes by the role's name, and a user without a persona as
+    /// [`UNNAMED_USER`].
     pub fn author<'a>(&'a self, role: Role, speaker: Option<&'a CharacterId>) -> Author<'a> {
         let unknown = |name| Author {
             name,
@@ -272,7 +277,7 @@ impl MessageAuthors {
         };
         match role {
             Role::User => self.persona.as_ref().map_or_else(
-                || unknown(role_name(role)),
+                || unknown(UNNAMED_USER),
                 |persona| Author {
                     name: &persona.name,
                     portrait: Some(PortraitOf::Persona(&persona.id)),
@@ -415,12 +420,12 @@ mod tests {
     }
 
     #[test]
-    fn a_session_with_nobody_names_each_message_by_its_role() {
+    fn a_session_with_nobody_calls_its_user_you_and_names_the_rest_by_role() {
         let (_dir, db) = crate::characters::tests::database();
         let authors = MessageAuthors::of(&Session::default(), &db).unwrap();
 
         for (role, name) in [
-            (Role::User, "User"),
+            (Role::User, "You"),
             (Role::Assistant, "Assistant"),
             (Role::System, "System"),
             (Role::Summary, "Summary"),

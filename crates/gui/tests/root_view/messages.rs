@@ -796,7 +796,7 @@ async fn each_speaker_of_a_group_chat_is_named_over_their_messages_and_an_unsign
     assert_eq!(
         names,
         [
-            "User",
+            "You",
             "Bob Builder",
             "Ada Lovelace",
             "Ada Lovelace",
@@ -824,7 +824,7 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
     wait_for_draft(&view, &mut visual, "Partial");
     visual.run_until_parked();
 
-    assert_eq!(header_of(&view, &visual, 0).name, "User");
+    assert_eq!(header_of(&view, &visual, 0).name, "You");
     let draft = header_of(&view, &visual, 1);
     assert_eq!((draft.name.as_str(), draft.sent_at), ("Ada Lovelace", None));
     assert!(rendered(&mut visual, leak(header_portrait_selector(1))).is_some());

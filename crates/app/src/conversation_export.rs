@@ -18,7 +18,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::export_file::{ExportFile, WriteMode, export_file_name};
-use crate::message_header::MessageAuthors;
+use crate::message_header::{MessageAuthors, role_name};
 use crate::presets::PresetLibrary;
 use crate::prompt::global_worldbook_ids;
 use crate::regex_rules;
@@ -216,12 +216,13 @@ fn exported(
         Some(names) => names.fill(&ruled),
         None => ruled.into_owned(),
     };
+    let speaker = match (message.role, authors.persona_name()) {
+        (Role::User, None) => role_name(Role::User),
+        (role, _) => authors.author(role, message.speaker.as_ref()).name,
+    };
     ExportMessage {
         role: message.role,
-        speaker: authors
-            .author(message.role, message.speaker.as_ref())
-            .name
-            .to_owned(),
+        speaker: speaker.to_owned(),
         content,
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,

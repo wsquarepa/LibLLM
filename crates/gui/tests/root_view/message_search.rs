@@ -209,7 +209,7 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     assert_eq!(row.age, "now");
     assert_eq!(
         row.snippet.text,
-        "User: Line one [31m and *the* beacon glows over the bay"
+        "You: Line one [31m and *the* beacon glows over the bay"
     );
     assert_eq!(bold_parts(&row.snippet), ["beacon"]);
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
@@ -278,7 +278,7 @@ async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut
             "Charles: Is the beacon lit?",
             "Summary: They spoke of the beacon.",
             "System: The beacon rules apply.",
-            "User: Is the beacon lit?",
+            "You: Is the beacon lit?",
         ]
     );
 }
@@ -1015,7 +1015,7 @@ async fn deleting_a_hits_session_removes_its_hits_without_retyping(cx: &mut Test
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["User: A lighthouse on the coast"]
+        ["You: A lighthouse on the coast"]
     );
 }
 
@@ -1074,7 +1074,7 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["User: Where is the beacon?"]
+        ["You: Where is the beacon?"]
     );
 }
 

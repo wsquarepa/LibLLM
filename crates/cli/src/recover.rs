@@ -471,8 +471,7 @@ pub(crate) fn require_listed_backups(
         _ => return Ok(opened?),
     };
     let backups_dir = data_dir.join("backups");
-    let files = backup_file_ids(&backups_dir)
-        .with_context(|| format!("failed to look for backups in {}", backups_dir.display()))?;
+    let files = backup_file_ids(&backups_dir)?;
     if files.iter().any(|id| !unusable.contains(id)) {
         let refusal = format!(
             "there are backups in {}, but the backup index does not list them; run `{} recover \

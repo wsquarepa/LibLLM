@@ -2,7 +2,9 @@
 
 use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, send_one_shot};
-use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
+use adamantine_app::data_dir::{
+    DEV_DEFAULT_DATA_DIR_ENV, SaltLost, dev_build_refuses_default_data_dir,
+};
 use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
     DataDirContents, require_salt, validate_before_lock, validate_data_dir,
@@ -19,7 +21,7 @@ use adamantine_diagnostics as diagnostics;
 use adamantine_storage::db::Database;
 
 use crate::cli;
-use crate::data_dir::{find_lost_salt, open_database, require_not_lost, warn_full_backup_lost};
+use crate::data_dir::{open_database, require_not_lost, warn_full_backup_lost};
 use crate::edit;
 use crate::import;
 use crate::legacy_migration;
@@ -450,7 +452,7 @@ fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
 }
 
 /// Errors when `data_dir` lost its database and the `.salt` of its encrypted backups (see
-/// [`SaltLost`](adamantine_app::data_dir::SaltLost)), where a writing `command` would create new
+/// [`SaltLost`]), where a writing `command` would create new
 /// ones. Call it before the lock is taken, which leaves its files behind. `recover` goes on: it
 /// creates no `.salt`, and the only database it creates is one that a backup holds. A path that is
 /// no directory is left to the validation, which says so.
@@ -458,7 +460,7 @@ fn require_salt_of_backups(data_dir: &Path, command: Option<&cli::Command>) -> R
     if matches!(command, Some(cli::Command::Recover { .. })) || !data_dir.is_dir() {
         return Ok(());
     }
-    let Some(lost) = find_lost_salt(data_dir)? else {
+    let Some(lost) = SaltLost::find(data_dir)? else {
         return Ok(());
     };
     Err(match command {

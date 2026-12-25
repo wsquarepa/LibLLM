@@ -83,12 +83,8 @@ pub enum DataDirError {
         .path.display(), data_flag(.path)
     )]
     LegacyData { path: PathBuf },
-    #[error("failed to inspect {}", .path.display())]
-    Inspect {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
+    #[error(transparent)]
+    Inspect(#[from] InspectError),
     #[error(
         "data directory {} has a .salt but no data.db and no backups; put data.db back if you \
          still have it, otherwise remove .salt to start fresh",
@@ -128,6 +124,35 @@ pub enum DataDirError {
     },
 }
 
+/// Why the files of a data directory do not say what it holds. It names the one that failed.
+#[derive(Debug, Error)]
+pub enum InspectError {
+    #[error("failed to inspect {}", .path.display())]
+    File {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    Backups(#[from] BackupError),
+}
+
+fn exists(path: &Path) -> Result<bool, InspectError> {
+    path.try_exists().map_err(|source| InspectError::File {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Whether `data.db` in the directory `path` holds a database (see [`holds_database`]).
+fn has_database(path: &Path) -> Result<bool, InspectError> {
+    let database = path.join(DATABASE_FILE);
+    holds_database(&database).map_err(|source| InspectError::File {
+        path: database,
+        source,
+    })
+}
+
 /// An encrypted data directory whose database is gone while backups of it remain. They open only
 /// with keys derived from its `.salt`, so nothing may suggest removing that file.
 #[derive(Debug, Error)]
@@ -144,11 +169,8 @@ pub struct DatabaseLost {
 impl DatabaseLost {
     /// Whether the directory `path` lost its database: `data.db` is missing or empty. Files of 3.x
     /// awaiting migration never had one.
-    pub fn find(path: &Path) -> io::Result<Option<Self>> {
-        if holds_database(&path.join(DATABASE_FILE))?
-            || has_legacy_data(path)
-            || !path.join(SALT_FILE).try_exists()?
-        {
+    pub fn find(path: &Path) -> Result<Option<Self>, InspectError> {
+        if has_database(path)? || has_legacy_data(path) || !exists(&path.join(SALT_FILE))? {
             return Ok(None);
         }
         Ok(way_back(path)?.map(|way_back| Self {
@@ -180,11 +202,8 @@ impl SaltLost {
     /// unreadable, the full backup files do. Those older than their header do not tell (see
     /// [`holds_encrypted_base`]), so with only such files and no index the directory still counts
     /// as a first run.
-    pub fn find(path: &Path) -> io::Result<Option<Self>> {
-        if path.join(SALT_FILE).try_exists()?
-            || holds_database(&path.join(DATABASE_FILE))?
-            || has_legacy_data(path)
-        {
+    pub fn find(path: &Path) -> Result<Option<Self>, InspectError> {
+        if exists(&path.join(SALT_FILE))? || has_database(path)? || has_legacy_data(path) {
             return Ok(None);
         }
         let backups_dir = path.join("backups");
@@ -248,7 +267,7 @@ pub struct DamageAdvice {
     /// What is wrong if `first` was of no help, for damage that shows as something else.
     otherwise: Option<&'static str>,
     /// `Err` when the backups could not be listed.
-    way_back: io::Result<RestoreCommands>,
+    way_back: Result<RestoreCommands, BackupError>,
 }
 
 impl DamageAdvice {
@@ -289,7 +308,7 @@ impl DamageAdvice {
                 "A restore replaces your current sessions with those of the backup. To do that, \
                  close {app}"
             ),
-            Err(error) => format!("The backups could not be listed: {error}."),
+            Err(error) => format!("The backups could not be listed: {}.", error_chain(error)),
         }
     }
 }
@@ -366,7 +385,7 @@ impl fmt::Display for RestoreCommands {
 
 /// The commands that bring the chats of the directory `path` back from its backups, or `None` when
 /// it has no backup files.
-fn way_back(path: &Path) -> io::Result<Option<RestoreCommands>> {
+fn way_back(path: &Path) -> Result<Option<RestoreCommands>, BackupError> {
     if backup_file_ids(&path.join("backups"))?.is_empty() {
         return Ok(None);
     }
@@ -487,15 +506,8 @@ pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
 
 /// Reads the marker files of `path`.
 pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
-    let exists = |name: &str| {
-        path.join(name)
-            .try_exists()
-            .map_err(|source| DataDirError::Inspect {
-                path: path.join(name),
-                source,
-            })
-    };
-    let (has_database, has_salt) = (exists(DATABASE_FILE)?, exists(SALT_FILE)?);
+    let has_database = exists(&path.join(DATABASE_FILE))?;
+    let has_salt = exists(&path.join(SALT_FILE))?;
     // Legacy files outrank the salt check: their encrypted layout has a salt and no database, and
     // that salt is the only key material for the files awaiting migration.
     if !has_database && has_legacy_data(path) {
@@ -503,14 +515,10 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
             path: path.to_path_buf(),
         });
     }
-    let inspect_error = |source| DataDirError::Inspect {
-        path: path.to_path_buf(),
-        source,
-    };
-    if let Some(lost) = DatabaseLost::find(path).map_err(inspect_error)? {
+    if let Some(lost) = DatabaseLost::find(path)? {
         return Err(lost.into());
     }
-    if let Some(lost) = SaltLost::find(path).map_err(inspect_error)? {
+    if let Some(lost) = SaltLost::find(path)? {
         return Err(lost.into());
     }
     match (has_database, has_salt) {
@@ -699,13 +707,7 @@ pub fn set_up_plaintext(path: &Path) -> Result<MainDatabase, DataDirError> {
 pub fn open_database(path: &Path, key: Option<&DerivedKey>) -> Result<MainDatabase, DataDirError> {
     let db_path = path.join(DATABASE_FILE);
     let mut schema_version = 0;
-    if db_path
-        .try_exists()
-        .map_err(|source| DataDirError::Inspect {
-            path: db_path.clone(),
-            source,
-        })?
-    {
+    if exists(&db_path)? {
         match Database::open_current(&db_path, key) {
             Ok(database) => {
                 let opening = Opening {
@@ -1369,6 +1371,30 @@ mod tests {
         save_index(&index_path, &without_base).unwrap();
         fs::remove_file(backups.join(&base.filename)).unwrap();
         assert!(!names_the_way_back(), "the base's file is gone");
+    }
+
+    #[test]
+    fn a_backups_folder_or_file_that_cannot_be_read_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        // A folder in its place cannot be read as a file by any user.
+        let backup = backups.join("20200101T000000.000Z-base.bak");
+        let assert_names = |path: &Path| {
+            let message = error_chain(&classify(dir.path()).unwrap_err());
+            assert!(
+                message.contains(&format!("could not be read: {}: ", path.display())),
+                "{message}"
+            );
+        };
+
+        fs::create_dir_all(&backup).unwrap();
+        assert_names(&backup);
+
+        fs::remove_dir_all(&backups).unwrap();
+        fs::write(&backups, "").unwrap();
+        assert_names(&backups);
+        fs::write(dir.path().join(".salt"), [0; 16]).unwrap();
+        assert_names(&backups);
     }
 
     #[test]

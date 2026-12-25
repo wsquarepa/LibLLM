@@ -429,16 +429,18 @@ pub fn parse_backup_filename(filename: &str) -> Option<(String, BackupFileKind)>
 /// The id of every file in `backups_dir` named as a backup, whatever the index lists. A name whose
 /// id does not say when it was taken (see [`backup_id_time`]), such as another program's
 /// "mysql-base.bak", is not one: no build has written it, and a rebuild skips it. A missing
-/// directory has none.
-pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
+/// directory has none. Errors with [`BackupError::Io`] when the directory cannot be read.
+pub fn backup_file_ids(backups_dir: &Path) -> Result<HashSet<String>> {
+    let unreadable = BackupError::io("the backups folder could not be read", backups_dir);
     let entries = match std::fs::read_dir(backups_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(unreadable(error)),
     };
     let mut ids = HashSet::new();
     for entry in entries {
-        if let Some((id, _)) = parse_backup_filename(&entry?.file_name().to_string_lossy())
+        if let Some((id, _)) =
+            parse_backup_filename(&entry.map_err(&unreadable)?.file_name().to_string_lossy())
             && backup_id_time(&id).is_some()
         {
             ids.insert(id);
@@ -450,8 +452,9 @@ pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
 /// Whether a full backup in `backups_dir` says on its own that it is encrypted, whatever the index
 /// lists. Reads only the first bytes of each, so it stays cheap beside large backups. An encrypted
 /// one from before those files carried a header looks like a damaged one and does not count. A
-/// missing directory has none.
-pub fn holds_encrypted_base(backups_dir: &Path) -> std::io::Result<bool> {
+/// missing directory has none. Errors with [`BackupError::Io`], which names the directory or the
+/// file that cannot be read.
+pub fn holds_encrypted_base(backups_dir: &Path) -> Result<bool> {
     for id in backup_file_ids(backups_dir)? {
         let base = backups_dir.join(backup_filename(&id, &BackupFileKind::Base));
         match file_has_header(&base) {
@@ -459,7 +462,11 @@ pub fn holds_encrypted_base(backups_dir: &Path) -> std::io::Result<bool> {
             Ok(true) => return Ok(true),
             // The id is that of a diff.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(BackupError::io("a backup file could not be read", &base)(
+                    error,
+                ));
+            }
         }
     }
     Ok(false)

@@ -202,10 +202,7 @@ fn unique_backup_id(
     backups_dir: &Path,
     kind: &BackupFileKind,
 ) -> Result<(String, String, PathBuf)> {
-    let taken = backup_file_ids(backups_dir).map_err(BackupError::io(
-        "the backups folder could not be read",
-        backups_dir,
-    ))?;
+    let taken = backup_file_ids(backups_dir)?;
     let time_id = generate_backup_id();
     let mut id = time_id.clone();
     let mut counter: u16 = 0;

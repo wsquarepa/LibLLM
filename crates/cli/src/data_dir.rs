@@ -36,17 +36,10 @@ pub(crate) fn open_for_reading(data_dir: &Path, key: Option<&DerivedKey>) -> Res
 /// Errors with [`DatabaseLost`] when only backups of the database remain in `data_dir`, or with
 /// [`SaltLost`] when their `.salt` is gone too. A writing open would start an empty one there.
 pub(crate) fn require_not_lost(data_dir: &Path) -> Result<()> {
-    let lost = DatabaseLost::find(data_dir)
-        .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
-    if let Some(lost) = lost {
+    if let Some(lost) = DatabaseLost::find(data_dir)? {
         return Err(lost.into());
     }
-    find_lost_salt(data_dir)?.map_or(Ok(()), |lost| Err(lost.into()))
-}
-
-/// [`SaltLost::find`], with the directory named in its error.
-pub(crate) fn find_lost_salt(data_dir: &Path) -> Result<Option<SaltLost>> {
-    SaltLost::find(data_dir).with_context(|| format!("failed to inspect {}", data_dir.display()))
+    SaltLost::find(data_dir)?.map_or(Ok(()), |lost| Err(lost.into()))
 }
 
 /// Errors as [`require_not_lost`] does, and with [`adamantine_storage::DbError::Missing`] when

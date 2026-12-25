@@ -100,9 +100,7 @@ fn index_path(data_dir: &Path) -> PathBuf {
 /// Errors also when the backup index cannot be opened, as [`open_index`] and
 /// [`require_listed_backups`] do.
 fn require_passkey_of_a_lost_database(data_dir: &Path, keys: &KeySet) -> Result<()> {
-    let lost = DatabaseLost::find(data_dir)
-        .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
-    if lost.is_none() {
+    if DatabaseLost::find(data_dir)?.is_none() {
         return Ok(());
     }
     let opened = open_index(&index_path(data_dir), Some(keys));

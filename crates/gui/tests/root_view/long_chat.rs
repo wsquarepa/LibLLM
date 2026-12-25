@@ -354,6 +354,20 @@ async fn down_brings_a_message_into_view_with_its_whole_focus_ring(cx: &mut Test
             "message {index}: {bottom:?} {list:?}"
         );
     }
+
+    let next = leak(message_selector(30));
+    wheel(&mut visual, -100.);
+    let bottom = bounds_of(&mut visual, next).bottom();
+    wheel(&mut visual, (list.bottom() - px(1.) - bottom).as_f32());
+    assert_eq!(
+        bounds_of(&mut visual, next).bottom(),
+        list.bottom() - px(1.)
+    );
+    keys(&mut visual, "down");
+    assert_eq!(
+        bounds_of(&mut visual, next).bottom(),
+        list.bottom() - px(2.)
+    );
 }
 
 #[gpui::test]

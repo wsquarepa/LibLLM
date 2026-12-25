@@ -1,7 +1,7 @@
 //! Repository automation. Run via the `cargo xtask` alias.
 //!
 //! Commands:
-//! - `cargo xtask ci` — the full verification suite (repository lint, fmt, clippy, test, doc),
+//! - `cargo xtask ci` — the full verification suite (repository lint, fmt, clippy, doc, test),
 //!   teed to a single timestamped log under the temp dir.
 //! - `cargo xtask ci static` — the part of the suite that runs no test: repository lint, fmt,
 //!   clippy, doc.
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use chrono::Utc;
 use rand::Rng;
@@ -91,6 +92,8 @@ fn ci(suite: Suite) -> Result<(), String> {
     match &suite {
         Suite::Full => {
             check_code(&log, &log_path)?;
+            // A rustdoc failure costs seconds to find here and a whole test run after nextest.
+            check_docs(&log, &log_path)?;
             run_step(
                 &log,
                 &log_path,
@@ -98,7 +101,6 @@ fn ci(suite: Suite) -> Result<(), String> {
                 &[],
             )?;
             check_doctests(&log, &log_path)?;
-            check_docs(&log, &log_path)?;
         }
         Suite::Static => {
             check_code(&log, &log_path)?;
@@ -217,6 +219,7 @@ fn cargo_command() -> Command {
 
 /// Spawns `cargo <args>` in the workspace root with `envs` added to its environment,
 /// streaming its stdout and stderr to both this process's terminal and the shared log.
+/// Ends the step with a `step took N.Ns` line, also when it fails.
 /// Errors if the command cannot be spawned or exits non-zero.
 fn run_step(
     log: &Arc<Mutex<File>>,
@@ -233,6 +236,7 @@ fn run_step(
     io::stdout().flush().ok();
     write_log(log, banner.as_bytes())?;
 
+    let started = Instant::now();
     let mut child = cargo_command()
         .args(args)
         .envs(envs.iter().copied())
@@ -270,6 +274,9 @@ fn run_step(
     let err_result = err_pump.join().expect("stderr pump thread panicked");
     out_result?;
     err_result?;
+    let duration = format!("step took {:.1}s\n", started.elapsed().as_secs_f64());
+    print!("{duration}");
+    write_log(log, duration.as_bytes())?;
 
     if status.success() {
         Ok(())

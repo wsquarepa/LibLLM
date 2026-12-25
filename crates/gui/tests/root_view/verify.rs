@@ -167,6 +167,15 @@ async fn a_full_check_replays_the_current_chain_and_reports_the_archived_one_wit
     let (view, mut visual, _) = open_with_an_archived_chain(cx);
     open_settings_at(&mut visual, Section::DataSecurity);
 
+    hover(&mut visual, FULL_CHECK_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    let help = "A full check also rebuilds every backup point, except those made under an earlier \
+                passkey";
+    assert!(
+        rendered(&mut visual, help).is_some(),
+        "the option says what it adds"
+    );
     click(&mut visual, FULL_CHECK_SELECTOR);
     click(&mut visual, VERIFY_SELECTOR);
 
@@ -575,7 +584,7 @@ async fn a_report_of_several_lines_keeps_the_row_height_and_is_read_under_detail
         leak(settings_status_details_selector(Row::Verify)),
     );
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
-    assert_report_text(&shown, "Verify", &[&result]);
+    assert_report_text(&shown, "Check backups", &[&result]);
 }
 
 #[cfg(unix)]

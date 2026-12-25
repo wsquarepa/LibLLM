@@ -194,7 +194,7 @@ A chain whose key was made under an earlier passkey; replaying it needs that pas
 The single copy of the live database a restore keeps before replacing it, overwritten by the next restore.
 
 **Verify**:
-The check that every backup point's file exists and matches its recorded hash. A full check also replays every chain not archived against its recorded content hash, and reports each archived chain as not replayed.
+The check that every backup point's file exists and matches its recorded hash. A full check also replays every chain not archived against its recorded content hash, and reports each archived chain as not replayed. The desktop app labels it "Check backups".
 
 **Rebuild index**:
 Reconstructing the backup index from the backup files, after copying the old index aside. A rebuild that finds fewer points than the old index is saved only once confirmed.
@@ -204,7 +204,7 @@ Work that needs what the data directory holds to stay as it is, or that rewrites
 _Avoid_: job, task
 
 **Row operation**:
-A long data operation started from a row of Settings › Data & security, Verify, Rebuild index or Export database, which shows its progress and Cancel in that row and keeps running when Settings closes.
+A long data operation started from a row of Settings › Data & security, Check backups, Rebuild index or Export database, which shows its progress and Cancel in that row and keeps running when Settings closes.
 
 **Database loan**:
 Handing the open database and key set to the worker of a restore or a database replace, which closes the connection, replaces the file and reopens the database before handing it back. The window takes no input meanwhile.

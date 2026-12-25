@@ -218,12 +218,12 @@ Settings › Data & security offers:
 - **Back up now**, also with automatic backups off.
 - **Backup points**, newest first, each with its age, its size, whether it is a Full backup or holds only the Changes since the last full one, and the passkey that opens it: Current passkey, Earlier passkey with that passkey's fingerprint when the index knows it, or Not encrypted. Full backup missing marks changes whose full backup is gone.
 - **Restore…** on a point replaces your data with it, after a confirmation. A point made under an earlier passkey asks for that passkey. The data it replaces is kept as a single safety copy, `pre_restore/pre-restore-<timestamp>.db`, until the next restore. A point older than data you have now (such as presets you made) asks again, naming what would be discarded.
-- **Verify** checks that every point's file is intact. With **Full check** it also rebuilds the database of every point that the current passkey opens or that is not encrypted. **Check with its passkey…** on a point made under an earlier passkey checks it with the passkey you type. See also [backups under an earlier passkey](cli.md#backups-under-an-earlier-passkey).
+- **Check backups** makes sure every point's file is intact. With **Full check** it also rebuilds the database of every point that the current passkey opens or that is not encrypted. **Check with its passkey…** on a point made under an earlier passkey checks it with the passkey you type. See also [backups under an earlier passkey](cli.md#backups-under-an-earlier-passkey).
 - **Rebuild index** reconstructs the backup index from the backup files, after copying it to `backups/index.json.<time>.bak`. It asks before it saves an index with fewer points than the old one, or an empty one when it can use none of the files; the files stay. When the directory's `.salt` is missing, it keeps the index and says to put that file back.
-- **Export database…** saves a **decrypted** SQLite copy of the whole database, after a confirmation when the directory is encrypted.
-- **Replace database from file…** loads a copy made by Export database or `admc db dump`, after a confirmation and a backup point of your current data. A copy whose schema version differs from this build's is refused.
+- **Export database** saves a **decrypted** SQLite copy of the whole database, after a confirmation when the directory is encrypted.
+- **Replace database** loads a copy made by Export database or `admc db dump`, after a confirmation and a backup point of your current data. A copy whose schema version differs from this build's is refused.
 
-Verify, Rebuild index and Export database show their progress and **Cancel** in their row and keep running when Settings closes. A restore and a database replace cover the window until they finish. Only one of these runs at a time.
+Check backups, Rebuild index and Export database show their progress and **Cancel** in their row and keep running when Settings closes. A restore and a database replace cover the window until they finish. Only one of these runs at a time.
 
 ## Scripting With `admc`
 

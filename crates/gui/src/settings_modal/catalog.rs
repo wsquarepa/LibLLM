@@ -70,6 +70,17 @@ impl Section {
     }
 }
 
+/// `text` with its first letter in upper case.
+pub(super) fn sentence_case(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect()
+}
+
 /// The heading over the authentication rows, which also names their select, titled "Method".
 pub(super) const AUTHENTICATION_HEADING: &str = "Authentication";
 /// The heading over what makes, checks and replaces backups.
@@ -79,13 +90,13 @@ pub(super) const BACKUPS_HEADING: &str = "Backups";
 /// stops this app only, not other programs that read the credential store (ADR-0026).
 #[cfg(target_os = "macos")]
 const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Touch ID or your Mac password before using the \
-    remembered key. Stops use of this app, not other programs that can read your keychain.";
+    remembered key. Other programs can still read your keychain.";
 #[cfg(windows)]
 const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Windows Hello before using the remembered key. \
-    Stops use of this app, not other programs that can read your saved credentials.";
+    Other programs can still read your saved credentials.";
 #[cfg(not(any(target_os = "macos", windows)))]
-const OS_SIGN_IN_DESCRIPTION: &str = "Asks polkit before using the remembered key. Stops use of \
-    this app, not other programs that can read your keyring.";
+const OS_SIGN_IN_DESCRIPTION: &str = "Asks you to sign in to your system before using the \
+    remembered key. Other programs can still read your keyring.";
 
 /// One setting, or one action, as a line of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +151,7 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "Instruct preset",
             Row::DefaultPreset(PresetKind::Context) => "Context preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
-            Row::ServerTemplateMatch => "Server template match",
+            Row::ServerTemplateMatch => "When the server's template matches another preset",
             Row::DismissedTemplates => "Dismissed template suggestions",
             Row::FilesEnabled => "Allow attachments",
             Row::Number(NumberSetting::PerFileBytes) => "Per-file limit (KB)",
@@ -158,10 +169,10 @@ impl Row {
             Row::RememberedDevice => "Remembered device",
             Row::OsSignIn => "Require OS sign-in to unlock",
             Row::BackUpNow => "Back up now",
-            Row::Verify => "Verify",
+            Row::Verify => "Check backups",
             Row::RebuildIndex => "Rebuild index",
-            Row::ReplaceDatabase => "Replace database from file…",
-            Row::ExportDatabase => "Export database…",
+            Row::ReplaceDatabase => "Replace database",
+            Row::ExportDatabase => "Export database",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Automatic backups",
             Row::Number(NumberSetting::KeepAllDays) => "Keep all (days)",
@@ -222,8 +233,8 @@ impl Row {
         })
     }
 
-    /// The line under the title that says what the setting does. "Send with Enter" says what
-    /// the keys do with `send_key`, the key its switch sets.
+    /// The line under the title that says what the setting does, empty where the title says it.
+    /// "Send with Enter" says what the keys do with `send_key`, the key its switch sets.
     pub(super) fn description(self, send_key: SendKey) -> SharedString {
         let text = match self {
             Row::SendWithEnter => match send_key {
@@ -233,39 +244,28 @@ impl Row {
                         .into();
                 }
             },
-            Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
-            Row::DefaultPersona => "The persona new sessions start with",
+            Row::ShowThinking | Row::DefaultPersona | Row::ChatWidth => "",
             Row::Theme => "Default follows the OS appearance",
-            Row::ChatWidth => "How much of the width the messages and composer take",
             Row::ApiUrl => "Where to reach your llama.cpp server",
-            Row::Authentication => "How requests sign in to the server",
-            Row::AuthField(_) => "",
-            Row::TlsSkipVerify => "",
-            Row::TestConnection => "",
+            Row::Authentication | Row::AuthField(_) | Row::TlsSkipVerify | Row::TestConnection => {
+                ""
+            }
             Row::DefaultPreset(PresetKind::Instruct) => "The chat template of every prompt",
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
-            Row::ServerTemplateMatch => "Suggest or switch instruct presets",
+            Row::ServerTemplateMatch => "",
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
-            Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
-            Row::Number(NumberSetting::PerFileBytes) => "",
-            Row::Number(NumberSetting::PerMessageBytes) => "The most one message's files may total",
+            Row::FilesEnabled
+            | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes) => "",
             Row::Prompt(PromptKind::File) => {
                 "How a file is summarized when a conversation is condensed"
             }
             Row::Number(NumberSetting::ContextSize) => {
-                "In tokens; a smaller size the server reports wins"
+                "In tokens. If the server allows less, its limit is used."
             }
             Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
-            Row::Number(number @ NumberSetting::TriggerPercent) => {
-                return format!(
-                    "Condense at this share of the context size, {}",
-                    number.range()
-                )
-                .into();
-            }
-            Row::Number(number @ NumberSetting::KeptMessages) => {
-                return format!("Newest messages left word for word, {}", number.range()).into();
+            Row::Number(number @ (NumberSetting::TriggerPercent | NumberSetting::KeptMessages)) => {
+                return sentence_case(&number.range()).into();
             }
             Row::Number(number @ NumberSetting::MaxConsecutiveReplies) => {
                 return format!(
@@ -279,22 +279,14 @@ impl Row {
             Row::Prompt(PromptKind::SpeakerNudge) => {
                 "Sent before each group reply; empty sends none"
             }
-            Row::Passkey => "Encrypts everything in this data directory",
+            Row::Passkey => "Encrypts your sessions, Library and backups",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
             Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
-            Row::BackUpNow => "Takes a backup point, even with automatic backups off",
-            Row::Verify => {
-                "Checks that every backup file is intact; a full check also rebuilds every point the \
-                 current passkey opens"
-            }
-            Row::RebuildIndex => {
-                "Reconstructs the backup index from the backup files, after copying it aside"
-            }
-            Row::ReplaceDatabase => {
-                "Loads a copy made by Export database or admc db dump, after taking a backup"
-            }
-            Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
-            Row::BackupPoints => "",
+            Row::BackUpNow | Row::BackupPoints => "",
+            Row::Verify => "Makes sure every backup file is intact",
+            Row::RebuildIndex => "Use this when backup points are missing from the list",
+            Row::ReplaceDatabase => "Loads a copy made with Export database, after taking a backup",
+            Row::ExportDatabase => "Saves a copy that is not encrypted",
             Row::BackupsEnabled => "On closing, and every hour while the app runs",
             Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
@@ -511,13 +503,16 @@ mod tests {
 
     #[test]
     fn a_description_names_the_values_its_number_accepts() {
-        for (number, range) in [
-            (NumberSetting::TriggerPercent, ", 1 to 100"),
-            (NumberSetting::KeptMessages, ", at least 1"),
-            (NumberSetting::MaxConsecutiveReplies, ", 1 to 50"),
+        for (number, expected) in [
+            (NumberSetting::TriggerPercent, "1 to 100"),
+            (NumberSetting::KeptMessages, "At least 1"),
+            (
+                NumberSetting::MaxConsecutiveReplies,
+                "Replies in a row before a group waits for you, 1 to 50",
+            ),
         ] {
             let description = Row::Number(number).description(SendKey::Enter);
-            assert!(description.ends_with(range), "{description}");
+            assert_eq!(description.as_ref(), expected);
         }
     }
 
@@ -581,10 +576,10 @@ mod tests {
             [
                 "Automatic backups",
                 "Back up now",
-                "Verify",
+                "Check backups",
                 "Rebuild index",
-                "Replace database from file…",
-                "Export database…",
+                "Replace database",
+                "Export database",
                 "Keep all (days)",
                 "Keep daily (days)",
                 "Keep weekly (days)",
@@ -638,7 +633,10 @@ mod tests {
         let server_template: Vec<_> = rows[3..5].iter().map(|row| row.title()).collect();
         assert_eq!(
             server_template,
-            ["Server template match", "Dismissed template suggestions"]
+            [
+                "When the server's template matches another preset",
+                "Dismissed template suggestions"
+            ]
         );
         let titles: Vec<_> = rows[5..].iter().map(|row| row.title()).collect();
         assert_eq!(

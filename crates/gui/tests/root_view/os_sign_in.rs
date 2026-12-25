@@ -264,8 +264,8 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
         assert!(
             rendered(
                 &mut visual,
-                "settings-description-Asks polkit before using the remembered key. Stops use of \
-                 this app, not other programs that can read your keyring."
+                "settings-description-Asks you to sign in to your system before using the \
+                 remembered key. Other programs can still read your keyring."
             )
             .is_some()
         );

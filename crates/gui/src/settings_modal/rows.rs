@@ -255,7 +255,8 @@ impl SettingsModal {
             row,
             Row::AuthField(_)
                 | Row::TestConnection
-                | Row::Number(NumberSetting::PerFileBytes)
+                | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes)
+                | Row::BackUpNow
                 | Row::Prompt(PromptKind::Conversation)
         );
         let description = (!description.is_empty() || reserves_status).then_some(description);

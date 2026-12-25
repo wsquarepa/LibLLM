@@ -237,7 +237,7 @@ pub fn prompt_reset_selector(kind: PromptKind) -> String {
     format!("{}-reset", prompt_selector(kind))
 }
 
-/// Names a match behaviour's option in the open "Server template match" select.
+/// Names a match behaviour's option in the open select of the server template row.
 pub fn server_template_match_option_selector(mode: ServerTemplateMatch) -> &'static str {
     match mode {
         ServerTemplateMatch::Ask => "settings-server-template-match-ask",
@@ -248,9 +248,9 @@ pub fn server_template_match_option_selector(mode: ServerTemplateMatch) -> &'sta
 
 fn server_template_match_label(mode: ServerTemplateMatch) -> &'static str {
     match mode {
-        ServerTemplateMatch::Ask => "Ask",
-        ServerTemplateMatch::Always => "Always",
-        ServerTemplateMatch::Never => "Never",
+        ServerTemplateMatch::Ask => "Suggest it",
+        ServerTemplateMatch::Always => "Switch to it",
+        ServerTemplateMatch::Never => "Do nothing",
     }
 }
 

@@ -514,7 +514,7 @@ async fn a_failed_export_keeps_the_row_height_and_gives_the_whole_reason_under_d
         leak(settings_status_details_selector(Row::ExportDatabase)),
     );
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
-    assert_report_text(&shown, "Export database…", &[&result]);
+    assert_report_text(&shown, "Export database", &[&result]);
 }
 
 #[gpui::test]

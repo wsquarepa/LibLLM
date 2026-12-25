@@ -329,7 +329,16 @@ async fn settings_rows_reserve_the_supporting_line_only_where_it_is_used(cx: &mu
         {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
-            if matches!(row, Row::TlsSkipVerify | Row::Version) {
+            // A row that says nothing under its title keeps no line there.
+            if matches!(
+                row,
+                Row::ShowThinking
+                    | Row::Authentication
+                    | Row::TlsSkipVerify
+                    | Row::FilesEnabled
+                    | Row::ServerTemplateMatch
+                    | Row::Version
+            ) {
                 assert!(bounds.size.height < px(60.), "{row:?}: {bounds:?}");
             } else {
                 assert_eq!(bounds.size.height, px(60.), "{row:?}");

@@ -21,8 +21,8 @@ use crate::settings_modal::Section;
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
 pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 
-/// The title of the toast about a draft that was not stored after its editor is gone. That goes
-/// under a running save only with the Library, or when the user discards what was changed since.
+/// The title of the toast about a draft that was not stored after its editor is gone, which goes
+/// under a running save only with the Library.
 pub(crate) const DRAFT_NOT_SAVED: &str = "Could not save the draft";
 
 /// Where the user is going when they leave an editor.
@@ -102,12 +102,15 @@ struct WayOut {
 }
 
 /// What becomes on the way out of what the form holds beyond what the save was sent.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Rest {
     /// The unsaved-changes guard asks about it.
     AskAbout,
     /// It is saved in turn, as the user answered the guard already.
     Save,
+    /// It goes with the editor, as the user answered the guard already. That answer was not about
+    /// what the save was sent, so if the save is refused the guard asks again about the whole draft.
+    Discard,
 }
 
 impl WayOut {
@@ -317,7 +320,8 @@ impl Library {
 
     /// Whether the unsaved-changes guard now asks about what the form holds beyond what the save
     /// that runs was sent, which closing the window at once would lose. The window then stays open
-    /// after that save, unless the guard is answered with a way out.
+    /// after that save, unless the guard is answered with a way out. A rest the user discarded is
+    /// not asked about again, so that a save that never ends does not hold the app open.
     pub(crate) fn asks_about_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(editor) = &self.editor else {
             return false;
@@ -325,6 +329,9 @@ impl Library {
         let Some(saving) = &editor.saving else {
             return false;
         };
+        if saving.leaving.is_some_and(|way| way.rest == Rest::Discard) {
+            return false;
+        }
         let holds_more = editor.form.waits_for_picture(cx)
             || !editor
                 .form
@@ -392,8 +399,14 @@ impl Library {
                     rest: Rest::Save,
                 });
             }
+            (UnsavedChoice::Discard, Some(saving)) => {
+                saving.leaving = Some(WayOut {
+                    to: leave,
+                    rest: Rest::Discard,
+                });
+            }
             (UnsavedChoice::Save, None) => self.save_draft(leave, window, cx),
-            (UnsavedChoice::Discard, _) => self.leave(leave, window, cx),
+            (UnsavedChoice::Discard, None) => self.leave(leave, window, cx),
             (UnsavedChoice::Cancel, _) => self.forget_held_import(),
         }
     }
@@ -427,7 +440,8 @@ impl Library {
     /// Records that the draft of `editor` was stored as `stored`, and leaves it for where the save
     /// was headed or the way out asked for while it ran, with the cursor on what `select` selects.
     /// A form that holds more than was sent, or still waits for a picture, stays open on the stored
-    /// object, with the rest as an unsaved change. Once that editor is gone it changes nothing.
+    /// object, with the rest as an unsaved change, unless the user discarded that. Once that editor
+    /// is gone it changes nothing.
     pub(crate) fn saved<E: LibraryEditor>(
         &mut self,
         editor: EditorId,
@@ -448,7 +462,8 @@ impl Library {
             .editor
             .as_ref()
             .is_some_and(|open| open.is_guarded(window, cx));
-        if guarded || form.read(cx).is_dirty(cx) {
+        let discards_rest = leaving.is_some_and(|way| way.rest == Rest::Discard);
+        if !discards_rest && (guarded || form.read(cx).is_dirty(cx)) {
             let finished = self.editor.as_ref().map(OpenEditor::finished);
             let left_by_saving = Some(then).filter(|then| Some(*then) != finished);
             let leaving = leaving.or(left_by_saving.map(WayOut::asking));
@@ -494,7 +509,7 @@ impl Library {
             return;
         };
         match rest {
-            Rest::AskAbout => self.request_leave(to, window, cx),
+            Rest::AskAbout | Rest::Discard => self.request_leave(to, window, cx),
             Rest::Save => self.save_draft(to, window, cx),
         }
     }

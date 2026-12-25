@@ -483,3 +483,65 @@ async fn a_draft_corrected_while_its_refused_save_runs_is_stored_on_closing(
 
     assert!(stored_preset_names().contains(&"Corrected".to_owned()));
 }
+
+/// Discards what was typed since the save that runs was sent.
+fn discard_the_rest(app: &mut App) {
+    click_unsettled(&mut app.visual, UNSAVED_DISCARD_SELECTOR);
+    assert!(!guard_open(&mut app.visual));
+    assert_eq!(
+        app.draft_name().as_deref(),
+        Some(NEW),
+        "the save still runs"
+    );
+}
+
+#[gpui::test]
+async fn a_rest_discarded_over_a_save_that_is_refused_is_asked_about_with_the_whole_draft(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::RefusedSave);
+    let running = app.ask_over(Asks::Draft, Ends::RefusedSave);
+    discard_the_rest(&mut app);
+
+    running.end(&app.view, &mut app.visual);
+
+    assert!(!app.visual.windows().is_empty(), "the window stays open");
+    assert!(guard_open(&mut app.visual), "the guard asks again");
+    assert_eq!(app.draft_name().as_deref(), Some(NEW));
+    let reason = name_error(&app.view, &app.visual).expect("the Name field says why");
+    assert!(reason.contains(SENT), "{reason}");
+    click_unsettled(&mut app.visual, UNSAVED_DISCARD_SELECTOR);
+    wait_until(&mut app.visual, |visual| visual.windows().is_empty());
+}
+
+#[gpui::test]
+async fn a_rest_discarded_over_a_save_goes_once_that_is_stored(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::Save);
+    let Running::Write(held) = app.ask_over(Asks::Draft, Ends::Save) else {
+        panic!("a save runs");
+    };
+    discard_the_rest(&mut app);
+
+    store_what_waits(held, &mut app.visual);
+    wait_until(&mut app.visual, |visual| visual.windows().is_empty());
+
+    assert_eq!(stored_preset(app.preset).name, SENT);
+}
+
+#[gpui::test]
+async fn a_close_after_the_rest_is_discarded_does_not_wait_for_the_save(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::Save);
+    let Running::Write(held) = app.ask_over(Asks::Draft, Ends::Save) else {
+        panic!("a save runs");
+    };
+    discard_the_rest(&mut app);
+
+    assert!(app.visual.simulate_close(), "asking again closes at once");
+
+    store_what_waits(held, &mut app.visual);
+}

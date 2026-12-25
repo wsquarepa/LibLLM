@@ -116,7 +116,9 @@ impl AppView {
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
     /// the request again. A request while a save runs waits for its answer, and a further one
     /// closes at once, so a save that never ends does not hold the app open, unless the draft holds
-    /// more than that save was sent: the guard then asks about the rest. A guard already open
+    /// more than that save was sent: the guard then asks about the rest. Once the user discards that,
+    /// the editor stays until the save has answered: the window closes when the draft is stored, or on
+    /// a further request, and when it is refused the guard asks about all of it. A guard already open
     /// for another way out keeps its own destination, so the close has to be asked for again
     /// afterwards. A close that waited asks the same before it ends, so a draft changed while it
     /// waited is never discarded, and one that waited for the writes is held instead when the

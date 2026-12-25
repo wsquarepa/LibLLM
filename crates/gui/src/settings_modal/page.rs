@@ -3,6 +3,7 @@
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
+use super::catalog::BACKUPS_HEADING;
 use super::rows::Divider;
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
@@ -67,7 +68,8 @@ impl SettingsModal {
     /// Rows that share a heading, under it, with a divider between one row and the next. `rows`
     /// must not be empty.
     fn group(&self, rows: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let heading = rows[0].heading().map(|heading| {
+        let rows_heading = rows[0].heading();
+        let heading = rows_heading.map(|heading| {
             div()
                 .debug_selector(move || format!("settings-heading-{heading}"))
                 .text_base()
@@ -88,7 +90,15 @@ impl SettingsModal {
                 self.row(row, divider, cx)
             })
             .collect::<Vec<_>>();
-        v_flex().gap(BODY_GAP).children(heading).children(rows)
+        // Said once for the rows below that it disables.
+        let notice = (rows_heading == Some(BACKUPS_HEADING))
+            .then(|| self.index_notice_block(cx))
+            .flatten();
+        v_flex()
+            .gap(BODY_GAP)
+            .children(heading)
+            .children(notice)
+            .children(rows)
     }
 
     pub(super) fn content(&self, cx: &mut Context<Self>) -> Div {

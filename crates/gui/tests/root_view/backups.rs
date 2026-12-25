@@ -15,10 +15,10 @@ use adamantine_gui::app_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR,
-    EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
-    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
-    backup_point_selector, number_selector, restore_selector, section_selector,
+    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUPS_ENABLED_SELECTOR,
+    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE,
+    NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section,
+    VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector, section_selector,
     settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -533,6 +533,12 @@ fn unlock_with_an_unresolvable_passkey_change(
     (view, visual)
 }
 
+fn backup_index_notice(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual)
+        .read_with(visual, |settings, _| settings.backup_index_notice())
+        .map(|notice| notice.to_string())
+}
+
 fn backup_actions_locked(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
@@ -571,11 +577,29 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
         backup_actions_locked(&view, &visual),
         vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
     );
-    let steps = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.backup_points_status())
-        .expect("the steps are shown in place of the points");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     let delete = format!("1. Delete '{}'", rekey_journal_path().display());
     assert!(steps.contains(&delete), "{steps}");
+    let heading = bounds_of(&mut visual, "settings-heading-Backups");
+    let notice = bounds_of(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR);
+    let first = bounds_of(
+        &mut visual,
+        leak(settings_row_selector(Row::BackupsEnabled)),
+    );
+    assert!(heading.bottom() <= notice.top(), "{heading:?} {notice:?}");
+    assert!(notice.bottom() <= first.top(), "{notice:?} {first:?}");
+    assert_eq!(
+        rendered(&mut visual, leak(settings_row_selector(Row::BackupPoints))),
+        None,
+        "there is no list to head"
+    );
+    // The selector names the last note of that text drawn, so no row below Passkey has one.
+    let note = bounds_of(
+        &mut visual,
+        leak(format!("settings-note-{INDEX_UNAVAILABLE_NOTE}")),
+    );
+    let passkey = bounds_of(&mut visual, leak(settings_row_selector(Row::Passkey)));
+    assert!(passkey.contains(&note.center()), "{passkey:?} {note:?}");
 
     // The toast covers part of Settings, so it goes before the actions are clicked. None of
     // them would leave a data operation running that refuses the ones after it.
@@ -628,9 +652,7 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
         settings.locked_reason(Row::Passkey, cx)
     });
     assert_eq!(passkey_locked.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
-    let steps = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.backup_points_status())
-        .expect("the steps are shown in place of the points");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     assert!(
         steps.ends_with("Then close and reopen Settings."),
         "{steps}"
@@ -724,7 +746,7 @@ async fn a_settings_read_that_newly_finds_the_backup_index_unable_to_open_raises
 
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
     assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
-    let steps = backup_points_status(&view, &visual).expect("the steps are shown");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     assert!(
         steps.ends_with("Then close and reopen Settings."),
         "{steps}"

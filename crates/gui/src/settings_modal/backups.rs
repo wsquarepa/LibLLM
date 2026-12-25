@@ -4,8 +4,8 @@
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
 //! app's [`DataOperations`], so a Settings opened while a backup runs shows it too. While the
-//! backup index cannot open, the list shows the steps that fix it and every backup action is
-//! disabled with that reason.
+//! backup index cannot open, the Backups group says why under its heading, with the steps that
+//! fix it, its actions are disabled and the point list is left out.
 
 use std::rc::Rc;
 
@@ -13,8 +13,8 @@ use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, ListBackupPoi
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
+    App, Context, Div, Entity, FocusHandle, Hsla, KeyContext, MouseButton, MouseDownEvent, Pixels,
+    Point, Role, ScrollStrategy, SharedString, Stateful, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
@@ -35,10 +35,12 @@ use crate::theme::{self, type_scale::SECONDARY_SIZE};
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
+/// Names why the backup index cannot open and the steps that fix it.
+pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
 
 /// Why a backup action is disabled while the backup index cannot open.
 pub const INDEX_UNAVAILABLE_NOTE: &str =
-    "Unavailable while the backup index cannot open; Backup points has the steps to fix it.";
+    "Unavailable while the backup index cannot open; Backups has the steps to fix it.";
 
 /// Two lines of text, the first as tall as its buttons, and room between the rows.
 const POINT_ROW_HEIGHT: Pixels = px(48.);
@@ -126,6 +128,18 @@ fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use
         .filter(|action| action.offered_for(point))
 }
 
+/// The lines of `text` in `color`, announced as a status.
+fn status_block(id: &'static str, text: &str, color: Hsla) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Status)
+        .py_2()
+        .text_size(SECONDARY_SIZE)
+        .text_color(color)
+        .children(text.lines().map(|line| div().child(line.to_owned())))
+}
+
 pub(super) struct Backups {
     operations: DataOperations,
     /// Why the backup index cannot open, while it cannot.
@@ -177,6 +191,17 @@ impl Backups {
             .map(|_| INDEX_UNAVAILABLE_NOTE.to_owned())
     }
 
+    /// Why the backup index cannot open and the steps that fix it, while it cannot.
+    fn index_notice(&self) -> Option<SharedString> {
+        self.unavailable.as_ref().map(|unavailable| {
+            format!(
+                "{unavailable}\nTo fix it by hand:\n{}\nThen close and reopen Settings.",
+                unavailable.recovery_steps()
+            )
+            .into()
+        })
+    }
+
     /// The data operation that runs, if any.
     pub(super) fn running(&self) -> Option<DataOperation> {
         self.operations.running()
@@ -195,17 +220,16 @@ impl Backups {
     }
 
     fn status(&self) -> Option<SharedString> {
-        if let Some(unavailable) = &self.unavailable {
-            return Some(
-                format!(
-                    "{unavailable}\nTo fix it by hand:\n{}\nThen close and reopen Settings.",
-                    unavailable.recovery_steps()
-                )
-                .into(),
-            );
-        }
         match &self.points {
-            None => Some("Reading the backup points…".into()),
+            // A data operation puts the read off, so that nothing is being read.
+            None => Some(
+                self.running()
+                    .filter(|&running| running != DataOperation::BackupIndexRead)
+                    .map_or_else(
+                        || "Reading the backup points…".into(),
+                        |running| running.wait_note().into(),
+                    ),
+            ),
             Some(Err(error)) => {
                 Some(format!("The backup points could not be read: {error}").into())
             }
@@ -222,10 +246,25 @@ impl SettingsModal {
         self.backups.points.as_ref()
     }
 
-    /// What the backup point list shows in place of its points: that they are being read, why
-    /// they could not be, that there are none, or the steps that let the backup index open.
+    /// What the backup point list shows in place of its points: that they are being read or what
+    /// the read waits for, why they could not be, or that there are none.
     pub fn backup_points_status(&self) -> Option<SharedString> {
         self.backups.status()
+    }
+
+    /// Why the backup index cannot open and the steps that fix it, while it cannot.
+    pub fn backup_index_notice(&self) -> Option<SharedString> {
+        self.backups.index_notice()
+    }
+
+    /// [`Self::backup_index_notice`] as it stands under the "Backups" heading.
+    pub(super) fn index_notice_block(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let notice = self.backup_index_notice()?;
+        Some(status_block(
+            BACKUP_INDEX_NOTICE_SELECTOR,
+            &notice,
+            cx.theme().danger,
+        ))
     }
 
     /// The focus of the backup point list, which the arrow keys move through.
@@ -345,20 +384,11 @@ impl SettingsModal {
                 }
             }));
         if let Some(status) = self.backups.status() {
-            let lines: Vec<String> = status.lines().map(str::to_owned).collect();
-            return list.child(
-                v_flex()
-                    .id(BACKUP_POINTS_STATUS_ID)
-                    .role(Role::Status)
-                    .py_2()
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(if self.backups.unavailable.is_some() {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .children(lines.into_iter().map(|line| div().child(line))),
-            );
+            return list.child(status_block(
+                BACKUP_POINTS_STATUS_ID,
+                &status,
+                cx.theme().muted_foreground,
+            ));
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);

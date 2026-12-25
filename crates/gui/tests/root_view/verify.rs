@@ -19,7 +19,7 @@ use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
     FULL_CHECK_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
     backup_point_selector, check_with_passkey_selector, number_selector,
-    settings_status_details_selector,
+    settings_status_details_selector, settings_status_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -289,6 +289,14 @@ async fn verify_shows_its_progress_again_in_a_reopened_settings_and_cancel_stops
     assert_eq!(
         backup_note(&view, &visual).as_deref(),
         Some("Wait for the backup check to finish.")
+    );
+    assert!(
+        rendered(
+            &mut visual,
+            leak(settings_status_selector(Row::ReplaceDatabase))
+        )
+        .is_some(),
+        "the greyed Replace says what it waits for"
     );
     click(&mut visual, CANCEL_OPERATION_SELECTOR);
     held.release();

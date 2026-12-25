@@ -368,8 +368,8 @@ async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
     open_settings_at(&mut visual, Section::DataSecurity);
     assert_eq!(
         backup_points_status(&view, &visual).as_deref(),
-        Some("Reading the backup points…"),
-        "the read waits for the rebuild"
+        Some("Wait for the index rebuild to finish."),
+        "the read waits for the rebuild, so nothing is being read"
     );
     // A damaged index makes the closing backup fail.
     std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");

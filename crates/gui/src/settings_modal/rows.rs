@@ -18,7 +18,7 @@ use gpui_component::{
 
 use std::path::Path;
 
-use super::catalog::{AUTHENTICATION_HEADING, SendKey};
+use super::catalog::{AUTHENTICATION_HEADING, BACKUPS_HEADING, SendKey};
 use super::text::TextSetting;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
@@ -262,7 +262,12 @@ impl SettingsModal {
         let description = (!description.is_empty() || reserves_status).then_some(description);
         let locked = self.locked_reason(row, cx);
         let disabled = locked.is_some();
-        let locked_note = locked.map(|reason| note(reason, cx));
+        // Under "Backups" the heading already says why, with the steps that fix it.
+        let said_by_heading = row.heading() == Some(BACKUPS_HEADING)
+            && self.backups.index_unavailable_note().is_some();
+        let locked_note = locked
+            .filter(|_| !said_by_heading)
+            .map(|reason| note(reason, cx));
         let (extra, control) = match row {
             Row::SendWithEnter => (
                 None,
@@ -590,9 +595,11 @@ impl SettingsModal {
             Row::OsSignIn => self.os_sign_in_status(),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
-            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ExportDatabase => {
-                self.operation_status(row)
-            }
+            Row::BackUpNow
+            | Row::Verify
+            | Row::RebuildIndex
+            | Row::ReplaceDatabase
+            | Row::ExportDatabase => self.operation_status(row),
             Row::TestConnection => self.connection_status(),
             _ => self.refusal(row).map(|refusal| RowStatus {
                 text: refusal.to_owned(),

@@ -728,6 +728,8 @@ impl Library {
             self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         }
         self.browser.filter(query, cx);
+        // The list that would forget the last move is not drawn while nothing matches.
+        self.forget_rule_move(cx);
         cx.notify();
     }
 

@@ -815,7 +815,7 @@ impl AppView {
             }
             _ if request.list() == StoredList::RegexRules => {
                 if let LibraryRequest::MoveRule { .. } = request {
-                    library.update(cx, |library, cx| library.rule_not_moved(cx));
+                    library.update(cx, |library, cx| library.forget_rule_move(cx));
                 }
                 let kind = Kind::RegexRule;
                 let message = format!("{title}: {reason}");

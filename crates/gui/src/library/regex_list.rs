@@ -151,9 +151,9 @@ impl Library {
         }
     }
 
-    /// Withdraws the announcement of a move that was not stored. The list is put right by
-    /// [`Self::show`].
-    pub(crate) fn rule_not_moved(&self, cx: &mut Context<Self>) {
+    /// Withdraws the announcement of the last move: one that was not stored, whose list is put
+    /// right by [`Self::show`], or one made over rows no longer shown.
+    pub(crate) fn forget_rule_move(&self, cx: &mut Context<Self>) {
         self.regex
             .order
             .update(cx, |order, cx| order.clear_status(cx));

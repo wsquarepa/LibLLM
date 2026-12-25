@@ -23,7 +23,7 @@ use adamantine_gui::library::regex_editor::{
 use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR,
     FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR, IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
     NEW_SELECTOR, object_selector, rail_selector,
 };
@@ -656,6 +656,26 @@ async fn rules_cannot_be_moved_while_the_filter_hides_some(cx: &mut TestAppConte
 
     assert_eq!(stored_ids(), ids);
     assert_eq!(selected_row(&view, &visual), Some(ids[0]));
+}
+
+#[gpui::test]
+async fn a_move_is_not_announced_again_after_a_filter_that_nothing_matches(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "alt-down");
+    let announcement = "Moved to position 2 of 3";
+    assert!(rendered(&mut visual, announcement).is_some());
+
+    click(&mut visual, FILTER_SELECTOR);
+    type_into_focus(&mut visual, "z");
+    assert!(row_labels(&view, &visual).is_empty());
+    press(&mut visual, "backspace");
+
+    assert_eq!(rendered(&mut visual, announcement), None);
+    assert_eq!(row_labels(&view, &visual).len(), 3);
 }
 
 #[gpui::test]

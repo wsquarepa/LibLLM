@@ -3,14 +3,13 @@
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
-use super::catalog::BACKUPS_HEADING;
 use super::rows::Divider;
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
     Row, RowStatus, SettingsModal,
 };
 use crate::dialog_controls::{CONTROL_SIZE, close_button, header_bar, page};
-use crate::feedback_line::feedback_line;
+use crate::feedback_line::{beside, feedback_line};
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
 /// Names the line of the header for what no row owns.
@@ -68,26 +67,15 @@ impl SettingsModal {
     /// Rows that share a heading, under it, with a divider between one row and the next. `rows`
     /// must not be empty.
     fn group(&self, rows: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows_heading = rows[0].heading();
-        // Said once for the rows below that it disables.
-        let notice = (rows_heading == Some(BACKUPS_HEADING))
-            .then(|| self.index_notice_line())
-            .flatten()
-            .map(|notice| div().flex_1().min_w_0().child(notice));
-        let heading = rows_heading.map(|heading| {
+        let heading = rows[0].heading().map(|heading| {
             let title = div()
-                .flex_shrink_0()
                 .debug_selector(move || format!("settings-heading-{heading}"))
                 .text_base()
                 .line_height(BASE_LINE_HEIGHT)
                 .font_semibold()
                 .child(heading);
-            // As tall as the title, so that a notice beside it moves nothing.
-            h_flex()
-                .h(BASE_LINE_HEIGHT)
-                .gap(HEADER_GAP)
-                .child(title)
-                .children(notice)
+            // Said once for the rows below that it disables.
+            beside(title, self.index_notice_line(heading))
         });
         let last = rows.len() - 1;
         let rows = rows

@@ -15,12 +15,12 @@ use adamantine_gui::app_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUPS_ENABLED_SELECTOR,
-    BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
-    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEARCH_SELECTOR, Section,
-    VERIFY_SELECTOR, backup_point_date_selector, backup_point_selector,
-    backup_point_status_selector, number_selector, restore_selector, section_selector,
-    settings_row_selector, settings_status_selector,
+    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUP_POINTS_NOTICE_SELECTOR,
+    BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field,
+    INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
+    Row, SEARCH_SELECTOR, Section, VERIFY_SELECTOR, backup_point_date_selector,
+    backup_point_selector, backup_point_status_selector, number_selector, restore_selector,
+    section_selector, settings_row_selector, settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Bounds, Entity, Pixels, Size, TestAppContext, VisualTestContext, point, px, size};
@@ -1197,7 +1197,9 @@ fn back_up_now_on_a_stranded_journal_moves_nothing(cx: &mut TestAppContext, wind
     assert!(rendered(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some());
     assert!(rendered(&mut visual, leak(settings_status_selector(Row::Passkey))).is_some());
 
-    // The point stays listed, with its actions not on offer. The toast would cover it.
+    // The point stays listed, with its actions not on offer and the reason at its heading. The
+    // toast would cover it.
+    assert!(rendered(&mut visual, BACKUP_POINTS_NOTICE_SELECTOR).is_some());
     visual.update(|window, cx| window.clear_notifications(cx));
     visual.run_until_parked();
     let row = leak(backup_point_selector(&point));

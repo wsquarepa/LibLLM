@@ -50,9 +50,10 @@ use uuid::Uuid;
 
 use self::backups::Backups;
 pub use self::backups::{
-    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, INDEX_UNAVAILABLE_NOTE,
-    REPLACE_DATABASE_SELECTOR, backup_point_date_selector, backup_point_selector,
-    backup_point_status_selector, check_with_passkey_selector, restore_selector,
+    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUP_POINTS_NOTICE_SELECTOR,
+    INDEX_UNAVAILABLE_NOTE, REPLACE_DATABASE_SELECTOR, backup_point_date_selector,
+    backup_point_selector, backup_point_status_selector, check_with_passkey_selector,
+    restore_selector,
 };
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};

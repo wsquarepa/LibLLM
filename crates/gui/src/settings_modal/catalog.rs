@@ -85,6 +85,7 @@ pub(super) fn sentence_case(text: &str) -> String {
 pub(super) const AUTHENTICATION_HEADING: &str = "Authentication";
 /// The heading over what makes, checks and replaces backups.
 pub(super) const BACKUPS_HEADING: &str = "Backups";
+pub(super) const BACKUP_POINTS_HEADING: &str = "Backup points";
 
 /// What "Require OS sign-in to unlock" says it does: the check this platform runs, and that it
 /// stops this app only, not other programs that read the credential store (ADR-0026).
@@ -229,7 +230,7 @@ impl Row {
                 | NumberSetting::RebaseHardCeiling,
             ) => "Retention",
             // The list under it has no other title.
-            Row::BackupPoints => "Backup points",
+            Row::BackupPoints => BACKUP_POINTS_HEADING,
         })
     }
 

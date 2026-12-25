@@ -17,8 +17,8 @@ use adamantine_app::backup_points::{
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, Hsla, KeyContext, MouseButton, MouseDownEvent, Pixels,
-    Point, Role, ScrollStrategy, SharedString, Stateful, Window, div, point, prelude::*, px, size,
+    App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels, Point,
+    Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenuItem;
@@ -28,7 +28,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::catalog::BACKUPS_HEADING;
+use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
 use super::rows::narrow_below;
 use super::{SettingsEvent, SettingsModal};
 use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
@@ -45,6 +45,9 @@ pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
 /// Names why the backup index cannot open and the steps that fix it.
 pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
+
+/// Names the same notice beside the backup points that are still listed.
+pub const BACKUP_POINTS_NOTICE_SELECTOR: &str = "settings-backup-points-notice";
 
 /// Why a backup action is disabled while the backup index cannot open.
 pub const INDEX_UNAVAILABLE_NOTE: &str =
@@ -134,18 +137,6 @@ fn point_actions(point: &BackupPoint) -> impl Iterator<Item = PointAction> + use
     PointAction::ALL
         .into_iter()
         .filter(|action| action.offered_for(point))
-}
-
-/// The lines of `text` in `color`, announced as a status.
-fn status_block(id: &'static str, text: &str, color: Hsla) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Status)
-        .py_2()
-        .text_size(SECONDARY_SIZE)
-        .text_color(color)
-        .children(text.lines().map(|line| div().child(line.to_owned())))
 }
 
 pub(super) struct Backups {
@@ -274,13 +265,21 @@ impl SettingsModal {
         self.backups.index_notice()
     }
 
-    /// [`Self::backup_index_notice`] as one line for beside the "Backups" heading.
-    pub(super) fn index_notice_line(&self) -> Option<FeedbackLine> {
+    /// [`Self::backup_index_notice`] as one line for beside `heading`, if the rows under it need
+    /// the index and do not say so themselves. Short enough for the smallest window.
+    pub(super) fn index_notice_line(&self, heading: &'static str) -> Option<FeedbackLine> {
+        let selector = match heading {
+            BACKUPS_HEADING => BACKUP_INDEX_NOTICE_SELECTOR,
+            BACKUP_POINTS_HEADING if self.backups.status().is_none() => {
+                BACKUP_POINTS_NOTICE_SELECTOR
+            }
+            _ => return None,
+        };
         let notice = self.backup_index_notice()?;
         Some(summed_up_line(
-            BACKUP_INDEX_NOTICE_SELECTOR,
-            BACKUPS_HEADING,
-            "The backup index cannot open".into(),
+            selector,
+            heading,
+            "Index cannot open".into(),
             notice,
             Tone::Failed,
         ))
@@ -414,9 +413,17 @@ impl SettingsModal {
                 }
             }));
         if let Some(status) = self.backups.status() {
-            let color = cx.theme().muted_foreground;
-            let block = status_block(BACKUP_POINTS_STATUS_ID, &status, color);
-            return list.child(block.px(POINT_ROW_PADDING));
+            return list.child(
+                v_flex()
+                    .id(BACKUP_POINTS_STATUS_ID)
+                    .debug_selector(|| BACKUP_POINTS_STATUS_ID.to_owned())
+                    .role(Role::Status)
+                    .px(POINT_ROW_PADDING)
+                    .py_2()
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(cx.theme().muted_foreground)
+                    .children(status.lines().map(|line| div().child(line.to_owned()))),
+            );
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);

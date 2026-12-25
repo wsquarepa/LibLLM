@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
-use adamantine_backup::index::{BackupEntry, BackupIndex, chain_root, open_index};
+use adamantine_backup::index::{BackupEntry, BackupIndex, BackupType, chain_root, open_index};
 use adamantine_backup::verify::{
-    VerifyError, check_point_file, check_point_replay, key_opens_chain,
+    VerifyError, check_point_file, check_point_replay, key_opens_chain, points_lost_with,
 };
 use adamantine_core::crypto::CryptoError;
 use adamantine_core::text::error_chain;
@@ -57,18 +57,21 @@ pub struct VerifyFinding {
     pub filename: String,
     /// What is wrong, with the hashes that the report may leave out.
     pub problem: VerifyProblem,
+    /// The points lost with this one's file, as [`points_lost_with`] says them.
+    also_lost: String,
 }
 
 impl VerifyFinding {
     /// `The backup point from 2026-12-24 19:23 is damaged: <file>`: what the finding means for
-    /// the point. A point that cannot be restored names the remedy where it is Rebuild index or
-    /// another passkey, and has the whole cause on a second line. A damaged one leaves out the
-    /// hashes, which the log of [`Self::problem`] keeps.
+    /// the point, with how many later points need its file when that is what is lost. A point that
+    /// cannot be restored names the remedy where it is Rebuild index or another passkey, and has
+    /// the whole cause on a second line. A damaged one leaves out the hashes, which the log of
+    /// [`Self::problem`] keeps.
     fn report_lines(&self) -> String {
         let line = |state: &str| {
             format!(
-                "The backup point from {} {state}: {}",
-                self.taken, self.filename
+                "The backup point from {} {state}{}: {}",
+                self.taken, self.also_lost, self.filename
             )
         };
         let unrestorable = match &self.problem {
@@ -272,9 +275,10 @@ fn open_backup_index(data_dir: &Path, keys: Option<&KeySet>) -> Result<BackupInd
     open_index(&backups_dir(data_dir).join("index.json"), keys)
 }
 
-/// Checks `points` of `index` in order: each file, then, when `replay` gives a key for the
-/// point (`Some(None)` for an unencrypted chain), the point. One that needs a file already found
-/// damaged is not replayed, because that file's error says why. Stops before the
+/// Checks `points` of `index`, the full backups before the points that need them, and otherwise in
+/// order: each file, then, when `replay` gives a key for the point (`Some(None)` for an
+/// unencrypted chain), the point. One that needs a file found damaged is not replayed and has no
+/// error of its own, because that file's error counts it. Stops before the
 /// next point once `progress` is cancelled, the first included, so a point that has begun is
 /// always finished.
 fn check_points<'k>(
@@ -302,17 +306,23 @@ fn check_points<'k>(
         taken: taken[entry.id.as_str()].clone(),
         filename: entry.filename.clone(),
         problem,
+        also_lost: String::new(),
     };
     let mut damaged: HashSet<&str> = HashSet::new();
+    let mut bases_first = points.to_vec();
+    bases_first.sort_by_key(|entry| entry.entry_type != BackupType::Base);
     progress.report(0, total);
-    for entry in points {
+    for entry in bases_first {
         if progress.is_cancelled() {
             report.cancelled = true;
             break;
         }
         if let Err(problem) = check_point_file(backups_dir, entry) {
             damaged.insert(&entry.id);
-            report.errors.push(finding(entry, problem.into()));
+            report.errors.push(VerifyFinding {
+                also_lost: points_lost_with(index, entry),
+                ..finding(entry, problem.into())
+            });
         }
         if let Some(kek) = replay(entry) {
             match index.point(&entry.id) {
@@ -338,7 +348,7 @@ fn check_points<'k>(
 mod tests {
     use std::path::Path;
 
-    use adamantine_backup::index::{BackupType, load_index, save_index};
+    use adamantine_backup::index::{BackupIndex, BackupType, load_index, save_index};
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
 
@@ -527,6 +537,57 @@ mod tests {
                 cause
             ]
         );
+    }
+
+    /// Makes the points of `dir` after the first need it, as points of changes do, and gives the
+    /// index with the first moved to `place`.
+    fn dependent_points(dir: &Path, place: usize) -> BackupIndex {
+        let path = dir.join("backups/index.json");
+        let mut index = load_index(&path).expect("index reads");
+        let base = index.entries.remove(0);
+        for entry in &mut index.entries {
+            entry.entry_type = BackupType::Diff;
+            entry.base_id = Some(base.id.clone());
+        }
+        index.entries.insert(place, base);
+        save_index(&path, &index).expect("index saved");
+        index
+    }
+
+    #[test]
+    fn a_lost_full_backup_says_how_many_points_need_it_as_one_error() {
+        for scope in [VerifyScope::Files, VerifyScope::Full] {
+            for (count, place, lost) in [
+                (2, 0, ", and 1 later point that needs it cannot be restored"),
+                (4, 0, ", and 3 later points that need it cannot be restored"),
+                // The index need not list a full backup before the points that need it.
+                (4, 3, ", and 3 later points that need it cannot be restored"),
+            ] {
+                let dir = plaintext_points(count);
+                let index = dependent_points(dir.path(), place);
+                let base = &index.entries[place];
+                let file = dir.path().join("backups").join(&base.filename);
+                let line = |state: &str| {
+                    format!(
+                        "Checked {count} backup points. Found 1 error.\n\
+                         The backup point from {} {state}{lost}: {}",
+                        listed_label(dir.path(), &base.id),
+                        base.filename
+                    )
+                };
+                let details = || {
+                    let progress = OperationProgress::default();
+                    verify_backups(dir.path(), None, scope, &progress)
+                        .expect("verified")
+                        .details()
+                };
+
+                std::fs::write(&file, b"damaged").expect("damaged");
+                assert_eq!(details(), line("is damaged"), "{scope:?}");
+                std::fs::remove_file(&file).expect("the file is removed");
+                assert_eq!(details(), line("is missing its file"), "{scope:?}");
+            }
+        }
     }
 
     #[test]

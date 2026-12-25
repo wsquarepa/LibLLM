@@ -1,8 +1,8 @@
 name: Suite
 
-# The full Linux verification suite, split over several runners. check.yml and release.yml both call
-# it. `static`, `test-archive` and the shards that run the archive together cover what
-# `cargo xtask ci` covers, so a check is added there and not here.
+# The full verification suite on Linux and the lint on Windows, split over several runners. check.yml
+# and release.yml both call it. `static`, `test-archive` and the shards that run the archive together
+# cover what `cargo xtask ci` covers, so a check is added there and not here.
 on:
   workflow_call:
 
@@ -10,6 +10,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # One set of caches takes about 7 of the 10 GB a repository gets, so other branches only read them.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/nextgen' || github.ref == 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -26,10 +28,26 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - name: Run every check that is not a test
         run: cargo xtask ci static
       - name: Check the Linux tarball installer
         run: packaging/linux/test-install.sh
+
+  windows-lint:
+    runs-on: windows-latest
+    name: windows lint
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+      - name: Lint the code that only Windows compiles
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   test-archive:
     runs-on: ubuntu-latest
@@ -43,6 +61,8 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - name: Build the test archive and run the doctests
         run: cargo xtask ci test-archive "$RUNNER_TEMP/tests.tar.zst"
       # rust-embed reads its files from disk in debug builds, so the shards need the toolkit's icons.

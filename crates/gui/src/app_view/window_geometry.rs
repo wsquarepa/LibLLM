@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Context, Pixels, Size, Window, WindowBounds, point, size};
+use gpui::{Context, Pixels, Size, Window, WindowBounds, size};
 use gpui_component::window_paddings;
 
 use super::AppView;
@@ -44,24 +44,22 @@ impl AppView {
         self.save_window_now(cx);
     }
 
-    /// Copies the window's restored geometry, without its shadow, into the settings. Maximised and
-    /// fullscreen windows are skipped so they do not overwrite the size to restore to. Returns
-    /// whether it changed.
+    /// Copies the window's restored geometry into the settings: its size without its shadow, and the
+    /// corner of the shadow, which is where a window opens. Maximised and fullscreen windows are
+    /// skipped so they do not overwrite the size to restore to. Returns whether it changed.
     fn record_geometry(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         let WindowBounds::Windowed(outer) = window.window_bounds() else {
             return false;
         };
-        let shadow = window_paddings(window);
         let size = outer.size - shadow_size(window);
-        let origin = outer.origin + point(shadow.left, shadow.top);
         let placed = cx.compositor_name() != WAYLAND;
         self.settings.update(cx, |settings, _| {
             settings.edit_window(|saved| {
                 saved.width = size.width.as_f32().round();
                 saved.height = size.height.as_f32().round();
                 if placed {
-                    saved.x = Some(origin.x.as_f32().round());
-                    saved.y = Some(origin.y.as_f32().round());
+                    saved.x = Some(outer.origin.x.as_f32().round());
+                    saved.y = Some(outer.origin.y.as_f32().round());
                 }
             })
         })

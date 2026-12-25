@@ -462,9 +462,9 @@ async fn the_saved_geometry_leaves_out_the_shadow_on_the_sides_that_have_one(
         ..Tiling::default()
     };
 
-    for (tiling, outer, inner, x) in [
-        (Tiling::default(), 1240., 1200., 20.),
-        (left_tiled, 1340., 1320., 0.),
+    for (tiling, outer, inner) in [
+        (Tiling::default(), 1240., 1200.),
+        (left_tiled, 1340., 1320.),
     ] {
         cx.simulate_window_decorations_change(window.into(), Decorations::Client { tiling });
         draw_again(&mut visual);
@@ -475,8 +475,11 @@ async fn the_saved_geometry_leaves_out_the_shadow_on_the_sides_that_have_one(
 
         let saved = saved_config().window;
         assert_eq!((saved.width, saved.height), (inner, 800.));
-        assert_eq!(saved.x, Some(origin.x.as_f32() + x));
-        assert_eq!(saved.y, Some(origin.y.as_f32() + 20.));
+        assert_eq!(
+            (saved.x, saved.y),
+            (Some(origin.x.as_f32()), Some(origin.y.as_f32())),
+            "the next launch opens the outer edge where this one had it"
+        );
     }
 }
 

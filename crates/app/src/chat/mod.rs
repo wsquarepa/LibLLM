@@ -762,7 +762,7 @@ async fn store_reply(
 fn storage_failed(error: StoreError, reply: Box<UnsavedReply>, outcome: Outcome) -> TurnEnd {
     tracing::error!(error = error_chain(&error), "chat.store_reply");
     let request = match outcome {
-        Outcome::Failed(failure) => Some(failure),
+        Outcome::Failed(failure) => Some(Box::new(failure)),
         Outcome::Completed | Outcome::Stopped => None,
     };
     TurnEnd::StorageFailed {
@@ -2431,7 +2431,7 @@ pub(crate) mod tests {
         else {
             panic!("the reply is not stored: {events:?}");
         };
-        let message = error.described(request.as_ref(), FrontEnd::Admc);
+        let message = error.described(request.as_deref(), FrontEnd::Admc);
         assert!(message.contains("injected reply failure"), "{message}");
         assert!(message.contains("model failed"), "{message}");
         store

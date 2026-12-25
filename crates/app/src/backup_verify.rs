@@ -306,10 +306,7 @@ impl TakenLabels {
 
     /// Panics when `entry` is not of the index these are of.
     fn of_entry(&self, entry: &BackupEntry) -> String {
-        self.0
-            .get(&entry.id)
-            .expect("the list holds every point of its index")
-            .clone()
+        self.0[&entry.id].clone()
     }
 }
 

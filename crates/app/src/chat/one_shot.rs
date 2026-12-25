@@ -522,7 +522,7 @@ fn group_turn_ended(
             return Err(OneShotError::GroupTurnUnreadable { id, source });
         }
         TurnEnd::StorageFailed { error, request, .. } => {
-            let message = error.described(request.as_ref(), FrontEnd::Admc);
+            let message = error.described(request.as_deref(), FrontEnd::Admc);
             return Err(OneShotError::GroupReplyNotStored { id, message });
         }
     };

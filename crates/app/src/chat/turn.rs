@@ -205,7 +205,7 @@ pub enum TurnEnd {
     /// the request failed, when it did too.
     StorageFailed {
         error: StoreError,
-        request: Option<ReplyFailure>,
+        request: Option<Box<ReplyFailure>>,
         reply: Box<UnsavedReply>,
     },
 }

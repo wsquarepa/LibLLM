@@ -37,7 +37,7 @@ pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, 
             request,
             reply,
         }) => {
-            let why = error.described(request.as_ref(), FrontEnd::DesktopApp);
+            let why = error.described(request.as_deref(), FrontEnd::DesktopApp);
             let report = format!("{why}\n\n{}", reply.text());
             feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
@@ -264,7 +264,7 @@ impl ChatView {
                 request,
                 reply,
             } => {
-                let why = error.described(request.as_ref(), FrontEnd::DesktopApp);
+                let why = error.described(request.as_deref(), FrontEnd::DesktopApp);
                 self.reply_not_saved(&why, reply, cx);
             }
         }

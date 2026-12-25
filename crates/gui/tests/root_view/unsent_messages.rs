@@ -1,8 +1,12 @@
 //! A message typed and not sent: it waits in its own session, and closing the window asks first.
 
+use std::time::Duration;
+
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
-use adamantine_gui::chat_view::ATTACH_SELECTOR;
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::chat_view::{
+    ATTACH_SELECTOR, COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, message_selector,
+};
 use adamantine_gui::sidebar::{NEW_CHAT_SELECTOR, SidebarEvent, row_selector};
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -319,6 +323,63 @@ async fn a_first_send_is_sent_once_when_another_session_is_opened_before_its_own
 
             assert_sent_once(&view, &mut visual, &ids, &format!("{turn:?}, {steps}"));
         }
+    }
+}
+
+#[gpui::test]
+async fn a_first_send_that_fails_behind_another_session_says_where_the_message_is(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let places = |visual: &mut VisualTestContext| {
+        draw_again(visual);
+        [
+            COMPOSER_CARD_SELECTOR.to_owned(),
+            CONTEXT_STRIP_SELECTOR.to_owned(),
+            message_selector(0),
+        ]
+        .map(|selector| bounds_of(visual, leak(selector)))
+    };
+    for turn in [Turn::Row, Turn::Hit] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+        press_new_chat_button(&mut visual);
+        turn.take(&view, &mut visual, &ids[0]);
+        settle_stored_work(&mut visual);
+        let undisturbed = places(&mut visual);
+        press_new_chat_button(&mut visual);
+        type_message(&mut visual, "Hello");
+        // The save finds the trigger as it gets the lock, so it fails without waiting for a timeout.
+        let held = hold_write_lock_then(
+            "CREATE TRIGGER refuse_session BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'cannot create session'); END;"
+                .to_owned(),
+        );
+        press_enter(&mut visual);
+        turn.take(&view, &mut visual, &ids[0]);
+        visual.run_until_parked();
+        store_what_waits(held, &mut visual);
+        settle_stored_work(&mut visual);
+
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[0]), "{turn:?}");
+        assert_eq!(chat_error(&view, &visual), None, "{turn:?}");
+        assert_eq!(places(&mut visual), undisturbed, "{turn:?}");
+        assert_toast_text(&feedback, "A message was not sent");
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+        assert_report_text(
+            &feedback,
+            "A message was not sent",
+            &["It was left on the start screen.", "cannot create session"],
+        );
+        press(&mut visual, "escape");
+        assert_eq!(stored_sessions().len(), ids.len(), "{turn:?}");
+        press_new_chat_button(&mut visual);
+        assert_eq!(composer_text(&view, &visual), "Hello", "{turn:?}");
     }
 }
 

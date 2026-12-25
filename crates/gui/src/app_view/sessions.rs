@@ -583,7 +583,9 @@ impl AppView {
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
 
-    /// Stores a session with the saved default persona, then sends the draft once it opens.
+    /// Stores a session with the saved default persona, then sends the draft once it opens. A
+    /// failure is said on the start screen, or in a toast when another session is shown or about
+    /// to be.
     pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
         let config_path = self.config_path(cx);
         self.write_sessions(
@@ -594,9 +596,19 @@ impl AppView {
                 view.session_for_draft = Some(id.clone());
                 view.show_session_from_start(id, cx);
             },
-            |view, message, _, cx| {
-                view.chat
-                    .update(cx, |chat, cx| chat.show_error(message, cx));
+            |view, message, window, cx| {
+                let jumps = view
+                    .work
+                    .asked()
+                    .any(|asked| matches!(asked, SessionWrite::JumpTo { .. }));
+                if view.current_opening() == Opening::Nothing && !jumps {
+                    view.chat
+                        .update(cx, |chat, cx| chat.show_error(message, cx));
+                } else {
+                    let place = view.place_of_message(None, cx);
+                    let report = format!("It was left {place}.\n\n{message}");
+                    feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
+                }
             },
             cx,
         );

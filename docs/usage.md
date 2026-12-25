@@ -90,7 +90,7 @@ The line under the composer says what Enter does now, such as send, save an open
 
 A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
 
-The three chips beside Send open World books, Sampling preset and Prompt, in that order. The World books chip shows how many books apply to the session. Its tooltip also reports how many entries were active in the last turn when there were any. In a narrow window every chip shows only its icon.
+The three chips beside Send open World books, Sampling preset and Prompt, in that order. The World books chip shows how many books apply to the session. Its tooltip also reports how many entries were active in the last turn when there were any. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
 
 ### Commands
 

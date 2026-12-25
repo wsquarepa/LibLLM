@@ -1250,11 +1250,6 @@ fn note_has_focus(view: &Entity<AppView>, visual: &mut VisualTestContext) -> boo
     visual.update(|window, cx| chips.read(cx).note_focused(window, cx))
 }
 
-fn paste_into_focus(visual: &mut VisualTestContext, text: &str) {
-    visual.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
-    press(visual, PASTE_KEYS);
-}
-
 fn select_all() -> &'static str {
     if cfg!(target_os = "macos") {
         "cmd-a"

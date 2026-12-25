@@ -116,10 +116,6 @@ fn code_copy_shown(visual: &mut VisualTestContext) -> bool {
     rendered(visual, SHOWN_CODE_COPY_SELECTOR).is_some()
 }
 
-fn clipboard_text(visual: &mut VisualTestContext) -> Option<String> {
-    visual.read_from_clipboard().and_then(|item| item.text())
-}
-
 /// Where "Copied" is announced, beside the Copy button that shows a check.
 fn copied_bounds(visual: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     rendered(visual, COPIED_SELECTOR)

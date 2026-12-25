@@ -68,10 +68,6 @@ async fn message_actions_are_reachable_by_tab_and_enter(cx: &mut TestAppContext)
     assert_eq!(raw_text(&view, &visual, 1).as_deref(), Some(THINKING_REPLY));
 }
 
-fn clipboard_text(visual: &mut VisualTestContext) -> Option<String> {
-    visual.read_from_clipboard().and_then(|item| item.text())
-}
-
 #[gpui::test]
 async fn a_focused_message_takes_the_branch_retry_copy_and_edit_keys(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

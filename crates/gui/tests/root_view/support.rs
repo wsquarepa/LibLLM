@@ -3136,6 +3136,15 @@ pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
+pub(crate) fn clipboard_text(visual: &mut VisualTestContext) -> Option<String> {
+    visual.read_from_clipboard().and_then(|item| item.text())
+}
+
+pub(crate) fn paste_into_focus(visual: &mut VisualTestContext, text: &str) {
+    visual.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    press(visual, PASTE_KEYS);
+}
+
 /// Has the app store a session, for tests that hold that write back under a dialog, where nothing can
 /// be typed and sent. Nothing waits in the composer, so the chat says so once the session opens.
 pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {

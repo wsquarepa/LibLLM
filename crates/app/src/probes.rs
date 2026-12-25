@@ -229,8 +229,11 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_gives_a_string_detail_as_its_reason_and_quotes_no_other_json() {
+    fn a_refusal_gives_the_string_a_server_puts_its_reason_in_and_quotes_no_other_json() {
         for (body, said) in [
+            (r#"{"error":{"message":"Not found"}}"#, "Not found"),
+            (r#"{"error":"Not found"}"#, "Not found"),
+            (r#"{"message":"Not found"}"#, "Not found"),
             (r#"{"detail":"Not found"}"#, "Not found"),
             (r#"{"detail":[{"msg":"field required"}]}"#, ""),
             (r#"{"status":"down"}"#, ""),

@@ -123,16 +123,21 @@ pub(crate) fn refusal_words(body: &str) -> String {
     quoted(&refusal_reason(body))
 }
 
-/// The reason in the body of a refusal: in JSON, the message of an API error (`error.message`) or
-/// a `detail` that is a string, and empty for any other JSON. A body that is not JSON is the
-/// reason itself, unless it is a web page.
+/// The reason in the body of a refusal: in JSON, the first string among `error.message`, `error`,
+/// `message` and `detail`, and empty for any other JSON. A body that is not JSON is the reason
+/// itself, unless it is a web page.
 fn refusal_reason(body: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(json) => json["error"]["message"]
-            .as_str()
-            .or_else(|| json["detail"].as_str())
-            .unwrap_or_default()
-            .to_owned(),
+        Ok(json) => [
+            &json["error"]["message"],
+            &json["error"],
+            &json["message"],
+            &json["detail"],
+        ]
+        .into_iter()
+        .find_map(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned(),
         Err(_) if body.trim_start().starts_with('<') => String::new(),
         Err(_) => body.to_owned(),
     }

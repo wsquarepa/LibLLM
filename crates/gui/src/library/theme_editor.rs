@@ -387,7 +387,7 @@ impl ThemeEditor {
         confirm::destructive(
             RESET_COLOURS,
             format!(
-                "Clear all colour overrides in {name:?}? The draft will show derived colours. The theme file changes when you save."
+                "Reset all colours in {name:?}? Colours you changed go back to those worked out from the theme's base colours. The theme file changes when you save."
             ),
             RESET_COLOURS,
             window,

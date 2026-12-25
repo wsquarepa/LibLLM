@@ -8,12 +8,13 @@ use gpui::{
     div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
+use crate::dialog_controls::search_field;
 use crate::theme::app_colours::{DefaultColour, app_colour_defaults};
 use crate::theme::toolkit_colour_keys;
 
@@ -23,6 +24,17 @@ const FILTER: &str = "Filter colours";
 const GENERAL: &str = "General";
 const APP_GROUP: &str = "App colours";
 const COLORS_KEY: &str = "colors";
+/// The toolkit's groups for widgets the app never draws. The form leaves their colours out; a
+/// theme file keeps the ones it sets.
+const UNDRAWN_GROUPS: [&str; 6] = [
+    "accordion",
+    "chart",
+    "description_list",
+    "group_box",
+    "skeleton",
+    "status_bar",
+];
+const MORE_GROUP: &str = "More colours";
 
 static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     #[expect(
@@ -93,6 +105,9 @@ impl ThemeColours {
                 continue;
             }
             let group = key.split_once('.').map_or(GENERAL, |(prefix, _)| prefix);
+            if UNDRAWN_GROUPS.contains(&group) {
+                continue;
+            }
             groups
                 .entry(group)
                 .or_default()
@@ -261,13 +276,13 @@ impl Render for ThemeColours {
             .child(
                 div()
                     .debug_selector(|| THEME_COLOUR_FILTER_SELECTOR.to_owned())
-                    .child(Input::new(&self.filter).cleanable(true).aria_label(FILTER)),
+                    .child(search_field(&self.filter, FILTER, cx)),
             )
             .when(!base.is_empty(), |form| {
                 form.child(section("Base colours").children(base))
             })
             .when(!groups.is_empty(), |form| {
-                form.child(section("All colours").children(groups))
+                form.child(section(MORE_GROUP).children(groups))
             })
             .when(!app.is_empty(), |form| {
                 form.child(section(APP_GROUP).children(app))

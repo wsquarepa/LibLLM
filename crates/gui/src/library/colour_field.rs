@@ -1,7 +1,7 @@
 //! One colour of the theme editor: a text input holding the colour exactly as typed, beside a
-//! swatch that opens the toolkit's colour picker. An empty input means the colour is derived:
-//! its placeholder shows the colour the window resolves for it, and a "derived" marker says so in
-//! text. The input is checked against the toolkit's grammar for its key as the installer checks a
+//! swatch that opens the toolkit's colour picker. An empty input means the colour is derived: its
+//! placeholder shows the colour the window resolves for it, and the swatch's name says "derived".
+//! The input is checked against the toolkit's grammar for its key as the installer checks a
 //! theme file, and says why it cannot be read once the user leaves it.
 
 use gpui::{
@@ -15,7 +15,6 @@ use gpui_component::{ActiveTheme as _, Colorize as _, Theme, ThemeColor, h_flex,
 use crate::dialog_controls::field_label;
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::check_colour;
-use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const LABEL_WIDTH: Pixels = px(200.);
 const DERIVED: &str = "derived";
@@ -28,11 +27,6 @@ pub fn colour_field_selector(key: &str) -> String {
 /// Names the line saying why a colour's input cannot be read.
 pub fn colour_error_selector(key: &str) -> String {
     format!("theme-colour-{key}-error")
-}
-
-/// Names the marker saying a colour is derived.
-pub fn colour_derived_selector(key: &str) -> String {
-    format!("theme-colour-{key}-derived")
 }
 
 fn colour_swatch_selector(key: &str) -> String {
@@ -226,15 +220,13 @@ impl Render for ColourField {
         let key = self.colour.key;
         let label = self.colour.label;
         let value = self.value(cx);
-        let derived = value.is_empty();
-        let shown = if derived {
+        let shown = if value.is_empty() {
             format!("{DERIVED}, {}", self.resolved(cx).to_hex())
         } else {
             value
         };
         let swatch = colour_swatch_selector(key);
         let input = colour_field_selector(key);
-        let marker = colour_derived_selector(key);
         let error = colour_error_selector(key);
         v_flex().gap_1().child(
             h_flex()
@@ -267,17 +259,7 @@ impl Render for ColourField {
                                 .bg(cx.theme().background)
                                 .child(feedback_line(error, label, message, Tone::Failed))
                         })),
-                )
-                .when(derived, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(move || marker)
-                            .flex_shrink_0()
-                            .text_size(SUPPORTING_SIZE)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(DERIVED),
-                    )
-                }),
+                ),
         )
     }
 }

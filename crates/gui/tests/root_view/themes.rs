@@ -18,9 +18,7 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::colour_field::{
-    colour_derived_selector, colour_error_selector, colour_field_selector,
-};
+use adamantine_gui::library::colour_field::{colour_error_selector, colour_field_selector};
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
@@ -2007,18 +2005,76 @@ async fn saving_writes_the_changed_colour_and_keeps_every_key_the_form_does_not_
 }
 
 #[gpui::test]
-async fn clearing_a_colour_marks_it_derived_and_saving_removes_its_key(cx: &mut TestAppContext) {
+async fn typing_into_a_derived_colour_leaves_its_input_as_it_was(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    let input = colour_field("foreground");
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        set_colour(&mut visual, "foreground", "");
+        let derived = bounds_of(&mut visual, input);
+        type_text(&mut visual, "#");
+        assert_eq!(bounds_of(&mut visual, input), derived, "{window:?}");
+    }
+}
+
+#[gpui::test]
+async fn the_editor_offers_no_colour_the_app_never_draws_and_keeps_those_a_file_has(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let file = theme_file(json!({
+        "name": "Paper",
+        "mode": "light",
+        "colors": { "background": "#123456", "chart.1": "#ff0000" }
+    }));
+    let mut config = Config::default();
+    config.appearance.theme = custom("Paper");
+    let mut visual = open_with_theme_files(cx, config, &[("paper.json", file)]).visual;
+    edit_theme(&mut visual, "Paper");
+
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    for group in [
+        "accordion",
+        "chart",
+        "description_list",
+        "group_box",
+        "skeleton",
+        "status_bar",
+    ] {
+        keys(&mut visual, SELECT_ALL_KEYS);
+        type_text(&mut visual, &format!("{group}."));
+        let heading = leak(format!("theme-colour-group-{group}"));
+        assert_eq!(rendered(&mut visual, heading), None);
+        assert_eq!(
+            rendered(&mut visual, "theme-colour-group-More colours"),
+            None
+        );
+    }
+
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
+    set_colour(&mut visual, "background", "#abcdef");
+    save_draft(&mut visual);
+    assert_eq!(
+        stored_theme("paper.json")["colors"],
+        json!({ "background": "#abcdef", "chart.1": "#ff0000" })
+    );
+}
+
+#[gpui::test]
+async fn clearing_a_colour_and_saving_removes_its_key(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let Opened {
         view, mut visual, ..
     } = open_showing_paper(cx);
     edit_theme(&mut visual, "Paper");
-    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_none());
-    assert!(rendered(&mut visual, leak(colour_derived_selector("foreground"))).is_some());
 
     set_colour(&mut visual, "background", "");
 
-    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
     save_draft(&mut visual);
     assert_eq!(editor_breadcrumb(&view, &visual), None);
     assert_eq!(
@@ -2145,7 +2201,6 @@ async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_wri
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / New theme")
     );
-    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
     assert_eq!(active_look(&mut visual).mode, ToolkitThemeMode::Dark);
     save_draft(&mut visual);
     assert!(
@@ -2430,7 +2485,7 @@ async fn reset_all_colours_requires_confirmation_and_discard_restores_the_config
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Reset all colours",
-            body: "Clear all colour overrides in \"Paper\"? The draft will show derived colours. The theme file changes when you save.".into(),
+            body: "Reset all colours in \"Paper\"? Colours you changed go back to those worked out from the theme's base colours. The theme file changes when you save.".into(),
         }),
     );
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
@@ -2445,7 +2500,6 @@ async fn reset_all_colours_requires_confirmation_and_discard_restores_the_config
     let derived = active_look(&mut visual);
     assert_ne!(derived.colors.background, original.colors.background);
     assert_eq!(derived.colors.popover, derived.colors.background);
-    assert!(rendered(&mut visual, leak(colour_derived_selector("background"))).is_some());
     assert_eq!(
         stored_theme_file("paper.json"),
         serde_json::from_slice::<Value>(&paper("#123456")).unwrap()
@@ -2498,15 +2552,6 @@ async fn saving_a_reset_removes_base_and_other_colours_and_keeps_non_colour_keys
     assert_ne!(
         active_look(&mut visual).colors.popover,
         rgb(0x222222).into()
-    );
-    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
-    type_text(&mut visual, "Popover background");
-    assert!(
-        rendered(
-            &mut visual,
-            leak(colour_derived_selector("popover.background"))
-        )
-        .is_some()
     );
     save_draft(&mut visual);
 

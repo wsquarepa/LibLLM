@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
+use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
-    message_selector,
+    START_CHARACTER_SELECTOR, message_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
@@ -736,4 +737,67 @@ async fn a_first_send_that_fails_behind_another_session_says_where_the_message_i
         press_new_chat_button(&mut visual);
         assert_eq!(composer_text(&view, &visual), "Hello", "{turn:?}");
     }
+}
+
+/// The wizard is asked for just before the send, so it opens although the send still waits.
+#[gpui::test]
+async fn a_first_send_that_fails_behind_a_chat_from_the_wizard_says_why(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| {
+        import_card(db, ADA_CARD);
+    });
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    type_message(&mut visual, "Hello");
+    // Only a session without a character has the Assistant prompt.
+    let held = hold_write_lock_then(format!(
+        "CREATE TRIGGER refuse_session BEFORE INSERT ON sessions
+         WHEN NEW.system_prompt_id = '{ASSISTANT_SYSTEM_PROMPT_ID}'
+         BEGIN SELECT RAISE(ABORT, 'cannot create session'); END;"
+    ));
+    let choose = bounds_of(&mut visual, START_CHARACTER_SELECTOR).center();
+    visual.update(|window, cx| {
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: choose,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: choose,
+                click_count: 1,
+                ..MouseUpEvent::default()
+            }),
+        ] {
+            window.dispatch_event(event, cx);
+        }
+        window.dispatch_keystroke(Keystroke::parse("enter").expect("the key parses"), cx);
+    });
+    wait_until(&mut visual, |visual| wizard_is_open(&view, visual));
+    click_unsettled(&mut visual, leak(new_chat_card("Ada Lovelace")));
+    for _ in 0..3 {
+        press_unsettled(&mut visual, primary_enter());
+    }
+
+    store_what_waits(held, &mut visual);
+    settle_stored_work(&mut visual);
+
+    let stored = stored_sessions();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(open_id(&view, &visual).as_ref(), Some(&stored[0].id));
+    assert_eq!(composer_text(&view, &visual), "Hello");
+    assert_eq!(chat_error(&view, &visual), None);
+    assert_toast_text(&feedback, "A message was not sent");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
+    assert_report_text(
+        &feedback,
+        "A message was not sent",
+        &["It is still in the message field.", "cannot create session"],
+    );
 }

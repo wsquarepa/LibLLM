@@ -609,18 +609,23 @@ impl AppView {
                 view.show_session_from_start(id, cx);
             },
             |view, message, window, cx| {
-                let jumps = view
-                    .work
-                    .asked()
-                    .any(|asked| matches!(asked, SessionWrite::JumpTo { .. }));
-                if view.current_opening() == Opening::Nothing && !jumps {
+                let writes =
+                    |is_opening: fn(&SessionWrite) -> bool| view.work.asked().any(is_opening);
+                // The message goes along into the chat once that is stored, and stays where it is
+                // when it is not.
+                let left = if writes(|asked| matches!(asked, SessionWrite::CreateChat(_))) {
+                    "It is still in the message field.".to_owned()
+                } else if view.current_opening() != Opening::Nothing
+                    || writes(|asked| matches!(asked, SessionWrite::JumpTo { .. }))
+                {
+                    format!("It was left {}.", view.place_of_message(None, cx))
+                } else {
                     view.chat
                         .update(cx, |chat, cx| chat.show_error(message, cx));
-                } else {
-                    let place = view.place_of_message(None, cx);
-                    let report = format!("It was left {place}.\n\n{message}");
-                    feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
-                }
+                    return;
+                };
+                let report = format!("{left}\n\n{message}");
+                feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
             },
             cx,
         );

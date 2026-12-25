@@ -521,6 +521,27 @@ async fn a_rest_discarded_over_a_save_that_is_refused_is_asked_about_with_the_wh
     wait_until(&mut app.visual, |visual| visual.windows().is_empty());
 }
 
+/// The guard asked about the rest alone, and by then it is about the whole draft.
+#[gpui::test]
+async fn a_save_refused_beneath_the_guard_has_the_guard_ask_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::RefusedSave);
+    let running = app.ask_over(Asks::Draft, Ends::RefusedSave);
+    shown.borrow_mut().clear();
+
+    running.end(&app.view, &mut app.visual);
+
+    assert_eq!(last_shown(&shown), Some("Unsaved changes"));
+    assert!(guard_open(&mut app.visual));
+    let reason = name_error(&app.view, &app.visual).expect("the Name field says why");
+    assert!(reason.contains(SENT), "{reason}");
+    click_unsettled(&mut app.visual, UNSAVED_CANCEL_SELECTOR);
+    assert!(!guard_open(&mut app.visual), "one guard is open, not two");
+    assert_eq!(app.draft_name().as_deref(), Some(NEW));
+}
+
 #[gpui::test]
 async fn a_rest_discarded_over_a_save_goes_once_that_is_stored(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

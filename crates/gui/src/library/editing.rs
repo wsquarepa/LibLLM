@@ -15,7 +15,7 @@ use crate::confirm::{self, UnsavedChoice};
 use crate::dialog_controls::{TRAIL_SEPARATOR, back_button, room};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
-use crate::open_dialogs::is_open;
+use crate::open_dialogs::{close_dialog, is_open};
 use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
@@ -128,8 +128,9 @@ pub(super) struct OpenEditor {
     arrival: Arrival,
     on_saved: Option<OnSaved>,
     saving: Option<Saving>,
-    /// The last unsaved-changes guard that asked about the draft, which [`is_open`] says is up.
-    guard: Option<DialogId>,
+    /// The last unsaved-changes guard that asked about the draft, which [`is_open`] says is up, and
+    /// where it leads.
+    guard: Option<(DialogId, Leave)>,
     _subscription: Subscription,
 }
 
@@ -139,7 +140,17 @@ impl OpenEditor {
     }
 
     fn is_guarded(&self, window: &Window, cx: &mut App) -> bool {
-        self.guard.is_some_and(|guard| is_open(guard, window, cx))
+        self.guard
+            .is_some_and(|(guard, _)| is_open(guard, window, cx))
+    }
+
+    /// Takes the unsaved-changes guard away unanswered and returns where it leads, if it is open.
+    fn withdraw_guard(&mut self, window: &mut Window, cx: &mut App) -> Option<Leave> {
+        let (guard, leave) = self
+            .guard
+            .take_if(|(guard, _)| is_open(*guard, window, cx))?;
+        close_dialog(guard, window, cx);
+        Some(leave)
     }
 
     /// Where Save, Cancel and Escape lead.
@@ -384,7 +395,7 @@ impl Library {
                 })
                 .ok();
         });
-        editor.guard = Some(guard);
+        editor.guard = Some((guard, leave));
     }
 
     fn answered(
@@ -478,7 +489,8 @@ impl Library {
     }
 
     /// Says inside `editor` why its draft was not stored, and keeps it open without the import the
-    /// save held back. Once that editor is gone, a toast says why.
+    /// save held back. A guard that asks about the rest alone asks again, now about the whole draft.
+    /// Once that editor is gone, a toast says why.
     pub(crate) fn refused(
         &mut self,
         editor: EditorId,
@@ -490,10 +502,12 @@ impl Library {
             feedback::failure(DRAFT_NOT_SAVED, refusal.into_reason(), window, cx);
             return;
         };
-        if let Some(open) = &self.editor {
+        let mut asked = None;
+        if let Some(open) = &mut self.editor {
+            asked = open.withdraw_guard(window, cx).map(WayOut::asking);
             open.form.refuse(refusal, window, cx);
         }
-        self.keep_editing(saving.leaving, window, cx);
+        self.keep_editing(asked.or(saving.leaving), window, cx);
     }
 
     /// Goes on with the open editor after a save that left something to save. The way out

@@ -1,5 +1,6 @@
 //! Chain replay and database restoration from backup points.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,11 +16,14 @@ use crate::diff::{apply_patch, decompress};
 use crate::error::{BackupError, Result};
 use crate::format::decode_base_blob;
 use crate::hash::hash_bytes;
-use crate::index::{FingerprintField, Point, chain_key, expected_plaintext_hash, open_index};
+use crate::index::{
+    BackupEntry, FingerprintField, Point, chain_key, expected_plaintext_hash, open_index,
+};
 use crate::kill_point;
 
 /// The plaintext database `point` holds: its base, decrypted under the chain's key and
 /// decompressed, with its diff applied. `backup_key` opens the chain, see [`crate::index::chain_key`].
+/// A [`ChainReplayer`] replays several points faster.
 ///
 /// Errors with [`BackupError::SaltMissing`] or [`BackupError::EncryptedWithoutPasskey`] when an
 /// encrypted chain is given no key, and with [`BackupError::DamagedFile`] when `backup_key` opens
@@ -31,6 +35,55 @@ pub(crate) fn replay(
     point: Point<'_>,
     backup_key: Option<&[u8; 32]>,
 ) -> Result<Vec<u8>> {
+    require_key(backups_dir, point, backup_key)?;
+    let base = OpenedBase::open(backups_dir, point, backup_key)?;
+    match point.diff {
+        None => Ok(base.plaintext),
+        Some(diff) => base.apply(backups_dir, diff),
+    }
+}
+
+/// Replays backup points one after another. It keeps the last base it opened, so the points of a
+/// chain that follow each other, as they do in the index, read and unpack their base once.
+pub struct ChainReplayer<'a> {
+    backups_dir: &'a Path,
+    opened: Option<OpenedBase>,
+}
+
+impl<'a> ChainReplayer<'a> {
+    pub fn new(backups_dir: &'a Path) -> Self {
+        Self {
+            backups_dir,
+            opened: None,
+        }
+    }
+
+    /// What [`replay`] returns for `point`, with the same errors. A base that does not open is
+    /// tried again for every point that needs it, so each gets its own error.
+    pub(crate) fn replay(
+        &mut self,
+        point: Point<'_>,
+        backup_key: Option<&[u8; 32]>,
+    ) -> Result<Cow<'_, [u8]>> {
+        require_key(self.backups_dir, point, backup_key)?;
+        // The filter drops another chain's base before this one is unpacked, so that the replayer
+        // never holds two.
+        let reusable = self.opened.take().filter(|opened| {
+            opened.base_id == point.base.id && opened.key.as_deref() == backup_key
+        });
+        let base = match reusable {
+            Some(opened) => opened,
+            None => OpenedBase::open(self.backups_dir, point, backup_key)?,
+        };
+        let base = self.opened.insert(base);
+        match point.diff {
+            None => Ok(Cow::Borrowed(&base.plaintext)),
+            Some(diff) => base.apply(self.backups_dir, diff).map(Cow::Owned),
+        }
+    }
+}
+
+fn require_key(backups_dir: &Path, point: Point<'_>, backup_key: Option<&[u8; 32]>) -> Result<()> {
     if backup_key.is_none()
         && let Some(encrypted) = point.entries().find(|entry| entry.encrypted)
     {
@@ -39,27 +92,49 @@ pub(crate) fn replay(
             id: encrypted.id.clone(),
         });
     }
+    Ok(())
+}
 
-    let base_path = backups_dir.join(&point.base.filename);
-    let base_file = read_backup_file(&base_path)?;
-    let (base_plaintext, chain_dek) = match backup_key {
-        Some(kek) if point.base.encrypted => {
-            let (compressed, dek) = open_base(point, &base_file, &base_path, kek)?;
-            (decompress(&compressed)?, Some(dek))
-        }
-        _ => (decompress(&base_file)?, None),
-    };
+/// The base of a chain, unpacked, with what its diffs need.
+struct OpenedBase {
+    base_id: String,
+    /// The backup key it was opened with.
+    key: Option<Zeroizing<[u8; 32]>>,
+    plaintext: Vec<u8>,
+    /// The key of the chain's files, or `None` when they are not encrypted.
+    chain_dek: Option<Zeroizing<[u8; 32]>>,
+}
 
-    let Some(diff) = point.diff else {
-        return Ok(base_plaintext);
-    };
-    let diff_path = backups_dir.join(&diff.filename);
-    let diff_file = read_backup_file(&diff_path)?;
-    let patch = match &chain_dek {
-        Some(dek) => decompress(&decrypt_file(&diff_file, dek, &diff_path)?)?,
-        None => decompress(&diff_file)?,
-    };
-    apply_patch(&base_plaintext, &patch)
+impl OpenedBase {
+    /// Opens the base of `point`, which errors name.
+    fn open(backups_dir: &Path, point: Point<'_>, backup_key: Option<&[u8; 32]>) -> Result<Self> {
+        let path = backups_dir.join(&point.base.filename);
+        let file = read_backup_file(&path)?;
+        let (plaintext, chain_dek) = match backup_key {
+            Some(kek) if point.base.encrypted => {
+                let (compressed, dek) = open_base(point, &file, &path, kek)?;
+                (decompress(&compressed)?, Some(Zeroizing::new(dek)))
+            }
+            _ => (decompress(&file)?, None),
+        };
+        Ok(Self {
+            base_id: point.base.id.clone(),
+            key: backup_key.copied().map(Zeroizing::new),
+            plaintext,
+            chain_dek,
+        })
+    }
+
+    /// The plaintext database that `diff`, taken against this base, restores to.
+    fn apply(&self, backups_dir: &Path, diff: &BackupEntry) -> Result<Vec<u8>> {
+        let path = backups_dir.join(&diff.filename);
+        let file = read_backup_file(&path)?;
+        let patch = match &self.chain_dek {
+            Some(dek) => decompress(&decrypt_file(&file, dek, &path)?)?,
+            None => decompress(&file)?,
+        };
+        apply_patch(&self.plaintext, &patch)
+    }
 }
 
 pub(crate) fn read_backup_file(path: &Path) -> Result<Vec<u8>> {
@@ -1166,6 +1241,44 @@ mod tests {
             !plaintext.is_empty(),
             "restored plaintext from a type-3 base must be non-empty"
         );
+    }
+
+    #[test]
+    fn a_chain_replayer_replays_every_point_as_a_single_replay_does_and_opens_a_base_once() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let keys = key_set(dir.path(), "pw");
+        let db_path = setup_test_db(dir.path(), Some(keys.db_key()));
+        let two_points_per_chain = BackupConfig {
+            rebase_hard_ceiling: 1,
+            ..BackupConfig::default()
+        };
+        for _ in 0..4 {
+            crate::snapshot::create_snapshot(dir.path(), Some(&keys), &two_points_per_chain)
+                .unwrap();
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(&keys.db_key().key_pragma()).unwrap();
+            conn.execute("INSERT INTO test (value) VALUES ('more')", [])
+                .unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
+        let points = [0, 1, 2, 3, 1].map(|at: usize| index.point(&index.entries[at].id).unwrap());
+        assert_ne!(points[1].base.id, points[3].base.id, "two chains");
+        let kek = Some(keys.backup_key());
+
+        let mut replayer = ChainReplayer::new(&backups_dir);
+        for point in points {
+            let single = replay(&backups_dir, point, kek).unwrap();
+            assert_eq!(*replayer.replay(point, kek).unwrap(), *single);
+        }
+
+        assert!(
+            replayer.replay(points[1], Some(&[0; 32])).is_err(),
+            "a base opened with one key is not lent to another"
+        );
+        replayer.replay(points[1], kek).unwrap();
+        std::fs::remove_file(backups_dir.join(&points[1].base.filename)).unwrap();
+        assert!(replayer.replay(points[1], kek).is_ok(), "it is still open");
     }
 }
 

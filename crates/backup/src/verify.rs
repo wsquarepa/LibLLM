@@ -13,7 +13,7 @@ use adamantine_core::text::error_chain;
 use crate::crypto::require_salt;
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, FingerprintField, Point, chain_key};
-use crate::restore::archived_chain_error;
+use crate::restore::{ChainReplayer, archived_chain_error};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
 pub struct VerifyResult {
@@ -103,21 +103,22 @@ pub fn check_point_file(
 /// Replays `point` under `kek` (`None` for an unencrypted chain) and compares the result with the
 /// content hash recorded for it, as [`crate::index::expected_plaintext_hash`] asks. Errors with
 /// [`VerifyError::Passkey`], [`VerifyError::Replay`] or [`VerifyError::PlaintextHashMismatch`].
+/// Give the points of one check the same `replayer`, which opens each base once.
 pub fn check_point_replay(
-    backups_dir: &Path,
+    replayer: &mut ChainReplayer<'_>,
     point: Point<'_>,
     kek: Option<&[u8; 32]>,
 ) -> std::result::Result<(), VerifyError> {
     let entry = point.entry();
-    let plaintext =
-        crate::restore::replay(backups_dir, point, kek).map_err(|source| match source {
-            BackupError::WrongArchivedPasskey { .. }
-            | BackupError::ArchivedPasskeyRefused { .. } => VerifyError::Passkey(Box::new(source)),
-            _ => VerifyError::Replay {
-                id: entry.id.clone(),
-                source: Box::new(source),
-            },
-        })?;
+    let plaintext = replayer.replay(point, kek).map_err(|source| match source {
+        BackupError::WrongArchivedPasskey { .. } | BackupError::ArchivedPasskeyRefused { .. } => {
+            VerifyError::Passkey(Box::new(source))
+        }
+        _ => VerifyError::Replay {
+            id: entry.id.clone(),
+            source: Box::new(source),
+        },
+    })?;
     let actual = crate::hash::hash_bytes(&plaintext);
     match crate::index::expected_plaintext_hash(point.base, entry) {
         Some(expected) if actual != expected => Err(VerifyError::PlaintextHashMismatch {
@@ -204,6 +205,7 @@ pub fn verify_chain_with_index(
             Err(missing) => error_chain(&missing),
         });
     } else if full_replay {
+        let mut replayer = ChainReplayer::new(backups_dir);
         for entry in &index.entries {
             let point = match index.point(&entry.id) {
                 Ok(point) => point,
@@ -221,7 +223,7 @@ pub fn verify_chain_with_index(
             }
             match chain_key(point.base, keys, archived_keys) {
                 Ok(key) => {
-                    if let Err(problem) = check_point_replay(backups_dir, point, key) {
+                    if let Err(problem) = check_point_replay(&mut replayer, point, key) {
                         errors.push(error_chain(&problem));
                     }
                 }
@@ -323,6 +325,30 @@ mod tests {
     }
 
     #[test]
+    fn a_full_check_reports_a_base_that_does_not_open_for_every_point_that_needs_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        for _ in 0..2 {
+            crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let mut index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
+        let base_file = b"not a backup, though its hash is the recorded one";
+        std::fs::write(backups_dir.join(&index.entries[0].filename), base_file).unwrap();
+        index.entries[0].file_hash = crate::hash::hash_bytes(base_file);
+
+        let result = verify_chain_with_index(&backups_dir, &index, None, None, true).unwrap();
+
+        let [base, diff] = result.errors.as_slice() else {
+            panic!("one error for each point: {:?}", result.errors);
+        };
+        for (error, entry) in [base, diff].into_iter().zip(&index.entries) {
+            let expected = format!("backup {} cannot be restored: ", entry.id);
+            assert!(error.starts_with(&expected), "{error}");
+        }
+    }
+
+    #[test]
     fn a_full_check_reports_a_point_whose_base_is_not_in_the_index() {
         let dir = tempfile::TempDir::new().unwrap();
         setup_test_db(dir.path());
@@ -348,7 +374,7 @@ mod tests {
 mod hash_tests {
     use adamantine_core::config::BackupConfig;
 
-    use super::check_point_replay;
+    use super::{ChainReplayer, check_point_replay};
     use crate::index::{Point, load_index, save_index};
     use crate::snapshot::create_snapshot;
 
@@ -366,7 +392,11 @@ mod hash_tests {
         index.entries[0].plaintext_hash.clear();
         save_index(&index_path, &index).unwrap();
 
-        let checked = check_point_replay(&backups_dir, Point::of_base(&index.entries[0]), None);
+        let checked = check_point_replay(
+            &mut ChainReplayer::new(&backups_dir),
+            Point::of_base(&index.entries[0]),
+            None,
+        );
         let restored = crate::restore::replay_point(tmp.path(), &index.entries[0].id, None, None);
 
         assert!(

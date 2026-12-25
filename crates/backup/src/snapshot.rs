@@ -19,6 +19,7 @@ use crate::index::{
     backup_file_ids, backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename,
     load_index, open_index, parse_backup_filename,
 };
+use crate::restore::ChainReplayer;
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
 ///
@@ -317,6 +318,7 @@ pub fn rebuild_index_stepwise<B>(
         old_index,
         index: BackupIndex::new(),
     };
+    let mut replayer = ChainReplayer::new(backups_dir);
     let mut warnings = Vec::new();
     let mut salt_missing = false;
     let files = backup_files(backups_dir, &mut warnings)?;
@@ -325,7 +327,7 @@ pub fn rebuild_index_stepwise<B>(
         if let ControlFlow::Break(stopped) = step(done, files.len()) {
             return Ok(ControlFlow::Break(stopped));
         }
-        match rebuild.entry_of(&files, done) {
+        match rebuild.entry_of(&files, done, &mut replayer) {
             Ok(entry) => rebuild.index.entries.push(entry),
             Err(skipped) => {
                 salt_missing |= matches!(skipped, Skipped::SaltMissing(_));
@@ -450,6 +452,7 @@ impl Rebuild<'_> {
         &self,
         files: &[BackupFile],
         position: usize,
+        replayer: &mut ChainReplayer<'_>,
     ) -> std::result::Result<BackupEntry, Skipped> {
         let file = &files[position];
         let stored = std::fs::read(self.backups_dir.join(&file.name))
@@ -460,7 +463,7 @@ impl Rebuild<'_> {
             BackupFileKind::UnnamedBaseDiff => None,
         };
         let base = self.base_of_diff(named_base, files, position)?;
-        self.diff(file, stored, base)
+        self.diff(file, stored, base, replayer)
     }
 
     /// The key that encrypted files need, or `None` in a plaintext directory.
@@ -563,6 +566,7 @@ impl Rebuild<'_> {
         file: &BackupFile,
         mut stored: Vec<u8>,
         base: &BackupEntry,
+        replayer: &mut ChainReplayer<'_>,
     ) -> std::result::Result<BackupEntry, Skipped> {
         if base.kek_fingerprint == Some(FingerprintField::Unknown) {
             // It cannot be read before the chain's passkey is given.
@@ -592,7 +596,8 @@ impl Rebuild<'_> {
                 }
             }
         };
-        let base_plaintext = crate::restore::replay(self.backups_dir, Point::of_base(base), kek)
+        let base_plaintext = replayer
+            .replay(Point::of_base(base), kek)
             .map_err(because("its full backup cannot be read"))?;
         let patch = crate::diff::decompress(&compressed).map_err(because(UNREADABLE))?;
         let plaintext =
@@ -1158,7 +1163,7 @@ mod tests {
                 && crate::verify::check_point_file(&backups_dir, diff).is_ok()
         );
         let replay_check = crate::verify::check_point_replay(
-            &backups_dir,
+            &mut ChainReplayer::new(&backups_dir),
             rebuilt.point(&diff.id).unwrap(),
             Some(before.backup_key()),
         );
@@ -1749,6 +1754,31 @@ mod tests {
             warning.starts_with("skipping 19700101T000000.001Z-base.bak: it cannot be read: "),
             "{warning}"
         );
+    }
+
+    #[test]
+    fn a_rebuild_opens_the_base_of_a_chain_once_for_all_its_diffs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        for _ in 0..3 {
+            create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let base = backups_dir.join(&load_test_index(dir.path()).entries[0].filename);
+
+        let finished = rebuild_index_stepwise(&backups_dir, None, |done, _| {
+            if done == 2 {
+                std::fs::remove_file(&base).unwrap();
+            }
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+
+        let ControlFlow::Continue(rebuilt) = finished else {
+            panic!("nothing stopped it");
+        };
+        assert!(rebuilt.warnings.is_empty(), "{:?}", rebuilt.warnings);
+        assert_eq!(rebuilt.index.entries.len(), 3);
     }
 
     #[test]

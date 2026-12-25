@@ -81,12 +81,13 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError>
     })
 }
 
-/// The card's greeting count and whether it has a picture, as "3 greetings · picture", counting
-/// the greetings a new chat with the card starts from.
+/// The card's greeting count, counting the greetings a new chat with the card starts from, and
+/// "picture" when it has one, as "3 greetings, picture".
 pub(super) fn preview(card: &CharacterCard, has_picture: bool) -> String {
-    let picture = if has_picture { "picture" } else { "no picture" };
-    format!(
-        "{} · {picture}",
-        counted(card.greetings().count(), "greeting")
-    )
+    let greetings = counted(card.greetings().count(), "greeting");
+    if has_picture {
+        format!("{greetings}, picture")
+    } else {
+        greetings
+    }
 }

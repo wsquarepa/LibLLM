@@ -117,7 +117,7 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
             (
                 Some(CHARACTER_CARD),
                 "Grace Hopper",
-                "1 greeting · no picture",
+                "1 greeting",
                 &RowState::Ready
             ),
             (Some(WORLD_BOOK), "Lore", "2 entries", &RowState::Ready),
@@ -225,7 +225,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
         [(
             Some(CHARACTER_CARD),
             "Grace Hopper",
-            "1 greeting · no picture",
+            "1 greeting",
             &RowState::Ready
         )]
     );
@@ -388,7 +388,7 @@ async fn import_in_characters_reads_each_file_as_what_it_is_and_one_it_cannot_te
             (
                 Some(CHARACTER_CARD),
                 "Bare",
-                "0 greetings · no picture",
+                "0 greetings",
                 &RowState::Ready
             ),
             (
@@ -434,7 +434,7 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
         "0": {"key": ["k"], "content": "c"},
         "1": {"key": ["l"], "content": "d", "disable": true},
         "2": {"key": ["m"], "content": ""}}}"#;
-    const LEFT_OUT: &str = "1 entry · 1 disabled entry left out · 1 empty entry left out";
+    const LEFT_OUT: &str = "1 disabled entry left out, 1 empty entry left out. 1 entry";
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -638,13 +638,13 @@ async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
             (
                 Some(CHARACTER_CARD),
                 "Kept",
-                "1 greeting · no picture · drops: tags, creator, character book, fav",
+                "tags, creator, character book, fav left out. 1 greeting",
                 &RowState::Ready
             ),
             (
                 Some(CHARACTER_CARD),
                 "Ada V3",
-                "2 greetings · picture · drops: tags, creator",
+                "tags, creator left out. 2 greetings, picture",
                 &RowState::Ready
             ),
         ]
@@ -2304,7 +2304,7 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
             (
                 Some(CONTEXT),
                 "Master Story",
-                "story string, 2 variables",
+                "2 variables",
                 &RowState::Ready
             ),
             (

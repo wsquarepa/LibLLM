@@ -702,7 +702,7 @@ fn import_says_what_it_leaves_out_of_a_file() {
         (
             "card.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "Ada", "creator": "Me"}}"#,
-            Some("  drops: creator"),
+            Some("  creator left out"),
         ),
         (
             "plain.json",

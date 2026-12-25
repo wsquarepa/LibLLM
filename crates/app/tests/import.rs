@@ -158,7 +158,7 @@ fn a_png_cards_preview_says_it_has_a_picture() {
             "ada.png",
             include_bytes!("../../cli/tests/fixtures/ada-card.png")
         ),
-        "0 greetings · picture"
+        "0 greetings, picture"
     );
 }
 
@@ -179,7 +179,7 @@ fn a_png_with_both_chunks_is_read_from_ccv3_and_reports_what_it_drops() {
     assert_eq!(item.name(), "Ada V3");
     assert_eq!(
         item.preview(),
-        "2 greetings · picture · drops: tags, creator"
+        "tags, creator left out. 2 greetings, picture"
     );
 }
 
@@ -395,25 +395,25 @@ fn a_cards_preview_counts_its_greetings_and_names_what_it_drops_and_a_world_book
         (
             "none.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "None", "description": "d"}}"#,
-            "0 greetings · no picture",
+            "0 greetings",
         ),
         (
             "one.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "One", "first_mes": "Hi"}}"#,
-            "1 greeting · no picture",
+            "1 greeting",
         ),
         (
             "three.json",
             r#"{"spec": "chara_card_v2", "data": {"name": "Three", "first_mes": "Hi",
                 "alternate_greetings": ["Hello", "Hey"]}}"#,
-            "3 greetings · no picture",
+            "3 greetings",
         ),
         (
             "dropping.json",
             r#"{"spec": "chara_card_v3", "data": {"name": "Dropping", "first_mes": "Hi",
                 "tags": ["a"], "creator": "Me", "character_book": {"entries": []},
                 "extensions": {"fav": true, "depth_prompt": {"prompt": "p", "depth": 4}}}}"#,
-            "1 greeting · no picture · drops: tags, creator, character book, fav",
+            "tags, creator, character book, fav left out. 1 greeting",
         ),
         (
             "lore.json",
@@ -1509,11 +1509,7 @@ fn a_master_export_yields_one_item_per_contained_object_with_its_own_preview() {
         items,
         [
             (INSTRUCT, "Master ChatML", "1 stop sequence".to_owned()),
-            (
-                CONTEXT,
-                "Master Story",
-                "story string, 2 variables".to_owned()
-            ),
+            (CONTEXT, "Master Story", "2 variables".to_owned()),
             (SYSTEM_PROMPT, "Master Prompt", "28 characters".to_owned()),
             (
                 REASONING,
@@ -1619,7 +1615,7 @@ fn each_preset_kind_previews_its_content_in_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let previews = [
         (INSTRUCT_FIXTURE, "2 stop sequences"),
-        (CONTEXT_FIXTURE, "story string, 3 variables"),
+        (CONTEXT_FIXTURE, "3 variables"),
         (REASONING_FIXTURE, "<think>\u{2026}</think>"),
         (SAMPLING_FIXTURE, "Temp 1.20, Min P 0.05, Top P 0.90"),
     ];

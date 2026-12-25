@@ -5,6 +5,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use adamantine_app::chat::Clock;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
@@ -21,7 +22,8 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point,
     px, size,
 };
-use gpui_component::{Root, TITLE_BAR_HEIGHT, TitleBar};
+use gpui_component::input::CursorBlink;
+use gpui_component::{Root, TITLE_BAR_HEIGHT, Theme, TitleBar};
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -44,6 +46,10 @@ pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
 /// How much of the app's title bar has to show on one display for the user to drag the window
 /// back.
 const GRABBABLE_TITLE_WIDTH: f32 = 100.0;
+
+/// How long the caret blinks after the last key, edit, caret move or focus before it stays on.
+/// Every blink redraws the whole window, every message row included.
+const CARET_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The saved position, if a window `width` wide placed there still shows enough of its title bar
 /// on a connected display to be dragged. A window restored to a monitor that is gone, or almost
@@ -108,6 +114,9 @@ pub fn window_options(window: &WindowConfig, cx: &App) -> WindowOptions {
 pub fn init(cx: &mut App) -> gpui::Result<()> {
     assets::register_fonts(cx)?;
     gpui_component::init(cx);
+    Theme::update(cx, |theme| {
+        theme.cursor_blink = CursorBlink::default().with_idle_timeout(CARET_IDLE_TIMEOUT);
+    });
     code_highlighter::install_for_theme(cx);
     theme::load_built_ins(cx).context("failed to load the bundled Light and Dark themes")?;
     crate::app_view::feedback::configure(cx);

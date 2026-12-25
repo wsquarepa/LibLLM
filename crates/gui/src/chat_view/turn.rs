@@ -277,7 +277,7 @@ impl ChatView {
     ) {
         self.open.failure = Some(Failure {
             reason: failure.to_string().into(),
-            report: format!("{failure}\n\n{}", failure.details).into(),
+            report: format!("{}\n\n{}", failure.described(), failure.details).into(),
             retry: self.ask_again(partial),
         });
         self.finish_generation(cx);

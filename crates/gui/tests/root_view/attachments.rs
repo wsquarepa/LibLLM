@@ -1312,7 +1312,7 @@ async fn a_failed_summary_shows_its_reason_and_summarize_now_tries_again(cx: &mu
     let shown = shown.expect("the failure is shown");
     assert!(
         shown.starts_with(
-            "Summary failed: The server answered with HTTP status 500: model crashed (http"
+            "Summary failed: The server failed: model crashed.\nHTTP status 500 from http"
         ),
         "{shown}"
     );

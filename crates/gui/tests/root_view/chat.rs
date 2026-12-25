@@ -228,6 +228,7 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     type_message(&mut visual, "Will this work?");
 
@@ -235,15 +236,12 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     let error = chat_error(&view, &visual).expect("an error is shown");
-    assert!(
-        error.contains(&format!("{}/v1/completions", server.uri())),
-        "the request URL is named: {error}"
-    );
-    assert!(error.contains("500"), "the status is named: {error}");
-    assert!(
-        error.contains("model exploded"),
-        "the body is quoted: {error}"
-    );
+    assert_eq!(error, "The server failed: model exploded.");
+    click(&mut visual, CHAT_ERROR_DETAILS_SELECTOR);
+    let url = format!("{}/v1/completions", server.uri());
+    assert_report_text(&feedback, "What went wrong", &["HTTP status 500", &url]);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
     assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
     let message = rendered(&mut visual, leak(message_selector(0))).expect("the message stays");
     let error_bounds = rendered(&mut visual, CHAT_ERROR_SELECTOR).expect("the error renders");

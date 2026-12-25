@@ -104,19 +104,22 @@ pub struct ChatContext {
 }
 
 impl ChatContext {
-    /// The client summary requests go to: the main one, at `[summarization] api_url` when that
-    /// is set.
+    /// The client summary requests go to: the main one, at [`ChatContext::summary_url`] when
+    /// that is set.
     pub(crate) fn summarization_client(&self) -> ApiClient {
-        match self
-            .summarization
+        match self.summary_url() {
+            Some(url) => self.client.at_base_url(url),
+            None => self.client.clone(),
+        }
+    }
+
+    /// `[summarization] api_url`, when it names an address.
+    pub(crate) fn summary_url(&self) -> Option<&str> {
+        self.summarization
             .api_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
-        {
-            Some(url) => self.client.at_base_url(url),
-            None => self.client.clone(),
-        }
     }
 }
 

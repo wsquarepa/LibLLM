@@ -158,7 +158,7 @@ pub enum OneShotError {
     #[error("the reply could not be written")]
     Output(#[source] std::io::Error),
     /// A one-character chat's request did not complete, so none of the turn is stored.
-    #[error("{0}")]
+    #[error("{}", .0.described())]
     Completion(ReplyFailure),
     /// `flag` would change a `setting` of a continued group, which is fixed at creation.
     #[error(
@@ -174,12 +174,14 @@ pub enum OneShotError {
     /// A group reply's request did not complete. What the chain stored before it stays stored,
     /// and so does what arrived of the reply, as node `stored`.
     #[error(
-        "a reply in session {id} failed{}: {failure}",
-        if stored.is_some() { ", and what arrived of it is stored" } else { "" }
+        "a reply in session {id} failed{}: {}",
+        if stored.is_some() { ", and what arrived of it is stored" } else { "" },
+        failure.described()
     )]
     GroupReply {
         id: String,
-        failure: ReplyFailure,
+        /// Boxed to keep the error small.
+        failure: Box<ReplyFailure>,
         stored: Option<NodeId>,
     },
     /// A group reply could not be stored.
@@ -507,7 +509,7 @@ fn group_turn_ended(
         TurnEnd::Failed { failure, node_id } => {
             return Err(OneShotError::GroupReply {
                 id,
-                failure,
+                failure: Box::new(failure),
                 stored: node_id,
             });
         }

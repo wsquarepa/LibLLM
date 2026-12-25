@@ -13,24 +13,50 @@ use adamantine_protocol::error::user_text;
 const MAX_QUOTED_BYTES: usize = 500;
 
 /// A request that did not complete. `Display` says what happened and then what to do about it,
-/// with the meaning ahead of the address, because the desktop app cuts the words to two lines. It
-/// names the server at most once and never a login.
+/// leading with what the server said and naming settings as the settings window does, because the
+/// desktop app cuts the words to two lines. It names the address only where what to do is about
+/// the address or the connection to it, and never what authenticates the request;
+/// [`ReplyFailure::described`] is the whole account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyFailure {
     pub kind: FailureKind,
     /// Where the request went, as [`ApiClient::shown_completions_url`] renders it.
     pub url: String,
+    url_setting: UrlSetting,
     /// The error with its causes and the server's answer as they came, for who wants to look
     /// further than the words. It can quote the chat, so it is never logged.
     pub details: String,
 }
 
+/// The settings row that says where a request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlSetting {
+    Api,
+    SummaryApi,
+}
+
+impl UrlSetting {
+    fn row(self) -> &'static str {
+        match self {
+            Self::Api => "API URL",
+            Self::SummaryApi => "Summary API URL",
+        }
+    }
+
+    fn page(self) -> &'static str {
+        match self {
+            Self::Api => "Connection",
+            Self::SummaryApi => "Generation",
+        }
+    }
+}
+
 /// What went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailureKind {
-    /// The login cannot be sent for its header name, so nothing was.
+    /// The authentication cannot be sent for its header name, so nothing was.
     LoginHeaderName,
-    /// The login cannot be sent for its header value or bearer token, so nothing was.
+    /// The authentication cannot be sent for its header value or bearer token, so nothing was.
     LoginValue,
     /// The server's URL is not one a request can go to.
     NotAnAddress,
@@ -60,7 +86,28 @@ impl ReplyFailure {
         Self {
             kind: kind(error),
             url: client.shown_completions_url(),
+            url_setting: UrlSetting::Api,
             details: user_text(error),
+        }
+    }
+
+    /// The failure of a request that went to the summary API URL, which is set apart from the
+    /// one replies go to.
+    pub(crate) fn of_summary_url(client: &ApiClient, error: &ApiError) -> Self {
+        Self {
+            url_setting: UrlSetting::SummaryApi,
+            ..Self::new(client, error)
+        }
+    }
+
+    /// The words, followed for a refused request by a line with its status and address, which
+    /// the words leave out. For where no line has to be kept short.
+    pub fn described(&self) -> String {
+        match &self.kind {
+            FailureKind::Refused { status, .. } => {
+                format!("{self}\nHTTP status {status} from {}", self.url)
+            }
+            _ => self.to_string(),
         }
     }
 }
@@ -160,35 +207,38 @@ fn quoted(text: &str) -> String {
     truncate_bytes_with_ellipsis(&line, MAX_QUOTED_BYTES)
 }
 
-/// What the server `said` as the reason that follows a statement, without its full stop.
+/// The end of a sentence that gives what the server `said` as its reason.
 fn because(said: &str) -> String {
-    match said.trim_end_matches('.') {
-        "" => String::new(),
-        said => format!(": {said}"),
+    match said {
+        "" => ".".to_owned(),
+        said if said.ends_with(['.', '!', '?', '\u{2026}']) => format!(": {said}"),
+        said => format!(": {said}."),
     }
 }
 
 impl fmt::Display for ReplyFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let url = &self.url;
+        let row = self.url_setting.row();
+        let page = self.url_setting.page();
         match &self.kind {
             FailureKind::LoginHeaderName => f.write_str(
-                "The login could not be sent: its header name is empty or has a character that \
-                 header names cannot have. Correct it in the connection settings.",
+                "Authentication could not be sent: its header name is empty or has a character \
+                 that header names cannot have. Correct it in Settings \u{203a} Connection.",
             ),
             FailureKind::LoginValue => f.write_str(
-                "The login could not be sent: its value or token has a character, such as a line \
-                 break, that cannot be sent. Correct it in the connection settings.",
+                "Authentication could not be sent: its value or token has a character, such as a \
+                 line break, that cannot be sent. Correct it in Settings \u{203a} Connection.",
             ),
             FailureKind::NotAnAddress => write!(
                 f,
-                "The server's address is not valid: {url} is not a whole http or https address. \
-                 Correct it in the connection settings."
+                "The {row} is not valid: {url} is not a whole http or https address. Correct it \
+                 in Settings \u{203a} {page}."
             ),
             FailureKind::NothingListening => write!(
                 f,
                 "Could not reach the server: nothing is running at {url}. Start the server, or \
-                 correct the address in the connection settings."
+                 correct the {row} in Settings \u{203a} {page}."
             ),
             FailureKind::NotSecure => write!(
                 f,
@@ -197,20 +247,27 @@ impl fmt::Display for ReplyFailure {
             ),
             FailureKind::NoAnswer => write!(
                 f,
-                "Could not reach the server: no answer from {url}. Check the address and your \
-                 network connection."
+                "Could not reach the server: no answer from {url}. Check the {row} in Settings \
+                 \u{203a} {page} and your network connection."
             ),
-            FailureKind::Refused { status, said } => write!(
-                f,
-                "The server answered with HTTP status {status}{} ({url}). {}",
-                because(said),
-                refusal_advice(*status)
-            ),
-            FailureKind::ServerError { said } => write!(
-                f,
-                "The server stopped with an error{}. Try again, or look in the server's log.",
-                because(said)
-            ),
+            FailureKind::Refused { status, said } => {
+                if said.is_empty() {
+                    write!(f, "The server answered with HTTP status {status}.")?;
+                } else {
+                    write!(f, "The server failed{}", because(said))?;
+                }
+                match status {
+                    401 | 403 => {
+                        f.write_str(" Check Authentication in Settings \u{203a} Connection.")
+                    }
+                    404 | 405 => write!(f, " Correct the {row} in Settings \u{203a} {page}."),
+                    429 | 503 => f.write_str(" Wait a moment, then try again."),
+                    _ => Ok(()),
+                }
+            }
+            FailureKind::ServerError { said } => {
+                write!(f, "The server stopped with an error{}", because(said))
+            }
             FailureKind::ConnectionLost => write!(
                 f,
                 "The connection was lost before the reply ended. Check that the server at {url} \
@@ -218,19 +275,10 @@ impl fmt::Display for ReplyFailure {
             ),
             FailureKind::Unreadable => write!(
                 f,
-                "The server's answer could not be read. Check the address in the connection \
-                 settings: {url} must be that of a completions API."
+                "The server's answer could not be read. Correct the {row} in Settings \u{203a} \
+                 {page}: {url} must be that of a completions API."
             ),
         }
-    }
-}
-
-fn refusal_advice(status: u16) -> &'static str {
-    match status {
-        401 | 403 => "Check the login in the connection settings.",
-        404 | 405 => "Check the address in the connection settings.",
-        429 | 503 => "Wait a moment, then try again.",
-        _ => "Try again, or look in the server's log.",
     }
 }
 
@@ -296,28 +344,28 @@ mod tests {
                     500,
                     "{\"error\":{\"code\":500,\"message\":\"Out of\\nmemory.\"}}",
                 ),
-                "The server answered with HTTP status 500: Out of memory \
-                 (http://ADDRESS/v1/completions). Try again, or look in the server's log.",
+                "The server failed: Out of memory.",
             ),
             (
                 refusal(401, "no key"),
-                "The server answered with HTTP status 401: no key (http://ADDRESS/v1/completions). \
-                 Check the login in the connection settings.",
+                "The server failed: no key. Check Authentication in Settings \u{203a} Connection.",
             ),
             (
                 refusal(404, "<html><body>Not here</body></html>"),
-                "The server answered with HTTP status 404 (http://ADDRESS/v1/completions). Check \
-                 the address in the connection settings.",
+                "The server answered with HTTP status 404. Correct the API URL in Settings \u{203a} \
+                 Connection.",
             ),
             (
                 refusal(503, ""),
-                "The server answered with HTTP status 503 (http://ADDRESS/v1/completions). Wait a \
-                 moment, then try again.",
+                "The server answered with HTTP status 503. Wait a moment, then try again.",
+            ),
+            (
+                refusal(429, "Too busy!"),
+                "The server failed: Too busy! Wait a moment, then try again.",
             ),
             (
                 format!("{OK}{TEXT}data: {{\"error\":{{\"message\":\"Model disconnected\"}}}}\n\n"),
-                "The server stopped with an error: Model disconnected. Try again, or look in the \
-                 server's log.",
+                "The server stopped with an error: Model disconnected.",
             ),
             (
                 format!("{OK}{TEXT}"),
@@ -334,13 +382,13 @@ mod tests {
             ),
             (
                 format!("{OK}<html>\n<body>Sign in</body>\n</html>"),
-                "The server's answer could not be read. Check the address in the connection \
-                 settings: http://ADDRESS/v1/completions must be that of a completions API.",
+                "The server's answer could not be read. Correct the API URL in Settings \u{203a} \
+                 Connection: http://ADDRESS/v1/completions must be that of a completions API.",
             ),
             (
                 format!("{OK}data: not json\n\n"),
-                "The server's answer could not be read. Check the address in the connection \
-                 settings: http://ADDRESS/v1/completions must be that of a completions API.",
+                "The server's answer could not be read. Correct the API URL in Settings \u{203a} \
+                 Connection: http://ADDRESS/v1/completions must be that of a completions API.",
             ),
         ] {
             let address = answering(answer).await;
@@ -364,7 +412,7 @@ mod tests {
             Auth::None,
             &closed,
             "Could not reach the server: nothing is running at http://ADDRESS/v1/completions. \
-             Start the server, or correct the address in the connection settings.",
+             Start the server, or correct the API URL in Settings \u{203a} Connection.",
         )
         .await;
         let plain = answering(refusal(400, "")).await;
@@ -380,8 +428,8 @@ mod tests {
             "ann:hunter2@h:1/v1",
             Auth::None,
             "h:1",
-            "The server's address is not valid: the configured URL is not a whole http or https \
-             address. Correct it in the connection settings.",
+            "The API URL is not valid: the configured URL is not a whole http or https address. \
+             Correct it in Settings \u{203a} Connection.",
         )
         .await;
     }
@@ -394,19 +442,62 @@ mod tests {
                     name: String::new(),
                     value: "hunter2".to_owned(),
                 },
-                "The login could not be sent: its header name is empty or has a character that \
-                 header names cannot have. Correct it in the connection settings.",
+                "Authentication could not be sent: its header name is empty or has a character \
+                 that header names cannot have. Correct it in Settings \u{203a} Connection.",
             ),
             (
                 Auth::Bearer {
                     token: "hunter2\n".to_owned(),
                 },
-                "The login could not be sent: its value or token has a character, such as a line \
-                 break, that cannot be sent. Correct it in the connection settings.",
+                "Authentication could not be sent: its value or token has a character, such as a \
+                 line break, that cannot be sent. Correct it in Settings \u{203a} Connection.",
             ),
         ] {
             assert_words("http://h:1/v1", login, "h:1", words).await;
         }
+    }
+
+    #[test]
+    fn the_address_and_status_of_a_refusal_follow_the_words_in_the_full_account() {
+        let client = ApiClient::new("http://h/v1", false, Auth::None);
+        let failure = ReplyFailure::new(
+            &client,
+            &ApiError::HttpStatus {
+                status: 500,
+                body: "Out of memory".to_owned(),
+            },
+        );
+
+        assert_eq!(
+            failure.described(),
+            "The server failed: Out of memory.\nHTTP status 500 from http://h/v1/completions"
+        );
+    }
+
+    #[test]
+    fn a_failed_summary_request_names_the_setting_its_address_came_from() {
+        let client = ApiClient::new("http://s/v1", false, Auth::None);
+        let failure = |status| {
+            ReplyFailure::of_summary_url(
+                &client,
+                &ApiError::HttpStatus {
+                    status,
+                    body: String::new(),
+                },
+            )
+            .to_string()
+        };
+
+        assert_eq!(
+            failure(404),
+            "The server answered with HTTP status 404. Correct the Summary API URL in Settings \
+             \u{203a} Generation."
+        );
+        assert_eq!(
+            failure(401),
+            "The server answered with HTTP status 401. Check Authentication in Settings \u{203a} \
+             Connection."
+        );
     }
 
     #[test]

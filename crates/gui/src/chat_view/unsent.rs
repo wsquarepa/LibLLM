@@ -52,6 +52,7 @@ impl ChatView {
         });
         self.drawer = None;
         self.open.note = None;
+        self.open.refused = None;
         self.recount_prompt(cx);
         cx.notify();
         Unsent {

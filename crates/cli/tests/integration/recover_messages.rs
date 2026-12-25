@@ -293,6 +293,45 @@ fn a_database_import_that_cannot_back_up_a_damaged_database_names_the_restore() 
     }
 }
 
+/// A new database under a mistyped passkey would lock out the right one, which could then not even
+/// repeat the import.
+#[test]
+fn a_database_import_over_a_lost_one_takes_only_a_passkey_that_opens_a_backup() {
+    let copy = common::temp_dir();
+    let copy = copy.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+    let import = ["db", "import", "--yes", copy.to_str().unwrap()];
+    // A rebuild with a mistyped passkey leaves an index that does not know which one is right.
+    for rebuilt_with_a_typo in [false, true] {
+        let dir = directory_with_a_pending_passkey_change(false);
+        finish_the_passkey_change(dir.path(), "old");
+        Damage::Missing.inflict(dir.path());
+        if rebuilt_with_a_typo {
+            let rebuilt = admc(dir.path(), Some("typo"), &["recover", "rebuild-index"]);
+            assert!(rebuilt.status.success(), "{rebuilt:?}");
+        }
+
+        let mistyped = admc(dir.path(), Some("typo"), &import);
+
+        assert_eq!(mistyped.status.code(), Some(1), "{mistyped:?}");
+        let stderr = String::from_utf8_lossy(&mistyped.stderr);
+        assert!(
+            stderr.contains(
+                "wrong passkey: it opens no backup of this directory. If you no longer have the \
+                 passkey, import the copy into an empty directory instead"
+            ),
+            "{stderr}"
+        );
+        assert!(!dir.path().join("data.db").exists());
+
+        let right = admc(dir.path(), Some("old"), &import);
+
+        assert!(right.status.success(), "{right:?}");
+        let read = admc(dir.path(), Some("old"), &["db", "sql", "SELECT 1;"]);
+        assert!(read.status.success(), "{read:?}");
+    }
+}
+
 #[test]
 fn a_database_import_after_a_damaged_full_backup_names_the_check() {
     let dir = common::temp_dir();

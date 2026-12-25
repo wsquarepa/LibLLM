@@ -4,7 +4,11 @@
 
 use std::path::Path;
 
+use adamantine_app::backup_points::backup_points;
+use adamantine_app::data_dir::DatabaseLost;
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_backup::crypto::{compute_kek_fingerprint, unwrap_dek};
+use adamantine_backup::index::{BackupIndex, KeyStatus, open_index};
 use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
@@ -12,6 +16,7 @@ use anyhow::{Context, Result};
 use crate::data_dir::{head_with_the_way_back, warn_full_backup_lost};
 use crate::exit;
 use crate::interactive::{DefaultAnswer, ask};
+use crate::recover::require_listed_backups;
 
 pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Result<()> {
     let db_path = data_dir.join("data.db");
@@ -28,6 +33,9 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
             std::process::exit(exit::SCHEMA_MISMATCH);
         }
         checked => checked?,
+    }
+    if let Some(keys) = keys {
+        require_passkey_of_a_lost_database(data_dir, keys)?;
     }
 
     if !yes {
@@ -56,4 +64,44 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
         warn_full_backup_lost(data_dir);
     }
     Ok(())
+}
+
+/// Refuses `keys` when the database of `data_dir` is lost and there are encrypted backups of which
+/// they open none. No database is there to refuse a mistyped passkey, and one stored under it could
+/// not be opened with the right one. Unencrypted backups, and those whose base is missing, cannot
+/// tell, so with only such backups any passkey is taken.
+///
+/// Errors also when the backup index cannot be opened, as [`open_index`] and
+/// [`require_listed_backups`] do.
+fn require_passkey_of_a_lost_database(data_dir: &Path, keys: &KeySet) -> Result<()> {
+    let lost = DatabaseLost::find(data_dir)
+        .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
+    if lost.is_none() {
+        return Ok(());
+    }
+    let opened = open_index(&data_dir.join("backups/index.json"), Some(keys));
+    let index = require_listed_backups(data_dir, opened)?;
+    if is_refused_by_every_backup(&index, keys.backup_key()) {
+        anyhow::bail!(
+            "wrong passkey: it opens no backup of this directory. If you no longer have the \
+             passkey, import the copy into an empty directory instead"
+        );
+    }
+    Ok(())
+}
+
+/// Whether `index` has backups made under another key than `backup_key` and none under it. A backup
+/// whose key the index does not know, as a rebuild under a wrong passkey leaves them all, is tried
+/// with `backup_key`.
+fn is_refused_by_every_backup(index: &BackupIndex, backup_key: &[u8; 32]) -> bool {
+    let points = backup_points(index, Some(&compute_kek_fingerprint(backup_key)));
+    let opens_one = points
+        .iter()
+        .any(|point| point.key_status == KeyStatus::Current)
+        || index
+            .entries
+            .iter()
+            .filter_map(|entry| entry.wrapped_dek.as_ref())
+            .any(|wrapped| unwrap_dek(wrapped, backup_key).is_ok());
+    !opens_one && points.iter().any(|point| point.key_status.is_archived())
 }

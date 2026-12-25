@@ -450,7 +450,7 @@ fn restore_failure(error: RestoreError, data_dir: &Path, id: &str) -> anyhow::Er
 /// `opened`, the index of `data_dir`, or a refusal that names `rebuild-index` when the index is
 /// missing, unreadable or empty while there are backup files it should list. When the index is empty
 /// because a rebuild could use none of the files, that is said on stderr instead.
-fn require_listed_backups(
+pub(crate) fn require_listed_backups(
     data_dir: &Path,
     opened: Result<BackupIndex, BackupError>,
 ) -> Result<BackupIndex> {

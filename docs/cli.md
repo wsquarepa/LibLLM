@@ -129,7 +129,7 @@ admc recover rebuild-index
 
 Without a subcommand, `recover` opens an interactive menu on a terminal.
 
-`recover` also works when `data.db` is missing, empty or damaged. In an encrypted directory, the other commands that need the database then name the `recover` commands to run. The exception is `db import`, which writes its copy where `data.db` is missing or empty.
+`recover` also works when `data.db` is missing, empty or damaged. In an encrypted directory, the other commands that need the database then name the `recover` commands to run. The exception is `db import`, which writes its copy where `data.db` is missing or empty. Its passkey must then open a backup of the directory, if any is encrypted, so that a mistyped one does not lock you out of the new database.
 
 No encrypted backup opens without the directory's `.salt` file, whatever the passkey. When it is missing, the commands that need a key say so and create no new one, and `rebuild-index` does not offer to replace the index: put the file back from a copy of the data directory.
 

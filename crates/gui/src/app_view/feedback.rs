@@ -133,12 +133,15 @@ type LeadsTo = Rc<RefCell<Option<Arrived>>>;
 /// Says whether what a toast's button leads to is on screen by now.
 type Arrived = Rc<dyn Fn(&App) -> bool>;
 
-/// The one button of a toast. A press gives what tells that its work is done, which closes the
+/// Does what a toast's button is for. It gives what tells that this is done, which closes the
 /// toast, or `None` when it could not begin.
+type Press = Rc<dyn Fn(&mut Window, &mut App) -> Option<Arrived>>;
+
+/// The one button of a toast.
 struct ToastAction {
     selector: &'static str,
     label: &'static str,
-    on_click: Rc<dyn Fn(&mut Window, &mut App) -> Option<Arrived>>,
+    on_click: Press,
 }
 
 impl ToastAction {

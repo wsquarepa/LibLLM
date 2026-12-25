@@ -108,12 +108,14 @@ impl AppView {
             self.hold_close(request);
             return false;
         }
-        // What is being written may be what is not stored yet, so that is waited for first.
+        // What is being written may be what is not stored yet, so that is waited for first. So is
+        // the database, since the window takes no answer while it is lent.
         let begins = matches!(
             self.close_progress,
             CloseProgress::NotStarted | CloseProgress::BackupAttempted
         );
         if begins
+            && !self.input_blocked()
             && !self.work.is_writing()
             && let Some(unkept) = self.unkept(request, cx)
         {

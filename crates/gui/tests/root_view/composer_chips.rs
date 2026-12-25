@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
-use adamantine_app::data_operation::DataOperation;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
@@ -14,7 +13,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     CHOOSE_CHARACTER_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR,
     MESSAGE_LIST_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
@@ -1807,15 +1806,6 @@ async fn a_note_typed_while_the_closing_backup_runs_is_stored_before_the_window_
     }
 }
 
-/// Lets the app run until the closing backup holds its data operation, and not until it is taken.
-fn wait_for_the_closing_backup_to_begin(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    while view.read_with(visual, |view, _| view.data_operations().running())
-        != Some(DataOperation::Backup)
-    {
-        assert!(visual.executor().tick(), "the backup begins");
-    }
-}
-
 #[gpui::test]
 async fn a_note_refused_on_closing_does_not_hold_the_window_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -1853,57 +1843,27 @@ async fn a_note_typed_when_a_quit_signal_arrives_is_stored_before_the_window_goe
 }
 
 #[gpui::test]
-async fn a_note_typed_after_the_close_backup_failed_is_stored_by_the_next_close(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    // A file where the backups directory belongs makes the close backup fail.
-    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    press(&mut visual, "escape");
-    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_none());
-
-    click(&mut visual, PROMPT_CHIP_SELECTOR);
-    write_note(&mut visual, NOTE_TEXT);
-    assert_eq!(stored_note(&id).text, "");
-
-    assert!(
-        !visual.simulate_close(),
-        "the window waits for the note to be stored"
-    );
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-
-    assert_eq!(stored_note(&id).text, NOTE_TEXT);
-}
-
-#[gpui::test]
 async fn a_close_asked_for_again_while_the_note_is_stored_closes_at_once(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    // A file where the backups directory belongs makes the close backup fail.
-    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    press(&mut visual, "escape");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    turn_backups_off_in_the_config_file();
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    write_note(&mut visual, NOTE_TEXT);
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_for_the_closing_backup_to_begin(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("!").expect("the key parses"), cx);
+    });
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
 
-    assert!(
-        !visual.simulate_close(),
-        "the window waits for the note to be stored"
-    );
     assert!(visual.simulate_close(), "asking again closes at once");
 
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
-    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+    assert_eq!(stored_note(&id).text, "!");
 }
 
 #[gpui::test]

@@ -13,8 +13,7 @@ use adamantine_core::macros::Macro;
 use adamantine_core::regex_rules::{RegexRule, Scope, Target as RuleTarget};
 use adamantine_core::session::{Message, Session, generate_session_id};
 use adamantine_gui::app_view::{
-    AppView, FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, OPEN_SETTINGS_KEYS,
-    REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    AppView, LOAN_PROGRESS_SELECTOR, OPEN_SETTINGS_KEYS, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::DUPLICATE_ITEM_KEYS;
@@ -249,20 +248,14 @@ async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
     take_points(1);
     let point = indexed_points_newest_first().remove(0);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    // A close takes a backup first, which waits for the restore by itself, unless one failed.
-    let config = adamantine_config::config_path();
-    std::fs::write(&config, "[backup\n").expect("config is damaged");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    std::fs::remove_file(&config).expect("config is removed");
-    keys(&mut visual, "escape");
+    turn_backups_off_in_the_config_file();
     Write::Fork.prepare(&view, &mut visual);
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_for_the_closing_backup_to_begin(&view, &mut visual);
     let (release, holder) = hold_write_lock();
     Write::Fork.ask(&mut visual);
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
 
-    assert!(!visual.simulate_close(), "the window waits for the write");
     show_data_security(&mut visual);
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));

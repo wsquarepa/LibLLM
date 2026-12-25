@@ -18,6 +18,7 @@ use std::time::Duration;
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
@@ -858,6 +859,38 @@ pub(crate) fn submit_passkey_question(visual: &mut VisualTestContext) {
     click(visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(visual, |visual| {
         rendered(visual, CONFIRM_PROGRESS_SELECTOR).is_none()
+    });
+}
+
+/// Lets the app run until the closing backup holds its data operation, and not until it is taken.
+pub(crate) fn wait_for_the_closing_backup_to_begin(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    while view.read_with(visual, |view, _| view.data_operations().running())
+        != Some(DataOperation::Backup)
+    {
+        assert!(visual.executor().tick(), "the backup begins");
+    }
+}
+
+/// Makes the next closing backup end without a snapshot, which would wait for a held write lock.
+pub(crate) fn turn_backups_off_in_the_config_file() {
+    std::fs::write(
+        adamantine_config::config_path(),
+        "[backup]\nenabled = false\n",
+    )
+    .expect("the config is written");
+}
+
+/// Lets the app run until the closing backup is over, with the window kept open by a write.
+pub(crate) fn wait_for_the_closing_backup_to_end(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running())
+            .is_none()
     });
 }
 

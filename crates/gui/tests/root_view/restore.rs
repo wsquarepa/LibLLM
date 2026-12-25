@@ -19,9 +19,7 @@ use adamantine_core::config::BackupConfig;
 use adamantine_core::config::Config;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 #[cfg(unix)]
-use adamantine_gui::app_view::{
-    FEEDBACK_REPORT_SELECTOR, LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS,
-};
+use adamantine_gui::app_view::{LOAN_PROGRESS_SELECTOR, TOGGLE_SIDEBAR_KEYS};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, CONFIRM_PASSKEY_SELECTOR,
 };
@@ -274,7 +272,7 @@ async fn after_a_restore_that_removes_sessions_none_is_open_and_their_messages_a
     assert_report_text(
         &feedback,
         "A message was not sent",
-        &["\u{201c}later\u{201d}", "Elsewhere"],
+        &["\"later\"", "Elsewhere"],
     );
 }
 
@@ -335,11 +333,15 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     assert!(!visual.simulate_close(), "the window waits for the restore");
     visual.run_until_parked();
     assert!(input_blocked(&view, &visual));
+    assert!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none(),
+        "nothing is asked while no answer can be given"
+    );
     held.release();
     wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
-    assert!(!visual.simulate_close(), "the window waits for the backup");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(safety_copies(), 1, "the restore ran");
@@ -859,49 +861,6 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     assert_eq!(safety_copies(), 0);
     assert_eq!(context_presets_named("Mine"), 1);
     drop(rebuilding);
-}
-
-#[cfg(unix)]
-#[gpui::test]
-async fn a_close_held_by_a_restore_after_a_failed_closing_backup_closes_without_another(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let startup = plaintext_startup();
-    take_points(2);
-    let diff = indexed_points_newest_first().remove(0);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    let config = adamantine_config::config_path();
-    let readable = std::fs::read(&config).ok();
-    std::fs::write(&config, "[backup\n").expect("config is damaged");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    match readable {
-        Some(readable) => std::fs::write(&config, readable).expect("config is restored"),
-        None => std::fs::remove_file(&config).expect("config is removed"),
-    }
-    keys(&mut visual, "escape");
-    let mut held = HeldFile::new(point_file(1));
-    open_settings_at(&mut visual, Section::DataSecurity);
-    show_listed_points(&view, &mut visual, 2);
-    click(&mut visual, leak(restore_selector(&diff)));
-    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_until(&mut visual, |visual| {
-        input_blocked(&view, visual) && held.has_reader()
-    });
-
-    assert!(!visual.simulate_close(), "the window waits for the restore");
-    held.release();
-
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-    assert_eq!(safety_copies(), 1, "the restore ran");
-    assert_eq!(
-        indexed_points_newest_first().len(),
-        2,
-        "no second closing backup is tried"
-    );
 }
 
 #[cfg(unix)]

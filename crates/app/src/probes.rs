@@ -258,6 +258,7 @@ mod tests {
     #[test]
     fn a_refusal_gives_the_string_a_server_puts_its_reason_in_and_quotes_no_other_json() {
         for (body, said) in [
+            (r#""Not found""#, "Not found"),
             (r#"{"error":{"message":"Not found"}}"#, "Not found"),
             (r#"{"error":"Not found"}"#, "Not found"),
             (r#"{"message":"Not found"}"#, "Not found"),

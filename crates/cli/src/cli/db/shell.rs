@@ -54,7 +54,7 @@ pub fn run(ctx: &mut DbContext, write: bool, private: bool) -> Result<()> {
     };
 
     let history_path = ctx.data_dir.join(HISTORY_FILE);
-    let encrypted = ctx.keys.is_some();
+    let encrypted = ctx.key.is_some();
     if encrypted && history_path.exists() {
         eprintln!(
             "Warning: {} holds SQL typed here before and is not encrypted. It is no longer used; \

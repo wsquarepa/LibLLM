@@ -14,9 +14,9 @@ use adamantine_gui::chat_view::{
     CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
     NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR,
     STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
-    author_selector, body_selector, display_rules_badge_selector, drawer_name_selector,
-    drawer_row_selector, edit_selector, header_portrait_selector, message_selector,
-    shown_actions_selector, thumbnail_selector,
+    attachment_chip_size_selector, author_selector, body_selector, display_rules_badge_selector,
+    drawer_name_selector, drawer_row_selector, edit_selector, header_portrait_selector,
+    message_selector, shown_actions_selector, thumbnail_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -198,6 +198,76 @@ async fn the_action_pill_lies_over_no_chip_and_no_badge(cx: &mut TestAppContext)
         let pill = bounds_of(&mut visual, leak(shown_actions_selector(0)));
         let chip = bounds_of(&mut visual, leak(attachment_chip_selector(0, 0)));
         assert!(!pill.intersects(&chip), "{window:?} {pill:?} {chip:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_users_file_chips_stay_in_the_text_column_and_keep_their_sizes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_tree(cx, "http://127.0.0.1:9/v1", &["Ada"], &[], |tree| {
+        let long = build_snapshot_body(&format!("{}.md", "n".repeat(60)), "notes");
+        let long = tree.push(None, Message::new(Role::System, long));
+        let short = build_snapshot_body("a.md", "notes");
+        let short = tree.push(Some(long), Message::new(Role::System, short));
+        let asked = tree.push(Some(short), Message::new(Role::User, "Words".to_owned()));
+        tree.push(
+            Some(asked),
+            Message::new(Role::Assistant, "Words".to_owned()),
+        );
+    });
+    for window in [NARROWEST, WIDE] {
+        resize(&mut visual, window);
+        // A reply's text starts where the portraits' column ends, and the user's name ends
+        // where their column does.
+        let column_left = bounds_of(&mut visual, leak(body_selector(1))).left();
+        let name = bounds_of(&mut visual, leak(author_selector(0)));
+        let widths = [0, 1].map(|index| {
+            let chip = bounds_of(&mut visual, leak(attachment_chip_selector(0, index)));
+            let size = bounds_of(&mut visual, leak(attachment_chip_size_selector(0, index)));
+            assert!(
+                chip.left() >= column_left && chip.right() <= name.right(),
+                "{window:?} {chip:?} {column_left:?} {name:?}"
+            );
+            assert!(size.right() <= chip.right(), "{window:?} {size:?} {chip:?}");
+            if window == NARROWEST {
+                assert_eq!(
+                    chip.right(),
+                    name.right(),
+                    "a wrapped line ends under the name"
+                );
+            }
+            size.size.width
+        });
+        assert_eq!(widths[0], widths[1], "{window:?}: a long name cuts no size");
+    }
+}
+
+#[gpui::test]
+async fn the_display_rules_icon_sits_on_the_names_line_and_makes_the_header_no_higher(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let rules = [display_rule("Words", "words", RuleTarget::User)];
+    let (_view, mut visual) = open_tree(cx, "http://127.0.0.1:9/v1", &["Ada"], &rules, |tree| {
+        let asked = tree.push(None, Message::new(Role::User, "Words".to_owned()));
+        tree.push(
+            Some(asked),
+            Message::new(Role::Assistant, "Words".to_owned()),
+        );
+    });
+    for window in [(700., 500.), WIDE] {
+        resize(&mut visual, window);
+        let [with_icon, without] = [0, 1].map(|index| {
+            let name = bounds_of(&mut visual, leak(author_selector(index)));
+            bounds_of(&mut visual, leak(body_selector(index))).top() - name.top()
+        });
+        assert_eq!(with_icon, without, "{window:?}");
+        let name = bounds_of(&mut visual, leak(author_selector(0)));
+        let icon = bounds_of(&mut visual, leak(display_rules_badge_selector(0)));
+        assert!(
+            (icon.center().y - name.center().y).abs() <= px(0.5),
+            "{window:?} {icon:?} {name:?}"
+        );
     }
 }
 

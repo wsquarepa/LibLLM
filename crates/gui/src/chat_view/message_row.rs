@@ -162,6 +162,12 @@ fn portrait_tile(
         .into_any_element()
 }
 
+/// What the user's row leaves free on its left. Their text hangs from the right, so it and the
+/// chips of their files stay clear of the column where the replies' portraits stand.
+fn users_indent() -> Pixels {
+    PORTRAIT_WIDTH + PORTRAIT_GAP
+}
+
 /// The name with the timestamp beside it, then the display rules `badge` and the chips of the
 /// message's files. What does not fit beside the name goes under it. The user's own header is the
 /// mirror image, ending at the right.
@@ -179,7 +185,9 @@ fn header_line(
         name_colour,
         ..
     } = header;
-    let mirrored = |line: Div| line.when(role == Role::User, |line| line.flex_row_reverse());
+    let users = role == Role::User;
+    let mirrored = |line: Div| line.when(users, |line| line.flex_row_reverse());
+    let indent = if users { users_indent() } else { px(0.) };
     h_flex()
         .flex_wrap()
         .items_baseline()
@@ -211,18 +219,24 @@ fn header_line(
         .when(badge.is_some() || chips.is_some(), |line| {
             line.child(
                 mirrored(h_flex())
+                    // The display rules icon has no baseline, so by that it would hang below the
+                    // name's line and make the header higher.
+                    .self_center()
                     .max_w_full()
+                    .pl(indent)
                     .child(
                         mirrored(h_flex())
                             .flex_shrink_0()
                             .max_w_full()
                             .gap(HEADER_GAP)
                             .children(badge)
-                            .children(chips),
+                            .children(
+                                chips.map(|chips| chips.min_w_0().when(users, Styled::justify_end)),
+                            ),
                     )
                     // Keeps them out from under the action pill, on a line of their own if need
-                    // be, where this gives way.
-                    .child(div().w(PILL_ROOM)),
+                    // be, where this gives way. The indent is part of that room.
+                    .child(div().w(PILL_ROOM - indent)),
             )
         })
 }
@@ -458,9 +472,7 @@ impl ChatView {
                     .child(
                         v_flex()
                             .gap(COLUMN_GAP)
-                            // The user's text hangs from the right, so it stays clear of the
-                            // column where the replies' portraits stand.
-                            .when(mirrored, |text| text.pl(PORTRAIT_WIDTH + PORTRAIT_GAP))
+                            .when(mirrored, |text| text.pl(users_indent()))
                             .children(parts),
                     ),
             )

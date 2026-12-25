@@ -1,19 +1,21 @@
 //! Retention thinning policy for pruning old backup snapshots.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use adamantine_core::config::BackupConfig;
+use adamantine_core::text::error_chain;
 use chrono::{Datelike, Duration, IsoWeek, Utc};
 
 use crate::error::{BackupError, Result};
-use crate::index::{BackupEntry, BackupIndex, save_index};
+use crate::index::{BackupEntry, BackupIndex, Point, save_index};
+use crate::verify::check_point_file;
 
 /// Returns IDs of entries that should be pruned based on the thinning schedule.
 ///
-/// The schedule chooses among the entries whose chain resolves (all thresholds measured in days
-/// from now):
+/// The schedule chooses among the points whose chain resolves and that `is_usable` accepts (all
+/// thresholds measured in days from now):
 /// - Age < keep_all_days: keep everything.
 /// - keep_all_days <= age < keep_daily_days: keep the most recent entry per calendar day.
 /// - keep_daily_days <= age < keep_weekly_days: keep the most recent entry per ISO week.
@@ -22,9 +24,14 @@ use crate::index::{BackupEntry, BackupIndex, save_index};
 /// Every entry in the chain of a chosen entry is kept as well, so a base is pruned only when the
 /// schedule chooses neither it nor any diff built on it.
 ///
-/// An entry whose chain does not resolve is kept, since its base may still be recovered, but it
-/// never takes a period from an entry that can be restored.
-pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> Vec<String> {
+/// Any other entry is kept, since a good copy of its file or of its base may be put back, but it
+/// never takes a period from a point that can be restored. `is_usable` is not asked about points
+/// younger than keep_all_days, which are kept either way.
+fn compute_prunable_entries(
+    index: &BackupIndex,
+    config: &BackupConfig,
+    mut is_usable: impl FnMut(Point<'_>) -> bool,
+) -> Vec<String> {
     let now = Utc::now();
     let keep_all_cutoff = now - Duration::days(config.keep_all_days as i64);
     let keep_daily_cutoff = now - Duration::days(config.keep_daily_days as i64);
@@ -49,7 +56,7 @@ pub fn compute_prunable_entries(index: &BackupIndex, config: &BackupConfig) -> V
         };
 
         let created_at = entry.created_at;
-        let chosen = if created_at >= keep_all_cutoff {
+        let chosen = if created_at >= keep_all_cutoff || !is_usable(point) {
             true
         } else if created_at >= keep_daily_cutoff {
             covered_periods.insert(PeriodKey::Daily(created_at.year(), created_at.ordinal()))
@@ -98,13 +105,34 @@ fn apply_prune(mut index: BackupIndex, prunable_ids: &[String], index_path: &Pat
     Ok(())
 }
 
+/// Prunes `index` as [`compute_prunable_entries`] says and saves it in `backups_dir`. A point is
+/// usable when the files it is restored from hash to what the index recorded. They are read only
+/// when something would be pruned.
 pub(crate) fn run_retention(
     index: BackupIndex,
     config: &BackupConfig,
-    index_path: &Path,
+    backups_dir: &Path,
 ) -> Result<()> {
-    let prunable = compute_prunable_entries(&index, config);
-    apply_prune(index, &prunable, index_path)
+    let mut prunable = compute_prunable_entries(&index, config, |_| true);
+    if !prunable.is_empty() {
+        let mut intact: HashMap<String, bool> = HashMap::new();
+        prunable = compute_prunable_entries(&index, config, |point| {
+            point.entries().all(|entry| {
+                *intact
+                    .entry(entry.id.clone())
+                    .or_insert_with(|| is_intact(backups_dir, entry))
+            })
+        });
+    }
+    apply_prune(index, &prunable, &backups_dir.join("index.json"))
+}
+
+fn is_intact(backups_dir: &Path, entry: &BackupEntry) -> bool {
+    check_point_file(backups_dir, entry)
+        .inspect_err(|error| {
+            tracing::warn!(id = %entry.id, error = %error_chain(error), "backup.retention.point_unusable");
+        })
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -277,12 +305,31 @@ mod tests {
         let wrong: Vec<_> = cases
             .iter()
             .map(|(rule, points, expected)| {
-                let prunable = compute_prunable_entries(&index_of(points), &default_config());
+                let prunable =
+                    compute_prunable_entries(&index_of(points), &default_config(), |_| true);
                 (rule, prunable, expected)
             })
             .filter(|(_, prunable, expected)| prunable != *expected)
             .collect();
         assert!(wrong.is_empty(), "(rule, pruned, expected): {wrong:#?}");
+    }
+
+    #[test]
+    fn an_unusable_point_is_kept_with_its_base_and_takes_no_period() {
+        let day = (Utc::now() - Duration::days(10)).date_naive();
+        let at_hour = |hour| day.and_hms_opt(hour, 0, 0).unwrap().and_utc();
+        let index = index_of(&[
+            ("oldest", None, at_hour(1)),
+            ("base", None, at_hour(2)),
+            ("good", None, at_hour(3)),
+            ("damaged", Some("base"), at_hour(4)),
+        ]);
+
+        let prunable = compute_prunable_entries(&index, &default_config(), |point| {
+            point.entry().id != "damaged"
+        });
+
+        assert_eq!(prunable, ["oldest"]);
     }
 
     /// 1 to 20 points over 400 days, oldest first. About 1 in 5 is a base, 1 in 10 a diff whose
@@ -320,7 +367,7 @@ mod tests {
 
         for seed in 0..200 {
             let before = random_index(&mut StdRng::seed_from_u64(seed));
-            let prunable = compute_prunable_entries(&before, &config);
+            let prunable = compute_prunable_entries(&before, &config, |_| true);
             let mut after = BackupIndex::new();
             let survives = |entry: &&BackupEntry| !prunable.contains(&entry.id);
             after

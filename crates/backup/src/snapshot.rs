@@ -159,7 +159,7 @@ fn snapshot(
     };
 
     index.entries.push(entry);
-    crate::retention::run_retention(index, config, &index_path)?;
+    crate::retention::run_retention(index, config, &backups_dir)?;
     crate::kill_point::reached("backup point index");
 
     Ok(Snapshot::Taken { base_unreadable })
@@ -744,6 +744,7 @@ mod tests {
     use super::*;
     use crate::index::{self, BackupType};
     use crate::test_support::key_set;
+    use chrono::Datelike as _;
 
     fn setup_test_db(dir: &std::path::Path) -> std::path::PathBuf {
         let db_path = dir.join("data.db");
@@ -1024,6 +1025,55 @@ mod tests {
             !dir.path().join("backups").join(&first.filename).exists(),
             "pruned base file must be deleted"
         );
+    }
+
+    #[test]
+    fn retention_never_prunes_a_good_point_for_a_damaged_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let database = setup_test_db(dir.path());
+        let backups_dir = dir.path().join("backups");
+        let back_up = |rebase_hard_ceiling| {
+            modify_test_db(&database);
+            let config = BackupConfig {
+                rebase_hard_ceiling,
+                ..BackupConfig::default()
+            };
+            create_snapshot(dir.path(), None, &config).unwrap()
+        };
+        // Two chains of a base and a diff each.
+        for ceiling in [10, 10, 1, 10] {
+            back_up(ceiling);
+        }
+        let mut index = load_test_index(dir.path());
+        assert_eq!(
+            index.entries[3].base_id.as_ref(),
+            Some(&index.entries[2].id)
+        );
+        let old_month = (Utc::now() - chrono::Duration::days(200))
+            .date_naive()
+            .with_day(1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        for (entry, day) in index.entries.iter_mut().zip(0..) {
+            entry.created_at = old_month + chrono::Duration::days(day);
+        }
+        index::save_index(&backups_dir.join("index.json"), &index).unwrap();
+        std::fs::write(backups_dir.join(&index.entries[2].filename), b"damaged").unwrap();
+
+        let taken = back_up(10);
+
+        let base_unreadable = true;
+        assert_eq!(taken, Snapshot::Taken { base_unreadable });
+        let after = load_test_index(dir.path());
+        for entry in &index.entries {
+            assert!(after.find_entry(&entry.id).is_some(), "{}", entry.filename);
+            assert!(backups_dir.join(&entry.filename).exists());
+        }
+        for good in &index.entries[..2] {
+            crate::restore::replay_point(dir.path(), &good.id, None, None).unwrap();
+        }
     }
 
     #[test]

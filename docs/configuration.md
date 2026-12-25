@@ -197,7 +197,7 @@ rebase_hard_ceiling = 10
 
 `enabled` switches automatic backups on and off; [Backups in the Usage Guide](usage.md#backups) says when each backup is taken.
 
-Every point younger than `keep_all_days` is kept, then the newest of each day until `keep_daily_days`, the newest of each week until `keep_weekly_days`, and the newest of each month after that.
+Every point younger than `keep_all_days` is kept, then the newest of each day until `keep_daily_days`, the newest of each week until `keep_weekly_days`, and the newest of each month after that. A point whose file, or whose full backup, is missing or damaged is kept too, but never in place of a good one.
 
 A point holds the whole database or only what changed since the last full backup. The next point is a full one once the changes reach `rebase_threshold_percent` of the last full backup's size, or after `rebase_hard_ceiling` points of changes. It is also a full one when the changes alone could not be restored, or when the last full backup cannot be read. The damaged file is left as it is, so you can still put a good copy back.
 

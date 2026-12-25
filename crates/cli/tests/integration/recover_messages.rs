@@ -332,6 +332,26 @@ fn a_database_import_over_a_lost_one_takes_only_a_passkey_that_opens_a_backup() 
     }
 }
 
+#[test]
+fn a_database_import_over_a_lost_one_with_only_unencrypted_backups_goes_on() {
+    let dir = common::temp_dir();
+    drop(Database::open(&dir.path().join("data.db"), None).unwrap());
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    Damage::Missing.inflict(dir.path());
+    std::fs::write(dir.path().join(".salt"), [0; 16]).unwrap();
+    let copy = common::temp_dir();
+    let copy = copy.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+
+    let output = admc(
+        dir.path(),
+        Some("a-passkey"),
+        &["db", "import", "--yes", copy.to_str().unwrap()],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+}
+
 /// An index of an older format is updated as it is opened, which stops at a wrong passkey and at a
 /// backup file that is gone.
 #[test]

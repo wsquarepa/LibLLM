@@ -37,6 +37,7 @@ impl ContextEditor {
     ) -> Self {
         let story = &original.preset.story_string;
         let (story, story_changes) = long_text(story, "Story string", STORY_SELECTORS, window, cx);
+        story.update(cx, |story, _| story.use_code_font());
         Self {
             form: PresetForm::new(original, window, cx),
             story,

@@ -56,6 +56,8 @@ pub(crate) struct LongTextField {
     expanded_height: Option<Pixels>,
     expanded: bool,
     counts_tokens: bool,
+    /// Whether the text is set in the code font, for text in which every space and symbol counts.
+    code_font: bool,
     _subscription: Subscription,
 }
 
@@ -90,6 +92,7 @@ impl LongTextField {
             expanded_height,
             expanded: false,
             counts_tokens: true,
+            code_font: false,
             _subscription: subscription,
         }
     }
@@ -120,6 +123,11 @@ impl LongTextField {
         self.label = label;
         self.selectors = selectors;
         cx.notify();
+    }
+
+    /// Sets the text in the code font, for a template or other text that is read symbol by symbol.
+    pub(crate) fn use_code_font(&mut self) {
+        self.code_font = true;
     }
 
     /// Omits token estimates for text that never enters the prompt.
@@ -197,6 +205,9 @@ impl Render for LongTextField {
                     .child(
                         Textarea::new(&self.text)
                             .aria_label(self.label.clone())
+                            .when(self.code_font, |input| {
+                                input.font_family(cx.theme().mono_font_family.clone())
+                            })
                             .when(self.expanded, |input| {
                                 input.h(self
                                     .expanded_height

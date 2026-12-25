@@ -1329,31 +1329,43 @@ async fn a_refused_copy_moves_no_row_at_the_smallest_window(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn a_file_that_is_no_database_copy_is_said_to_be_none_and_a_missing_one_unreadable(
-    cx: &mut TestAppContext,
-) {
+async fn a_file_that_cannot_replace_the_database_is_said_to_be_what_it_is(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_startup(&[("kept", 1)]);
     let (files, paths) = files_on_disk(&[("notes.md", "some notes, which are no database ")]);
+    // As the safety copy of an encrypted directory is.
+    let encrypted = files.path().join("encrypted.db");
+    rusqlite::Connection::open(&encrypted)
+        .expect("the copy is created")
+        .execute_batch("PRAGMA key = 'secret'; CREATE TABLE t (v TEXT);")
+        .expect("the copy is written");
+    let foreign = files.path().join("foreign.db");
+    rusqlite::Connection::open(&foreign)
+        .expect("the database is created")
+        .execute_batch("CREATE TABLE t (v TEXT);")
+        .expect("the database is written");
     let missing = files.path().join("missing.db");
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);
 
+    let unopened = "That file is encrypted, or is not an Adamantine database";
     for (path, summary) in [
+        (&encrypted, unopened),
         (
-            &paths[0],
+            &foreign,
             "That file is not a copy of an Adamantine database",
         ),
+        (&paths[0], unopened),
         (&missing, "That file could not be read"),
     ] {
         choose_replacement_file(&mut visual, path);
+        let named = path.display().to_string();
         wait_until(&mut visual, |visual| {
-            replace_result(&view, visual).is_some_and(|said| said.starts_with(summary))
+            replace_result(&view, visual).is_some_and(|said| said.contains(&named))
         });
         let said = replace_result(&view, &visual).expect("the refusal is shown");
-        let (first, rest) = said.split_once('\n').expect("the reason is under Details");
-        assert_eq!(first, summary);
-        assert!(rest.contains(&path.display().to_string()), "{rest}");
+        let (first, _) = said.split_once('\n').expect("the reason is under Details");
+        assert_eq!(first, summary, "{named}");
     }
 }
 

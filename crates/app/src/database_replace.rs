@@ -73,16 +73,30 @@ pub enum DatabaseReplaceError {
     },
 }
 
+/// Why a file that was read is no copy that could replace the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotACopy {
+    /// `SQLite` does not take it for a database without a key: it is encrypted, as the safety
+    /// copy of an encrypted directory is, or it is no database at all.
+    EncryptedOrNoDatabase,
+    /// It opens and has no `schema_version` table.
+    NoSchemaVersion,
+}
+
 impl DatabaseReplaceError {
-    /// Whether the chosen file was read and found to be no copy of a database: not a `SQLite`
-    /// database, or one without the `schema_version` table. `false` for a file that could not be
-    /// read, and for every other error.
-    pub fn is_not_a_copy(&self) -> bool {
+    /// What the chosen file was found to be, when it was read and is no copy. `None` for a file
+    /// that could not be read, and for every other error.
+    pub fn not_a_copy(&self) -> Option<NotACopy> {
         let Self::ReadCopyVersion { source, .. } = self else {
-            return false;
+            return None;
         };
-        source.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
-            || source.to_string().contains("no such table: schema_version")
+        if source.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) {
+            return Some(NotACopy::EncryptedOrNoDatabase);
+        }
+        source
+            .to_string()
+            .contains("no such table: schema_version")
+            .then_some(NotACopy::NoSchemaVersion)
     }
 }
 
@@ -260,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_that_was_read_and_is_no_database_copy_is_said_to_be_none() {
+    fn a_file_that_was_read_and_is_no_copy_is_told_from_one_that_could_not_be_read() {
         let dir = tempfile::tempdir().expect("temp dir");
         let text = dir.path().join("notes.md");
         std::fs::write(&text, "not a database ".repeat(20)).expect("a text file");
@@ -268,12 +282,23 @@ mod tests {
         Connection::open(&other)
             .and_then(|database| database.execute_batch("CREATE TABLE t (v TEXT);"))
             .expect("another database");
+        let encrypted = dir.path().join("encrypted.db");
+        Connection::open(&encrypted)
+            .and_then(|database| {
+                database.execute_batch("PRAGMA key = 'secret'; CREATE TABLE t (v TEXT);")
+            })
+            .expect("an encrypted database");
         let missing = dir.path().join("missing.db");
 
-        for (copy, expected) in [(text, true), (other, true), (missing, false)] {
+        for (copy, expected) in [
+            (text, Some(NotACopy::EncryptedOrNoDatabase)),
+            (encrypted, Some(NotACopy::EncryptedOrNoDatabase)),
+            (other, Some(NotACopy::NoSchemaVersion)),
+            (missing, None),
+        ] {
             let error = check_copy_version(&copy).expect_err("it cannot replace the database");
 
-            assert_eq!(error.is_not_a_copy(), expected, "{}", error_chain(&error));
+            assert_eq!(error.not_a_copy(), expected, "{}", error_chain(&error));
         }
     }
 

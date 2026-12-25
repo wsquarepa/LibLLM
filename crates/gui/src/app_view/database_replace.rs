@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_app::database_replace::{self, DatabaseReplaceError, NotACopy};
 use adamantine_config::ConfigError;
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
@@ -61,10 +61,14 @@ fn refusal(error: &DatabaseReplaceError) -> String {
         ),
         // The reason leads, and the path the error names goes below it.
         DatabaseReplaceError::ReadCopyVersion { .. } => {
-            let summary = if error.is_not_a_copy() {
-                "That file is not a copy of an Adamantine database"
-            } else {
-                "That file could not be read"
+            let summary = match error.not_a_copy() {
+                Some(NotACopy::EncryptedOrNoDatabase) => {
+                    "That file is encrypted, or is not an Adamantine database"
+                }
+                Some(NotACopy::NoSchemaVersion) => {
+                    "That file is not a copy of an Adamantine database"
+                }
+                None => "That file could not be read",
             };
             format!("{summary}\n{}", error_chain(error))
         }

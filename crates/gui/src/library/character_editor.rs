@@ -26,7 +26,7 @@ use super::editor::{
 };
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{icon_button, room};
+use crate::dialog_controls::{field_label, icon_button, room};
 use crate::long_text::{LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
@@ -571,7 +571,7 @@ impl CharacterEditor {
         let depth = h_flex()
             .gap_2()
             .items_center()
-            .child(div().text_sm().child("Insert at depth"))
+            .child(field_label("Insert at depth"))
             .child(
                 marked(
                     CHARACTER_EDITOR_DEPTH_SELECTOR,

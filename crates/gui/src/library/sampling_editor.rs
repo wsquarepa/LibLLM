@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent};
-use crate::dialog_controls::{labelled_button, pointer_slider};
+use crate::dialog_controls::{field_label, labelled_button, pointer_slider};
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_RESET_SELECTOR: &str = "sampling-editor-reset";
@@ -202,7 +202,7 @@ impl SamplingEditor {
         let slider = slider_selector(row.parameter);
         h_flex()
             .gap_3()
-            .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+            .child(field_label(label).w(LABEL_WIDTH).flex_shrink_0())
             .child(
                 div()
                     .debug_selector(move || slider)
@@ -266,7 +266,7 @@ impl LibraryEditor for SamplingEditor {
 impl Render for SamplingEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
         editor_page(
             EDITOR_SELECTOR,

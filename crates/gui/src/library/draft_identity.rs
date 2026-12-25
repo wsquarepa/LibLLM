@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use adamantine_app::characters::{RoleDraft, RoleId};
-use gpui::{Context, Div, Image, Pixels, SharedString, div, prelude::*, px};
+use gpui::{Context, Div, Image, Pixels, SharedString, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
@@ -193,7 +193,7 @@ pub(super) fn identity_header<T: 'static>(
     .disabled(picture.choosing)
     .on_click(cx.listener(move |editor, _, _, cx| choose(editor, cx)));
     let name = head
-        .name_field(div().text_sm())
+        .name_field()
         .flex_1()
         .min_w_0()
         .children(picture.error().map(|error| {

@@ -16,7 +16,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{GAP, Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{footer_bar, labelled_button, page};
+use crate::dialog_controls::{field_label, footer_bar, labelled_button, page};
 use crate::feedback_line::{Tone, beside, cut_line, summed_up_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -166,10 +166,6 @@ impl DraftHead {
         self.error.as_deref()
     }
 
-    pub(super) fn input(&self) -> &Entity<InputState> {
-        &self.name
-    }
-
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.name.read(cx).focus_handle(cx)
     }
@@ -189,13 +185,8 @@ impl DraftHead {
         self.error = None;
     }
 
-    /// The Name field under `label`, with why the name was refused beside that.
-    pub(super) fn name_field(&self, label: Div) -> Div {
-        self.name_field_as(label, Input::new(&self.name))
-    }
-
-    /// [`Self::name_field`] drawn as `input`, which shows [`Self::input`].
-    pub(super) fn name_field_as(&self, label: Div, input: Input) -> Div {
+    /// The Name field under its label, with why the name was refused beside that.
+    pub(super) fn name_field(&self) -> Div {
         let error = self.name_error.clone().map(|(wrong, reason)| {
             summed_up_line(
                 EDITOR_NAME_ERROR_SELECTOR,
@@ -207,8 +198,11 @@ impl DraftHead {
         });
         v_flex()
             .gap_1()
-            .child(beside(label.child("Name"), error))
-            .child(marked(EDITOR_NAME_SELECTOR, input.aria_label("Name")))
+            .child(beside(field_label("Name"), error))
+            .child(marked(
+                EDITOR_NAME_SELECTOR,
+                Input::new(&self.name).aria_label("Name"),
+            ))
     }
 
     /// The form's `fields` as one page.

@@ -21,7 +21,7 @@ use super::editor::{
 use super::theme_colours::{ColourChanged, ThemeColours};
 use super::{Kind, LibraryEvent, ThemeDraftRequest};
 use crate::confirm;
-use crate::dialog_controls::labelled_button;
+use crate::dialog_controls::{field_label, labelled_button};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -357,26 +357,23 @@ impl ThemeEditor {
             .iter()
             .position(|mode| *mode == self.mode)
             .unwrap_or(0);
-        v_flex()
-            .gap_1()
-            .child(div().text_sm().child(MODE_LABEL))
-            .child(
-                div()
-                    .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
-                    .child(radio_group(
-                        THEME_EDITOR_MODE_SELECTOR,
-                        MODE_LABEL,
-                        &options,
-                        chosen,
-                        &self.mode_focus,
-                        |editor: &mut Self, position, cx| {
-                            if let Some(&mode) = MODES.get(position) {
-                                editor.set_mode(mode, cx);
-                            }
-                        },
-                        cx,
-                    )),
-            )
+        v_flex().gap_1().child(field_label(MODE_LABEL)).child(
+            div()
+                .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
+                .child(radio_group(
+                    THEME_EDITOR_MODE_SELECTOR,
+                    MODE_LABEL,
+                    &options,
+                    chosen,
+                    &self.mode_focus,
+                    |editor: &mut Self, position, cx| {
+                        if let Some(&mode) = MODES.get(position) {
+                            editor.set_mode(mode, cx);
+                        }
+                    },
+                    cx,
+                )),
+        )
     }
 
     fn confirm_reset_colours(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -564,7 +561,7 @@ impl LibraryEditor for ThemeEditor {
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .child(self.mode_field(cx))
             .child(self.colours.clone());
         editor_page(

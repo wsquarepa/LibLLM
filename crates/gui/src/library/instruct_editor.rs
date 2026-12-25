@@ -474,7 +474,7 @@ impl PresetEditor for InstructEditor {
 impl Render for InstructEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.form.head.name_field(div().text_sm()))
+            .child(self.form.head.name_field())
             .children(
                 GROUPS
                     .iter()

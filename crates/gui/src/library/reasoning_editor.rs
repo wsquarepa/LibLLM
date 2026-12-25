@@ -99,7 +99,7 @@ impl PresetEditor for ReasoningEditor {
 impl Render for ReasoningEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.form.head.name_field(div()))
+            .child(self.form.head.name_field())
             .child(Self::field(
                 "Prefix",
                 REASONING_EDITOR_PREFIX_SELECTOR,

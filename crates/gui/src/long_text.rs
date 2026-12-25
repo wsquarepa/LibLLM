@@ -13,6 +13,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use crate::dialog_controls::field_label;
 use crate::keyboard::LONG_TEXT_CONTEXT;
 use crate::theme::type_scale::SUPPORTING_LINE_HEIGHT;
 
@@ -188,7 +189,7 @@ impl Render for LongTextField {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().child(self.label.clone()))
+            .child(field_label(self.label.clone()))
             .child(
                 div()
                     .debug_selector(|| field.to_string())

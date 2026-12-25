@@ -191,7 +191,7 @@ impl Render for MacroEditor {
             .aria_label("Preview")
             .readonly(true);
         let fields = v_flex()
-            .child(self.head.name_field(div()))
+            .child(self.head.name_field())
             .child(
                 v_flex()
                     .gap_1()

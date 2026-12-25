@@ -12,6 +12,7 @@ use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerSta
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Colorize as _, Theme, ThemeColor, h_flex, v_flex};
 
+use crate::dialog_controls::field_label;
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::check_colour;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -238,7 +239,7 @@ impl Render for ColourField {
         v_flex().gap_1().child(
             h_flex()
                 .gap_3()
-                .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+                .child(field_label(label).w(LABEL_WIDTH).flex_shrink_0())
                 .child(
                     div().debug_selector(move || swatch).child(
                         ColorPicker::new(&self.picker)

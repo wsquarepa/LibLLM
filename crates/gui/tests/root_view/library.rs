@@ -1486,6 +1486,33 @@ fn link_prompt_for_fixture(id: Uuid) {
 }
 
 #[gpui::test]
+async fn a_built_in_prompts_editor_has_no_name_field_and_says_who_a_save_changes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    stored_database()
+        .insert_session("plain", &Session::default(), None)
+        .unwrap();
+    link_prompt_for_fixture(ASSISTANT_SYSTEM_PROMPT_ID);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let row = system_prompt_row(ASSISTANT_SYSTEM_PROMPT_ID);
+    wait_until(&mut visual, |visual| rendered(visual, row).is_some());
+    click(&mut visual, row);
+
+    keys(&mut visual, "f2");
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant")
+    );
+    assert_eq!(rendered(&mut visual, EDITOR_NAME_SELECTOR), None);
+    let usage = bounds_of(&mut visual, PROMPT_USAGE);
+    assert!(usage.bottom() <= bounds_of(&mut visual, "system-prompt-editor-body").top());
+}
+
+#[gpui::test]
 async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     cx: &mut TestAppContext,
 ) {

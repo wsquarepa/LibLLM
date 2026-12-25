@@ -3,7 +3,7 @@
 //! does not.
 
 use adamantine_core::preset::{ContextPreset, Diagnostic, NamedPreset as _};
-use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
+use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, prelude::*};
 use gpui_component::v_flex;
 
 use super::Kind;
@@ -92,7 +92,7 @@ impl Render for ContextEditor {
             self.form.expanded(self.story.clone(), window, cx)
         } else {
             let fields = v_flex()
-                .child(self.form.head.name_field(div()))
+                .child(self.form.head.name_field())
                 .child(self.story.clone());
             self.form.page(fields, window, cx)
         };

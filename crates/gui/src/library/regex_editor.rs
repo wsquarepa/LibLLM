@@ -459,7 +459,7 @@ impl Render for RegexEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .child(self.pattern_field(cx))
             .child(Self::field(
                 "Replacement",

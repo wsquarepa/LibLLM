@@ -1,16 +1,21 @@
-//! A row of removable text chips followed by a field that adds the next one: how a list of short
-//! texts, such as an entry's keys, is edited.
+//! A row of removable text chips above a field that adds the next one: how a list of short texts,
+//! such as an entry's keys, is edited. The host draws the field's visible label. The chip row keeps
+//! its height while it is empty, so the first chip moves nothing.
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
-    Role, SharedString, Subscription, Window, div, prelude::*,
+    Rems, Role, SharedString, Subscription, Window, div, prelude::*, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 
 use crate::keyboard::{CHIP_CONTEXT, RemoveChip};
 use crate::theme;
+
+/// What one row of chips takes: a chip's text and its focus ring.
+const CHIP_HEIGHT: Rems = rems(1.75);
+const REMOVE: &str = "Remove";
 
 /// Names a chip, or the field that adds one, so that headless tests can find it.
 pub(crate) struct ChipSelectors {
@@ -32,6 +37,8 @@ pub(crate) struct ChipField {
     selectors: ChipSelectors,
     chips: Vec<Chip>,
     input: Entity<InputState>,
+    /// Whether the chips are only shown: they take no typing and cannot be removed.
+    disabled: bool,
     _subscription: Subscription,
 }
 
@@ -61,8 +68,15 @@ impl ChipField {
             selectors,
             chips: Vec::new(),
             input,
+            disabled: false,
             _subscription: subscription,
         }
+    }
+
+    /// Keeps the chips as they are, with no typing and no removal, or lets them be edited again.
+    pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled;
+        cx.notify();
     }
 
     /// Shows `texts` as the chips, dropping the text waiting to become one. Reports no change.
@@ -126,7 +140,7 @@ impl ChipField {
     }
 
     fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.chips.len() {
+        if self.disabled || index >= self.chips.len() {
             return;
         }
         self.chips.remove(index);
@@ -146,15 +160,19 @@ impl ChipField {
             .id(ElementId::from(("chip", index)))
             .debug_selector(move || selector)
             .key_context(CHIP_CONTEXT)
-            .track_focus(&chip.focus.clone().tab_stop(true))
+            .track_focus(&chip.focus.clone().tab_stop(!self.disabled))
             .role(Role::ListItem)
             .aria_label(label)
+            .min_h(CHIP_HEIGHT)
             .gap_1()
             .pl_2()
             .items_center()
             .rounded(cx.theme().radius)
             .bg(cx.theme().secondary)
             .text_sm()
+            .when(self.disabled, |chip| {
+                chip.text_color(cx.theme().muted_foreground)
+            })
             .map(|chip| theme::focus_ring(chip, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(move |field, _: &RemoveChip, window, cx| {
@@ -167,6 +185,8 @@ impl ChipField {
                     .xsmall()
                     .icon(IconName::Close)
                     .tab_stop(false)
+                    .disabled(self.disabled)
+                    .tooltip(REMOVE)
                     .accessibility_label(SharedString::from(format!(
                         "Remove {} {}",
                         self.noun.to_lowercase(),
@@ -184,9 +204,8 @@ impl Render for ChipField {
         let input = self.selectors.input;
         v_flex()
             .gap_1()
-            .child(div().text_sm().child(self.label))
             .child(
-                h_flex().flex_wrap().gap_1().children(
+                h_flex().flex_wrap().gap_1().min_h(CHIP_HEIGHT).children(
                     self.chips
                         .iter()
                         .enumerate()
@@ -194,9 +213,11 @@ impl Render for ChipField {
                 ),
             )
             .child(
-                div()
-                    .debug_selector(move || input.to_owned())
-                    .child(Input::new(&self.input).aria_label(self.label)),
+                div().debug_selector(move || input.to_owned()).child(
+                    Input::new(&self.input)
+                        .aria_label(self.label)
+                        .disabled(self.disabled),
+                ),
             )
     }
 }

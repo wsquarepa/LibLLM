@@ -1,5 +1,5 @@
-//! The form of the selected entry: Title, Keys and Secondary keys, Content with a token estimate when filled
-//! and Expand, the switches, Depth and Order.
+//! The form of the selected entry: Title, Keys, Secondary keys with their Selective switch,
+//! Content with a token estimate when filled and Expand, the other switches, Depth and Order.
 
 use adamantine_core::worldinfo::Entry;
 use gpui::{
@@ -18,18 +18,21 @@ use super::{
     key_selectors,
 };
 use crate::chip_field::ChipField;
-use crate::dialog_controls::page;
-use crate::library::detail::marked;
+use crate::dialog_controls::{field_label, page};
 use crate::library::editor::editor_error;
 use crate::library::world_book_draft::never_activates_hint;
 use crate::library::{GAP, PADDING};
 use crate::long_text::{LongTextField, LongTextSelectors};
+use crate::tooltip::tooltipped;
 
 const CONTENT_SELECTORS: LongTextSelectors =
     LongTextSelectors::new(ENTRY_CONTENT_SELECTOR, ENTRY_EXPAND_SELECTOR);
 
 /// Shows an Order of up to six digits whole.
 const NUMBER_WIDTH: Pixels = px(96.);
+const DEPTH_HELP: &str = "Searches this many recent messages for the keys, and inserts the entry \
+     that many messages from the end. 0 searches none and inserts at the very top.";
+const ORDER_HELP: &str = "Lower numbers come first";
 
 /// Which of an entry's switches a click flips.
 #[derive(Clone, Copy)]
@@ -65,6 +68,15 @@ impl Flag {
             Self::Constant => "Constant",
             Self::Selective => "Selective",
             Self::CaseSensitive => "Case-sensitive",
+        }
+    }
+
+    /// What the switch does, where its label does not say.
+    fn tooltip(self) -> Option<&'static str> {
+        match self {
+            Self::Enabled | Self::CaseSensitive => None,
+            Self::Constant => Some("Always included, no key needed"),
+            Self::Selective => Some("Also needs every secondary key, when there are any"),
         }
     }
 
@@ -121,6 +133,7 @@ impl WorldBookEditor {
             .update(cx, |keys, cx| keys.set_chips(&entry.keys, window, cx));
         self.form.secondary.update(cx, |secondary, cx| {
             secondary.set_chips(&entry.secondary_keys, window, cx);
+            secondary.set_disabled(!entry.selective, cx);
         });
         self.form
             .content
@@ -134,15 +147,13 @@ impl WorldBookEditor {
     }
 
     fn labelled(label: &'static str, field: impl IntoElement) -> impl IntoElement {
-        v_flex()
-            .gap_1()
-            .child(div().text_sm().child(label))
-            .child(field)
+        v_flex().gap_1().child(field_label(label)).child(field)
     }
 
     fn switch(&self, flag: Flag, entry: &Entry, cx: &Context<Self>) -> impl IntoElement {
-        marked(
+        tooltipped(
             flag.selector(),
+            flag.tooltip().map(SharedString::from),
             Switch::new(flag.selector())
                 .checked(flag.get(entry))
                 .label(flag.label())
@@ -182,10 +193,22 @@ impl WorldBookEditor {
                     .debug_selector(|| ENTRY_TITLE_SELECTOR.to_owned())
                     .child(Input::new(&self.form.title).aria_label("Title")),
             ))
-            .child(self.form.keys.clone())
-            .when(entry.selective, |form| {
-                form.child(self.form.secondary.clone())
-            })
+            .child(Self::labelled("Keys", self.form.keys.clone()))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(
+                                field_label("Secondary keys").when(!entry.selective, |label| {
+                                    label.text_color(cx.theme().muted_foreground)
+                                }),
+                            )
+                            .child(self.switch(Flag::Selective, entry, cx)),
+                    )
+                    .child(self.form.secondary.clone()),
+            )
             .child(self.form.content.clone())
             .child(
                 h_flex()
@@ -193,25 +216,32 @@ impl WorldBookEditor {
                     .gap_4()
                     .child(self.switch(Flag::Enabled, entry, cx))
                     .child(self.switch(Flag::Constant, entry, cx))
-                    .child(self.switch(Flag::Selective, entry, cx))
                     .child(self.switch(Flag::CaseSensitive, entry, cx)),
             )
             .child(
                 h_flex()
                     .gap_4()
-                    .child(Self::labelled(
-                        "Depth",
-                        div()
-                            .debug_selector(|| ENTRY_DEPTH_SELECTOR.to_owned())
-                            .w(NUMBER_WIDTH)
-                            .child(Input::new(&self.form.depth).aria_label("Depth")),
+                    .child(tooltipped(
+                        "world-book-entry-depth-field",
+                        Some(DEPTH_HELP.into()),
+                        Self::labelled(
+                            "Depth",
+                            div()
+                                .debug_selector(|| ENTRY_DEPTH_SELECTOR.to_owned())
+                                .w(NUMBER_WIDTH)
+                                .child(Input::new(&self.form.depth).aria_label("Depth")),
+                        ),
                     ))
-                    .child(Self::labelled(
-                        "Order",
-                        div()
-                            .debug_selector(|| ENTRY_ORDER_SELECTOR.to_owned())
-                            .w(NUMBER_WIDTH)
-                            .child(Input::new(&self.form.order).aria_label("Order")),
+                    .child(tooltipped(
+                        "world-book-entry-order-field",
+                        Some(ORDER_HELP.into()),
+                        Self::labelled(
+                            "Order",
+                            div()
+                                .debug_selector(|| ENTRY_ORDER_SELECTOR.to_owned())
+                                .w(NUMBER_WIDTH)
+                                .child(Input::new(&self.form.order).aria_label("Order")),
+                        ),
                     )),
             )
             .children(hint.map(|hint| {

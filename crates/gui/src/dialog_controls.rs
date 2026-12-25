@@ -293,6 +293,12 @@ pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
         .accessibility_label("Close")
 }
 
+/// The label over or beside a field of a form. Every field's label is drawn with it, so fields of
+/// equal rank look alike.
+pub(crate) fn field_label(text: impl Into<SharedString>) -> Div {
+    div().text_sm().child(text.into())
+}
+
 /// A search field with its icon and a button that clears it, named `label` for a screen reader. The
 /// input's state holds the placeholder.
 pub(crate) fn search_field<L: Into<SharedString>>(

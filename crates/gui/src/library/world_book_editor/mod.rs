@@ -282,11 +282,6 @@ impl WorldBookEditor {
         self.form.secondary.read(cx).labels()
     }
 
-    /// Whether the form shows Secondary keys, which only a selective entry has.
-    pub fn secondary_shown(&self) -> bool {
-        self.selected_data().is_some_and(|entry| entry.selective)
-    }
-
     /// The non-blocking hint that the selected entry never activates.
     pub fn hint(&self) -> Option<String> {
         never_activates_hint(self.selected_data()?)
@@ -520,6 +515,10 @@ impl WorldBookEditor {
     fn set_flag(&mut self, flag: entry_form::Flag, on: bool, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected_data_mut() {
             flag.set(entry, on);
+            let selective = entry.selective;
+            self.form
+                .secondary
+                .update(cx, |secondary, cx| secondary.set_disabled(!selective, cx));
         }
         cx.notify();
     }

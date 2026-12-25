@@ -52,6 +52,7 @@ use adamantine_gui::library::{
 };
 use adamantine_gui::ordered_list::row_selector as ordered_row_selector;
 use adamantine_gui::sidebar::row_selector;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use gpui::{
@@ -1227,33 +1228,100 @@ async fn a_number_that_is_not_one_stays_with_its_entry_when_another_is_selected(
 }
 
 #[gpui::test]
-async fn secondary_keys_hide_and_survive_while_selective_is_off(cx: &mut TestAppContext) {
+async fn secondary_keys_are_disabled_while_selective_is_off_and_keep_their_keys(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();
     let atlas = store_atlas(&stored_database());
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     show_world_books(&mut visual);
     edit_book(&mut visual, atlas);
-    let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        editor_value(view, visual, |editor, _| editor.secondary_shown())
+    let secondary = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        editor_entries(view, visual)[0].secondary_keys.clone()
     };
 
-    assert!(!shown(&view, &visual));
-    assert!(rendered(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR).is_none());
-    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
-    assert!(shown(&view, &visual));
-    type_into(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR, "ships");
-
-    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
-    assert!(!shown(&view, &visual));
-    assert!(rendered(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR).is_none());
-    assert_eq!(editor_entries(&view, &visual)[0].secondary_keys, ["ships"]);
-
-    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
-    assert_eq!(
-        editor_value(&view, &visual, |editor, cx| editor.secondary_key_labels(cx)),
-        ["Key ships, remove with Delete"]
+    type_into(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR, "refused");
+    assert!(
+        secondary(&view, &visual).is_empty(),
+        "the field takes no typing"
     );
+
+    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+    type_into(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR, "ships");
+    assert_eq!(secondary(&view, &visual), ["ships"]);
+
+    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+    let chip = "world-book-entry-secondary-key-0";
+    let remove = bounds_of(&mut visual, chip);
+    click_at(
+        &mut visual,
+        point(remove.right() - px(12.), remove.center().y),
+        1,
+    );
+    assert_eq!(secondary(&view, &visual), ["ships"], "Remove is disabled");
+    press(&mut visual, "delete");
+    assert_eq!(secondary(&view, &visual), ["ships"], "Delete does nothing");
+
+    click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+    click(&mut visual, chip);
+    press(&mut visual, "delete");
+    assert!(secondary(&view, &visual).is_empty());
+}
+
+#[gpui::test]
+async fn selective_and_the_first_and_last_key_move_nothing_in_the_smallest_or_a_wide_window(
+    cx: &mut TestAppContext,
+) {
+    const FIELDS: [&str; 6] = [
+        ENTRY_TITLE_SELECTOR,
+        ENTRY_KEYS_SELECTOR,
+        ENTRY_SELECTIVE_SELECTOR,
+        ENTRY_SECONDARY_KEYS_SELECTOR,
+        ENTRY_CONTENT_SELECTOR,
+        ENTRY_DEPTH_SELECTOR,
+    ];
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    let places = |visual: &mut VisualTestContext| FIELDS.map(|field| bounds_of(visual, field));
+
+    // The entry with no keys, whose first one is the change. A narrow window shows its form in
+    // place of the list, as the focus is in it.
+    select_entry(&mut visual, 2);
+    click(&mut visual, ENTRY_TITLE_SELECTOR);
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        let before = places(&mut visual);
+
+        click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+        assert_eq!(places(&mut visual), before, "{window:?}: Selective on");
+        type_into(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR, "ships");
+        assert_eq!(
+            places(&mut visual),
+            before,
+            "{window:?}: first secondary key"
+        );
+        type_into(&mut visual, ENTRY_KEYS_SELECTOR, "pier");
+        assert_eq!(places(&mut visual), before, "{window:?}: first key");
+
+        for chip in [
+            key_chip_selector(0),
+            "world-book-entry-secondary-key-0".to_owned(),
+        ] {
+            click(&mut visual, leak(chip));
+            press(&mut visual, "delete");
+        }
+        assert!(editor_entries(&view, &visual)[2].keys.is_empty());
+        assert!(editor_entries(&view, &visual)[2].secondary_keys.is_empty());
+        assert_eq!(places(&mut visual), before, "{window:?}: last keys removed");
+        click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+        assert_eq!(places(&mut visual), before, "{window:?}: Selective off");
+    }
 }
 
 #[gpui::test]

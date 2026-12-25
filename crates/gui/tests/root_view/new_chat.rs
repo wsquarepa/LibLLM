@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::sampling_presets;
 use adamantine_app::sessions_store::{self};
 use adamantine_core::config::Config;
@@ -1520,6 +1521,26 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
     assert_eq!(
         listed_cards(&view, &mut visual),
         ["Grace Hopper, Used by no sessions"]
+    );
+}
+
+#[gpui::test]
+async fn while_an_import_is_held_off_the_empty_wizard_starts_on_create(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    allow_library_reads(&visual);
+    let _restore = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Restore)
+        })
+        .expect("nothing else runs");
+    open_wizard(&view, &mut visual);
+
+    activate_focused(&mut visual);
+
+    assert!(
+        !library_closed(&view, &visual),
+        "the character editor opens"
     );
 }
 

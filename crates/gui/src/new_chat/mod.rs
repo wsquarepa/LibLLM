@@ -391,7 +391,7 @@ impl NewChatWizard {
     /// The control the current step starts on.
     pub(crate) fn step_focus(&self, cx: &App) -> FocusHandle {
         match self.step {
-            Step::Character if self.has_no_characters(cx) => self.character.first_way_on.clone(),
+            Step::Character if self.has_no_characters(cx) => self.first_way_on(),
             Step::Character => self.character.picker.read(cx).filter_focus(cx),
             Step::Persona => self.persona.picker.read(cx).filter_focus(cx),
             Step::Finalize => self.finalize_focus(cx),

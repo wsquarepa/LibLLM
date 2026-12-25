@@ -31,8 +31,9 @@ pub(super) struct CharacterStep {
     pub(super) picker: Entity<CardPicker>,
     /// The chosen characters. The filter can hide them without dropping them.
     pub(super) cast: Cast,
-    /// The focus of the first way on, which the step starts on while no character is stored.
-    pub(super) first_way_on: FocusHandle,
+    /// The ways on, one of which the step starts on while no character is stored.
+    import: FocusHandle,
+    create: FocusHandle,
     _picked: Subscription,
 }
 
@@ -43,7 +44,8 @@ impl CharacterStep {
         Self {
             picker,
             cast: Cast::default(),
-            first_way_on: tab_stop_focus(cx),
+            import: tab_stop_focus(cx),
+            create: tab_stop_focus(cx),
             _picked: picked,
         }
     }
@@ -123,6 +125,15 @@ impl NewChatWizard {
         self.character.show_cast(cx);
     }
 
+    /// The first way on that can be taken now: a data operation holds off an import.
+    pub(super) fn first_way_on(&self) -> FocusHandle {
+        let way_on = match self.data_operations.running() {
+            Some(_) => &self.character.create,
+            None => &self.character.import,
+        };
+        way_on.clone()
+    }
+
     /// The step while no character is stored: the ways on, in place of the grid.
     pub(super) fn no_characters_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let wait = self
@@ -144,15 +155,16 @@ impl NewChatWizard {
                     way_on(WIZARD_IMPORT_SELECTOR, "Import a character…", || {
                         WizardEvent::ImportCharacter
                     })
-                    .track_focus(&self.character.first_way_on)
+                    .track_focus(&self.character.import)
                     .primary()
                     .disabled(wait.is_some()),
                 ))
-                .child(way_on(
-                    WIZARD_CREATE_SELECTOR,
-                    "Create a character…",
-                    || WizardEvent::CreateCharacter,
-                )),
+                .child(
+                    way_on(WIZARD_CREATE_SELECTOR, "Create a character…", || {
+                        WizardEvent::CreateCharacter
+                    })
+                    .track_focus(&self.character.create),
+                ),
         )
     }
 }

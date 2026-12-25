@@ -122,6 +122,23 @@ pub(crate) fn passkey_input(
     })
 }
 
+/// The field of `state` for a passkey or another credential. Text pasted into it loses its line
+/// ends, which come along when it is copied from a terminal or a file and which the toolkit would
+/// turn into spaces, unseen in a masked field. Every other space is kept as part of the credential.
+pub(crate) fn credential_field(state: &Entity<InputState>) -> Input {
+    let pasted_into = state.clone();
+    Input::new(state).on_paste(move |clipboard, window, cx| {
+        let Some(text) = clipboard.text().filter(|text| text.contains(['\r', '\n'])) else {
+            return false;
+        };
+        let line = text.replace(['\r', '\n'], "");
+        if !line.is_empty() {
+            pasted_into.update(cx, |state, cx| state.replace(line, window, cx));
+        }
+        true
+    })
+}
+
 /// A [`passkey_input`] of the form `T`, in which Enter does `submit`. Typing in it clears the
 /// form's `error`, which was about what was typed before.
 pub(crate) fn submitting_passkey_input<T: 'static>(
@@ -347,7 +364,7 @@ impl Render for UnlockScreen {
                     .child("Unlock Adamantine Chat"),
             )
             .child(
-                Input::new(&self.passkey)
+                credential_field(&self.passkey)
                     .aria_label("Passkey")
                     .disabled(self.waiting_on_source),
             )
@@ -537,8 +554,10 @@ impl Render for FirstRunScreen {
                     .child(
                         v_flex()
                             .gap(PAIR_GAP)
-                            .child(Input::new(&self.passkey).aria_label("Passkey"))
-                            .child(Input::new(&self.confirmation).aria_label("Confirm passkey")),
+                            .child(credential_field(&self.passkey).aria_label("Passkey"))
+                            .child(
+                                credential_field(&self.confirmation).aria_label("Confirm passkey"),
+                            ),
                     )
                     .children(self.can_remember.then(|| {
                         remember_option(

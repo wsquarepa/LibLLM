@@ -307,6 +307,36 @@ async fn using_no_encryption_stands_apart_from_the_passkey_form(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_passkey_pasted_with_its_line_end_unlocks(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+
+    paste_into_focus(&mut visual, &format!("{PASSKEY}\r\n"));
+    unlock_with_typed_passkey(&view, &mut visual, "");
+
+    assert!(showing_layout(&view, &visual));
+}
+
+#[gpui::test]
+async fn a_first_passkey_pasted_with_its_line_end_is_the_one_typed_later(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, view) = open_app_with(cx, Config::default(), first_run_startup());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let pasted = format!("{PASSKEY}\n");
+    paste_into_focus(&mut visual, &pasted);
+    press(&mut visual, "tab");
+    paste_into_focus(&mut visual, &pasted);
+    press(&mut visual, "enter");
+    wait_for_layout(&view, &mut visual);
+    close_app(window, view, visual, cx);
+
+    let (view, mut visual) = relaunch(cx);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    assert!(showing_layout(&view, &visual));
+}
+
+#[gpui::test]
 async fn first_run_passkey_setup_creates_an_encrypted_directory_and_opens_the_layout(
     cx: &mut TestAppContext,
 ) {

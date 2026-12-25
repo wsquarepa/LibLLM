@@ -1088,6 +1088,32 @@ fn auth_typed_in_settings_is_sent_with_requests(
 }
 
 #[gpui::test]
+async fn credentials_pasted_with_their_line_ends_are_saved_without(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::Connection);
+    choose_auth(&mut visual, AuthKind::Basic);
+
+    for (field, pasted) in [
+        (Field::BasicUsername, "alice\n"),
+        (Field::BasicPassword, " two words \r\n"),
+    ] {
+        click(&mut visual, field.selector());
+        paste_into_focus(&mut visual, pasted);
+        press(&mut visual, "enter");
+    }
+
+    assert_eq!(
+        saved_config().auth,
+        Auth::Basic {
+            username: "alice".to_owned(),
+            password: " two words ".to_owned(),
+        }
+    );
+}
+
+#[gpui::test]
 async fn basic_auth_typed_in_settings_is_sent_with_requests(cx: &mut TestAppContext) {
     auth_typed_in_settings_is_sent_with_requests(
         cx,

@@ -17,6 +17,7 @@ use super::catalog::sentence_case;
 use super::field::Field;
 use super::rows::CONTROL_HEIGHT;
 use super::{Row, SUMMARY_API_URL_SELECTOR, SettingsModal, number_selector, prompt_selector};
+use crate::screens::credential_field;
 use crate::settings::SettingsStore;
 
 /// The height of a prompt's text area while it shows a few lines, and while it is expanded.
@@ -333,7 +334,13 @@ impl TextEntry {
     pub(super) fn element(&self, read_only: bool, label: &'static str) -> AnyElement {
         match &self.input {
             TextInput::Line(state) => {
-                let input = Input::new(state)
+                let input = match self.setting {
+                    TextSetting::Field(field) if Field::AUTH.contains(&field) => {
+                        credential_field(state)
+                    }
+                    _ => Input::new(state),
+                };
+                let input = input
                     .disabled(read_only)
                     .py_0()
                     .text_base()

@@ -9,13 +9,13 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled, Window, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::{Disableable as _, v_flex};
 use zeroize::Zeroizing;
 
 use crate::dialog_controls::{footer_bar, labelled_button, page};
 use crate::feedback_line::{Tone, cut_line};
-use crate::screens::{check_new_passkey, submitting_passkey_input, take_text};
+use crate::screens::{check_new_passkey, credential_field, submitting_passkey_input, take_text};
 
 pub const PASSKEY_DIALOG_SELECTOR: &str = "passkey-dialog";
 pub const PASSKEY_DIALOG_ERROR_SELECTOR: &str = "passkey-dialog-error";
@@ -182,9 +182,9 @@ impl Render for PasskeyDialog {
             .py(PADDING_Y)
             .gap_3()
             .child(WARNING)
-            .child(Input::new(&self.current).disabled(self.busy))
-            .child(Input::new(&self.new).disabled(self.busy))
-            .child(Input::new(&self.confirmation).disabled(self.busy));
+            .child(credential_field(&self.current).disabled(self.busy))
+            .child(credential_field(&self.new).disabled(self.busy))
+            .child(credential_field(&self.confirmation).disabled(self.busy));
         v_flex()
             .debug_selector(|| PASSKEY_DIALOG_SELECTOR.to_owned())
             .size_full()

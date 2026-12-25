@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogId};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Disableable as _, h_flex, v_flex};
 use zeroize::Zeroizing;
@@ -27,7 +27,7 @@ use crate::app_view::feedback;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::CONFIRMATION_CONTEXT;
 use crate::open_dialogs::{close_dialog, open_dialog};
-use crate::screens::{passkey_input, take_text};
+use crate::screens::{credential_field, passkey_input, take_text};
 
 pub const CONFIRM_BODY_SELECTOR: &str = "confirm-body";
 /// The whole text of the body, which moves when the body scrolls.
@@ -513,7 +513,7 @@ impl Render for Question {
                 .debug_selector(|| CONFIRM_PASSKEY_SELECTOR.to_owned())
                 .pt_3()
                 .child(
-                    Input::new(passkey)
+                    credential_field(passkey)
                         .disabled(!matches!(self.stage, Stage::Asking { .. }))
                         .aria_label("Passkey of the backup"),
                 )

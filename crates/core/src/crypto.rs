@@ -56,6 +56,9 @@ pub enum CryptoError {
     /// Argon2id key derivation failed.
     #[error("key derivation failed: {0}")]
     KeyDerivation(argon2::Error),
+    /// The thread that derives the backup key could not be started.
+    #[error("failed to start the backup key derivation thread")]
+    SpawnDerivationThread(#[source] std::io::Error),
     /// A path passed to [`write_atomic`] has no file-name component.
     #[error("path has no file name: {path}")]
     NoFileName { path: PathBuf },
@@ -221,13 +224,28 @@ impl KeySet {
 }
 
 /// Derives both encryption keys and zeroizes the consumed passkey on success or error.
-/// Returns `CryptoError::KeyDerivation` if Argon2id rejects the derivation.
+/// The two Argon2id runs overlap, so the call takes somewhat longer than one and holds the
+/// working memory of both.
+///
+/// Returns `CryptoError::KeyDerivation` if Argon2id rejects the derivation, or
+/// `CryptoError::SpawnDerivationThread` if the second thread cannot start.
 pub fn derive_key_set(
     passkey: Zeroizing<String>,
     salt: &[u8; SALT_LEN],
 ) -> Result<KeySet, CryptoError> {
-    let db = derive_key(&passkey, salt)?;
-    let backup = derive_backup_key(&passkey, salt)?;
+    // Filled in place: returned by value, the key would leave an unzeroized copy in the thread.
+    let mut backup = Zeroizing::new([0u8; ARGON2_OUTPUT_LEN]);
+    let db = std::thread::scope(|scope| {
+        let backup_run = std::thread::Builder::new()
+            .name("backup-key-derivation".to_owned())
+            .spawn_scoped(scope, || derive_backup_key(&passkey, salt, &mut backup))
+            .map_err(CryptoError::SpawnDerivationThread)?;
+        let db = derive_key(&passkey, salt);
+        let backup_result = backup_run
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        backup_result.and(db)
+    })?;
     Ok(KeySet { db, backup })
 }
 
@@ -235,7 +253,8 @@ pub fn derive_key_set(
 fn derive_backup_key(
     passkey: &str,
     salt: &[u8; SALT_LEN],
-) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    key: &mut [u8; ARGON2_OUTPUT_LEN],
+) -> Result<(), CryptoError> {
     const BACKUP_CONTEXT: &str = "libllm-backup-v1";
     let mut hasher = blake3::Hasher::new();
     hasher.update(salt);
@@ -243,15 +262,17 @@ fn derive_backup_key(
     let hash = hasher.finalize();
     let mut derived_salt = [0u8; SALT_LEN];
     derived_salt.copy_from_slice(&hash.as_bytes()[..SALT_LEN]);
-    argon2id(passkey, &derived_salt, "backup")
+    argon2id(passkey, &derived_salt, "backup", key)
 }
 
-/// One Argon2id run with [`argon2_params`], logged as `crypto.derive` with the key's `purpose`.
+/// One Argon2id run with [`argon2_params`] into `key`, logged as `crypto.derive` with the key's
+/// `purpose`.
 fn argon2id(
     passkey: &str,
     salt: &[u8; SALT_LEN],
     purpose: &'static str,
-) -> Result<Zeroizing<[u8; ARGON2_OUTPUT_LEN]>, CryptoError> {
+    key: &mut [u8; ARGON2_OUTPUT_LEN],
+) -> Result<(), CryptoError> {
     crate::timed_result!(
         tracing::Level::INFO,
         "crypto.derive",
@@ -267,11 +288,9 @@ fn argon2id(
                 argon2::Version::V0x13,
                 argon2_params(),
             );
-            let mut output = Zeroizing::new([0u8; ARGON2_OUTPUT_LEN]);
             argon2
-                .hash_password_into(passkey.as_bytes(), salt, output.as_mut())
-                .map_err(CryptoError::KeyDerivation)?;
-            Ok(output)
+                .hash_password_into(passkey.as_bytes(), salt, key)
+                .map_err(CryptoError::KeyDerivation)
         }
     )
 }
@@ -427,8 +446,11 @@ fn read_salt_file(path: &Path) -> Result<Option<[u8; SALT_LEN]>, CryptoError> {
 ///
 /// Parameters come from [`argon2_params`]; see its docs for production vs. test values.
 pub fn derive_key(passkey: &str, salt: &[u8; SALT_LEN]) -> Result<DerivedKey, CryptoError> {
-    let bytes = argon2id(passkey, salt, "database")?;
-    Ok(DerivedKey { bytes: *bytes })
+    let mut key = DerivedKey {
+        bytes: [0u8; ARGON2_OUTPUT_LEN],
+    };
+    argon2id(passkey, salt, "database", &mut key.bytes)?;
+    Ok(key)
 }
 
 fn temp_write_path(path: &Path) -> Result<PathBuf, CryptoError> {
@@ -605,6 +627,22 @@ mod tests {
         assert_ne!(keys.backup_key(), keys.db_key().as_bytes());
         assert_eq!(keys.backup_key(), derive("test-passkey-12345").backup_key());
         assert_ne!(keys.backup_key(), derive("different-passkey").backup_key());
+    }
+
+    #[test]
+    fn a_passkey_and_salt_keep_deriving_the_same_key_set() {
+        // Recorded with the test Argon2 parameters. A changed digest means existing databases
+        // and backups no longer open.
+        const DIGEST: &str = "bbffaf1dfdf59fc2eb49cc4de3ac281f43cf91155cde10223fd4ac67550b8029";
+        let keys = derive_key_set(
+            Zeroizing::new("golden-passkey".to_owned()),
+            &[7u8; SALT_LEN],
+        )
+        .expect("keys");
+
+        let digest = blake3::hash(keys.to_bytes().as_slice()).to_hex();
+
+        assert_eq!(digest.as_str(), DIGEST);
     }
 
     #[test]

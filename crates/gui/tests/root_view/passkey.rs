@@ -383,7 +383,7 @@ async fn a_passkey_change_waits_for_a_count_that_is_still_reading_and_the_chat_s
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    submit(&mut visual, "/clear");
+    new_blank_chat(&view, &mut visual);
     wait_for_strip(&view, &mut visual, |strip| {
         strip_count(strip).is_some_and(|count| count > 0)
     });
@@ -569,7 +569,7 @@ async fn the_chat_keeps_working_with_the_new_keys_after_the_passkey_changes(
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);
     assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
@@ -673,7 +673,7 @@ async fn the_prompt_is_counted_again_after_a_refused_passkey_change(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     wait_for_strip(&view, &mut visual, |strip| {
         strip_count(strip).is_some_and(|count| count > 0)
     });

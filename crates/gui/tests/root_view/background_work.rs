@@ -318,13 +318,6 @@ async fn a_restore_waits_for_a_session_write_asked_for_while_its_dialog_is_open(
     assert_eq!(session_count(&stored_database()), 1);
 }
 
-pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.open_new_session(window, cx));
-    });
-    visual.run_until_parked();
-}
-
 fn session_count(db: &Database) -> usize {
     sessions_store::list_sessions(db, &DisplaySettings::new(&[], None))
         .expect("the sessions are listed")

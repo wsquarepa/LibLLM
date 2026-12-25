@@ -214,7 +214,7 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         }
         assert_eq!(context_strip(&view, &visual), None);
         assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
-        new_blank_chat(&mut visual);
+        new_blank_chat(&view, &mut visual);
 
         assert!(context_strip(&view, &visual).is_some());
         assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);

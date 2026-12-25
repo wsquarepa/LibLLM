@@ -886,7 +886,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     let keys = view
         .read_with(&visual, |view, _| view.keys().cloned())
@@ -920,7 +920,7 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     // A file where the backups directory belongs makes the snapshot fail.
     std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");

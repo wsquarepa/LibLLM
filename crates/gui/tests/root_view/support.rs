@@ -51,7 +51,7 @@ use adamantine_gui::app_view::{
     observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAWER_SELECTOR, NEW_MACRO_LABEL,
+    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, ChatViewEvent, DRAWER_SELECTOR, NEW_MACRO_LABEL,
     ViewedAttachment, author_selector, body_selector, header_portrait_selector,
     shown_actions_selector, timestamp_selector,
 };
@@ -2921,9 +2921,16 @@ pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
-/// Opens a new, empty chat, as `/clear` does.
-pub(crate) fn new_blank_chat(visual: &mut VisualTestContext) {
-    submit(visual, "/clear");
+pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    chat.update(visual, |_, cx| cx.emit(ChatViewEvent::StartSession));
+    visual.run_until_parked();
+}
+
+/// Sets up a stored session for tests of its chips or settings, without a model request.
+pub(crate) fn new_blank_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    ask_for_a_session(view, visual);
+    settle_stored_work(visual);
 }
 
 pub(crate) const PASTE_KEYS: &str = if cfg!(target_os = "macos") {

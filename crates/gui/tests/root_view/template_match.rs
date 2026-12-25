@@ -621,7 +621,7 @@ async fn with_no_session_open_the_banner_waits_for_the_next_one(cx: &mut TestApp
     assert_eq!(open_id(&view, &visual), None);
     assert!(rendered(&mut visual, TEMPLATE_SWITCH_SELECTOR).is_none());
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Hello");
     wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
 

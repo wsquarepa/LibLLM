@@ -32,7 +32,6 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
-use crate::background_work::ask_for_a_session;
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::late_answers::{open_app_with_settings_toast, store_group};
 use crate::support::*;

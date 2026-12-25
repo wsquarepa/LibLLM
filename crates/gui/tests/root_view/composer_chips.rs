@@ -59,7 +59,7 @@ async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut 
             .expect("the persona picture is stored");
     });
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     for (kind, name, expected) in [
         (Kind::Character, "Ada Lovelace", true),
@@ -95,7 +95,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
         })
         .expect("the chips have the persona picture")
     };
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let first = shown(&view, &visual);
     // Bytes that change under the same content key show up only if they are read again.
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
@@ -103,7 +103,7 @@ async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext)
         .execute("UPDATE personas SET picture_png = x'00'", [])
         .expect("the bytes are replaced");
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     assert!(Arc::ptr_eq(&first, &shown(&view, &visual)));
 }
@@ -218,7 +218,7 @@ async fn slash_clear_starts_a_blank_session_without_the_wizard(cx: &mut TestAppC
     let (startup, first) = startup_with_roles(&[]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
+    submit(&mut visual, "/clear");
 
     let created = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(created, first);
@@ -242,7 +242,7 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     save_chat_config(&server, Some(&persona_id(CHARLES_NAME)));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     let blank = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(blank, first);
@@ -285,7 +285,7 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     save_chat_config(&server, Some(&PersonaId::generate()));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
+    submit(&mut visual, "/clear");
     let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
 
     assert!(
@@ -363,7 +363,7 @@ async fn when_the_characters_cannot_be_listed_the_open_session_explains_its_role
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
@@ -398,7 +398,7 @@ async fn review_roles_opens_the_library_and_no_chip_menu(cx: &mut TestAppContext
     let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
 
@@ -559,7 +559,7 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
         sampling_option_selector(creative),
     );
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
@@ -579,7 +579,7 @@ async fn the_sampling_chip_never_shows_the_last_sessions_preset_for_the_next(
         SAMPLING_CHIP_SELECTOR,
         sampling_option_selector(creative),
     );
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     let labels = Rc::new(RefCell::new(Vec::new()));
     let seen = labels.clone();
@@ -1196,7 +1196,7 @@ async fn the_prompt_chip_shows_each_sessions_own_prompt(cx: &mut TestAppContext)
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Assistant");
@@ -1562,9 +1562,7 @@ async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
 
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.open_new_session(window, cx));
-    });
+    ask_for_a_session(&view, &mut visual);
     settle_stored_work(&mut visual);
 
     let second = open_id(&view, &visual).expect("a session is open");
@@ -1627,7 +1625,7 @@ async fn the_prompt_chip_names_no_prompt_while_another_sessions_prompts_load(
     let (startup, first, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let chips = composer_chips(&view, &visual);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let record = seen.clone();

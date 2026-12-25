@@ -441,7 +441,7 @@ fn open_chat_with_unreadable_persona(
     let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     store_preset(&stored_database(), PRECISE_PRESET, 0.3);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);

@@ -228,7 +228,7 @@ async fn slash_clear_creates_opens_and_stores_a_session(cx: &mut TestAppContext)
     let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
+    submit(&mut visual, "/clear");
 
     let stored = stored_sessions();
     assert_eq!(stored.len(), 2);

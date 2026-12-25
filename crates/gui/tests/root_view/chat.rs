@@ -1101,7 +1101,7 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
         .expect("the prompt is counted");
     assert!(with_history > 700, "{with_history}");
 
-    submit(&mut visual, "/clear");
+    new_blank_chat(&view, &mut visual);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| {
             view.open_session_id().is_some_and(|open| open != id)

@@ -1291,7 +1291,7 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
         db.set_persona_picture(&persona_id(CHARLES_NAME), picture)
             .expect("the persona picture is stored");
     });
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let chip_pictures =
         [(Kind::Character, ADA_NAME), (Kind::Persona, CHARLES_NAME)].map(|(kind, slug)| {
             let shown = chips_value(&view, &visual, |chips| {

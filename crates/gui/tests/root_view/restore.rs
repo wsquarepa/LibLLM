@@ -1015,7 +1015,7 @@ async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &stream.api_url, encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     type_message(&mut visual, "Tell me a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Once");

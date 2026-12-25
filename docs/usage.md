@@ -92,7 +92,7 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 
 The line under the composer says what Enter does now, such as send, save an open edit, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
 
-A message that is not sent belongs to its session, or to the start screen. It waits there, with its files, while you look at another session. It is not stored, so closing the window over one is refused once and says where it is. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
+A message that is not sent belongs to its session, or to the start screen. It waits there, with its files, while you look at another session. It is not stored, so closing the window over one is refused once and says where it is. When a restored or replaced database no longer has the open session, its message moves to the start screen. If another message waits there, it is shown in a notification instead, like the messages of other sessions that are gone.
 
 The three chips beside Send open World books, Sampling preset and Prompt, in that order. The World books chip shows how many books apply to the session. Its tooltip also reports how many entries were active in the last turn when there were any. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
 

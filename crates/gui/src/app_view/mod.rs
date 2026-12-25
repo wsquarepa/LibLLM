@@ -529,6 +529,7 @@ impl AppView {
             if view.open.is_some() || view.sessions_opening.is_some() {
                 view.show_sessions(Opening::Nothing, cx);
             }
+            view.chat.update(cx, |chat, _| chat.keep_start_draft());
             view.focus_shown_chat(window, cx);
         });
     }

@@ -305,6 +305,11 @@ impl ChatView {
                 .children(note.map(|note| note.flex_shrink_0()))
                 .children(failure.map(|failure| failure.flex_shrink_0()))
                 .children(unavailable.take())
+                .children(
+                    self.refusal_lines(cx)
+                        .into_iter()
+                        .map(|line| line.flex_shrink_0()),
+                )
                 .child(headline().flex_shrink_0());
             (Some(layer), None)
         } else {
@@ -369,7 +374,12 @@ impl ChatView {
     fn composer_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let start = self.on_start_screen();
         let paste = self.paste_row(cx);
-        let attachments = self.attachment_area(cx);
+        let refusals = if start {
+            Vec::new()
+        } else {
+            self.refusal_lines(cx)
+        };
+        let attachments = self.attachment_area(refusals, cx);
         let rows = if !start {
             DOCKED_ROWS
         } else {

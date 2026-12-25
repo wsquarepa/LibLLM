@@ -9,14 +9,14 @@ use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
 use adamantine_core::session::{Message, MessageTree, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS, TOGGLE_SIDEBAR_KEYS};
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR,
-    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
-    DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR,
-    UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector, author_selector,
-    body_selector, display_rules_badge_selector, drawer_name_selector, drawer_row_selector,
-    edit_selector, header_portrait_selector, message_selector, shown_actions_selector,
-    thumbnail_selector,
+    ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, CHAT_ERROR_SELECTOR,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
+    NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR,
+    STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
+    author_selector, body_selector, display_rules_badge_selector, drawer_name_selector,
+    drawer_row_selector, edit_selector, header_portrait_selector, message_selector,
+    shown_actions_selector, thumbnail_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -647,7 +647,7 @@ async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draf
         paste_into_composer(&mut visual, text);
         assert_eq!(start_places(&mut visual), fixed);
 
-        let (_files, paths) = files_on_disk(&[("notes.txt", "For later")]);
+        let (directory, paths) = files_on_disk(&[("notes.txt", "For later")]);
         attach(&mut visual, &paths);
         wait_until(&mut visual, |visual| {
             chat_value(&view, visual, |chat, _| {
@@ -666,6 +666,14 @@ async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draf
             bounds_of(&mut visual, ATTACHMENTS_SELECTOR).bottom()
                 <= bounds_of(&mut visual, SEND_SELECTOR).top()
         );
+
+        attach(&mut visual, &[directory.path().join("gone.md")]);
+        wait_until(&mut visual, |visual| {
+            chat_value(&view, visual, |chat, _| chat.attach_refusals().len() == 1)
+        });
+        assert_eq!(start_places(&mut visual), fixed);
+        let refusal = bounds_of(&mut visual, ATTACH_REFUSAL_SELECTOR);
+        assert!(refusal.bottom() <= fixed[0].top(), "{refusal:?} {fixed:?}");
 
         stored_database()
             .execute_batch(

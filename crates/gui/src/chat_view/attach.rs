@@ -10,8 +10,8 @@ use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, PathPromptOptions, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -351,11 +351,34 @@ impl ChatView {
         })
     }
 
-    /// The thumbnails of the files attached to the draft and the refusals since the last
-    /// attach, or nothing while there are neither.
-    pub(super) fn attachment_area(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// The refusals since the last attach, a line each.
+    pub(super) fn refusal_lines(&self, cx: &App) -> Vec<Stateful<Div>> {
+        let danger = cx.theme().danger;
+        self.attachments
+            .refusals()
+            .iter()
+            .enumerate()
+            .map(|(index, refusal)| {
+                div()
+                    .id(("chat-attach-refusal", index))
+                    .debug_selector(|| ATTACH_REFUSAL_SELECTOR.to_owned())
+                    .role(gpui::Role::Alert)
+                    .aria_label(refusal.clone())
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(danger)
+                    .child(refusal.clone())
+            })
+            .collect()
+    }
+
+    /// The thumbnails of the files attached to the draft with `refusals` under them, or nothing
+    /// while there are neither.
+    pub(super) fn attachment_area(
+        &self,
+        refusals: Vec<Stateful<Div>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let entries = self.attachments.entries();
-        let refusals = self.attachments.refusals();
         if entries.is_empty() && refusals.is_empty() {
             return None;
         }
@@ -364,17 +387,6 @@ impl ChatView {
             .enumerate()
             .map(|(index, entry)| self.thumbnail(index, entry, cx))
             .collect();
-        let danger = cx.theme().danger;
-        let refusal_lines = refusals.iter().enumerate().map(|(index, refusal)| {
-            div()
-                .id(("chat-attach-refusal", index))
-                .debug_selector(|| ATTACH_REFUSAL_SELECTOR.to_owned())
-                .role(gpui::Role::Alert)
-                .aria_label(refusal.clone())
-                .text_size(SECONDARY_SIZE)
-                .text_color(danger)
-                .child(refusal.clone())
-        });
         Some(
             v_flex()
                 .debug_selector(|| ATTACHMENTS_SELECTOR.to_owned())
@@ -392,7 +404,7 @@ impl ChatView {
                             .children(thumbnails),
                     )
                 })
-                .children(refusal_lines),
+                .children(refusals),
         )
     }
 
@@ -403,10 +415,14 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let view = cx.entity();
+        let start = self.on_start_screen();
         let files = self.attachments.thumbnails();
         let revealed = self.revealed_file.clone();
         let scroll = self.files_scroll.clone();
         move |drawn, window, cx| {
+            if !start {
+                return;
+            }
             let focused = files.iter().position(|file| file.is_focused(window));
             let file = focused.map(|index| files[index].clone());
             if file == revealed {

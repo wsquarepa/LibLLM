@@ -2604,6 +2604,12 @@ mod tests {
             chat.show(Some(session("other", Vec::new())), window, cx);
             assert_eq!(chat.composer_text(cx), "");
 
+            chat.show(None, window, cx);
+            chat.send_start_draft_to("left".to_owned());
+            chat.keep_start_draft();
+            chat.show(Some(session("left", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "");
+
             chat.send_start_draft_to("created".to_owned());
             chat.show(Some(session("created", Vec::new())), window, cx);
             assert_eq!(chat.composer_text(cx), "Typed in none");

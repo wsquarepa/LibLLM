@@ -96,6 +96,12 @@ impl ChatView {
         self.start_draft_for = Some(id);
     }
 
+    /// Takes in that the user stays on the start screen, so the session created from it does not
+    /// take what is typed there from now on.
+    pub(crate) fn keep_start_draft(&mut self) {
+        self.start_draft_for = None;
+    }
+
     /// Drops what is not stored of session `id`, which the user deleted.
     pub(crate) fn forget_deleted(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown().is_some_and(|shown| shown.id == id) {

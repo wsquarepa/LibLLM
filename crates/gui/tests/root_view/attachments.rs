@@ -2305,6 +2305,9 @@ async fn a_long_name_is_cut_and_the_token_count_beside_it_never_is(cx: &mut Test
         count.left() > chip.left() && count.right() <= chip.right(),
         "{count:?} {chip:?}"
     );
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let (before, after) = (chip.left() - card.left(), card.right() - chip.right());
+    assert!(after >= before, "{chip:?} {card:?}");
 }
 
 #[gpui::test]

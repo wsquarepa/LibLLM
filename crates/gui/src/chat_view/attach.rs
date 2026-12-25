@@ -512,6 +512,7 @@ impl ChatView {
                 view.open_thumbnail(&opened, window, cx);
             }))
             .h(THUMBNAIL_HEIGHT)
+            .min_w_0()
             .max_w(THUMBNAIL_MAX_WIDTH)
             .px(THUMBNAIL_PADDING_X)
             .gap(THUMBNAIL_GAP)

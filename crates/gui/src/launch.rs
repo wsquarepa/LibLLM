@@ -118,16 +118,18 @@ pub fn acquire(target: &Target) -> Startup {
             })
         }
         Err(error) => {
-            let mut message = error_chain(&error);
-            if let DataDirError::Lock(WriterLockError::Held { data_dir, pid }) = &error {
-                message = held_message(data_dir, *pid);
-                match single_instance::request_focus(&target.dir) {
-                    Ok(()) => return Startup::FocusedRunningInstance,
-                    Err(refusal) => {
-                        tracing::info!(error = %error_chain(&refusal), "launch.focus_unavailable");
+            let message = match &error {
+                DataDirError::Lock(WriterLockError::Held { data_dir, pid }) => {
+                    match single_instance::request_focus(&target.dir) {
+                        Ok(()) => return Startup::FocusedRunningInstance,
+                        Err(refusal) => {
+                            tracing::info!(error = %error_chain(&refusal), "launch.focus_unavailable");
+                        }
                     }
+                    held_message(data_dir, *pid)
                 }
-            }
+                error => error_chain(error),
+            };
             let retry = matches!(error, DataDirError::Lock(_)).then(|| target.clone());
             Startup::Failed(Failure { message, retry })
         }

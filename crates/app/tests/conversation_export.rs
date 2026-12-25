@@ -545,7 +545,7 @@ fn a_session_without_a_card_keeps_its_placeholders_raw_under_neutral_labels() {
 }
 
 #[test]
-fn a_session_with_neither_card_nor_persona_is_a_conversation() {
+fn a_session_with_neither_card_nor_persona_is_a_session() {
     let (_dir, mut db) = database();
     let id = store_session(&mut db, Session::default(), &placeholders());
 

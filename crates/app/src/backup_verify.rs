@@ -79,7 +79,7 @@ impl VerifyFinding {
                 return line("is missing its file");
             }
             // The point is in the index, so this is about the base it needs.
-            VerifyProblem::Chain(_) => "cannot be restored until you run Rebuild index",
+            VerifyProblem::Chain(_) => "cannot be restored unless Rebuild index repairs it",
             VerifyProblem::Point(VerifyError::Passkey(_)) => {
                 "cannot be restored without the passkey it was made with"
             }
@@ -523,7 +523,7 @@ mod tests {
             lines,
             [
                 line(0, "is missing its file"),
-                line(1, "cannot be restored until you run Rebuild index"),
+                line(1, "cannot be restored unless Rebuild index repairs it"),
                 cause
             ]
         );

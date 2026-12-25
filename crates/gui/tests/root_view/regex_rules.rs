@@ -147,9 +147,9 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "american-spelling, on, Display · Assistant",
-            "broken, on, Display · User, invalid pattern",
-            "shout, off, Display, Prompt receive · Assistant",
+            "american-spelling, on, Display for Assistant",
+            "broken, on, Display for User, invalid pattern",
+            "shout, off, Display, Prompt receive for Assistant",
         ]
     );
     // The ordered list's row, which takes the focus, carries the label and wraps the rule's row.
@@ -172,7 +172,7 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
     type_into_focus(&mut visual, "SHO");
     assert_eq!(
         row_labels(&view, &visual),
-        ["shout, off, Display, Prompt receive · Assistant"]
+        ["shout, off, Display, Prompt receive for Assistant"]
     );
     press(&mut visual, "ctrl-a backspace");
 
@@ -207,7 +207,7 @@ async fn space_turns_the_focused_rule_on_and_off_and_the_chat_shows_it_at_once(
 
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "american-spelling, off, Display · Assistant"
+        "american-spelling, off, Display for Assistant"
     );
     assert!(!stored_rules()[0].2);
     assert_eq!(shown_texts(&view, &visual), SHOWN_AS_STORED);
@@ -244,7 +244,7 @@ async fn a_duplicate_is_a_disabled_copy_directly_below_its_rule(cx: &mut TestApp
     );
     assert_eq!(
         row_labels(&view, &visual)[1],
-        "american-spelling (copy), off, Display · Assistant"
+        "american-spelling (copy), off, Display for Assistant"
     );
     assert_eq!(selected_row(&view, &visual), Some(stored_ids()[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -348,7 +348,7 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
 
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "american-spelling, on, Display · Assistant"
+        "american-spelling, on, Display for Assistant"
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
@@ -427,7 +427,7 @@ async fn alt_up_moves_the_focused_rule_says_where_it_landed_and_the_chat_applies
     assert!(rendered(&mut visual, "Moved to position 1 of 3").is_some());
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "hue, on, Display · Assistant"
+        "hue, on, Display for Assistant"
     );
     assert_eq!(selected_row(&view, &visual), Some(ids[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -565,8 +565,8 @@ async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "hue, off, Display · Assistant",
-            "shout, off, Display, Prompt receive · Assistant",
+            "hue, off, Display for Assistant",
+            "shout, off, Display, Prompt receive for Assistant",
         ]
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
@@ -590,8 +590,8 @@ async fn a_failed_move_shows_the_rules_as_they_are_stored(cx: &mut TestAppContex
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "american-spelling, on, Display · Assistant",
-            "shout, off, Display, Prompt receive · Assistant",
+            "american-spelling, on, Display for Assistant",
+            "shout, off, Display, Prompt receive for Assistant",
         ]
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
@@ -1312,10 +1312,10 @@ async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "broken, on, Display · Assistant, invalid pattern",
-            "also-broken, on, Display · Assistant, invalid pattern",
-            "disabled-broken, off, Display · Assistant, invalid pattern",
-            "fine, on, Display · Assistant",
+            "broken, on, Display for Assistant, invalid pattern",
+            "also-broken, on, Display for Assistant, invalid pattern",
+            "disabled-broken, off, Display for Assistant, invalid pattern",
+            "fine, on, Display for Assistant",
         ]
     );
 }

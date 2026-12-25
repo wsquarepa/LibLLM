@@ -1362,7 +1362,7 @@ async fn an_instruct_preset_saved_from_its_editor_is_stored_without_blank_stop_r
     assert_eq!(after.system_same_as_user, !before.system_same_as_user);
     assert_eq!(after.input_sequence, before.input_sequence);
     assert!(
-        row_labels(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        row_labels(&view, &visual).contains(&"ChatML, Edited built-in".to_owned()),
         "{:?}",
         row_labels(&view, &visual)
     );
@@ -1707,7 +1707,7 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
     );
     assert_eq!(
         row_labels(&view, &visual),
-        ["Default, Default, Built-in \u{b7} edited"]
+        ["Default, Default, Edited built-in"]
     );
 }
 
@@ -1826,7 +1826,7 @@ async fn restore_built_in_shows_only_on_an_edited_built_in_and_clears_its_badge_
         preset_store::save(db, chatml_id(), &edited_chatml()).unwrap();
     });
     assert!(
-        row_labels(&view, &visual).contains(&"ChatML, Built-in \u{b7} edited".to_owned()),
+        row_labels(&view, &visual).contains(&"ChatML, Edited built-in".to_owned()),
         "{:?}",
         row_labels(&view, &visual)
     );

@@ -236,7 +236,7 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
         summary(&view, &visual).as_deref(),
         Some("Creating a group chat with 3 characters as Charles")
     );
-    assert_eq!(readings(&view, &visual), ["50% · 33% share"; 3]);
+    assert_eq!(readings(&view, &visual), ["50%, 33% share"; 3]);
     assert_eq!(mode(&view, &visual), ChatMode::ActionValue);
     keys(&mut visual, "enter down enter");
 
@@ -246,7 +246,7 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
     keys(&mut visual, "tab left");
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 75% share", "0% · 0% share", "33% · 25% share"]
+        ["100%, 75% share", "0%, 0% share", "33%, 25% share"]
     );
 
     keys(&mut visual, "tab down");
@@ -326,7 +326,7 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
     click_slider_end(&mut visual, 0);
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 67% share", "50% · 33% share"]
+        ["100%, 67% share", "50%, 33% share"]
     );
 }
 
@@ -349,7 +349,7 @@ async fn going_back_to_change_the_cast_keeps_the_choices_made_for_the_rest(
 
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 50% share", "50% · 25% share", "50% · 25% share"]
+        ["100%, 50% share", "50%, 25% share", "50%, 25% share"]
     );
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
     keys(&mut visual, primary_enter());

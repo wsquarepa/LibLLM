@@ -314,7 +314,7 @@ impl Library {
         let origin = match entry.origin {
             Origin::Authored => None,
             Origin::BuiltIn => Some("Built-in"),
-            Origin::EditedBuiltIn => Some("Built-in \u{b7} edited"),
+            Origin::EditedBuiltIn => Some("Edited built-in"),
         };
         let badges: Vec<_> = [
             is_default.then_some("Default"),

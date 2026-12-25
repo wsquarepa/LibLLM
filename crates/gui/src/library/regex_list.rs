@@ -54,11 +54,11 @@ fn joined<'a>(labels: impl Iterator<Item = &'a str>, none: &'a str) -> String {
     }
 }
 
-/// The rule's scopes, then its targets: "Display, Prompt receive · Assistant".
+/// The rule's scopes, and whose messages they apply to: "Display, Prompt receive for Assistant".
 pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
     let scopes = joined(rule.scopes.iter().copied().map(scope_label), "No scope");
-    let targets = joined(rule.targets.iter().copied().map(target_label), "No target");
-    format!("{scopes} · {targets}")
+    let targets = joined(rule.targets.iter().copied().map(target_label), "no target");
+    format!("{scopes} for {targets}")
 }
 
 /// A stored rule, with whether its pattern compiles, worked out once as it is listed, and the
@@ -70,7 +70,7 @@ pub(super) struct ListedRule {
 }
 
 impl ListedRule {
-    /// What a screen reader says for the row: "shout, off, Display · Assistant", ending in
+    /// What a screen reader says for the row: "shout, off, Display for Assistant", ending in
     /// ", invalid pattern" for a pattern that does not compile.
     pub(super) fn label(&self) -> String {
         let rule = &self.stored.rule;
@@ -368,8 +368,11 @@ mod tests {
                 &[Scope::Export, Scope::Display, Scope::PromptRecv],
                 &[Target::Summary, Target::User],
             )),
-            "Display, Prompt receive, Export · User, Summary"
+            "Display, Prompt receive, Export for User, Summary"
         );
-        assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope · No target");
+        assert_eq!(
+            scopes_and_targets(&rule(&[], &[])),
+            "No scope for no target"
+        );
     }
 }

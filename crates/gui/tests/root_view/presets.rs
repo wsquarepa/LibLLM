@@ -42,20 +42,23 @@ use adamantine_gui::library::instruct_editor::{
 use adamantine_gui::library::reasoning_editor::{
     REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor,
 };
-use adamantine_gui::library::row_list::RENAME_ERROR_SELECTOR;
+use adamantine_gui::library::row_list::{
+    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, RENAME_ERROR_SELECTOR,
+};
 use adamantine_gui::library::sampling_editor::{
     EDITOR_RESET_SELECTOR, SamplingEditor, slider_selector,
 };
-use adamantine_gui::library::toolbar::GLOBAL_PRESET_RESTORE_DELETED_SELECTOR;
 use adamantine_gui::library::turn_prompt_preview::{PreviewSourceKind, TurnPromptPreviewPane};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR,
-    object_selector, rail_selector,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR, Kind,
+    NEW_SELECTOR as LIBRARY_NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -1996,11 +1999,27 @@ async fn restore_deleted_built_ins_shows_only_while_one_is_missing_and_brings_it
         rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR),
         None
     );
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
     click(&mut visual, instruct_row(chatml_id()));
     click(&mut visual, action(Kind::InstructPreset, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
     assert!(!row_labels(&view, &visual).contains(&"ChatML, Built-in".to_owned()));
+    assert_eq!(
+        bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR),
+        filter,
+        "the toolbar stays as it was"
+    );
+    let last_row = builtin_instruct_presets()
+        .iter()
+        .filter(|preset| preset.id != chatml_id())
+        .map(|preset| bounds_of(&mut visual, instruct_row(preset.id)).bottom())
+        .fold(px(0.), Pixels::max);
+    let restore = bounds_of(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
+    assert!(
+        restore.top() >= last_row && restore.top() - last_row < px(16.),
+        "the button follows the last row: {restore:?} after {last_row:?}"
+    );
 
     click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
     wait_for_global_presets(&view, &mut visual);

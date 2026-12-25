@@ -1,5 +1,4 @@
-//! The bar over the cards or rows, with the filter, Import…, New and, for the presets that have
-//! built-ins to restore, Restore deleted built-ins, and what a kind that holds
+//! The bar over the cards or rows, with the filter, Import… and New, and what a kind that holds
 //! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
 //! filter keeps its room beside both.
 
@@ -9,14 +8,11 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::grid::Layout;
-use super::request::LibraryRequest;
 use super::{
     EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Library, LibraryEvent, NEW_SELECTOR,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
-
-pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 const GAP: Pixels = px(8.);
 
@@ -71,24 +67,6 @@ impl Library {
         ))
     }
 
-    /// Restore deleted built-ins, while the list of an instruct, context or reasoning preset kind
-    /// lacks one of the kind's built-ins.
-    fn restore_deleted_button(&self, icon_only: bool, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        self.restorable_kind().map(|kind| {
-            toolbar_button(
-                GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
-                IconName::RotateCcw,
-                "Restore deleted built-ins",
-                icon_only,
-                |button| {
-                    button.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(LibraryRequest::RestoreDeleted(kind).into());
-                    }))
-                },
-            )
-        })
-    }
-
     pub(super) fn toolbar(&self, layout: Layout, cx: &Context<Self>) -> impl IntoElement + use<> {
         let icon_only = layout == Layout::Narrow;
         h_flex()
@@ -101,7 +79,6 @@ impl Library {
                     .min_w_0()
                     .child(search_field(&self.filter, self.filter_label(), cx)),
             )
-            .children(self.restore_deleted_button(icon_only, cx))
             .children(self.import_button(icon_only, cx))
             .child(self.new_button(icon_only, cx))
     }

@@ -1,25 +1,30 @@
 //! The list of rows on show, drawn as a virtualized list box with the Library's row keys. Regex
 //! rules are drawn by [`regex_list`](super::regex_list) within the same list.
 
+use std::ops::Add;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    SharedString, Stateful, Window, div, prelude::*, size,
+    SharedString, Stateful, Window, div, prelude::*, px, size,
 };
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
 
 use super::actions::Act;
 use super::grid::Layout;
 use super::items::{Item, RowId};
+use super::request::LibraryRequest;
 use super::{EMPTY_SELECTOR, Kind, Library, OpenCard, ShowItemMenu};
+use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::{CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem};
 use crate::theme;
 
 /// Why the name typed into the row being renamed was refused.
 pub const RENAME_ERROR_SELECTOR: &str = "library-rename-error";
+pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 impl Library {
     fn move_row_cursor(
@@ -97,12 +102,32 @@ impl Library {
         cx.notify();
     }
 
-    /// The list on show, in a column `width` wide.
+    /// Restore deleted built-ins, while the list of an instruct, context or reasoning preset kind
+    /// lacks one of the kind's built-ins.
+    fn restore_deleted_button(&self, cx: &Context<Self>) -> Option<Div> {
+        self.restorable_kind().map(|kind| {
+            let button = labelled_button(
+                GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+                None,
+                "Restore deleted built-ins",
+                None,
+            )
+            .ghost()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(LibraryRequest::RestoreDeleted(kind).into());
+            }));
+            h_flex().flex_shrink_0().child(button)
+        })
+    }
+
+    /// The list on show, in a column `width` wide. Restore deleted built-ins follows its last row,
+    /// outside it so that its keys are its own.
     pub(super) fn row_list(&self, width: Pixels, layout: Layout, cx: &Context<Self>) -> AnyElement {
         let rules = self.browser.kind == Kind::RegexRule;
         let count = self.browser.shown().len();
         // The rows of the rules, not their list, are its tab stops.
         let tab_stop = count > 0 && !rules;
+        let restore = self.restore_deleted_button(cx);
         let list = v_flex()
             .id(SharedString::from(format!(
                 "library-{}-list",
@@ -113,7 +138,11 @@ impl Library {
             .role(Role::ListBox)
             .aria_label(self.browser.kind.label())
             .w_full()
-            .flex_1()
+            // As tall as its rows with something to follow them, else all the room.
+            .map(|list| match restore {
+                Some(_) => list.flex_initial(),
+                None => list.flex_1(),
+            })
             .min_h_0()
             .map(|list| theme::focus_ring(list, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
@@ -143,14 +172,25 @@ impl Library {
             let rows = status.unwrap_or_else(|| self.regex_rows(layout, cx));
             return self.regex_list(list, rows, cx);
         }
+        let followed = |list: Stateful<Div>, restore: Option<Div>| match restore {
+            None => list.into_any_element(),
+            Some(restore) => v_flex()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .child(restore)
+                .into_any_element(),
+        };
         if let Some(status) = status {
-            return list.child(status).into_any_element();
+            return followed(list.child(status), restore);
         }
-        let sizes = self
+        let sizes: Vec<_> = self
             .browser
             .shown()
             .map(|item| size(width, item.height()))
             .collect();
+        let rows_height = sizes.iter().map(|size| size.height).fold(px(0.), Add::add);
         let rows = v_virtual_list(
             cx.entity(),
             SharedString::from(format!("library-{}-rows", self.browser.kind.key())),
@@ -167,16 +207,23 @@ impl Library {
             .note()
             .filter(|_| self.browser.kind != Kind::WorldBook)
             .cloned();
-        list.child(rows)
-            .children(note.map(|note| {
-                div()
-                    .id("library-note")
-                    .role(Role::Status)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note)
-            }))
-            .into_any_element()
+        let rows = match restore {
+            Some(_) => div()
+                .h(rows_height)
+                .min_h_0()
+                .child(rows)
+                .into_any_element(),
+            None => rows.into_any_element(),
+        };
+        let list = list.child(rows).children(note.map(|note| {
+            div()
+                .id("library-note")
+                .role(Role::Status)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(note)
+        }));
+        followed(list, restore)
     }
 
     /// The list box option of the object at `position`.

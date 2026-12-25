@@ -537,8 +537,7 @@ impl ImportView {
         let unreadable = |row: &&Row| matches!(row.state, State::Unreadable(_));
         match self.rows.iter().filter(unreadable).count() {
             0 => None,
-            1 => Some("1 file will not be imported".to_owned()),
-            count => Some(format!("{count} files will not be imported")),
+            count => Some(format!("{count} will not be imported")),
         }
     }
 

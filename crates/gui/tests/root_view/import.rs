@@ -605,7 +605,7 @@ async fn the_footer_counts_the_files_left_out_before_the_import_and_nothing_move
 
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("2 files will not be imported")
+        Some("2 will not be imported")
     );
     let mut said = Vec::new();
     for window in [gpui::size(px(1200.), px(800.)), smallest] {
@@ -626,7 +626,7 @@ async fn the_footer_counts_the_files_left_out_before_the_import_and_nothing_move
     import_rows(&view, &mut visual);
     assert_eq!(
         import_status(&view, &visual).as_deref(),
-        Some("1 file will not be imported")
+        Some("1 will not be imported")
     );
     commit_import(&view, &mut visual);
     assert_eq!(
@@ -2255,6 +2255,11 @@ async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_impor
         RowState::Unreadable(reason) => reason.clone(),
         state => panic!("{:?} is not refused: {state:?}", row.name),
     };
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("2 will not be imported"),
+        "it counts the themes, not their one file"
+    );
     let numbered = reason(&rows[0]);
     assert!(
         numbered.contains("`name` 5"),

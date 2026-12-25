@@ -65,8 +65,8 @@ pub use self::row_operation::{
 };
 pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
-pub(crate) use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
+pub(crate) use self::text::{blocking_text, write_failure_text};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{dialog_size, room, tab_stop_focus};
@@ -546,6 +546,8 @@ pub struct SettingsModal {
     full_check: bool,
     /// How the last operation of each of the rows that run one ended.
     results: Vec<(Row, RowResult)>,
+    /// The row whose action a refused setting or a failed write kept from starting, and why.
+    not_started: Option<(Row, SharedString)>,
     /// What no row owns: how a restore or a database replace ended, or why something else did not
     /// happen. The header, which every page shows, says it until a newer one takes its place or
     /// a write of settings ends it.
@@ -683,6 +685,7 @@ impl SettingsModal {
             full_check: false,
             notice: None,
             results: Vec::new(),
+            not_started: None,
             operation: None,
             texts,
             focus: cx.focus_handle(),
@@ -1171,6 +1174,13 @@ impl SettingsModal {
                 entry.refusal = refusal.map(Refusal::of);
             }
         }
+        let tried_again = self
+            .not_started
+            .as_ref()
+            .is_some_and(|(row, _)| asked.iter().any(|name| row.reads(name)));
+        if tried_again {
+            self.not_started = None;
+        }
         cx.notify();
     }
 
@@ -1222,6 +1232,19 @@ impl SettingsModal {
         Some(&self.row_refusal(row)?.full)
     }
 
+    /// Why the action of `row` was not started, as the row says it, until it is tried again or a
+    /// setting it reads is changed.
+    pub fn not_started(&self, row: Row) -> Option<&str> {
+        let (refused, reason) = self.not_started.as_ref()?;
+        (*refused == row).then_some(reason)
+    }
+
+    /// Says in `row` why its action was not started, in place of how it ended before.
+    pub(crate) fn refuse_action(&mut self, row: Row, reason: String, cx: &mut Context<Self>) {
+        self.begin_row(row, cx);
+        self.not_started = Some((row, reason.into()));
+    }
+
     /// [`Self::refusal`] as the row itself says it.
     pub fn refusal_in_row(&self, row: Row) -> Option<&str> {
         Some(&self.row_refusal(row)?.in_row)
@@ -1233,6 +1256,7 @@ impl SettingsModal {
     }
 
     pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {
+        self.begin_row(Row::TestConnection, cx);
         self.test = ConnectionTest::Running;
         cx.notify();
     }

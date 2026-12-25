@@ -18,7 +18,9 @@ use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
-use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal, write_failure_text};
+use crate::settings_modal::{
+    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, write_failure_text,
+};
 use crate::{theme, tokio_bridge};
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
@@ -455,7 +457,7 @@ impl AppView {
             }
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
             SettingsEvent::TestConnection => {
-                self.commit_typed_inputs(Self::probe_connection, window, cx);
+                self.commit_typed_inputs(Row::TestConnection, Self::probe_connection, window, cx);
             }
             SettingsEvent::ForgetDismissedTemplates => self.forget_dismissed_templates(cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
@@ -463,7 +465,10 @@ impl AppView {
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
-                self.commit_typed_inputs(|view, _, cx| view.back_up_now(cx), window, cx);
+                let back_up = |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    view.back_up_now(cx);
+                };
+                self.commit_typed_inputs(Row::BackUpNow, back_up, window, cx);
             }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
@@ -492,10 +497,12 @@ impl AppView {
     /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
     /// a press on a button does not move the focus, so the input being typed in has not
     /// committed its text by being left. Runs `then` once everything is written, along with every
-    /// change asked for before. When one is not saved, `then` does not run, and Settings' header
-    /// says so: the row with the reason may be in another section.
+    /// change asked for before. When the file cannot be written, or a setting that the action of
+    /// `row` reads is refused, `then` does not run, and `row` says why: the field with the
+    /// reason may be in another section. A closed Settings leaves it to the sidebar.
     fn commit_typed_inputs(
         &mut self,
+        row: Row,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -510,11 +517,17 @@ impl AppView {
         }
         self.apply_settings(
             changes,
-            |view, written, window, cx| match written {
-                Ok(()) => then(view, window, cx),
-                Err(error) => {
-                    let message = format!("Not started: {}", write_failure_text(&error));
-                    view.show_settings_error(message, cx);
+            move |view, written, window, cx| {
+                let blocked = written.err().and_then(|error| blocking_text(&error, row));
+                let Some(reason) = blocked else {
+                    return then(view, window, cx);
+                };
+                let message = format!("Not started: {reason}");
+                match view.settings_modal() {
+                    Some(modal) => {
+                        modal.update(cx, |modal, cx| modal.refuse_action(row, message, cx));
+                    }
+                    None => view.show_settings_error(message, cx),
                 }
             },
             window,

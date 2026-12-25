@@ -928,6 +928,37 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
     );
 }
 
+fn not_started(view: &Entity<AppView>, visual: &VisualTestContext, row: Row) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.not_started(row).map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+async fn a_refused_value_the_test_does_not_read_does_not_keep_it_from_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    type_into(&mut visual, per_file, "abc");
+    click(&mut visual, section_selector(Section::Connection));
+
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    let settings = settings_modal(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        settings.read_with(visual, |s, _| *s.connection_test() != ConnectionTest::Idle)
+    });
+
+    assert_eq!(not_started(&view, &visual, Row::TestConnection), None);
+    assert_eq!(settings_error(&view, &visual), None);
+    assert!(
+        refusal(&view, &visual, Row::Number(NumberSetting::PerFileBytes)).is_some(),
+        "the field keeps its own message"
+    );
+}
+
 /// Presses "Test connection" and returns the report once it has arrived.
 fn test_the_connection(view: &Entity<AppView>, visual: &mut VisualTestContext) -> ConnectionTest {
     let settings = settings_modal(view, visual);
@@ -1271,11 +1302,19 @@ async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert_eq!(error, "API URL must start with http:// or https://");
-    let not_run = settings_error(&view, &visual).expect("the header says the test did not run");
     assert_eq!(
-        not_run,
-        "Not started: API URL must start with http:// or https://"
+        not_started(&view, &visual, Row::TestConnection).as_deref(),
+        Some("Not started: API URL must start with http:// or https://")
     );
+    assert!(
+        rendered(
+            &mut visual,
+            leak(settings_status_selector(Row::TestConnection))
+        )
+        .is_some(),
+        "the row of the pressed button says it"
+    );
+    assert_eq!(settings_error(&view, &visual), None);
     let saved = saved_config();
     assert_eq!(saved.api_url, None);
     assert_eq!(

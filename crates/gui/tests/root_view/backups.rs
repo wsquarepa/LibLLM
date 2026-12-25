@@ -16,10 +16,10 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUPS_ENABLED_SELECTOR,
-    BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE,
-    NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section,
-    VERIFY_SELECTOR, backup_point_selector, number_selector, restore_selector, section_selector,
-    settings_row_selector,
+    BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
+    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
+    backup_point_selector, number_selector, restore_selector, section_selector,
+    settings_row_selector, settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -994,9 +994,7 @@ async fn back_up_now_uses_the_retention_number_still_being_typed(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_from_running(
-    cx: &mut TestAppContext,
-) {
+async fn back_up_now_runs_past_a_refused_text_it_does_not_read(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = data_and_security_with_one_point(cx);
     click(&mut visual, section_selector(Section::Connection));
@@ -1006,20 +1004,42 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
     click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = settings_error(&view, &visual).expect("the header says why");
-    assert!(error.starts_with("Not started: API URL "), "{error}");
-    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+    assert_eq!(indexed_point_types_newest_first().len(), 2);
+    assert_eq!(settings_error(&view, &visual), None);
+}
 
+#[gpui::test]
+async fn back_up_now_says_in_its_row_which_retention_number_keeps_it_from_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    let keep_all = number_selector(NumberSetting::KeepAllDays);
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     draw_next_frame(&mut visual);
-    let line = bounds_of(&mut visual, NOTICE_SELECTOR);
-    let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
-    let close = bounds_of(&mut visual, CLOSE_SELECTOR);
+    scroll_settings_to(&mut visual, keep_all);
+    type_into(&mut visual, keep_all, "three");
+    let row = bounds_of(&mut visual, leak(settings_row_selector(Row::BackUpNow)));
+
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let reason = backup_note(&view, &visual).expect("the row says why");
     assert!(
-        line.size.width >= px(190.) && details.right() <= line.right(),
-        "{line:?} has room for the reason beside {details:?}"
+        reason.starts_with("Not started: Keep all (days) must be "),
+        "{reason}"
     );
-    assert!(!details.intersects(&close), "{details:?} {close:?}");
+    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+    assert!(
+        rendered(&mut visual, leak(settings_status_selector(Row::BackUpNow))).is_some(),
+        "{reason}"
+    );
+    let after = bounds_of(&mut visual, leak(settings_row_selector(Row::BackUpNow)));
+    assert_eq!(after.size, row.size, "the line was reserved");
+
+    type_into(&mut visual, keep_all, "3");
+    assert_eq!(backup_note(&view, &visual), None, "the reason is gone");
 }
 
 #[gpui::test]

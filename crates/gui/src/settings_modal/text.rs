@@ -150,6 +150,22 @@ pub(crate) fn write_failure_text(error: &anyhow::Error) -> String {
     }
 }
 
+/// Why a write that failed with `error` keeps the action of `row` from starting, or `None` when
+/// it only refused settings that the action does not read.
+pub(crate) fn blocking_text(error: &anyhow::Error, row: Row) -> Option<String> {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => {
+            let texts: Vec<_> = refusals
+                .iter()
+                .filter(|refusal| row.reads(refusal.field()))
+                .map(refusal_text)
+                .collect();
+            (!texts.is_empty()).then(|| texts.join("; "))
+        }
+        Some(SettingsWriteError::Config(_)) | None => Some(write_failure_text(error)),
+    }
+}
+
 /// The input of a text setting.
 enum TextInput {
     Line(Entity<InputState>),

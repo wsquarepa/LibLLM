@@ -367,6 +367,18 @@ impl Row {
         }
     }
 
+    /// Whether the action of this row reads the setting called `field`, so that a refused value
+    /// of it keeps the action from starting.
+    pub(super) fn reads(self, field: &str) -> bool {
+        match self {
+            Row::TestConnection => {
+                field.starts_with("auth.") || matches!(field, "api_url" | "tls_skip_verify")
+            }
+            Row::BackUpNow => field.starts_with("backup."),
+            _ => false,
+        }
+    }
+
     fn matches(self, lowercase_query: &str) -> bool {
         [
             self.title(),

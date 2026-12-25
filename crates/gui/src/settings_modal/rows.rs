@@ -656,7 +656,9 @@ impl SettingsModal {
             | Row::RebuildIndex
             | Row::ReplaceDatabase
             | Row::ExportDatabase => self.operation_status(row),
-            Row::TestConnection => self.connection_status(),
+            Row::TestConnection => self
+                .not_started_status(row)
+                .or_else(|| self.connection_status()),
             _ => self.refusal_in_row(row).map(RowStatus::failed),
         };
         let action = match row {

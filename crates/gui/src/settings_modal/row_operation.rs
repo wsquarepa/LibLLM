@@ -88,6 +88,9 @@ impl SettingsModal {
     /// An operation of `row` is about to start: how the last one ended is cleared.
     pub(crate) fn begin_row(&mut self, row: Row, cx: &mut Context<Self>) {
         self.results.retain(|(shown, _)| *shown != row);
+        if self.not_started(row).is_some() {
+            self.not_started = None;
+        }
         cx.notify();
     }
 
@@ -154,10 +157,16 @@ impl SettingsModal {
     }
 
     /// What `row` says in place of its description, as an operation row: while an operation
-    /// runs, its progress or what it waits for, then how the last one ended.
+    /// runs, its progress or what it waits for, then why its own was not started or how it
+    /// ended.
     pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
         self.pending_status(row)
+            .or_else(|| self.not_started_status(row))
             .or_else(|| self.result(row).map(|result| result.status.clone()))
+    }
+
+    pub(super) fn not_started_status(&self, row: Row) -> Option<RowStatus> {
+        self.not_started(row).map(RowStatus::failed)
     }
 
     /// The file the last operation of `row` wrote, while the row says how it ended.

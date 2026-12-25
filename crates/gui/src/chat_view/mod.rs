@@ -67,7 +67,7 @@ pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::PendingWrite;
-pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
+pub use self::portrait_viewer::{PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR};
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 use self::row_edit::Editing;
 pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};

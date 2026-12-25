@@ -18,7 +18,7 @@ use crate::import::{
     ImportError, ImportItem, ImportKind, ImportObject, ImportSurface, ReadAs, kinds_reading_file,
     read_file,
 };
-pub use crate::pictures::{PictureError, encode_picture};
+pub use crate::pictures::{PictureError, encode_picture, picture_dimensions};
 use crate::sessions_store::{ChatRole, SessionStoreError, open_session};
 
 #[derive(Debug, thiserror::Error)]

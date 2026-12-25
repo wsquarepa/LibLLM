@@ -22,8 +22,7 @@ use gpui_component::dialog::DialogId;
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use super::work::run_blocking;
 use crate::confirm;
 use crate::settings_modal::Row;
@@ -90,7 +89,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_progress == CloseProgress::BackingUp {
+        if self.is_backing_up_to_close() {
             let report = rebuilt.keep_old();
             drop(operation);
             self.finish_rebuild(Ok(report), window, cx);

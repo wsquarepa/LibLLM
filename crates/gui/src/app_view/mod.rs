@@ -74,7 +74,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
 pub use self::closing::CLOSE_WITHOUT_BACKUP_SELECTOR;
-use self::closing::{CloseProgress, CloseRequest};
+use self::closing::Closing;
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_DETAILS_SELECTOR,
@@ -270,11 +270,9 @@ pub struct AppView {
     portraits: PortraitCache,
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
-    close_progress: CloseProgress,
+    closing: Closing,
     /// What the last close request asked or reported, which may be closed by now.
     close_dialog: Option<DialogId>,
-    /// A close requested while the database was lent, answered once it is back.
-    held_close: Option<CloseRequest>,
     /// The reads and writes under way.
     work: Work,
     /// The one data operation that may run at a time.
@@ -451,9 +449,8 @@ impl AppView {
             portraits: PortraitCache::default(),
             chat,
             pending_geometry_save: None,
-            close_progress: CloseProgress::NotStarted,
+            closing: Closing::default(),
             close_dialog: None,
-            held_close: None,
             work: Work::default(),
             data_operations: DataOperations::default(),
             backup_points_reading: None,

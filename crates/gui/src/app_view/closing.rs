@@ -20,8 +20,9 @@ pub const CLOSE_WITHOUT_BACKUP_SELECTOR: &str = "close-without-backup";
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
 /// without a backup waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CloseProgress {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CloseProgress {
+    #[default]
     NotStarted,
     BackingUp,
     /// The backup was written, or the user goes without one; the next close request closes.
@@ -31,9 +32,10 @@ pub(super) enum CloseProgress {
     FinishingWrites,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CloseRequest {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CloseRequest {
     /// The user asked for it.
+    #[default]
     Interactive,
     Signal,
 }
@@ -49,28 +51,47 @@ impl CloseRequest {
     }
 }
 
+/// One attempt to close the window. [`AppView::stay_open`] puts a new one in its place, so what
+/// belongs to an attempt ends with it.
+#[derive(Default)]
+pub(super) struct Closing {
+    /// Tells this attempt from the ones before it.
+    attempt: usize,
+    /// The requests made so far, joined.
+    request: CloseRequest,
+    progress: CloseProgress,
+    /// Whether the request waits for the database to come back from its loan.
+    held: bool,
+    /// What the user agreed to lose with the window.
+    given_up: Unkept,
+}
+
 impl AppView {
     /// Whether the window may close now, which quits the app with it. Once a data
     /// directory has been unlocked, the first request takes the end-of-session backup instead and
     /// closes when it is written. A backup that fails keeps the window open with a report, which
-    /// offers to close without one. A request while the backup is still being written closes at
-    /// once, so a slow backup never holds the app open.
+    /// offers to close without one. A further request while the backup is still being written closes
+    /// at once, so a slow backup never holds the app open, unless it finds something to ask about.
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
-    /// for that one to end, with the window open, and a further request closes at once. No
-    /// other operation can begin while it waits, so the wait ends with the one that runs. While
-    /// the database is lent to a worker that replaces it (see [`AppView::lend_database`]),
-    /// every further request is held instead, signals included, because closing mid-swap could
-    /// leave no database behind: it is answered once the database is back. So is one made while the
-    /// directory is set up on a first run, or opened with nothing to type.
+    /// for that one to end, with the window open. No other operation can begin while it waits, so
+    /// the wait ends with the one that runs. While the database is lent to a worker that replaces
+    /// it (see [`AppView::lend_database`]), every further request is held instead, signals
+    /// included, because closing mid-swap could leave no database behind: it is answered once the
+    /// database is back. So is one made while the directory is set up on a first run, or opened
+    /// with nothing to type.
     ///
     /// A note typed in the open Prompt menu is stored before the window goes, and so are what was
     /// typed in Settings and what has arrived of a reply, which is stopped: before the backup is
     /// taken, or, when none is, before the window closes, which then waits for the writes under
-    /// way. A further request while it waits closes at once. An interactive request that finds an
-    /// edit or a reply that is not stored on screen, or a message not sent anywhere, keeps the
+    /// way. An interactive request, the first or a further one, that finds an edit or a reply on
+    /// screen that is neither stored nor being stored, or a message not sent anywhere, keeps the
     /// window open and asks whether to discard it. Discarding makes the request again, which goes
     /// on without what the question named and asks again about anything else.
+    ///
+    /// Whatever is asked, here or by the guard below, first ends the close that waits, with what
+    /// the user agreed to lose before ([`Self::stay_open`]): a question left unanswered or
+    /// cancelled leaves the window open for good. Only a signal is not taken back.
     ///
     /// A changed Library draft comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
@@ -91,6 +112,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_geometry_now(window, cx);
+        let request = self.closing.request.joined(request);
+        self.closing.request = request;
         if request == CloseRequest::Interactive {
             let library = self.library();
             if library.is_some_and(|library| library.read(cx).saves_to_close_window()) {
@@ -105,37 +128,29 @@ impl AppView {
             availability.pause();
         }
         if self.is_setting_up(cx) {
-            self.hold_close(request);
+            self.closing.held = true;
             return false;
         }
         // What is being written may be what is not stored yet, so that is waited for first. So is
         // the database, since the window takes no answer while it is lent.
         let begins = matches!(
-            self.close_progress,
+            self.closing.progress,
             CloseProgress::NotStarted | CloseProgress::BackupAttempted
         );
-        if begins
-            && !self.input_blocked()
-            && !self.work.is_writing()
-            && let Some(unkept) = self.unkept(request, cx)
+        if !(self.input_blocked() || begins && self.work.is_writing())
+            && let Some(unkept) = self.unkept(cx)
         {
-            self.stay_open_for(unkept, window, cx);
+            self.ask_to_discard(unkept, window, cx);
             return false;
         }
-        match self.close_progress {
+        match self.closing.progress {
             CloseProgress::NotStarted if self.unlocked() => {
-                self.start_close_backup(request, window, cx);
+                self.start_close_backup(window, cx);
                 false
             }
             _ if self.input_blocked() => {
                 tracing::info!(request = ?request, result = "held", "app_view.close");
-                self.hold_close(request);
-                false
-            }
-            CloseProgress::BackingUp | CloseProgress::FinishingWrites
-                if let Some(unkept) = self.unkept(request, cx) =>
-            {
-                self.ask_to_discard(unkept, window, cx);
+                self.closing.held = true;
                 false
             }
             CloseProgress::BackingUp => {
@@ -149,7 +164,7 @@ impl AppView {
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_unstored(window, cx);
                 if self.work.is_writing() {
-                    self.finish_after_writes(request, cx);
+                    self.finish_after_writes(cx);
                     return false;
                 }
                 true
@@ -157,8 +172,14 @@ impl AppView {
         }
     }
 
-    fn asks_before_closing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.asks_before(Leave::CloseWindow, window, cx)
+    /// Whether the unsaved-changes guard now asks about a Library draft, for which the window stays
+    /// open.
+    fn asks_before_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let asks = self.asks_before(Leave::CloseWindow, window, cx);
+        if asks {
+            self.stay_open(cx);
+        }
+        asks
     }
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
@@ -195,29 +216,27 @@ impl AppView {
                     .is_some_and(|settings| settings.read(cx).holds_uncommitted_text()))
     }
 
-    /// What `request` would lose and has not asked about. A signal asks nothing.
-    fn unkept(&self, request: CloseRequest, cx: &App) -> Option<Unkept> {
-        match request {
-            CloseRequest::Interactive => self.chat.read(cx).unkept(self.work.is_writing(), cx),
-            CloseRequest::Signal => None,
+    /// What the window has to stay open for: everything that closing it would lose, unless the user
+    /// agreed to lose all of it. A signal asks about nothing.
+    fn unkept(&self, cx: &App) -> Option<Unkept> {
+        if self.closing.request == CloseRequest::Signal {
+            return None;
         }
+        let unkept = self.chat.read(cx).unkept(cx);
+        (!unkept.is_within(&self.closing.given_up)).then_some(unkept)
     }
 
-    /// Takes back a close that would lose `unkept`, and asks about it.
-    fn stay_open_for(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
-        self.stay_open(cx);
-        self.ask_to_discard(unkept, window, cx);
-    }
-
-    /// Asks whether to close all the same, in place of what was asked about closing before.
+    /// Keeps the window open and asks whether to close all the same, in place of what was asked
+    /// about closing before.
     fn ask_to_discard(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
+        self.stay_open(cx);
         self.withdraw_close_dialog(window, cx);
         let question = self.what_closing_discards(&unkept, cx);
         let this = cx.weak_entity();
         let discard = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
-                view.chat.update(cx, |chat, _| chat.give_up(unkept.clone()));
+                view.closing.given_up = unkept.clone();
                 view.close_window(window, cx);
             })
             .ok();
@@ -229,6 +248,7 @@ impl AppView {
             window,
             cx,
             discard,
+            // The close is taken back already.
             |_, _| {},
         );
         self.close_dialog = Some(dialog);
@@ -283,16 +303,47 @@ impl AppView {
         )
     }
 
-    /// Takes back a close that cannot go through, so that the next request starts over. Call it
-    /// with no data operation held, since it reads the backup points again.
+    /// Ends the attempt to close, with everything that waits for it or was agreed to for it, so
+    /// that the window stays open and the next request starts over. Every question or report on
+    /// the way out calls it before it opens. Call it with no data operation held, since it reads
+    /// the backup points again.
     fn stay_open(&mut self, cx: &mut Context<Self>) {
-        self.close_progress = CloseProgress::NotStarted;
+        self.closing = Closing {
+            attempt: self.closing.attempt + 1,
+            ..Closing::default()
+        };
         if let Some(availability) = &self.focus_availability {
             availability.resume();
         }
         // A Settings opened while the close waited left the point list unread.
         self.load_backup_points(cx);
         cx.notify();
+    }
+
+    /// `then` for the attempt to close under way, to run later: once the window stays open instead,
+    /// what it was to be handed is dropped, and the backup points, whose reading that may have held
+    /// up, are read again.
+    fn while_closing<T, F>(
+        &self,
+        then: F,
+    ) -> impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + use<T, F>
+    where
+        F: FnOnce(&mut Self, T, &mut Window, &mut Context<Self>),
+    {
+        let attempt = self.closing.attempt;
+        move |view, handed, window, cx| {
+            if view.closing.attempt == attempt {
+                then(view, handed, window, cx);
+            } else {
+                drop(handed);
+                view.load_backup_points(cx);
+            }
+        }
+    }
+
+    /// Whether the window closes once its backup is taken.
+    pub(super) fn is_backing_up_to_close(&self) -> bool {
+        self.closing.progress == CloseProgress::BackingUp
     }
 
     /// Takes back a close whose backup failed for `error`, and offers to close without one, which
@@ -303,15 +354,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let given_up = std::mem::take(&mut self.closing.given_up);
         self.stay_open(cx);
         self.withdraw_close_dialog(window, cx);
-        let given_up = self.chat.update(cx, |chat, _| chat.keep_all());
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
-                view.chat
-                    .update(cx, |chat, _| chat.give_up(given_up.clone()));
-                view.close_progress = CloseProgress::BackupAttempted;
+                view.closing.given_up = given_up.clone();
+                view.closing.progress = CloseProgress::BackupAttempted;
                 view.close_window(window, cx);
             })
             .ok();
@@ -362,7 +412,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
         self.save_window_now(cx);
-        let backup_unfinished = match self.close_progress {
+        let backup_unfinished = match self.closing.progress {
             CloseProgress::NotStarted => self.unlocked(),
             CloseProgress::BackingUp => true,
             CloseProgress::BackupAttempted | CloseProgress::FinishingWrites => false,
@@ -400,41 +450,31 @@ impl AppView {
     /// Answers a close request held while the database was lent, now that it is back. A close
     /// backup already waiting takes the held request with it when it begins.
     pub(super) fn release_held_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_progress == CloseProgress::BackingUp {
-            return;
-        }
-        if let Some(request) = self.held_close.take() {
-            self.close(request, window, cx);
+        if !self.is_backing_up_to_close() && std::mem::take(&mut self.closing.held) {
+            self.close(self.closing.request, window, cx);
         }
     }
 
-    /// Finishes `request` once the writes under way are over, so that quitting never drops what the
+    /// Closes the window once the writes under way are over, so that quitting never drops what the
     /// user just changed. A further request closes at once.
-    fn finish_after_writes(&mut self, request: CloseRequest, cx: &mut Context<Self>) {
-        self.close_progress = CloseProgress::FinishingWrites;
-        self.after_writes(
-            move |view, window, cx| {
-                // The writes are over, so a request held for a loan is answered as one that
-                // follows an attempted backup, and not as a second request that closes at once.
-                view.close_progress = CloseProgress::BackupAttempted;
-                view.finish_close(request, window, cx);
-            },
-            cx,
-        );
+    fn finish_after_writes(&mut self, cx: &mut Context<Self>) {
+        self.closing.progress = CloseProgress::FinishingWrites;
+        let finish = self.while_closing(|view, (), window, cx| {
+            // The writes are over, so a request held for a loan is answered as one that
+            // follows an attempted backup, and not as a second request that closes at once.
+            view.closing.progress = CloseProgress::BackupAttempted;
+            view.finish_close(window, cx);
+        });
+        self.after_writes(move |view, window, cx| finish(view, (), window, cx), cx);
     }
 
-    /// Keeps `request` until the database is back from its loan.
-    fn hold_close(&mut self, request: CloseRequest) {
-        self.held_close = Some(self.held_close.map_or(request, |held| held.joined(request)));
-    }
-
-    /// Ends `request`, or holds it when the database went on loan meanwhile. What
+    /// Closes the window, or holds that when the database went on loan meanwhile. What
     /// [`Self::holds_unstored`] finds is stored first, and every write under way is waited for. A
     /// draft changed meanwhile keeps an interactive request from ending: the unsaved-changes guard
     /// asks about it, and discarding or saving it asks for the close again.
-    fn finish_close(&mut self, request: CloseRequest, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.input_blocked() {
-            self.hold_close(request);
+            self.closing.held = true;
             return;
         }
         let unstored = self.holds_unstored(cx);
@@ -442,18 +482,15 @@ impl AppView {
             self.hand_over_unstored(window, cx);
         }
         if unstored || self.work.is_writing() {
-            self.finish_after_writes(request, cx);
+            self.finish_after_writes(cx);
             return;
         }
-        if request == CloseRequest::Interactive && self.asks_before_closing(window, cx) {
-            if let Some(availability) = &self.focus_availability {
-                availability.resume();
-            }
-            cx.notify();
+        if self.closing.request == CloseRequest::Interactive && self.asks_before_closing(window, cx)
+        {
             return;
         }
-        match self.unkept(request, cx) {
-            Some(unkept) => self.stay_open_for(unkept, window, cx),
+        match self.unkept(cx) {
+            Some(unkept) => self.ask_to_discard(unkept, window, cx),
             None => window.remove_window(),
         }
     }
@@ -464,13 +501,8 @@ impl AppView {
     /// nothing partial is left (a rebuild already saving is waited for), and a long one would
     /// otherwise hold the close back. An open "Replace the backup index" is answered with Cancel,
     /// keeping the old index, for the same reason.
-    fn start_close_backup(
-        &mut self,
-        request: CloseRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_progress = CloseProgress::BackingUp;
+    fn start_close_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing.progress = CloseProgress::BackingUp;
         // Now rather than once the operation under way is over, so that nothing more is asked of
         // the model for a window that closes.
         self.chat.read(cx).end_generation();
@@ -478,16 +510,20 @@ impl AppView {
         self.keep_old_index_on_close(window, cx);
         cx.notify();
         let operations = self.data_operations.clone();
+        let hand_over = self.while_closing(|view, operation, window, cx| {
+            view.hand_over_unstored(window, cx);
+            let back_up = view.while_closing(Self::take_close_backup);
+            view.after_writes(
+                move |view, window, cx| back_up(view, operation, window, cx),
+                cx,
+            );
+        });
         cx.spawn_in(window, async move |this, cx| {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
             // The database is back from any loan by now, so the note and the reply can be written,
             // and the snapshot then holds them.
             this.update_in(cx, |view, window, cx| {
-                view.hand_over_unstored(window, cx);
-                view.after_writes(
-                    move |view, window, cx| view.take_close_backup(request, operation, window, cx),
-                    cx,
-                );
+                hand_over(view, operation, window, cx);
             })
             .ok();
         })
@@ -495,25 +531,20 @@ impl AppView {
     }
 
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
-    /// 3.x did after a session, off the foreground thread. A request held while the database was
-    /// lent joins `request`. A directory whose database could not be opened again after a loan
+    /// 3.x did after a session, off the foreground thread. A directory whose database could not be opened again after a loan
     /// is not backed up, and neither is one whose backup index cannot open, which the backup
     /// would fail on: the window closes without it.
     fn take_close_backup(
         &mut self,
-        request: CloseRequest,
         operation: DataOperationGuard,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let request = self
-            .held_close
-            .take()
-            .map_or(request, |held| request.joined(held));
-        if let Some(unkept) = self.unkept(request, cx) {
+        self.closing.held = false;
+        if let Some(unkept) = self.unkept(cx) {
             drop(operation);
-            self.stay_open_for(unkept, window, cx);
+            self.ask_to_discard(unkept, window, cx);
             return;
         }
         if self.backup_index_unavailable() {
@@ -522,31 +553,33 @@ impl AppView {
                 reason = "backup_index_unavailable",
                 "app_view.close_backup"
             );
-            self.close_progress = CloseProgress::BackupAttempted;
-            self.finish_close(request, window, cx);
+            self.closing.progress = CloseProgress::BackupAttempted;
+            self.finish_close(window, cx);
             return;
         }
         let Some(directory) = self.session.directory().cloned() else {
             tracing::info!(result = "skipped", "app_view.close_backup");
-            self.close_progress = CloseProgress::BackupAttempted;
-            self.finish_close(request, window, cx);
+            self.closing.progress = CloseProgress::BackupAttempted;
+            self.finish_close(window, cx);
             return;
         };
         let data_dir = directory.path().to_path_buf();
+        let finish = self.while_closing(Self::finish_close_backup);
         // The directory stays open meanwhile, so that what the window still changes is stored.
         self.back_up_in_background(
             (directory, self.keys().cloned()),
             operation,
             session_backup::snapshot_session,
             move |view, outcome, window, cx| {
-                view.finish_close_backup(request, &data_dir, outcome, window, cx);
+                log_close_backup(&data_dir, &outcome);
+                finish(view, outcome, window, cx);
             },
             cx,
         );
     }
 
     pub(super) fn close_backup_progress(&self, cx: &App) -> Option<Div> {
-        (self.close_progress == CloseProgress::BackingUp).then(|| {
+        self.is_backing_up_to_close().then(|| {
             let progress = match self.data_operations.running() {
                 Some(running) if running != DataOperation::Backup => {
                     format!("Waiting for {running} to finish, then taking a backup before closing…")
@@ -564,29 +597,31 @@ impl AppView {
 
     fn finish_close_backup(
         &mut self,
-        request: CloseRequest,
-        data_dir: &Path,
         outcome: anyhow::Result<SessionBackup>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_progress = CloseProgress::BackupAttempted;
+        self.closing.progress = CloseProgress::BackupAttempted;
         match outcome {
-            Ok(backup) => {
-                tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
+            Err(error) if self.closing.request == CloseRequest::Interactive => {
+                self.stay_open_without_backup(&error, window, cx);
             }
-            Err(error) => {
-                tracing::error!(
-                    data_dir = %data_dir.display(),
-                    error = %error_chain(error.as_ref()),
-                    "app_view.close_backup"
-                );
-                if request == CloseRequest::Interactive {
-                    self.stay_open_without_backup(&error, window, cx);
-                    return;
-                }
-            }
+            _ => self.finish_close(window, cx),
         }
-        self.finish_close(request, window, cx);
+    }
+}
+
+fn log_close_backup(data_dir: &Path, outcome: &anyhow::Result<SessionBackup>) {
+    match outcome {
+        Ok(backup) => {
+            tracing::info!(data_dir = %data_dir.display(), outcome = ?backup, "app_view.close_backup");
+        }
+        Err(error) => {
+            tracing::error!(
+                data_dir = %data_dir.display(),
+                error = %error_chain(error.as_ref()),
+                "app_view.close_backup"
+            );
+        }
     }
 }

@@ -17,8 +17,7 @@ use adamantine_core::text::error_chain;
 use gpui::{App, Context, Window};
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 
@@ -290,7 +289,7 @@ impl AppView {
             }
         };
         tracing::info!(point_id = %point_id, result = "would_discard", "app_view.restore");
-        if self.close_progress == CloseProgress::BackingUp {
+        if self.is_backing_up_to_close() {
             // The window is closing; the archived keys drop with the outcome.
             return;
         }

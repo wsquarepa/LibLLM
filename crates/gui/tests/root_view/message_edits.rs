@@ -18,6 +18,7 @@ use tokio::runtime::Runtime;
 
 use crate::message_search::{jump_to_first_hit, seeded_sessions};
 use crate::support::*;
+use crate::unsent_messages::close_behind_a_held_rename;
 
 /// Opens the editor of the reply or Summary in row `index` and types `addition` at its end. By
 /// key, because a row scrolled out of sight by a reply streaming in cannot be clicked.
@@ -418,6 +419,26 @@ async fn closing_the_window_over_an_edit_asks_before_it_is_discarded(cx: &mut Te
         );
         click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
+}
+
+#[gpui::test]
+async fn an_edit_is_asked_about_while_something_else_is_stored(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for place in [Place::Row, Place::Composer] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+        let held = close_behind_a_held_rename(&view, &mut visual, &ids[0]);
+
+        assert!(!visual.simulate_close(), "the edit would be lost");
+
+        let asked = last_question(&feedback);
+        assert!(asked.starts_with("The edit in \""), "{asked}");
+        assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
+        store_what_waits(held, &mut visual);
     }
 }
 

@@ -13,8 +13,7 @@ use gpui::{Context, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 
@@ -106,7 +105,7 @@ impl AppView {
             point_id.clone(),
             operation,
             move |view, operation, archived, window, cx| {
-                if view.close_progress == CloseProgress::BackingUp {
+                if view.is_backing_up_to_close() {
                     // A closing backup that fails keeps the window open, with the question usable
                     // again.
                     question.refuse(CLOSING_NOTE, window, cx);

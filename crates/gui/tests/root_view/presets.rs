@@ -516,6 +516,39 @@ async fn a_close_waiting_for_its_backup_asks_about_a_draft_changed_meanwhile(
 }
 
 #[gpui::test]
+async fn a_draft_kept_on_closing_takes_back_the_discard_of_a_message(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (startup, _, creative) = startup_with_preset();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    type_message(&mut visual, "Not sent");
+    press_library_button(&mut visual);
+    show_presets(&mut visual);
+    edit_from_list(&mut visual, creative);
+    let rebuilding = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::RebuildIndex)
+        })
+        .expect("nothing else runs");
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    set_parameter(&mut visual, Parameter::Temperature, "0.1");
+    drop(rebuilding);
+    wait_until(&mut visual, guard_open);
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    feedback.borrow_mut().clear();
+
+    visual.simulate_close();
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
+
+    assert!(last_question(&feedback).starts_with("The message in"));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+#[gpui::test]
 async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

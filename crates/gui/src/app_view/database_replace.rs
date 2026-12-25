@@ -18,8 +18,7 @@ use gpui::{Context, PathPromptOptions, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::RowReport;
+use super::row_operation::{Place, RowReport};
 use crate::confirm;
 use crate::file_dialog::after_dialog;
 use crate::settings_modal::Row;
@@ -148,7 +147,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_progress == CloseProgress::BackingUp {
+        if self.is_backing_up_to_close() {
             return;
         }
         let problem = match checked {

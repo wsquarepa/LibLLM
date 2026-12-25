@@ -937,8 +937,6 @@ pub struct ChatView {
     /// The session created from the start screen since that was last shown, which the message typed
     /// there goes along into.
     start_draft_for: Option<String>,
-    /// What the user agreed to lose with the window that is closing.
-    given_up: Unkept,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
@@ -1045,7 +1043,6 @@ impl ChatView {
             composer_edit: None,
             unsent: BTreeMap::new(),
             start_draft_for: None,
-            given_up: Unkept::default(),
             composer,
             composer_rows: DOCKED_ROWS,
             send_with_enter: true,

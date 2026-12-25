@@ -1,9 +1,12 @@
 //! A message typed and not sent: it waits in its own session, and closing the window asks first.
 
+use std::cell::RefCell;
+use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
     message_selector,
@@ -160,6 +163,37 @@ async fn the_closing_question_names_every_place_that_holds_an_unsent_message(
     );
 }
 
+/// Asks for a new name of session `id` with the write lock held, then for the window to close, which
+/// waits until the lock returned is released.
+pub(crate) fn close_behind_a_held_rename(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    id: &str,
+) -> (Sender<()>, JoinHandle<()>) {
+    let held = hold_write_lock();
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    sidebar.update_in(visual, |sidebar, window, cx| {
+        sidebar.begin_rename(id, window, cx);
+    });
+    visual.simulate_input("Renamed");
+    press_unsettled(visual, "enter");
+    assert!(!visual.simulate_close(), "the window waits for the write");
+    held
+}
+
+/// Lets a close that is still under way end: its writes, then its backup.
+fn let_a_close_end(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    held: (Sender<()>, JoinHandle<()>),
+) {
+    store_what_waits(held, visual);
+    if !visual.windows().is_empty() {
+        wait_for_the_closing_backup_to_end(view, visual);
+        visual.run_until_parked();
+    }
+}
+
 #[gpui::test]
 async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -170,14 +204,7 @@ async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut Tes
         let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
         click_row(&mut visual, &ids[0]);
         feedback.borrow_mut().clear();
-        let (release, holder) = hold_write_lock();
-        let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
-        sidebar.update_in(&mut visual, |sidebar, window, cx| {
-            sidebar.begin_rename(&ids[0], window, cx);
-        });
-        visual.simulate_input("Renamed");
-        press_unsettled(&mut visual, "enter");
-        assert!(!visual.simulate_close(), "the window waits for the write");
+        let (release, holder) = close_behind_a_held_rename(&view, &mut visual, &ids[0]);
         click_unsettled(&mut visual, COMPOSER_SELECTOR);
         type_text(&mut visual, "Not sent");
         assert_eq!(last_question(&feedback), "");
@@ -197,37 +224,135 @@ async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut Tes
     }
 }
 
-#[gpui::test]
-async fn text_typed_after_the_user_discards_a_message_is_asked_about_before_it_is_lost(
-    cx: &mut TestAppContext,
+/// Discards the message asked about on closing, and types "!" in the composer while the closing
+/// backup runs, so that the window asks again.
+fn type_more_after_discarding(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    feedback: &RefCell<Vec<FeedbackText>>,
 ) {
-    cx.executor().allow_parking();
-    let feedback = capture_feedback(cx);
-    let _data_dir = isolated_data_dir();
-    let (startup, ids) = two_chats();
-    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-    click_row(&mut visual, &ids[0]);
-    type_message(&mut visual, "Not sent");
     assert!(!visual.simulate_close());
-    wait_until(&mut visual, |visual| {
+    wait_until(visual, |visual| {
         rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
     feedback.borrow_mut().clear();
-
     // Not a helper's click, which would let the closing backup end before more is typed.
-    let discard = bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR).center();
-    dispatch_click(&mut visual, discard);
-    wait_for_the_closing_backup_to_begin(&view, &mut visual);
-    let composer = chat_value(&view, &visual, |chat, cx| chat.composer_focus(cx));
+    let discard = bounds_of(visual, CONFIRM_ACCEPT_SELECTOR).center();
+    dispatch_click(visual, discard);
+    wait_for_the_closing_backup_to_begin(view, visual);
+    let composer = chat_value(view, visual, |chat, cx| chat.composer_focus(cx));
     visual.update(|window, cx| {
         window.focus(&composer, cx);
         window.draw(cx).clear(cx);
         window.dispatch_keystroke(Keystroke::parse("!").expect("the key parses"), cx);
     });
-    wait_until(&mut visual, |_| !last_question(&feedback).is_empty());
+    wait_until(visual, |_| !last_question(feedback).is_empty());
+}
+
+#[gpui::test]
+async fn cancelling_the_question_asked_after_a_discard_takes_the_discard_back(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for elsewhere in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        click_row(&mut visual, &ids[0]);
+        type_message(&mut visual, "Not sent");
+        let mut left = "Not sent";
+        if elsewhere {
+            click_row(&mut visual, &ids[1]);
+            left = "";
+        }
+        type_more_after_discarding(&view, &mut visual, &feedback);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(composer_text(&view, &visual), format!("{left}!"));
+
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        focus_composer(&mut visual);
+        press(&mut visual, "end backspace");
+        assert_eq!(composer_text(&view, &visual), left);
+        feedback.borrow_mut().clear();
+        visual.simulate_close();
+        wait_for_the_closing_backup_to_end(&view, &mut visual);
+
+        assert!(
+            last_question(&feedback).starts_with("The message in"),
+            "the message discarded before is asked about again, elsewhere: {elsewhere}"
+        );
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{elsewhere}");
+        visual.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+async fn a_question_that_is_cancelled_ends_the_close_that_waited(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for escape in [false, true] {
+        for cleared in [false, true] {
+            let case = format!("escape: {escape}, cleared: {cleared}");
+            let _data_dir = isolated_data_dir();
+            let (startup, ids) = two_chats();
+            let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+            click_row(&mut visual, &ids[0]);
+            let held = close_behind_a_held_rename(&view, &mut visual, &ids[0]);
+            click_unsettled(&mut visual, COMPOSER_SELECTOR);
+            type_text(&mut visual, "Not sent");
+            assert!(!visual.simulate_close(), "the window would lose a message");
+            visual.run_until_parked();
+
+            if escape {
+                press_unsettled(&mut visual, "escape");
+            } else {
+                click_unsettled(&mut visual, CONFIRM_CANCEL_SELECTOR);
+            }
+            assert!(!dialog_open(&mut visual), "{case}");
+            if cleared {
+                press_unsettled(&mut visual, SELECT_ALL_KEYS);
+                press_unsettled(&mut visual, "backspace");
+                assert_eq!(composer_text(&view, &visual), "", "{case}");
+            }
+            feedback.borrow_mut().clear();
+            let_a_close_end(&view, &mut visual, held);
+
+            assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{case}");
+            assert_eq!(last_question(&feedback), "", "{case}");
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_message_sent_after_a_close_is_cancelled_gets_its_whole_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half"]), phase(&[" a reply"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    click_row(&mut visual, &ids[0]);
+    let held = close_behind_a_held_rename(&view, &mut visual, &ids[0]);
+    click_unsettled(&mut visual, COMPOSER_SELECTOR);
+    type_text(&mut visual, "Now sent");
+    assert!(!visual.simulate_close(), "the window would lose a message");
+    visual.run_until_parked();
+    click_unsettled(&mut visual, CONFIRM_CANCEL_SELECTOR);
+
+    press_enter(&mut visual);
+    let_a_close_end(&view, &mut visual, held);
+    wait_for_draft(&view, &mut visual, "Half");
+    stream.release();
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-    assert_eq!(composer_text(&view, &visual), "Not sent!");
+    assert_eq!(
+        stored_messages(&ids[0]).last(),
+        Some(&(Role::Assistant, "Half a reply".to_owned()))
+    );
 }
 
 /// Clicks at `position` without letting any other work run.

@@ -8,7 +8,7 @@ use adamantine_app::chat::{self, UnsavedReply};
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
-use super::row_edit::RowEdit;
+use super::row_edit::{Editing, RowEdit};
 use super::unsent::AtRisk;
 use super::{ChatView, Failure, TurnState};
 use crate::app_view::feedback;
@@ -34,7 +34,7 @@ pub(crate) struct Unkept {
 }
 
 impl Unkept {
-    fn is_within(&self, other: &Self) -> bool {
+    pub(crate) fn is_within(&self, other: &Self) -> bool {
         self.unsaved.iter().all(|lost| other.unsaved.contains(lost))
             && self.unsent.iter().all(|lost| other.unsent.contains(lost))
     }
@@ -156,31 +156,22 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Everything that closing the window would lose now, unless the user agreed to lose all of it.
-    /// While a write is under way (`writing`) what is not stored may be what it stores, so only the
-    /// messages count.
-    pub(crate) fn unkept(&self, writing: bool, cx: &App) -> Option<Unkept> {
+    /// Everything that closing the window would lose now. An edit or a reply on its way to the
+    /// database is left out, since a close waits for it.
+    pub(crate) fn unkept(&self, cx: &App) -> Unkept {
         let session = self.open_session_id();
-        let unsaved = (!writing).then(|| self.all_unsaved(cx));
-        let unkept = Unkept {
-            unsaved: unsaved
-                .into_iter()
-                .flatten()
+        let is_saving = |unsaved: &Unsaved| match unsaved {
+            Unsaved::Edit(_) => self.open.editing.as_ref().is_some_and(Editing::is_saving),
+            Unsaved::Reply(_) => self.open.turn.is_saving_reply(),
+        };
+        Unkept {
+            unsaved: self
+                .all_unsaved(cx)
+                .filter(|unsaved| !is_saving(unsaved))
                 .map(|unsaved| (session.clone(), unsaved))
                 .collect(),
             unsent: self.messages_at_risk(cx),
-        };
-        (!unkept.is_within(&self.given_up)).then_some(unkept)
-    }
-
-    /// Takes in that the user agreed to lose `unkept`, and nothing else, with the window.
-    pub(crate) fn give_up(&mut self, unkept: Unkept) {
-        self.given_up = unkept;
-    }
-
-    /// Takes in that the window stays, and returns what the user had agreed to lose with it.
-    pub(crate) fn keep_all(&mut self) -> Unkept {
-        std::mem::take(&mut self.given_up)
+        }
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

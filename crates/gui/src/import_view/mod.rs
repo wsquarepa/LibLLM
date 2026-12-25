@@ -17,6 +17,7 @@ use adamantine_app::import::{
     self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ParsedFile, ReadAs, Resolution, StoredNames,
 };
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::character::CharacterError;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
@@ -25,9 +26,11 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription,
     Task, Window,
 };
+use gpui_component::notification::NotificationType as Level;
 
 pub use self::drop::{ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR};
 pub(crate) use self::drop::{DropAction, drop_overlay, file_drop_layer};
+use crate::app_view::feedback::TAKEN_IN_FULL;
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 use crate::tokio_bridge::{self, TokioBridgeError};
 
@@ -374,6 +377,8 @@ pub struct ImportView {
     phase: Phase,
     /// Why the last "Import N" stored nothing: it did not start, or stopped before any row.
     refusal: Option<SharedString>,
+    /// The backup taken before the rows were stored, if any, once the commit has finished.
+    backup: Option<Snapshot>,
     data_operations: DataOperations,
     focus: FocusHandle,
     /// The button under the rows: "Import N", which becomes Done where it stands.
@@ -408,6 +413,7 @@ impl ImportView {
             stored: None,
             phase: Phase::Choosing,
             refusal: None,
+            backup: None,
             data_operations,
             focus: cx.focus_handle(),
             button_focus: cx.focus_handle(),
@@ -526,7 +532,7 @@ impl ImportView {
                 let current = (tally.imported + tally.failed + 1).min(total);
                 Some(format!("Importing {current} of {total}…"))
             }
-            Phase::Finished => Some(self.result().unwrap_or_else(|failed| failed)),
+            Phase::Finished => Some(self.result().1),
         }
     }
 
@@ -567,14 +573,29 @@ impl ImportView {
         })
     }
 
-    /// What the finished commit did, as an error when any row failed.
-    pub(crate) fn result(&self) -> Result<String, String> {
+    /// Whether the backup before the finished commit found the last full one lost.
+    fn full_backup_lost(&self) -> bool {
+        self.backup.is_some_and(Snapshot::found_base_unreadable)
+    }
+
+    /// What the finished commit did: an error when any row failed, else a warning when the backup
+    /// before it found the last full one lost.
+    pub(crate) fn result(&self) -> (Level, String) {
         let tally = self.tally();
-        let imported = format!("Imported {} of {}", tally.imported, tally.total());
-        match tally.failed {
-            0 => Ok(imported),
-            failed => Err(format!("{imported}, {failed} failed")),
+        let mut said = format!("Imported {} of {}", tally.imported, tally.total());
+        if tally.failed > 0 {
+            said = format!("{said}, {} failed", tally.failed);
         }
+        let lost = self.full_backup_lost();
+        if lost {
+            said = format!("{said}. {TAKEN_IN_FULL}");
+        }
+        let level = match (tally.failed, lost) {
+            (0, false) => Level::Success,
+            (0, true) => Level::Warning,
+            _ => Level::Error,
+        };
+        (level, said)
     }
 
     /// Whether every row is settled and at least one would be stored.
@@ -967,10 +988,11 @@ impl ImportView {
         cx.notify();
     }
 
-    /// Ends the commit. Rows it never reached fail with `unreached`, why its worker did not
-    /// return.
+    /// Ends the commit, before which `backup` was taken, if any. Rows it never reached fail with
+    /// `unreached`, why its worker did not return.
     pub(crate) fn finish_commit(
         &mut self,
+        backup: Option<Snapshot>,
         unreached: Option<TokioBridgeError>,
         cx: &mut Context<Self>,
     ) {
@@ -990,6 +1012,7 @@ impl ImportView {
                 _ => {}
             }
         }
+        self.backup = backup;
         self.phase = Phase::Finished;
         cx.notify();
     }

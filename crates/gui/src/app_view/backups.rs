@@ -187,7 +187,7 @@ impl AppView {
                 match backup {
                     Snapshot::Taken {
                         base_unreadable: true,
-                    } => RowReport::Warned(TAKEN_IN_FULL),
+                    } => RowReport::Warned(TAKEN_IN_FULL.to_owned()),
                     Snapshot::Taken {
                         base_unreadable: false,
                     }

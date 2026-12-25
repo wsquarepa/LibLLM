@@ -7,6 +7,7 @@ use adamantine_app::data_operation::DataOperation;
 use adamantine_app::import::{self, CommitError, ImportError, ImportKind, ReadAs, StoredNames};
 use adamantine_app::stored;
 use adamantine_app::theme_store::{ThemeStore, same_theme_name};
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
@@ -16,6 +17,7 @@ use gpui::{
     AppContext as _, Context, Div, Entity, ExternalPaths, PathPromptOptions, Stateful, Window,
 };
 use gpui_component::WindowExt as _;
+use gpui_component::notification::NotificationType as Level;
 
 use super::work::Read;
 use super::{AppView, Screen, feedback};
@@ -74,8 +76,8 @@ fn stored_theme_name(themes: &ThemeStore, name: String) -> anyhow::Result<String
 
 /// How a commit ended.
 enum CommitEnd {
-    /// Every row was tried.
-    Finished,
+    /// Every row was tried, after the backup taken before them, if any.
+    Finished(Option<Snapshot>),
     /// Nothing was stored, for this reason.
     Aborted(anyhow::Error),
     /// The commit stopped partway, because its worker did not return.
@@ -341,7 +343,7 @@ impl AppView {
             .unzip();
         let config_path = self.config_path(cx);
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let commit = move || -> anyhow::Result<()> {
+        let commit = move || -> anyhow::Result<Option<Snapshot>> {
             // `config.toml` is read only when a backup will be taken, so an unreadable one never
             // blocks an import that replaces nothing.
             let backup = if replaces > 0 {
@@ -353,7 +355,7 @@ impl AppView {
             };
             let mut db =
                 Database::open(&path, key.as_ref()).context("The database could not be opened")?;
-            import::commit(
+            let backup = import::commit(
                 directory.path(),
                 keys.as_ref(),
                 &backup,
@@ -365,7 +367,7 @@ impl AppView {
                     sender.send((ids[position], stored)).ok();
                 },
             )?;
-            Ok(())
+            Ok(backup)
         };
         let work = tokio_bridge::spawn_blocking(cx, move || {
             let committed = commit();
@@ -378,7 +380,7 @@ impl AppView {
                 import.update(cx, |import, cx| import.item_committed(id, outcome, cx));
             }
             let end = match work.await {
-                Ok(Ok(())) => CommitEnd::Finished,
+                Ok(Ok(backup)) => CommitEnd::Finished(backup),
                 Ok(Err(reason)) => CommitEnd::Aborted(reason),
                 Err(error) => CommitEnd::Stopped(error),
             };
@@ -404,7 +406,7 @@ impl AppView {
     ) {
         let aborted = match &end {
             CommitEnd::Aborted(reason) => Some(format!("{reason:#}")),
-            CommitEnd::Finished | CommitEnd::Stopped(_) => None,
+            CommitEnd::Finished(_) | CommitEnd::Stopped(_) => None,
         };
         if let CommitEnd::Aborted(reason) = &end
             && let Some(CommitError::IndexUnavailable(unavailable)) = reason.downcast_ref()
@@ -412,7 +414,7 @@ impl AppView {
             self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
         }
         import.update(cx, |import, cx| match end {
-            CommitEnd::Finished => import.finish_commit(None, cx),
+            CommitEnd::Finished(backup) => import.finish_commit(backup, None, cx),
             CommitEnd::Aborted(reason) => {
                 tracing::error!(
                     error = %error_chain(reason.as_ref()),
@@ -423,7 +425,7 @@ impl AppView {
             }
             CommitEnd::Stopped(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.import_commit");
-                import.finish_commit(Some(error), cx);
+                import.finish_commit(None, Some(error), cx);
             }
         });
         let imported = import.read(cx).tally().imported;
@@ -442,7 +444,7 @@ impl AppView {
             .is_some_and(|library| library.read(cx).import_view() == Some(&import));
         if !shown {
             let ended = match aborted {
-                Some(reason) => Err(reason),
+                Some(reason) => (Level::Error, reason),
                 None => import.read(cx).result(),
             };
             let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

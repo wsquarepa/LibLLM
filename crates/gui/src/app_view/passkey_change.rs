@@ -1,9 +1,11 @@
 use adamantine_app::data_operation::DataOperation;
-use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChangeError};
+use adamantine_app::passkey_change::{self, CleanupFailure, PasskeyChange, PasskeyChangeError};
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
+use super::feedback::TAKEN_IN_FULL;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -11,6 +13,7 @@ use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
 
 const PASSKEY_WHILE_GENERATING_NOTE: &str =
     "Wait for the reply to finish before changing the passkey.";
+const PASSKEY_CHANGED: &str = "The passkey is changed. Use the new one to unlock next time.";
 /// Why the chat cannot send or count while a passkey change has the database.
 const CHANGING_PASSKEY_REASON: &str = "The passkey is being changed.";
 
@@ -160,7 +163,11 @@ impl AppView {
                         )
                     });
                 let (keys, changed) = match changed {
-                    Ok(change) => (change.keys, Ok(change.cleanup_failures)),
+                    Ok(PasskeyChange {
+                        keys,
+                        backup,
+                        cleanup_failures,
+                    }) => (keys, Ok((backup, cleanup_failures))),
                     Err(error) => (keys, Err(error)),
                 };
                 open.keys = Some(keys);
@@ -177,12 +184,12 @@ impl AppView {
 
     fn finish_passkey_change(
         &mut self,
-        changed: Result<Vec<CleanupFailure>, PasskeyChangeError>,
+        changed: Result<(Snapshot, Vec<CleanupFailure>), PasskeyChangeError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cleanup_failures = match changed {
-            Ok(cleanup_failures) => cleanup_failures,
+        let (backup, cleanup_failures) = match changed {
+            Ok(changed) => changed,
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
                 if let Some(form) = self.passkey_dialog(cx).cloned() {
@@ -203,7 +210,7 @@ impl AppView {
             .map(|failure| error_chain(failure))
             .collect();
         if !self.saved(cx).unlock.remember_device {
-            self.passkey_changed(&problems, window, cx);
+            self.passkey_changed(backup, &problems, window, cx);
             return;
         }
         self.record_remembered(
@@ -215,15 +222,17 @@ impl AppView {
                         error_chain(error.as_ref())
                     ));
                 }
-                view.passkey_changed(&problems, window, cx);
+                view.passkey_changed(backup, &problems, window, cx);
             },
             cx,
         );
     }
 
-    /// Leaves the form and says that the passkey is changed, and which `problems` its cleanup had.
+    /// Leaves the form and says that the passkey is changed, which `problems` its cleanup had, and
+    /// whether the `backup` before it found the last full one lost.
     fn passkey_changed(
         &mut self,
+        backup: Snapshot,
         problems: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -231,19 +240,22 @@ impl AppView {
         // The chains of the old passkey are archived now.
         self.load_backup_points(cx);
         self.close_passkey_dialog(window, cx);
-        if problems.is_empty() {
-            feedback::success(
-                "The passkey is changed. Use the new one to unlock next time.",
-                window,
-                cx,
-            );
-        } else {
+        let lost = backup.found_base_unreadable();
+        if !problems.is_empty() {
+            let mut report = format!("The passkey is changed. {}", problems.join(". "));
+            if lost {
+                report = format!("{report}. {TAKEN_IN_FULL}");
+            }
             feedback::failure(
                 "The passkey changed, but cleanup failed",
-                format!("The passkey is changed. {}", problems.join(". ")),
+                report,
                 window,
                 cx,
             );
+        } else if lost {
+            feedback::warning(format!("{PASSKEY_CHANGED} {TAKEN_IN_FULL}"), window, cx);
+        } else {
+            feedback::success(PASSKEY_CHANGED, window, cx);
         }
     }
 }

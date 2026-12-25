@@ -38,6 +38,9 @@ pub const BACKUP_INDEX_SETTINGS_SELECTOR: &str = "backup-index-settings";
 pub const REGEX_RULES_SKIPPED_SELECTOR: &str = "regex-rules-skipped";
 pub const MACROS_MIGRATED_SELECTOR: &str = "macros-migrated";
 
+/// Said when a backup found the last full one lost.
+pub(crate) const TAKEN_IN_FULL: &str = "A new full backup was taken, because the last one cannot \
+     be read. Check backups shows which points are lost.";
 const BACKUP_INDEX_UNAVAILABLE: &str = "Backups are paused: an interrupted passkey change left the \
      backup index unable to open. Data & security has the steps to fix it.";
 
@@ -424,18 +427,14 @@ pub(super) fn theme_file_left_over(path: PathBuf) -> Toast {
     .action(ToastAction::show_in_folder(path))
 }
 
-/// The toast for a commit that `ended` after the Library closed: what it did, as an error when a
-/// row failed or the commit was aborted, such as by a failed guarding backup. Its Details runs
+/// The toast for a commit that ended after the Library closed: what it did, as an error when a row
+/// failed or the commit was aborted, such as by a failed guarding backup. Its Details runs
 /// `details` to show the result again.
 pub(super) fn import_ended(
-    ended: Result<String, String>,
+    (level, message): (Level, String),
     details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
     view: WeakEntity<AppView>,
 ) -> Toast {
-    let (level, message) = match ended {
-        Ok(message) => (Level::Success, message),
-        Err(message) => (Level::Error, message),
-    };
     Toast::new(level, message).action(ToastAction::opens(
         view,
         FEEDBACK_DETAILS_SELECTOR,

@@ -23,7 +23,7 @@ pub(super) enum RowReport {
     /// One line that says it all.
     Said(String),
     /// One line that says it all, about work that was done but found something wrong.
-    Warned(&'static str),
+    Warned(String),
     /// A report whose first line sums it up. The toast says `title` and offers the report under
     /// Details. `level` is [`Level::Warning`] when only part of the work could be done, and
     /// [`Level::Error`] when the report is of what went wrong.
@@ -44,7 +44,7 @@ impl RowReport {
     fn result(&self) -> RowResult {
         let (text, tone, file) = match self {
             Self::Said(text) => (text.clone(), Tone::Quiet, None),
-            Self::Warned(text) => ((*text).to_owned(), Tone::Warning, None),
+            Self::Warned(text) => (text.clone(), Tone::Warning, None),
             Self::Reported { level, report, .. } => {
                 let tone = match level {
                     Level::Error => Tone::Failed,

@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::database_replace::{self, DatabaseReplaceError, NotACopy};
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_config::ConfigError;
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
+use super::feedback::TAKEN_IN_FULL;
 use super::row_operation::RowReport;
 use crate::confirm;
 use crate::file_dialog::after_dialog;
@@ -204,8 +206,9 @@ impl AppView {
             REPLACE_PROGRESS,
             move |path, keys| {
                 let backup = adamantine_config::load_at(&config_path)?.backup;
-                database_replace::replace_database(path, keys, &copy, &backup)?;
-                Ok(())
+                Ok(database_replace::replace_database(
+                    path, keys, &copy, &backup,
+                )?)
             },
             Self::finish_replace,
             window,
@@ -215,19 +218,19 @@ impl AppView {
 
     fn finish_replace(
         &mut self,
-        outcome: Result<(), ReplaceError>,
+        outcome: Result<Option<Snapshot>, ReplaceError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(()) => {
-                tracing::info!(result = "replaced", "app_view.replace_database");
-                self.finish_row_operation(
-                    Row::ReplaceDatabase,
-                    RowReport::Said(REPLACED.to_owned()),
-                    window,
-                    cx,
-                );
+            Ok(backup) => {
+                tracing::info!(backup = ?backup, result = "replaced", "app_view.replace_database");
+                let report = if backup.is_some_and(Snapshot::found_base_unreadable) {
+                    RowReport::Warned(format!("The database is replaced. {TAKEN_IN_FULL}"))
+                } else {
+                    RowReport::Said(REPLACED.to_owned())
+                };
+                self.finish_row_operation(Row::ReplaceDatabase, report, window, cx);
             }
             Err(error) => {
                 tracing::error!(error = %error_chain(&error), "app_view.replace_database");

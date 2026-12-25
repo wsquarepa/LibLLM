@@ -2,9 +2,7 @@
 
 use adamantine_app::askpass;
 use adamantine_app::chat::one_shot::{OneShotError, OneShotRequest, SaveMode, send_one_shot};
-use adamantine_app::data_dir::{
-    DEV_DEFAULT_DATA_DIR_ENV, cli_command, dev_build_refuses_default_data_dir,
-};
+use adamantine_app::data_dir::{DEV_DEFAULT_DATA_DIR_ENV, dev_build_refuses_default_data_dir};
 use adamantine_app::data_dir_migration::migrate_default_data_dir;
 use adamantine_app::data_dir_validation::{
     DataDirContents, require_salt, validate_before_lock, validate_data_dir,
@@ -21,7 +19,7 @@ use adamantine_diagnostics as diagnostics;
 use adamantine_storage::db::Database;
 
 use crate::cli;
-use crate::data_dir::{open_database, require_not_lost};
+use crate::data_dir::{open_database, require_not_lost, warn_full_backup_lost};
 use crate::edit;
 use crate::import;
 use crate::legacy_migration;
@@ -618,11 +616,7 @@ fn try_backup(
     match snapshot_session(data_dir, keys, config) {
         Ok(SessionBackup::Taken {
             base_unreadable: true,
-        }) => eprintln!(
-            "Warning: a new full backup was taken, because the last one cannot be read; run \
-             `{} recover verify` to see which backups are lost",
-            cli_command(data_dir)
-        ),
+        }) => warn_full_backup_lost(data_dir),
         Ok(_) => {}
         Err(err) => eprintln!("Warning: backup failed: {}", error_chain(&err)),
     }

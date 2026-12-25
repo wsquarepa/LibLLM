@@ -203,9 +203,13 @@ impl ImportView {
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
+        let tone = match self.phase {
+            Phase::Finished if self.full_backup_lost() => Tone::Warning,
+            _ => Tone::Quiet,
+        };
         let status = self
             .status()
-            .map(|status| cut_line(IMPORT_STATUS_SELECTOR, "Import", status.into(), Tone::Quiet));
+            .map(|status| cut_line(IMPORT_STATUS_SELECTOR, "Import", status.into(), tone));
         let commit = Button::new(IMPORT_COMMIT_SELECTOR)
             .debug_selector(|| IMPORT_COMMIT_SELECTOR.to_owned())
             .track_focus(&self.button_focus)

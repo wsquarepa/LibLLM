@@ -15,7 +15,9 @@ use adamantine_gui::app_view::{
     FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
+use adamantine_gui::library::CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR;
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUP_POINTS_NOTICE_SELECTOR,
     BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field,
@@ -573,14 +575,6 @@ fn open_with_a_damaged_full_backup(
     (view, visual)
 }
 
-fn damage_the_newest_point() {
-    let backups = adamantine_config::data_dir().join("backups");
-    let index =
-        adamantine_backup::index::load_index(&backups.join("index.json")).expect("the index reads");
-    let newest = index.entries.last().expect("a point is taken");
-    std::fs::write(backups.join(&newest.filename), "damaged").expect("the point is damaged");
-}
-
 #[gpui::test]
 async fn an_hourly_backup_after_a_damaged_full_one_is_taken_and_warns_once(
     cx: &mut TestAppContext,
@@ -641,6 +635,76 @@ async fn back_up_now_after_a_damaged_full_backup_says_so_in_its_row_and_moves_no
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
     }
+}
+
+#[gpui::test]
+async fn replacing_the_database_after_a_damaged_full_backup_says_so_and_moves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_damaged_full_backup(cx);
+    let id = adamantine_core::session::generate_session_id();
+    let (_copy_dir, copy) = plaintext_copy_with_session(&id, "From the file");
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    scroll_settings_to(&mut visual, REPLACE_DATABASE_SELECTOR);
+    let idle = reporting_rows(&mut visual);
+
+    ask_to_replace_with(&mut visual, &copy);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    assert_eq!(
+        replace_result(&view, &visual).as_deref(),
+        Some(
+            "The database is replaced. A new full backup was taken, because the last one cannot \
+             be read. Check backups shows which points are lost."
+        )
+    );
+    assert_eq!(reporting_rows(&mut visual), idle);
+}
+
+#[gpui::test]
+async fn an_import_replace_after_a_damaged_full_backup_says_so_in_its_status_and_toast(
+    cx: &mut TestAppContext,
+) {
+    const SAID: &str = "Imported 1 of 1. A new full backup was taken, because the last one cannot \
+                        be read. Check backups shows which points are lost.";
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_a_damaged_full_backup(cx);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    commit_import(&view, &mut visual);
+    let ask_to_replace = |visual: &mut VisualTestContext| {
+        drop_files(visual, position, &paths);
+        import_rows(&view, visual);
+        choose_replace(visual, 0, 0);
+        click(visual, CONFIRM_ACCEPT_SELECTOR);
+    };
+
+    ask_to_replace(&mut visual);
+    commit_import(&view, &mut visual);
+    assert_eq!(import_status(&view, &visual).as_deref(), Some(SAID));
+
+    damage_the_newest_point();
+    ask_to_replace(&mut visual);
+    // The backup waits for this lock, so the commit is still running when the Library closes.
+    let holder = rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("the write lock is taken");
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+    holder
+        .execute_batch("ROLLBACK")
+        .expect("the lock is released");
+    wait_until(&mut visual, |visual| toast_count(visual) > 0);
+    assert_toast_text(&feedback, SAID);
 }
 
 #[gpui::test]

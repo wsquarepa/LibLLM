@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
-use adamantine_backup::snapshot::create_snapshot;
+use adamantine_backup::snapshot::{Snapshot, create_snapshot};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{DerivedKey, KeySet, chmod_0600, with_suffix};
 use adamantine_core::text::error_chain;
@@ -148,12 +148,14 @@ pub fn check_copy_version(copy: &Path) -> Result<(), DatabaseReplaceError> {
 /// new file beside the live database; the live database's WAL and SHM files are removed; and the
 /// new file is renamed over the live one. An error at any step before the rename leaves the live
 /// database as it was, the WAL and SHM aside, which hold nothing the backup does not.
+///
+/// Returns the backup, or `None` when there was no database to back up.
 pub fn replace_database(
     data_dir: &Path,
     keys: Option<&KeySet>,
     copy: &Path,
     backup_config: &BackupConfig,
-) -> Result<(), DatabaseReplaceError> {
+) -> Result<Option<Snapshot>, DatabaseReplaceError> {
     check_copy_version(copy)?;
     let live = data_dir.join(DATABASE_FILE);
     let has_database =
@@ -161,14 +163,13 @@ pub fn replace_database(
             path: live.clone(),
             source,
         })?;
-    if has_database {
-        create_snapshot(data_dir, keys, backup_config).map_err(|error| {
-            match IndexUnavailable::from_backup_error(error) {
-                Ok(unavailable) => DatabaseReplaceError::IndexUnavailable(unavailable),
-                Err(other) => DatabaseReplaceError::Backup(other),
-            }
+    let backup = has_database
+        .then(|| create_snapshot(data_dir, keys, backup_config))
+        .transpose()
+        .map_err(|error| match IndexUnavailable::from_backup_error(error) {
+            Ok(unavailable) => DatabaseReplaceError::IndexUnavailable(unavailable),
+            Err(other) => DatabaseReplaceError::Backup(other),
         })?;
-    }
     let replacement = with_suffix(&live, REPLACEMENT_SUFFIX);
     database_files(&replacement).try_for_each(|path| remove_if_present(&path))?;
     let staged = build_replacement(&replacement, copy, keys.map(KeySet::db_key))
@@ -180,7 +181,8 @@ pub fn replace_database(
     std::fs::rename(&replacement, &live).map_err(|source| DatabaseReplaceError::MoveIntoPlace {
         from: replacement,
         source,
-    })
+    })?;
+    Ok(backup)
 }
 
 /// Writes the plaintext copy at `copy` into a new database at `replacement`, encrypted with

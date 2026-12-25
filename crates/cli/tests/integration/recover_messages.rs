@@ -293,6 +293,43 @@ fn a_database_import_that_cannot_back_up_a_damaged_database_names_the_restore() 
     }
 }
 
+#[test]
+fn a_database_import_after_a_damaged_full_backup_names_the_check() {
+    let dir = common::temp_dir();
+    drop(Database::open(&dir.path().join("data.db"), None).unwrap());
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    let backups = dir.path().join("backups");
+    let index = load_index(&backups.join("index.json")).unwrap();
+    std::fs::write(backups.join(&index.entries[0].filename), "damaged").unwrap();
+    let copy = common::temp_dir();
+    let copy = copy.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+    let import = [
+        "--no-encrypt",
+        "db",
+        "import",
+        "--yes",
+        copy.to_str().unwrap(),
+    ];
+
+    let output = admc(dir.path(), None, &import);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains(&unreadable_warning(dir.path())), "{stderr}");
+    let next = admc(dir.path(), None, &import);
+    assert!(!String::from_utf8_lossy(&next.stderr).contains("Warning"));
+}
+
+/// What `admc` says after it took a new full backup because the last one cannot be read.
+fn unreadable_warning(data_dir: &Path) -> String {
+    format!(
+        "Warning: a new full backup was taken, because the last one cannot be read; run `{} \
+         recover verify` to see which backups are lost\n",
+        cli_command(data_dir)
+    )
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_default_directory_with_no_backup_files_takes_an_import() {
@@ -371,12 +408,7 @@ async fn a_session_after_a_damaged_full_backup_takes_a_new_one_and_names_the_che
 
     let stderr = send_a_message(dir.path()).await;
 
-    let check = format!("{} recover verify", cli_command(dir.path()));
-    let warning = format!(
-        "Warning: a new full backup was taken, because the last one cannot be read; run `{check}` \
-         to see which backups are lost\n"
-    );
-    assert!(stderr.contains(&warning), "{stderr}");
+    assert!(stderr.contains(&unreadable_warning(dir.path())), "{stderr}");
     let verified = admc(dir.path(), None, &["--no-encrypt", "recover", "verify"]);
     let named = String::from_utf8_lossy(&verified.stderr).into_owned()
         + &String::from_utf8_lossy(&verified.stdout);

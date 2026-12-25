@@ -2018,6 +2018,14 @@ pub(crate) fn take_points(count: usize) {
     }
 }
 
+pub(crate) fn damage_the_newest_point() {
+    let backups = adamantine_config::data_dir().join("backups");
+    let index =
+        adamantine_backup::index::load_index(&backups.join("index.json")).expect("the index reads");
+    let newest = index.entries.last().expect("a point is taken");
+    std::fs::write(backups.join(&newest.filename), "damaged").expect("the point is damaged");
+}
+
 pub(crate) fn listed_point_count(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,

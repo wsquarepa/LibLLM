@@ -5,10 +5,11 @@
 use std::path::Path;
 
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
 
-use crate::data_dir::head_with_the_way_back;
+use crate::data_dir::{head_with_the_way_back, warn_full_backup_lost};
 use crate::exit;
 use crate::interactive::{DefaultAnswer, ask};
 
@@ -43,13 +44,16 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
     let backup_config = adamantine_config::load()
         .context("the [backup] settings for the pre-import backup could not be read")?
         .backup;
-    database_replace::replace_database(data_dir, keys, path, &backup_config).map_err(|error| {
-        match error {
+    let backup = database_replace::replace_database(data_dir, keys, path, &backup_config).map_err(
+        |error| match error {
             DatabaseReplaceError::Backup(_) => head_with_the_way_back(data_dir, error.into()),
             other => other.into(),
-        }
-    })?;
+        },
+    )?;
 
     eprintln!("Imported {} into {}", path.display(), db_path.display());
+    if backup.is_some_and(Snapshot::found_base_unreadable) {
+        warn_full_backup_lost(data_dir);
+    }
     Ok(())
 }

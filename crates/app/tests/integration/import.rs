@@ -1281,7 +1281,7 @@ fn commit_rows(
             outcomes.push(outcome.map_err(|error| error.to_string()));
         },
     );
-    (committed, outcomes)
+    (committed.map(drop), outcomes)
 }
 
 #[test]

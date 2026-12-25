@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DatabaseLost, OpeningReport, damage_advice};
+use adamantine_app::data_dir::{DatabaseLost, OpeningReport, cli_command, damage_advice};
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
@@ -56,6 +56,16 @@ pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> a
         Some(advice) => error.context(advice.in_sentences("the desktop app")),
         None => error,
     }
+}
+
+/// Says on stderr that a backup of `data_dir` found the last full one lost, and names the check
+/// that shows what is lost with it.
+pub(crate) fn warn_full_backup_lost(data_dir: &Path) {
+    eprintln!(
+        "Warning: a new full backup was taken, because the last one cannot be read; run \
+         `{} recover verify` to see which backups are lost",
+        cli_command(data_dir)
+    );
 }
 
 /// Names on stderr each preset file the import left on disk, each `[[regex]]` entry removed

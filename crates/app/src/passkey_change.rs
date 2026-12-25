@@ -44,7 +44,7 @@ use std::path::Path;
 use adamantine_backup::BackupError;
 use adamantine_backup::kill_point;
 use adamantine_backup::rekey::{prepare_rekey, settle_rekey};
-use adamantine_backup::snapshot::create_snapshot;
+use adamantine_backup::snapshot::{Snapshot, create_snapshot};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::{CryptoError, KeySet};
 use adamantine_core::text::error_chain;
@@ -98,6 +98,8 @@ pub enum CleanupFailure {
 pub struct PasskeyChange {
     /// The key set derived from the new passkey; the open session must use it from now on.
     pub keys: KeySet,
+    /// The backup taken before the change.
+    pub backup: Snapshot,
     pub cleanup_failures: Vec<CleanupFailure>,
 }
 
@@ -158,7 +160,7 @@ pub fn change_passkey(
         return Err(PasskeyChangeError::UnchangedPasskey);
     }
 
-    create_snapshot(path, Some(current), backup)
+    let backup = create_snapshot(path, Some(current), backup)
         .map_err(|source| PasskeyChangeError::Backup(Box::new(source)))?;
     if let Err(source) = prepare_rekey(path, current, &new_keys) {
         undo_rewrap(path, current);
@@ -181,6 +183,7 @@ pub fn change_passkey(
     }
     Ok(PasskeyChange {
         keys: new_keys,
+        backup,
         cleanup_failures,
     })
 }

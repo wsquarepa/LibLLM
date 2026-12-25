@@ -502,6 +502,29 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
 }
 
 #[gpui::test]
+async fn a_passkey_change_after_a_damaged_full_backup_goes_through_and_says_so(
+    cx: &mut TestAppContext,
+) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    let old = view.read_with(&visual, |view, _| view.keys().cloned().expect("unlocked"));
+    let data_dir = adamantine_config::data_dir();
+    back_up_now(&data_dir, Some(&old), &BackupConfig::default()).expect("a point is taken");
+    damage_the_newest_point();
+
+    fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert_toast_text(
+        &feedback,
+        "The passkey is changed. Use the new one to unlock next time. A new full backup was \
+         taken, because the last one cannot be read. Check backups shows which points are lost.",
+    );
+}
+
+#[gpui::test]
 async fn a_passkey_change_takes_a_backup_point_first_even_with_automatic_backups_off(
     cx: &mut TestAppContext,
 ) {

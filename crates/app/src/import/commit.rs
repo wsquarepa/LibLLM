@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use adamantine_backup::BackupError;
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 use adamantine_storage::ObjectKind;
@@ -49,6 +50,8 @@ impl From<BackupError> for CommitError {
 /// A replacing row whose stored item is gone fails with [`ImportError::ReplacedItemGone`], or
 /// with [`ImportError::ThemeStorage`] for a theme.
 ///
+/// Returns that backup, or `None` when none was taken.
+///
 /// Errors with [`CommitError::IndexUnavailable`] when that backup cannot open the backup index
 /// for a journal that matches neither passkey, and with [`CommitError::Backup`] when it fails
 /// otherwise; no row is stored or reported then.
@@ -60,13 +63,13 @@ pub fn commit(
     themes: &ThemeStore,
     rows: Vec<CommitRow>,
     mut stored: impl FnMut(usize, Result<(), ImportError>),
-) -> Result<(), CommitError> {
+) -> Result<Option<Snapshot>, CommitError> {
     let replaces_in_database = rows
         .iter()
         .any(|row| row.replaces && matches!(row.item, ImportItem::Object(_)));
-    if replaces_in_database {
-        backup_points::back_up_now(data_dir, keys, backup)?;
-    }
+    let backup = replaces_in_database
+        .then(|| backup_points::back_up_now(data_dir, keys, backup))
+        .transpose()?;
     for (position, row) in rows.into_iter().enumerate() {
         let outcome = match (&row.item, row.replaces) {
             (ImportItem::Theme(item), replaces) => {
@@ -92,7 +95,7 @@ pub fn commit(
         );
         stored(position, outcome);
     }
-    Ok(())
+    Ok(backup)
 }
 
 /// The stored object an item of `kind` named `name` replaces: the one its name finds.

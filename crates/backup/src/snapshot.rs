@@ -49,6 +49,18 @@ pub enum Snapshot {
     Unchanged,
 }
 
+impl Snapshot {
+    /// Whether a new base was taken because the latest one is lost (see [`Snapshot::Taken`]).
+    pub fn found_base_unreadable(self) -> bool {
+        matches!(
+            self,
+            Self::Taken {
+                base_unreadable: true
+            }
+        )
+    }
+}
+
 /// [`create_snapshot`], unless the database's plaintext hash matches the newest index entry's.
 /// The comparison reuses the hash the snapshot computes, so it costs no extra read.
 pub fn create_snapshot_if_changed(

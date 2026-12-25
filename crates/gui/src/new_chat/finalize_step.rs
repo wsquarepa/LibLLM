@@ -251,7 +251,7 @@ impl NewChatWizard {
             .flex_shrink_0()
             .items_start()
             .gap(LABEL_GAP)
-            .child(section_label("SAMPLING PRESET", cx))
+            .child(section_label(PRESET_LABEL, cx))
             .child(
                 div()
                     .debug_selector(|| WIZARD_PRESET_SELECTOR.to_owned())

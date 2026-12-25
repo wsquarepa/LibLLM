@@ -150,7 +150,7 @@ pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A label heading a section. `text` is written as it is shown, in capitals.
+/// A label heading a section.
 pub(crate) fn section_label(text: &'static str, cx: &App) -> Div {
     div()
         .text_size(SECTION_LABEL_SIZE)
@@ -194,7 +194,7 @@ pub(crate) fn identity(
         )
 }
 
-/// The markdown in `text`, or `missing` without any.
+/// The markdown in `text`, or `missing` in the hint's muted look without any.
 pub(crate) fn body_text(
     text: Option<&Entity<TextViewState>>,
     missing: &'static str,
@@ -204,7 +204,7 @@ pub(crate) fn body_text(
 ) -> Div {
     match text {
         Some(text) => markdown_text(text, code_copy, window, cx),
-        None => div().text_size(SUPPORTING_SIZE).child(missing),
+        None => hint(missing, cx),
     }
 }
 

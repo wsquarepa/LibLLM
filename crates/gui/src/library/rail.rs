@@ -24,7 +24,7 @@ const ENTRY_PADDING_Y: Pixels = px(7.);
 /// The rail's groups and their kinds, top to bottom.
 const GROUPS: [(&str, &[Kind]); 4] = [
     (
-        "SESSION CONTENT",
+        "Session content",
         &[
             Kind::Character,
             Kind::Persona,
@@ -33,7 +33,7 @@ const GROUPS: [(&str, &[Kind]); 4] = [
         ],
     ),
     (
-        "GENERATION",
+        "Generation",
         &[
             Kind::SamplingPreset,
             Kind::InstructPreset,
@@ -41,8 +41,8 @@ const GROUPS: [(&str, &[Kind]); 4] = [
             Kind::ReasoningPreset,
         ],
     ),
-    ("TEXT", &[Kind::RegexRule, Kind::Macro]),
-    ("APPEARANCE", &[Kind::Theme]),
+    ("Text", &[Kind::RegexRule, Kind::Macro]),
+    ("Appearance", &[Kind::Theme]),
 ];
 
 fn entries() -> impl Iterator<Item = (usize, Kind)> {

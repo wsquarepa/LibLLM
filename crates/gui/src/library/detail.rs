@@ -33,8 +33,8 @@ impl CardKind {
     /// The heading over the text the detail panel shows of a card, as the card's editor names it.
     pub(crate) fn text_heading(self) -> &'static str {
         match self {
-            Self::Character => "ABOUT",
-            Self::Persona => "DESCRIPTION",
+            Self::Character => "About",
+            Self::Persona => "Description",
         }
     }
 
@@ -164,7 +164,7 @@ impl Library {
             .into_any_element(),
         );
         if let Some(message) = &self.detail_text.first_message {
-            contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
+            contents.push(section_label("First message", cx).into_any_element());
             contents.push(
                 detail_panel::markdown_text(message, &code_copy, window, cx)
                     .debug_selector(|| FIRST_MESSAGE_SELECTOR.to_owned())

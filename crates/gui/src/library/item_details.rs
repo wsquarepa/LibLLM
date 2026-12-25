@@ -53,14 +53,14 @@ fn rule_details(rule: &RegexRule, cx: &App) -> Vec<AnyElement> {
         monospace(&rule.replacement, cx)
     };
     [
-        ("PATTERN", monospace(&rule.pattern, cx)),
-        ("REPLACEMENT", replacement),
+        ("Pattern", monospace(&rule.pattern, cx)),
+        ("Replacement", replacement),
         (
-            "SCOPES",
+            "Scopes",
             lines(rule.scopes.iter().copied().map(scope_label), cx),
         ),
         (
-            "TARGETS",
+            "Targets",
             lines(rule.targets.iter().copied().map(target_label), cx),
         ),
     ]
@@ -151,8 +151,8 @@ impl Library {
                         )
                         .child(parameter.shown(&preset.params))
                 });
-                std::iter::once(section_label("PARAMETERS", cx))
-                    .chain(parameters)
+                parameters
+                    .into_iter()
                     .chain(kept)
                     .map(IntoElement::into_any_element)
                     .collect()
@@ -168,21 +168,17 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(usage_label(entry.usage))
                     .into_any_element(),
-                self.item_text("No body", window, cx).into_any_element(),
+                self.item_text("Empty prompt", window, cx)
+                    .into_any_element(),
             ],
             Item::RegexRule(listed) => rule_details(&listed.stored.rule, cx),
             Item::Macro(listed) => {
-                let template = self.item_text("No template", window, cx);
+                let template = self.item_text("Empty template", window, cx);
                 let error = listed.error.as_ref().map(|error| error.to_string().into());
                 let error = editor_error("library-macro-template-error", error, cx);
-                [
-                    section_label("TEMPLATE", cx),
-                    marked("library-macro-template", template),
-                ]
-                .map(IntoElement::into_any_element)
-                .into_iter()
-                .chain(error.map(IntoElement::into_any_element))
-                .collect()
+                std::iter::once(marked("library-macro-template", template).into_any_element())
+                    .chain(error.map(IntoElement::into_any_element))
+                    .collect()
             }
             Item::Theme(theme) => theme_details(theme, cx),
         }

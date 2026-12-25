@@ -32,8 +32,7 @@ pub const SCENARIO_EXPAND_SELECTOR: &str = "group-scenario-expand";
 const SCENARIO_SELECTORS: LongTextSelectors =
     LongTextSelectors::new(SCENARIO_SELECTOR, SCENARIO_EXPAND_SELECTOR);
 const SCENARIO_LABEL: &str = "Scenario";
-const TALKATIVENESS_HEADING: &str = "TALKATIVENESS";
-const MODE_HEADING: &str = "SPEAKER MODE";
+const TALKATIVENESS_HEADING: &str = "Talkativeness";
 const MODE_LABEL: &str = "Speaker mode";
 
 /// The speaker modes in the order offered.
@@ -342,7 +341,7 @@ impl Render for GroupSettings {
             .child(self.sliders());
         let speaking = v_flex()
             .gap(SECTION_GAP)
-            .child(section_label(MODE_HEADING, cx))
+            .child(section_label(MODE_LABEL, cx))
             .child(self.modes(cx))
             .child(self.scenario.clone());
         columns([talkativeness, speaking])

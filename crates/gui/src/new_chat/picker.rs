@@ -324,7 +324,7 @@ impl CardPicker {
             if let Some(message) = &text.first_message {
                 let picture = self.picture_of(card);
                 contents.push(detail_panel::divider(cx).into_any_element());
-                contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
+                contents.push(section_label("First message", cx).into_any_element());
                 contents.push(
                     detail_panel::first_message(
                         &card.name, picture, message, &code_copy, window, cx,

@@ -20,13 +20,13 @@ use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::dialog::{Dialog, DialogId};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
 use crate::app_view::feedback;
-use crate::dialog_controls::open_dialog;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::CONFIRMATION_CONTEXT;
+use crate::open_dialogs::{close_dialog, open_dialog};
 use crate::screens::{passkey_input, take_text};
 
 pub const CONFIRM_BODY_SELECTOR: &str = "confirm-body";
@@ -183,7 +183,7 @@ fn choose(question: &Entity<Question>, chosen: &Chosen, window: &mut Window, cx:
     match (chosen, &asked.stage) {
         (_, Stage::Working) | (Chosen::Works(_), Stage::Failed(_)) => {}
         (Chosen::Closes(run), Stage::Asking { .. } | Stage::Failed(_)) => {
-            window.close_dialog_by_id(dialog, cx);
+            close_dialog(dialog, window, cx);
             run(window, cx);
         }
         (Chosen::Works(run), Stage::Asking { .. }) => {
@@ -223,7 +223,7 @@ impl Reported {
 
     /// Closes the question's own dialog after the work succeeded or went on elsewhere.
     pub fn finish(&self, window: &mut Window, cx: &mut App) {
-        window.close_dialog_by_id(self.dialog, cx);
+        close_dialog(self.dialog, window, cx);
     }
 
     /// Shows why the work did not start and asks again, with the focus in the passkey field when
@@ -250,13 +250,14 @@ impl Reported {
 }
 
 /// The unsaved-changes guard: asks what to do with the draft of `subject` that is about to be
-/// left. `answer` runs once, after the dialog has closed or while Escape closes it.
+/// left. `answer` runs once, after the dialog has closed or while Escape closes it. Returns the
+/// dialog it asks in.
 pub fn unsaved_changes(
     subject: &str,
     window: &mut Window,
     cx: &mut App,
     answer: impl Fn(UnsavedChoice, &mut Window, &mut App) + 'static,
-) {
+) -> DialogId {
     let answer = Rc::new(answer);
     let choosing = |choice| {
         let answer = answer.clone();
@@ -292,7 +293,7 @@ pub fn unsaved_changes(
         vec![discard, save],
         window,
         cx,
-    );
+    )
 }
 
 /// Asks before deleting stored data. `consequence` names the object and what happens, and the

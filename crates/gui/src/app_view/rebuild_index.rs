@@ -17,7 +17,6 @@ use adamantine_app::operation_progress::OperationProgress;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
-use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
 use gpui_component::notification::NotificationType as Level;
 
@@ -25,6 +24,7 @@ use super::AppView;
 use super::row_operation::RowReport;
 use super::work::run_blocking;
 use crate::confirm;
+use crate::open_dialogs::close_dialog;
 use crate::settings_modal::Row;
 
 const REBUILD_PROGRESS: &str = "Rebuilding the index";
@@ -166,7 +166,7 @@ impl AppView {
             .as_ref()
             .map(|pending| pending.question)
         {
-            window.close_dialog_by_id(question, cx);
+            close_dialog(question, window, cx);
             self.keep_old_index(window, cx);
         }
     }

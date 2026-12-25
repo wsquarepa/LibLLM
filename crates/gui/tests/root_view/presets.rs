@@ -61,7 +61,7 @@ use adamantine_gui::library::{
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Background, Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    Background, Bounds, Entity, Keystroke, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
@@ -2442,8 +2442,12 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
     visual.update(|window, cx| {
         let composer = view.read(cx).chat().read(cx).composer_focus(cx);
         window.focus(&composer, cx);
+        window.draw(cx).clear(cx);
+        // In one update, since the Library takes the focus back after it.
+        for key in ["z", "e", "b", "r", "a"] {
+            window.dispatch_keystroke(Keystroke::parse(key).expect("the key parses"), cx);
+        }
     });
-    type_text(&mut visual, "zebra");
 
     wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
         source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nzebra")

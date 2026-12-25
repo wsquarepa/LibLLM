@@ -351,7 +351,11 @@ impl AppView {
                 }
                 LibraryEvent::CloseWindow => view.close_window(window, cx),
                 LibraryEvent::OpenSettings(section) => {
-                    view.open_settings(*section, window, cx);
+                    // A save that leads there can end beneath a question, which Settings would
+                    // take the place of. The Library then stays, on its list.
+                    if view.is_modal_on_top(library.entity_id(), window, cx) {
+                        view.open_settings(*section, window, cx);
+                    }
                 }
                 LibraryEvent::ImportFiles(paths) => {
                     view.import_files(paths.clone(), None, Arrival::List, window, cx);

@@ -116,7 +116,7 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 }
 
 #[gpui::test]
-async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog(
+async fn a_focus_taken_from_an_open_dialog_returns_to_it_and_opens_no_drawer(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -127,8 +127,8 @@ async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog
     visual.run_until_parked();
     assert!(dialog_open(&mut visual));
     assert!(
-        composer_focused(&view, &mut visual),
-        "the focus is outside the dialog"
+        !composer_focused(&view, &mut visual),
+        "the focus stays in the dialog"
     );
 
     assert_drawer_stays_closed(&view, &mut visual);

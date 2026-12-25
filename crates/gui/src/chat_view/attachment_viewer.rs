@@ -31,8 +31,8 @@ use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
 use super::viewer_summary::{self, Holding, Requested, SummaryState, SummaryTarget};
 use crate::copy_feedback::CopyTextButton;
-use crate::dialog_controls::open_dialog;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::open_dialogs::open_dialog;
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
 

@@ -47,7 +47,9 @@ mod window_geometry;
 mod work;
 mod world_book_chip;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
@@ -99,6 +101,7 @@ use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::turn_prompt_preview::TurnPromptPreviewPane;
+use crate::open_dialogs::lies_beneath_dialogs;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
@@ -244,6 +247,7 @@ pub struct AppView {
     /// Held by the one attempt that opens the database.
     opening_turns: Arc<tokio::sync::Mutex<()>>,
     focus_handle: FocusHandle,
+    _beneath_dialogs: Rc<Cell<bool>>,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     /// What the reading of the sessions under way opens, if one is.
@@ -432,6 +436,7 @@ impl AppView {
             os_sign_in: OsSignIn::default(),
             attempt: None,
             opening_turns: Arc::default(),
+            _beneath_dialogs: lies_beneath_dialogs(&focus_handle, window, cx),
             focus_handle,
             panes,
             open: None,

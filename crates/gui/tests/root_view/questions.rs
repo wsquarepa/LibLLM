@@ -166,8 +166,13 @@ fn assert_keys(
             });
         };
 
+        let beneath = focused(visual);
         ask(visual);
         let opened_on = focused(visual);
+        // As work does that ends beneath the question and moves the focus on.
+        visual.update(|window, cx| window.focus(&beneath, cx));
+        visual.run_until_parked();
+        assert!(focused(visual) == opened_on, "{title}: keeps the focus");
         assert_tab_order(visual, question.stops, title);
         activate_focused(visual);
         match question.opening {

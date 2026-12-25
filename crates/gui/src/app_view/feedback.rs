@@ -24,7 +24,7 @@ use gpui_component::{
 
 use super::AppView;
 use crate::copy_feedback::CopyTextButton;
-use crate::dialog_controls::open_dialog;
+use crate::open_dialogs::{close_top_dialog, open_dialog};
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause};
 
@@ -559,13 +559,11 @@ pub(super) fn theme_fallback(fallback: &Fallback, view: WeakEntity<AppView>) -> 
 }
 
 /// The button that a report offers beside Copy. It closes the report and then runs `chosen`.
-/// `dismissed` runs when the user closes the report without it.
 #[derive(Clone)]
 pub(super) struct ReportAnswer {
     pub(super) label: &'static str,
     pub(super) selector: &'static str,
     pub(super) chosen: Click,
-    pub(super) dismissed: Click,
 }
 
 /// Shows `report` in a dialog under the heading `title`, with a button that copies it.
@@ -615,13 +613,6 @@ fn open_report(
     });
     let copy = cx.new(|_| CopyTextButton::new(FEEDBACK_REPORT_COPY_SELECTOR, report.clone()));
     open_dialog(window, cx, move |dialog, _, _| {
-        let dialog = match &answer {
-            Some(answer) => {
-                let dismissed = answer.dismissed.clone();
-                dialog.on_close(move |_, window, cx| dismissed(window, cx))
-            }
-            None => dialog,
-        };
         let answer = answer.clone().map(|answer| {
             div()
                 .debug_selector(move || answer.selector.to_owned())
@@ -630,7 +621,7 @@ fn open_report(
                         .primary()
                         .label(answer.label)
                         .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
+                            close_top_dialog(window, cx);
                             (answer.chosen)(window, cx);
                         }),
                 )

@@ -5,25 +5,23 @@
 //! and their buttons in every window, and between them a [`page`], which takes the room they leave
 //! and scrolls.
 
-use std::cell::Cell;
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global,
-    Pixels, Role, ScrollHandle, SharedString, Size, Stateful, Styled, Window, div, point,
-    prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
+    SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::{Cancel, Dialog, DialogEntrance, DialogId};
+use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
 use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-    window_paddings,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
 
+use crate::open_dialogs;
 use crate::theme::{self, type_scale::HEADING_SIZE};
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
@@ -88,30 +86,6 @@ pub(crate) fn dialog_size(minimum: Size<Pixels>, window: &Window, cx: &App) -> S
     )
 }
 
-/// The modal whose dialog was built last, or `None` after another dialog. The dialogs of a window
-/// are built from the lowest to the highest before any of them is drawn, so while one is drawn this
-/// is about the highest.
-#[derive(Default)]
-struct TopModal(Cell<Option<EntityId>>);
-
-impl Global for TopModal {}
-
-/// [`WindowExt::open_dialog`], which every dialog of the app opens with, so that a [`modal_frame`]
-/// below it dims.
-pub(crate) fn open_dialog(
-    window: &mut Window,
-    cx: &mut App,
-    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
-) -> DialogId {
-    if !cx.has_global::<TopModal>() {
-        cx.set_global(TopModal::default());
-    }
-    window.open_dialog(cx, move |dialog, window, cx| {
-        cx.global::<TopModal>().0.set(None);
-        build(dialog, window, cx)
-    })
-}
-
 /// What dims a modal below another dialog. The toolkit has one dim for the window, which it draws
 /// under every dialog's surface.
 fn dim(cx: &App) -> Div {
@@ -122,11 +96,11 @@ fn dim(cx: &App) -> Div {
         .bg(cx.theme().overlay)
 }
 
-/// Makes `dialog`, which [`open_dialog`] is building, the frame of a modal view of its own,
-/// `content`, which fills it: the size that [`dialog_size`] gives for `minimum`, unpadded and
-/// centred, shown at once, with no close button of its own, never closed by a click outside it,
-/// leaving Enter to the focused control instead of closing, and dimmed while another dialog is
-/// over it.
+/// Makes `dialog`, which [`open_dialogs::open_dialog`] is building, the frame of a modal view of
+/// its own, `content`, which fills it: the size that [`dialog_size`] gives for `minimum`,
+/// unpadded and centred, shown at once, with no close button of its own, never closed by a click
+/// outside it, leaving Enter to the focused control instead of closing, and dimmed while another
+/// dialog is over it.
 pub(crate) fn modal_frame(
     dialog: Dialog,
     minimum: Size<Pixels>,
@@ -136,7 +110,7 @@ pub(crate) fn modal_frame(
 ) -> Dialog {
     let Size { width, height } = dialog_size(minimum, window, cx);
     let modal = content.entity_id();
-    cx.global::<TopModal>().0.set(Some(modal));
+    open_dialogs::modal_built(modal, cx);
     dialog
         .w(width)
         .h(height)
@@ -147,7 +121,7 @@ pub(crate) fn modal_frame(
         .close_button(false)
         .on_ok(|_, _, _| false)
         .content(move |body, _, cx| {
-            let covered = cx.global::<TopModal>().0.get() != Some(modal);
+            let covered = open_dialogs::is_covered(modal, cx);
             body.relative()
                 .min_h_0()
                 .child(content.clone())

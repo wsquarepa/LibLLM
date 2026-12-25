@@ -14,10 +14,11 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::AppView;
 use super::work::Read;
-use crate::dialog_controls::{modal_frame, open_dialog};
+use crate::dialog_controls::modal_frame;
 use crate::library::Library;
 use crate::library::editing::Leave;
 use crate::new_chat::NewChatWizard;
+use crate::open_dialogs::{close_all_dialogs, close_dialog, is_on_top, open_dialog};
 use crate::settings_modal::SettingsModal;
 use crate::{library, new_chat, settings_modal};
 
@@ -177,9 +178,17 @@ impl AppView {
             return false;
         };
         let open = self.modals.remove(position);
-        window.close_dialog_by_id(open.dialog, cx);
+        close_dialog(open.dialog, window, cx);
         self.modal_closed(&open.modal, window, cx);
         true
+    }
+
+    /// Whether the modal whose view is `id` is open with no question or report over it.
+    pub(super) fn is_modal_on_top(&self, id: EntityId, window: &Window, cx: &mut App) -> bool {
+        self.modals
+            .iter()
+            .find(|open| open.modal.id() == id)
+            .is_some_and(|open| is_on_top(open.dialog, window, cx))
     }
 
     /// Closes every modal, and with it every question and report over it. A question about a
@@ -187,7 +196,7 @@ impl AppView {
     pub(super) fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Closing none would still forget that a field outside the dialogs has the focus.
         if window.has_active_dialog(cx) {
-            window.close_all_dialogs(cx);
+            close_all_dialogs(window, cx);
         }
         for open in mem::take(&mut self.modals) {
             self.modal_closed(&open.modal, window, cx);
@@ -195,7 +204,6 @@ impl AppView {
         self.work.forget_read(&Read::OpensNext);
         self.keep_old_index(window, cx);
         self.pending_discard = None;
-        self.forget_close_question();
     }
 
     /// Whether what is on screen must not be dismissed: the cover over a database that is lent, or

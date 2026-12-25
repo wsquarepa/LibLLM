@@ -13,6 +13,7 @@ mod backups;
 mod branching;
 mod characters;
 mod chat;
+mod closing;
 mod code_blocks;
 mod command_drawer;
 mod composer;

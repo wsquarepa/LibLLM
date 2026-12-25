@@ -16,16 +16,15 @@ use adamantine_app::data_operation::{DataOperation, DataOperationBusy, DataOpera
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
-use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::unlock::{OpenedDatabase, fatal_failure};
 use super::work::in_window;
 use super::{AppView, OpenDirectory};
 use crate::chat_view::EDIT_IS_OPEN;
-use crate::dialog_controls::open_dialog;
 use crate::launch::Failure;
 use crate::library::request::StoredList;
+use crate::open_dialogs::{close_dialog, open_dialog};
 use crate::tokio_bridge;
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
@@ -233,7 +232,7 @@ impl AppView {
 
     fn unblock_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = self.loan_progress.take() {
-            window.close_dialog_by_id(shown, cx);
+            close_dialog(shown, window, cx);
         }
     }
 

@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use super::ChatView;
-use crate::dialog_controls::open_dialog;
+use crate::open_dialogs::open_dialog;
 
 /// Names the picture the viewer shows.
 pub const PORTRAIT_VIEWER_SELECTOR: &str = "portrait-viewer";

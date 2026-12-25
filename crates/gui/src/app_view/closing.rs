@@ -7,8 +7,8 @@ use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui_component::ActiveTheme as _;
 use gpui_component::dialog::DialogId;
-use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::AppView;
 use super::feedback::{self, ReportAnswer};
@@ -16,6 +16,7 @@ use super::work::EveryTime;
 use crate::chat_view::Unkept;
 use crate::confirm;
 use crate::library::editing::Leave;
+use crate::open_dialogs::{close_dialog, is_open};
 
 pub const CLOSE_WITHOUT_BACKUP_SELECTOR: &str = "close-without-backup";
 
@@ -65,8 +66,8 @@ pub(super) struct Closing {
     held: bool,
     /// What the user agreed to lose with the window.
     given_up: Unkept,
-    /// The question or report on screen that asks whether to close all the same. The attempt that
-    /// opened it has ended, and only its answer or a signal begins another one.
+    /// The last question or report that asked whether to close all the same. While it is open,
+    /// which [`is_open`] says, only its answer or a signal begins another attempt.
     question: Option<DialogId>,
 }
 
@@ -123,14 +124,15 @@ impl AppView {
         self.save_geometry_now(window, cx);
         let request = self.closing.request.joined(request);
         self.closing.request = request;
-        if let Some(question) = self.closing.question {
-            if request == CloseRequest::Interactive {
+        let interactive = request == CloseRequest::Interactive;
+        if let Some(question) = self.closing.question
+            && is_open(question, window, cx)
+        {
+            if interactive {
                 return false;
             }
-            self.closing.question = None;
-            window.close_dialog_by_id(question, cx);
+            close_dialog(question, window, cx);
         }
-        let interactive = request == CloseRequest::Interactive;
         let ends_with_save = interactive
             && self
                 .library()
@@ -265,7 +267,6 @@ impl AppView {
         let this = cx.weak_entity();
         let discard = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
-                view.closing.question = None;
                 view.closing.given_up = unkept.clone();
                 if let Some(library) = &ended_with_save {
                     library.update(cx, |library, _| library.close_window_after_save());
@@ -274,7 +275,6 @@ impl AppView {
             })
             .ok();
         };
-        let kept = Self::on_question_gone(cx);
         let dialog = confirm::destructive_or_cancelled(
             "Close the window",
             question,
@@ -282,22 +282,9 @@ impl AppView {
             window,
             cx,
             discard,
-            kept,
+            |_, _| {},
         );
         self.closing.question = Some(dialog);
-    }
-
-    /// Lets the window be asked to close again, once the question about closing is gone without an
-    /// answer that closes it.
-    pub(super) fn forget_close_question(&mut self) {
-        self.closing.question = None;
-    }
-
-    fn on_question_gone(cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
-        let this = cx.weak_entity();
-        move |_, cx| {
-            this.update(cx, |view, _| view.forget_close_question()).ok();
-        }
     }
 
     /// Names everything in `unkept` and where it was left.
@@ -397,7 +384,6 @@ impl AppView {
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
-                view.closing.question = None;
                 view.closing.given_up = given_up.clone();
                 view.closing.progress = CloseProgress::BackupAttempted;
                 view.close_window(window, cx);
@@ -411,7 +397,6 @@ impl AppView {
                 label: "Close without a backup",
                 selector: CLOSE_WITHOUT_BACKUP_SELECTOR,
                 chosen: Rc::new(close),
-                dismissed: Rc::new(Self::on_question_gone(cx)),
             },
             window,
             cx,

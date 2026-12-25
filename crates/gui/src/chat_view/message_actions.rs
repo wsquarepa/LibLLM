@@ -27,7 +27,7 @@ use crate::keyboard::{
     CopyMessage, EditMessage, ForkMessage, MESSAGE_CONTEXT, NextBranch, OpenContextMenu,
     PreviousBranch, ROW_MENU_CONTEXT, RetryMessage,
 };
-use crate::row_menu::export_as;
+use crate::row_menu::export_up_to_here_as;
 use crate::tooltip::tooltipped;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl MessageAction {
             Self::Edit => "Edit",
             Self::Regenerate => "Regenerate",
             Self::Fork => "Fork",
-            Self::Raw => "Raw",
+            Self::Raw => "Show stored text",
         }
     }
 
@@ -448,7 +448,7 @@ impl ChatView {
                         .ok();
                 }
             });
-            items.push(export_as(export, window, cx));
+            items.push(export_up_to_here_as(export, window, cx));
         }
         let files = self.attachment_entries(index);
         if !files.is_empty() {

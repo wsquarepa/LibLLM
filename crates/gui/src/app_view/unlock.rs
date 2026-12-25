@@ -140,19 +140,20 @@ fn unlock_failure(path: &Path, error: &UnlockError) -> String {
         UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
         error => error_chain(error),
     };
-    match (error, data_dir::damage_advice(path, error, THIS_APP)) {
+    let advice = data_dir::damage_advice(path, error).map(|advice| advice.in_paragraphs(THIS_APP));
+    match (error, advice) {
         (_, None) => said,
         (UnlockError::WrongPasskey, Some(advice)) => format!("{said}\n{advice}"),
-        (_, Some(advice)) => format!("{advice}\n{said}"),
+        (_, Some(advice)) => format!("{advice}\n\n{said}"),
     }
 }
 
 /// Why the database of `path`, for which there is no passkey to type again, did not open.
 pub(super) fn fatal_failure(path: &Path, error: &DataDirError) -> String {
     let said = error_chain(error);
-    match data_dir::damage_advice(path, error, THIS_APP) {
+    match data_dir::damage_advice(path, error) {
         None => said,
-        Some(advice) => format!("{said}\n{advice}"),
+        Some(advice) => format!("{said}\n\n{}", advice.in_paragraphs(THIS_APP)),
     }
 }
 

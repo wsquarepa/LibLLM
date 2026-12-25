@@ -52,8 +52,8 @@ pub(crate) fn require_database(data_dir: &Path) -> Result<()> {
 /// backups when the cause is a damaged database. Damage to the first page looks like a wrong
 /// passkey, so the line for either says to check that first.
 pub(crate) fn head_with_the_way_back(data_dir: &Path, error: anyhow::Error) -> anyhow::Error {
-    match damage_advice(data_dir, error.as_ref(), "the desktop app") {
-        Some(advice) => error.context(advice),
+    match damage_advice(data_dir, error.as_ref()) {
+        Some(advice) => error.context(advice.in_sentences("the desktop app")),
         None => error,
     }
 }

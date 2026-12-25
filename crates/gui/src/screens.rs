@@ -15,13 +15,15 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
-use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::feedback_line::{Tone, kept_line, summed_up_line};
 
 pub const UNLOCK_SELECTOR: &str = "unlock-screen";
 pub const UNLOCK_ERROR_SELECTOR: &str = "unlock-error";
 pub const FIRST_RUN_SELECTOR: &str = "first-run-screen";
 pub const FIRST_RUN_FORM_SELECTOR: &str = "first-run-form";
 pub const FIRST_RUN_ERROR_SELECTOR: &str = "first-run-error";
+pub const SET_PASSKEY_SELECTOR: &str = "set-passkey";
+pub const USE_PLAINTEXT_SELECTOR: &str = "use-plaintext";
 pub const ERROR_SELECTOR: &str = "error-screen";
 pub const ERROR_TITLE_SELECTOR: &str = "error-title";
 pub const QUIT_SELECTOR: &str = "error-quit";
@@ -46,6 +48,12 @@ const UNLOCKING: &str = "Unlocking…";
 pub const PLAINTEXT_WARNING: &str = "Anyone with access to this device can read your sessions.";
 
 const FORM_WIDTH: gpui::Pixels = px(380.);
+/// Between the parts of a form.
+const FORM_GAP: gpui::Pixels = px(12.);
+/// Between two fields that are filled in together.
+const PAIR_GAP: gpui::Pixels = px(6.);
+/// Before a choice that takes the place of the form above it.
+const CHOICE_GAP: gpui::Pixels = px(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenEvent {
@@ -173,10 +181,20 @@ fn remember_option(
         )
 }
 
-/// The line of a passkey form named `selector`, kept for what it `said` last.
+/// The line of a passkey form named `selector`, kept for what it `said` last, whose Details are
+/// titled `title`. A wrong passkey is the title of its own Details, which say only what to do
+/// about it.
 fn said_line(said: Option<SharedString>, title: &'static str, selector: &'static str) -> gpui::Div {
-    kept_line(said.map(|said| feedback_line(format!("{selector}-line"), title, said, Tone::Failed)))
-        .debug_selector(|| selector.to_owned())
+    let line = said.map(|said| {
+        let (title, details) = match said.split_once('\n') {
+            Some((WRONG_PASSKEY_MESSAGE, advice)) => (WRONG_PASSKEY_MESSAGE, advice.into()),
+            _ => (title, said.clone()),
+        };
+        let summary = said.lines().next().unwrap_or_default().to_owned();
+        let selector = format!("{selector}-line");
+        summed_up_line(selector, title, summary.into(), details, Tone::Failed)
+    });
+    kept_line(line).debug_selector(|| selector.to_owned())
 }
 
 fn centred_form(selector: &'static str, cx: &gpui::App) -> gpui::Div {
@@ -314,7 +332,7 @@ impl Render for UnlockScreen {
         let this = cx.weak_entity();
         let form = v_flex()
             .w(FORM_WIDTH)
-            .gap_3()
+            .gap(FORM_GAP)
             .child(
                 div()
                     .text_xl()
@@ -498,9 +516,9 @@ impl Render for FirstRunScreen {
                     .debug_selector(|| FIRST_RUN_FORM_SELECTOR.to_owned())
                     .my_auto()
                     .flex_shrink_0()
-                    .w(px(420.))
+                    .w(FORM_WIDTH)
                     .max_w_full()
-                    .gap_1p5()
+                    .gap(FORM_GAP)
                     .child(
                         div()
                             .text_xl()
@@ -508,8 +526,12 @@ impl Render for FirstRunScreen {
                             .child("Encrypt your sessions"),
                     )
                     .child("A lost passkey cannot be recovered.")
-                    .child(Input::new(&self.passkey).aria_label("Passkey"))
-                    .child(Input::new(&self.confirmation).aria_label("Confirm passkey"))
+                    .child(
+                        v_flex()
+                            .gap(PAIR_GAP)
+                            .child(Input::new(&self.passkey).aria_label("Passkey"))
+                            .child(Input::new(&self.confirmation).aria_label("Confirm passkey")),
+                    )
                     .children(self.can_remember.then(|| {
                         remember_option(
                             self.remember,
@@ -529,7 +551,8 @@ impl Render for FirstRunScreen {
                         FIRST_RUN_ERROR_SELECTOR,
                     ))
                     .child(
-                        Button::new("set-passkey")
+                        Button::new(SET_PASSKEY_SELECTOR)
+                            .debug_selector(|| SET_PASSKEY_SELECTOR.to_owned())
                             .primary()
                             .label("Set a passkey")
                             .loading(self.busy)
@@ -540,9 +563,11 @@ impl Render for FirstRunScreen {
                     )
                     .child(
                         v_flex()
+                            .mt(CHOICE_GAP - FORM_GAP)
                             .gap_1()
                             .child(
-                                Button::new("use-plaintext")
+                                Button::new(USE_PLAINTEXT_SELECTOR)
+                                    .debug_selector(|| USE_PLAINTEXT_SELECTOR.to_owned())
                                     .label("Use without encryption")
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|screen, _, _, cx| {

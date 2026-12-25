@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::chat::system_clock;
-use adamantine_app::data_dir::{DataDirState, classify, set_up_passkey};
+use adamantine_app::data_dir::{DataDirState, classify, cli_command, set_up_passkey};
 use adamantine_app::os_reauth::AppWindowSlot;
 #[cfg(unix)]
 use adamantine_app::remembered_device::CredentialStore;
@@ -28,8 +28,8 @@ use adamantine_gui::launch::{self, Args, Failure, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, ERROR_TITLE_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR,
-    FIRST_RUN_SELECTOR, QUIT_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR,
-    WRONG_PASSKEY_MESSAGE,
+    FIRST_RUN_SELECTOR, QUIT_SELECTOR, SET_PASSKEY_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR,
+    UNLOCK_SELECTOR, USE_PLAINTEXT_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 #[cfg(unix)]
 use adamantine_gui::screens::{FINISHING_EARLIER_ATTEMPT, TYPE_PASSKEY_SELECTOR};
@@ -39,7 +39,7 @@ use adamantine_gui::startup::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
 };
 use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::WindowExt as _;
 #[cfg(unix)]
 use tempfile::TempDir;
@@ -261,7 +261,7 @@ async fn a_wrong_askpass_passkey_falls_through_and_says_so(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn first_run_fits_below_the_title_bar_with_the_keyring_warning(cx: &mut TestAppContext) {
+async fn first_run_scrolls_to_its_last_line_in_the_smallest_window(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) =
         open_with_store(cx, first_run_startup(), &in_memory_store(), None);
@@ -272,14 +272,36 @@ async fn first_run_fits_below_the_title_bar_with_the_keyring_warning(cx: &mut Te
             px(MIN_WINDOW_HEIGHT - frame),
         ));
         visual.run_until_parked();
-
         let screen = bounds_of(&mut visual, FIRST_RUN_SELECTOR);
         let form = bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR);
-        assert!(
-            screen.contains(&form.origin) && screen.contains(&form.bottom_right()),
-            "{form:?} outside {screen:?}"
-        );
+        assert_eq!(form.intersect(&screen).size.width, form.size.width);
+        assert_eq!(form.top(), screen.top());
+
+        let mut scroll_by = |height| {
+            visual.simulate_event(ScrollEvent {
+                position: screen.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), height)),
+                ..ScrollEvent::default()
+            });
+            bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR)
+        };
+        assert_eq!(scroll_by(-screen.size.height).bottom(), screen.bottom());
+        scroll_by(screen.size.height);
     }
+}
+
+#[gpui::test]
+async fn using_no_encryption_stands_apart_from_the_passkey_form(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    let form = bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR);
+    let set_passkey = bounds_of(&mut visual, SET_PASSKEY_SELECTOR);
+    let plaintext = bounds_of(&mut visual, USE_PLAINTEXT_SELECTOR);
+    let error = bounds_of(&mut visual, FIRST_RUN_ERROR_SELECTOR);
+
+    assert_eq!(form.size.width, px(380.));
+    assert_eq!(set_passkey.top() - error.bottom(), px(12.));
+    assert_eq!(plaintext.top() - set_passkey.bottom(), px(24.));
 }
 
 #[gpui::test]
@@ -399,7 +421,7 @@ async fn a_held_directory_shows_the_holder_and_a_retry_succeeds_once_released(
         (screen.message().to_owned(), screen.can_retry())
     });
     assert!(
-        message.contains(&format!("pid {}", std::process::id())),
+        message.contains(&format!("process {}", std::process::id())),
         "{message}"
     );
     assert!(can_retry);
@@ -952,6 +974,34 @@ async fn a_wrong_passkey_is_announced_without_the_advice_behind_details(cx: &mut
         .expect("the accessibility tree is built");
     assert!(spoken.contains(WRONG_PASSKEY_MESSAGE), "{spoken}");
     assert!(!spoken.contains("Caps Lock"), "{spoken}");
+}
+
+#[gpui::test]
+async fn details_of_a_wrong_passkey_put_each_command_on_a_line_of_its_own(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    let keys = derived_keys(PASSKEY);
+    back_up_now(dir.path(), Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, "a typo");
+
+    click(&mut visual, "unlock-error-line-details");
+
+    let command = cli_command(dir.path());
+    let expected = FeedbackText::Report {
+        title: WRONG_PASSKEY_MESSAGE,
+        body: format!(
+            "Check Caps Lock and the keyboard layout, and whether the passkey was changed.\n\n\
+             If you are sure it is right, the database or its .salt file may be damaged. A \
+             restore replaces your current sessions with those of the backup. To do that, close \
+             this app.\n\n\
+             This command shows the backups:\n{command} recover list\n\n\
+             This one brings one back:\n{command} recover restore <id>"
+        )
+        .into(),
+    };
+    assert_eq!(shown.borrow().last(), Some(&expected));
 }
 
 #[gpui::test]

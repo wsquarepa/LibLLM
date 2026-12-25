@@ -217,6 +217,17 @@ pub(crate) fn kept_line(message: Option<impl IntoElement>) -> Div {
         .children(message)
 }
 
+/// [`kept_line`] for a message of two lines, see [`FeedbackLine::two_lines`].
+pub(crate) fn kept_two_lines(message: Option<impl IntoElement>) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .h(CUT_LINE_HEIGHT * 2. + CUT_LINE_DESCENT)
+        .flex_shrink_0()
+        .items_start()
+        .children(message)
+}
+
 /// `label` with `message` in the room to its right, which adds no height.
 pub(crate) fn beside(label: impl IntoElement, message: Option<impl IntoElement>) -> Div {
     h_flex()

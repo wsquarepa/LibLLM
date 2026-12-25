@@ -7,18 +7,19 @@ use gpui::{
     prelude::*,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::v_flex;
+use gpui_component::{ActiveTheme as _, v_flex};
 
 use super::detail::marked;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::room;
-use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::dialog_controls::{field_label, room};
+use crate::feedback_line::{Tone, feedback_line, kept_two_lines};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
-const TEMPLATE_HELP: &str = "{{1}} is the first word after the macro's name, {{2..}} the second and \
-     every one after it, {{}} all of them.";
+/// Short enough to show whole in its two lines in the smallest window.
+const TEMPLATE_HELP: &str =
+    "{{1}} is the first word after the name, {{2..}} the second onwards, {{}} all of them.";
 const EDITOR: &str = "macro-editor";
 const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors =
@@ -187,26 +188,35 @@ impl Render for MacroEditor {
             let selector = "macro-editor-template-help";
             feedback_line(selector, "Template", TEMPLATE_HELP, Tone::Quiet)
         });
-        let preview = Textarea::new(&self.preview_text)
-            .aria_label("Preview")
-            .readonly(true);
+        // Without an input's frame on the fill of read-only text, so it does not look editable.
+        let result = div().rounded(cx.theme().radius).bg(cx.theme().muted).child(
+            Textarea::new(&self.preview_text)
+                .aria_label("Result")
+                .appearance(false)
+                .readonly(true),
+        );
         let fields = v_flex()
             .child(self.head.name_field())
             .child(
                 v_flex()
                     .gap_1()
                     .child(self.template.clone())
-                    .child(kept_line(Some(about_template))),
+                    .child(kept_two_lines(Some(about_template.two_lines()))),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().child("Try with arguments"))
+                    .child(field_label("Try with arguments"))
                     .child(marked(
                         "macro-editor-arguments",
                         Input::new(&self.arguments).aria_label("Try with arguments"),
-                    ))
-                    .child(marked("macro-editor-preview", preview)),
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label("Result"))
+                    .child(marked("macro-editor-preview", result)),
             );
         editor_page(EDITOR, &self.head, self.head.form(fields), None, None, cx)
     }

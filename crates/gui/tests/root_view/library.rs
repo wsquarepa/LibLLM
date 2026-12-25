@@ -2239,19 +2239,41 @@ async fn why_a_template_cannot_be_expanded_takes_the_place_of_its_help(cx: &mut 
     click(&mut visual, "library-rail-macro");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     let below = ["macro-editor-arguments", "macro-editor-preview"];
-    let places = below.map(|field| bounds_of(&mut visual, field));
-    let help = bounds_of(&mut visual, "macro-editor-template-help");
 
-    click(&mut visual, "macro-editor-template");
-    type_text(&mut visual, "Hi {{0}}.");
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        replace_template(&mut visual, "Hi.");
+        let places = below.map(|field| bounds_of(&mut visual, field));
+        let help = bounds_of(&mut visual, "macro-editor-template-help");
+        // Details appears a frame after the line that was found to be cut.
+        draw_next_frame(&mut visual);
+        assert_eq!(
+            rendered(&mut visual, "macro-editor-template-help-details"),
+            None,
+            "{window:?}: the help shows whole"
+        );
 
-    let error = bounds_of(&mut visual, "macro-editor-template-error");
-    assert_eq!(error.origin, help.origin);
-    assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
-    assert!(
-        error.bottom() < places[0].top() - px(16.),
-        "above the next field's label"
-    );
-    assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
-    assert_eq!(below.map(|field| bounds_of(&mut visual, field)), places);
+        replace_template(&mut visual, "Hi {{0}}.");
+
+        let error = bounds_of(&mut visual, "macro-editor-template-error");
+        assert_eq!(error.origin, help.origin, "{window:?}");
+        assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
+        assert!(
+            error.bottom() < places[0].top() - px(16.),
+            "{window:?}: above the next field's label"
+        );
+        assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
+        assert_eq!(
+            below.map(|field| bounds_of(&mut visual, field)),
+            places,
+            "{window:?}"
+        );
+    }
+}
+
+fn replace_template(visual: &mut VisualTestContext, text: &str) {
+    click(visual, "macro-editor-template");
+    keys(visual, SELECT_ALL_KEYS);
+    type_text(visual, text);
 }

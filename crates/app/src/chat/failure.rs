@@ -77,7 +77,7 @@ fn kind(error: &ApiError) -> FailureKind {
         }
         ApiError::HttpStatus { status, body } => FailureKind::Refused {
             status: *status,
-            said: quoted(&refusal_reason(body)),
+            said: refusal_words(body),
         },
         ApiError::Completion { message } => FailureKind::ServerError {
             said: quoted(message),
@@ -115,6 +115,12 @@ fn next_cause<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + '
         Some(wrapped) => Some(wrapped),
         None => error.source(),
     }
+}
+
+/// The reason a server gave in the `body` of a refusal, on one line and cut when long, or empty
+/// when it gave none that reads as a sentence.
+pub(crate) fn refusal_words(body: &str) -> String {
+    quoted(&refusal_reason(body))
 }
 
 /// The reason in the body of a refusal: the message of an API error, or the body itself unless

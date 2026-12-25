@@ -31,7 +31,7 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::DataDirState;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
-use adamantine_app::probes::ConnectionReport;
+use adamantine_app::probes::{ConnectionReport, ServerRefusal};
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     Connection, NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
@@ -347,8 +347,22 @@ impl ConnectionTest {
             ConnectionTest::Done(ConnectionReport::Reachable { model }) => {
                 Some(format!("Connected. Model: {model}"))
             }
-            ConnectionTest::Done(ConnectionReport::Failed { url, reason }) => {
-                Some(format!("Could not use {url}: {reason}"))
+            ConnectionTest::Done(ConnectionReport::Failed {
+                url,
+                reason,
+                refusal,
+            }) => {
+                let full = format!("Could not use {url}: {reason}");
+                Some(match refusal {
+                    // The server's own words lead, and the address and whole answer follow.
+                    Some(ServerRefusal { status, said }) if said.is_empty() => {
+                        format!("The server answered {status}\n{full}")
+                    }
+                    Some(ServerRefusal { status, said }) => {
+                        format!("The server answered {status}: {said}\n{full}")
+                    }
+                    None => full,
+                })
             }
         }
     }

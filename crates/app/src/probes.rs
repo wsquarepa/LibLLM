@@ -7,6 +7,8 @@ use adamantine_protocol::error::{ApiError, user_text};
 use adamantine_protocol::tokenizer::TokenCounter;
 use tokio::sync::mpsc;
 
+use crate::chat::failure::refusal_words;
+
 /// Results of the backend probe, consumed by the active interface.
 pub enum StartupEvent {
     ModelFetched(Result<String, ApiError>),
@@ -45,11 +47,21 @@ pub enum ConnectionReport {
         model: String,
     },
     /// `url` is the request that failed, without its login and query; `reason` carries the HTTP
-    /// status or the connection error.
+    /// status with the server's whole answer, or the connection error.
     Failed {
         url: String,
         reason: String,
+        /// Set when the server answered and refused the request.
+        refusal: Option<ServerRefusal>,
     },
+}
+
+/// How a server refused a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerRefusal {
+    pub status: u16,
+    /// The reason it gave, empty when it gave none that reads as a sentence.
+    pub said: String,
 }
 
 /// Runs the model probe once against `client`. Unlike the startup probes it reports the failure,
@@ -59,6 +71,13 @@ pub async fn test_connection(client: &ApiClient) -> ConnectionReport {
         Ok(model) => ConnectionReport::Reachable { model },
         Err(error) => ConnectionReport::Failed {
             url: client.shown_models_url(),
+            refusal: match &error {
+                ApiError::HttpStatus { status, body } => Some(ServerRefusal {
+                    status: *status,
+                    said: refusal_words(body),
+                }),
+                _ => None,
+            },
             reason: user_text(&error),
         },
     }
@@ -127,11 +146,49 @@ mod tests {
 
         let report = test_connection(&client(&server, Auth::None)).await;
 
-        let ConnectionReport::Failed { url, reason } = report else {
+        let ConnectionReport::Failed {
+            url,
+            reason,
+            refusal,
+        } = report
+        else {
             panic!("a 401 was reported as reachable");
         };
         assert_eq!(url, format!("{}/v1/models", server.uri()));
         assert!(reason.contains("401"), "{reason}");
+        assert_eq!(
+            refusal,
+            Some(ServerRefusal {
+                status: 401,
+                said: "no key".to_owned()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_gives_the_message_out_of_the_servers_json() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(
+                serde_json::json!({ "error": { "code": 500, "message": "Internal error" } }),
+            ))
+            .mount(&server)
+            .await;
+
+        let report = test_connection(&client(&server, Auth::None)).await;
+
+        let ConnectionReport::Failed {
+            reason, refusal, ..
+        } = report
+        else {
+            panic!("a 500 was reported as reachable");
+        };
+        assert!(reason.contains(r#""message":"Internal error""#), "{reason}");
+        assert_eq!(
+            refusal.map(|refusal| refusal.said).as_deref(),
+            Some("Internal error")
+        );
     }
 
     #[tokio::test]
@@ -140,10 +197,16 @@ mod tests {
 
         let report = test_connection(&client).await;
 
-        let ConnectionReport::Failed { url, reason } = report else {
+        let ConnectionReport::Failed {
+            url,
+            reason,
+            refusal,
+        } = report
+        else {
             panic!("a closed port was reported as reachable");
         };
         assert_eq!(url, "http://127.0.0.1:9/v1/models");
         assert!(!reason.is_empty());
+        assert_eq!(refusal, None);
     }
 }

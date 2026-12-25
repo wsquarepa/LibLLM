@@ -3010,7 +3010,30 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
         leak(settings_status_details_selector(Row::TestConnection)),
     );
     let message = report.message().expect("a result is shown");
+    assert_eq!(message.lines().next(), Some("The server answered 401"));
     assert_report_text(&shown, "Test connection", &[&message]);
+}
+
+#[gpui::test]
+async fn a_refused_connection_test_leads_with_the_servers_reason(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let body = json!({ "error": { "code": 500, "message": "Internal error" } });
+    let refusal = ResponseTemplate::new(500).set_body_json(body);
+    mock_models(&runtime, &server, refusal);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+
+    let message = test_the_connection(&view, &mut visual)
+        .message()
+        .expect("a result is shown");
+
+    let (first, rest) = message.split_once('\n').expect("the rest is under Details");
+    assert_eq!(first, "The server answered 500: Internal error");
+    for named in [server.uri().as_str(), r#""message":"Internal error""#] {
+        assert!(rest.contains(named), "{named:?} is not in {rest:?}");
+    }
 }
 
 #[gpui::test]

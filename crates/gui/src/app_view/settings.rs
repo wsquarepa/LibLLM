@@ -549,6 +549,7 @@ impl AppView {
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
             let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
+                refusal: None,
                 url,
                 reason: error_chain(&error),
             });

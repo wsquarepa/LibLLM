@@ -102,6 +102,7 @@ impl SettingsModal {
             .py_0()
             .text_base()
             .aria_label("Search settings")
+            .cleanable(true)
             .prefix(
                 Icon::new(IconName::Search)
                     .with_size(SEARCH_ICON_SIZE)

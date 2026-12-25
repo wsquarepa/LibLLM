@@ -99,7 +99,7 @@ admc -d ./data --no-encrypt --continue <session-id> -m "continue it"
 
 Without `--data`, `-m` does not save the session. A saved run stores your message and its attachments with the reply once the reply is complete; a group chat stores your message first and keeps what arrived of a reply that fails.
 
-The prompt uses the session's author's note, prompt-send regex rules, context trimming and any World books that apply. Prompt-receive regex rules apply to the stored reply. A run without `--data` reads the presets and regex rules of the default data directory when it can open that database without asking for a passkey; when it cannot, it uses the built-in presets and no regex rules.
+The prompt uses the session's author's note, the regex rules for what is sent to the model, context trimming and any World books that apply. Rules for replies before saving apply to the stored reply. A run without `--data` reads the presets and regex rules of the default data directory when it can open that database without asking for a passkey; when it cannot, it uses the built-in presets and no regex rules.
 
 ## Subcommands
 

@@ -192,8 +192,8 @@ pub enum TurnEnd {
     },
     /// The request completed without reply text; nothing of the reply is stored.
     EmptyReply,
-    /// The request completed with reply text, and the prompt receive rules removed all of it;
-    /// nothing of the reply is stored.
+    /// The request completed with reply text, and the rules for replies before saving removed all
+    /// of it; nothing of the reply is stored.
     ReplyRemovedByRules,
     /// What was asked cannot be done, or could not be read or posted. Nothing is stored or sent.
     Refused(ChatError),

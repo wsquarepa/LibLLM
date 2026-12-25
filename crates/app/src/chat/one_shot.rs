@@ -189,8 +189,8 @@ pub enum OneShotError {
     /// stays stored.
     #[error("the model returned an empty reply in session {id}, so nothing of it is stored")]
     GroupReplyEmpty { id: String },
-    /// The prompt receive rules removed the whole of a group reply. What the chain stored before
-    /// it stays stored.
+    /// The rules for replies before saving removed the whole of a group reply. What the chain
+    /// stored before it stays stored.
     #[error("your regex rules removed the whole of a reply in session {id}")]
     GroupReplyRemovedByRules { id: String },
     /// A group's session, or the turn of the member chosen to reply, could not be read.

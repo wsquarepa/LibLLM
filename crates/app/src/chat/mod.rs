@@ -679,7 +679,7 @@ impl ReplyStorage {
     }
 
     /// The message `reply` is stored as: a new reply, or the continued one with what arrived
-    /// added to it, rewritten as a whole by the prompt receive rules of `prompt`.
+    /// added to it, rewritten as a whole by the rules `prompt` has for replies before saving.
     fn reply_message(&self, reply: &ReplyStream, prompt: &TurnPrompt) -> Message {
         let arrived = reply.stored_content();
         match &self.original {

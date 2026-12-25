@@ -183,7 +183,6 @@ enum FailedListing {
 /// A change to the stored sessions, with everything it stores.
 #[derive(PartialEq)]
 pub(super) enum SessionWrite {
-    Create,
     /// A session for the composer's draft.
     CreateForDraft,
     /// The chat this new-chat wizard asked for, which asks again only once it was told of a
@@ -500,7 +499,10 @@ impl AppView {
                 None
             }
             None => {
-                self.edit_window(|window| window.last_session = None, cx);
+                // The start screen leaves the last stored session to reopen on launch.
+                if sessions.is_empty() {
+                    self.edit_window(|window| window.last_session = None, cx);
+                }
                 None
             }
         };
@@ -576,23 +578,7 @@ impl AppView {
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
 
-    /// Opens a new, empty session with the `default_persona` of the saved config, both read and
-    /// stored off the foreground. A default persona that names no stored persona refuses the
-    /// chat and says why.
-    pub(super) fn create_session(&mut self, cx: &mut Context<Self>) {
-        let config_path = self.config_path(cx);
-        self.write_sessions(
-            "create",
-            SessionWrite::Create,
-            move |db| create_session_from_config(db, &config_path),
-            |view, id, _, cx| view.show_sessions(Opening::Session(id), cx),
-            |view, message, _, cx| view.fail_in_sidebar(message, cx),
-            cx,
-        );
-    }
-
-    /// Opens a new session as [`AppView::create_session`] does and sends the composer's draft in
-    /// it.
+    /// Stores a session with the saved default persona, then sends the draft once it opens.
     pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
         let config_path = self.config_path(cx);
         self.write_sessions(

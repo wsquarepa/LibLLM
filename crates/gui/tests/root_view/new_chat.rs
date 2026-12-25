@@ -11,7 +11,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::{DEFAULT_SAMPLING_PRESET_ID, SamplingParams};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
-use adamantine_gui::chat_view::next_selector;
+use adamantine_gui::chat_view::{START_CHARACTER_SELECTOR, next_selector};
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::group_settings::{SCENARIO_SELECTOR, speaker_mode_selector};
 use adamantine_gui::import_view::IMPORT_COMMIT_SELECTOR;
@@ -34,7 +34,6 @@ use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
 use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_SELECTOR, Section, default_persona_option_selector,
 };
-use adamantine_gui::sidebar::{EMPTY_NEW_CHAT_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Bounds, Entity, Focusable as _, Modifiers, Pixels, ScaledPixels, TestAppContext,
@@ -145,7 +144,7 @@ fn chosen_preset(view: &Entity<AppView>, visual: &VisualTestContext) -> Uuid {
 }
 
 #[gpui::test]
-async fn the_new_session_button_opens_the_wizard_on_its_filter_and_escape_returns_to_the_composer(
+async fn choosing_a_character_opens_the_wizard_on_its_filter_and_escape_returns_to_the_composer(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -181,7 +180,8 @@ async fn the_new_session_button_opens_the_wizard_on_its_filter_and_escape_return
     assert!(!wizard_is_open(&view, &visual));
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), Some(first));
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(stored_sessions()[0].id, first);
 }
 
 #[gpui::test]
@@ -1068,7 +1068,7 @@ async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppCont
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    press_new_chat_button(&mut visual);
+    click(&mut visual, START_CHARACTER_SELECTOR);
     assert!(wizard_is_open(&view, &visual));
 
     // The toast about the remembered device stays clickable above the wizard.
@@ -1079,7 +1079,7 @@ async fn settings_opened_over_the_wizard_forgets_the_wizard(cx: &mut TestAppCont
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
-    press_new_chat_button(&mut visual);
+    click(&mut visual, START_CHARACTER_SELECTOR);
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
 }
 
@@ -1295,20 +1295,22 @@ async fn a_chat_that_cannot_be_created_keeps_the_wizard_open_with_the_reason(
         "{error}"
     );
     assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), Some(first));
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(stored_sessions()[0].id, first);
 }
 
 #[gpui::test]
 async fn a_config_that_cannot_be_read_keeps_the_wizard_closed(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
+    press_new_chat_button(&mut visual);
     std::fs::write(
         adamantine_config::data_dir().join("config.toml"),
         "not = [valid",
     )
     .expect("the config is broken");
 
-    press_new_chat_button(&mut visual);
+    click(&mut visual, START_CHARACTER_SELECTOR);
 
     wait_until(&mut visual, |visual| sidebar_error(&view, visual).is_some());
     assert!(!wizard_is_open(&view, &visual));
@@ -1368,7 +1370,8 @@ async fn the_wizard_opens_with_its_characters_already_listed(cx: &mut TestAppCon
     activate_window(&mut visual);
     allow_library_reads(&visual);
 
-    click_without_running_tasks(&mut visual, NEW_CHAT_SELECTOR);
+    press_new_chat_button(&mut visual);
+    click_without_running_tasks(&mut visual, START_CHARACTER_SELECTOR);
     step_until_dialog(&mut visual);
 
     assert!(wizard_is_open(&view, &visual));
@@ -1387,12 +1390,13 @@ async fn an_offer_that_cannot_be_read_says_so_in_a_toast_and_opens_no_wizard(
     let shown = capture_feedback(cx);
     activate_window(&mut visual);
     allow_library_reads(&visual);
+    press_new_chat_button(&mut visual);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute_batch("ALTER TABLE personas RENAME TO personas_gone")
         .expect("the personas are hidden");
 
-    press_new_chat_button(&mut visual);
+    click(&mut visual, START_CHARACTER_SELECTOR);
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
     assert_toast_text(&shown, "Could not start a new session");
@@ -1412,21 +1416,17 @@ fn listed_cards(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<S
 }
 
 #[gpui::test]
-async fn a_new_user_reaches_a_chat_without_a_character_in_two_actions(cx: &mut TestAppContext) {
+async fn a_new_user_can_type_and_send_without_choosing_a_character(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
 
-    click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
-    wait_until(&mut visual, dialog_open);
-    activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
-
     assert!(!wizard_is_open(&view, &visual));
     assert_typing_reaches_the_composer(&view, &mut visual);
     press_enter(&mut visual);
+    wait_until(&mut visual, |visual| shown_texts(&view, visual).len() == 2);
     wait_for_idle_chat(&view, &mut visual);
     let [session] = stored_sessions().try_into().expect("one session is stored");
     assert_eq!(
@@ -1467,8 +1467,9 @@ async fn cancelling_create_returns_to_starting_without_a_character(cx: &mut Test
     assert!(library_closed(&view, &visual));
     activate_focused(&mut visual);
 
-    wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
-    assert!(!wizard_is_open(&view, &visual));
+    wait_until(&mut visual, |visual| !wizard_is_open(&view, visual));
+    assert!(composer_focused(&view, &mut visual));
+    assert!(stored_sessions().is_empty());
 }
 
 /// Opens the Library at the cards of `kind` over the wizard's last step, whose "New preset" leads
@@ -1603,7 +1604,8 @@ async fn the_last_step_without_its_only_character_asks_for_one_and_creates_nothi
     click(&mut visual, WIZARD_NEXT_SELECTOR);
     assert_eq!(wizard_error(&view, &visual), None, "nothing is asked for");
     assert!(wizard_is_open(&view, &visual));
-    assert_eq!(open_id(&view, &visual), Some(first));
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(stored_sessions()[0].id, first);
 }
 
 #[gpui::test]
@@ -1658,7 +1660,8 @@ async fn personas_changed_over_a_later_step_are_the_ones_the_persona_step_shows(
         Some("Choose a persona to continue")
     );
     click(&mut visual, WIZARD_NEXT_SELECTOR);
-    assert_eq!(open_id(&view, &visual), Some(first), "nothing is created");
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(stored_sessions()[0].id, first);
     click(&mut visual, WIZARD_BACK_SELECTOR);
     assert_eq!(wizard_cards(&view, &visual), ["No persona", "Abe", "Dana"]);
     click(&mut visual, leak(new_chat_persona(Some(DANA_NAME))));

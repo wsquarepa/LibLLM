@@ -146,11 +146,7 @@ impl AppView {
                     });
                 }
                 WizardEvent::StartWithoutCharacter => {
-                    let wizard = wizard.clone();
-                    view.leave_session(window, cx, move |view, window, cx| {
-                        view.close_new_chat(&wizard, window, cx);
-                        view.create_session(cx);
-                    });
+                    view.close_new_chat(wizard, window, cx);
                 }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
                 WizardEvent::CreateCharacter => view.open_new_character(cx),

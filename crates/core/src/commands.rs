@@ -34,7 +34,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: Action::NewChat,
         name: "/clear",
         aliases: &[],
-        description: "Start a new, empty session",
+        description: "Open the start screen",
     },
     CommandInfo {
         action: Action::Retry,
@@ -239,17 +239,17 @@ mod tests {
 
     #[test]
     fn a_bare_query_also_matches_descriptions_ignoring_case() {
-        assert_eq!(matched_names("EMPTY session"), ["/clear"]);
+        assert_eq!(matched_names("START screen"), ["/clear"]);
     }
 
     #[test]
     fn a_slash_query_does_not_match_descriptions() {
-        assert!(matched_names("/empty").is_empty());
+        assert!(matched_names("/screen").is_empty());
     }
 
     #[test]
     fn name_matches_rank_before_description_matches() {
-        assert_eq!(matched_names("re"), ["/retry", "/continue"]);
+        assert_eq!(matched_names("re"), ["/retry", "/clear", "/continue"]);
     }
 
     #[test]

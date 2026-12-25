@@ -11,7 +11,7 @@ use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
-use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
+use adamantine_gui::chat_view::{COMPOSER_CARD_SELECTOR, START_CHARACTER_SELECTOR};
 use adamantine_gui::composer_chips::{
     PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, prompt_option_selector,
 };
@@ -38,7 +38,7 @@ use adamantine_gui::new_chat::{
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 #[cfg(unix)]
-use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::ObjectKind;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext, px};
@@ -1030,7 +1030,8 @@ async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
     let before = stored_sessions().len();
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
-    assert_eq!(stored_sessions().len(), before + 1);
+    assert_eq!(stored_sessions().len(), before);
+    assert_eq!(open_id(&view, &visual), None);
     paste_into_composer(&mut visual, "/macro ");
     assert_eq!(
         drawer_macros(&view, &visual).len(),
@@ -1169,6 +1170,7 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     let data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    press_new_chat_button(&mut visual);
     allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
@@ -1178,7 +1180,7 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     drop_files(&mut visual, position, &paths);
     import_rows(&view, &mut visual);
 
-    import_behind_the_read_of(&mut visual, data_dir.path(), NEW_CHAT_SELECTOR);
+    import_behind_the_read_of(&mut visual, data_dir.path(), START_CHARACTER_SELECTOR);
 
     assert!(wizard_is_open(&view, &visual));
     click(&mut visual, leak(new_chat_card("Grace Hopper")));

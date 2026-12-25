@@ -120,7 +120,7 @@ pub(crate) enum ChosenCast {
 }
 
 pub(crate) enum WizardEvent {
-    /// Answered by closing the wizard and opening a session without a character.
+    /// Answered by closing the wizard and returning to the start screen.
     StartWithoutCharacter,
     /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_cards`].
     ImportCharacter,

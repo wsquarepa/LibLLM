@@ -15,18 +15,17 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, FeedbackText, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR,
 };
+use adamantine_gui::chat_view::NO_SESSION_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::LIBRARY_SELECTOR;
-use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
-    CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
-    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, age_selector,
-    member_portrait_selector, more_members_selector, portrait_selector, preview_selector,
-    row_selector, title_selector,
+    CHATS_HEADING_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_INPUT_SELECTOR,
+    SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, age_selector, member_portrait_selector,
+    more_members_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -223,31 +222,18 @@ async fn a_group_row_shows_two_overlapped_portraits_and_how_many_more(cx: &mut T
 }
 
 #[gpui::test]
-async fn slash_clear_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
+async fn slash_clear_leaves_the_list_and_the_remembered_session_alone(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &ids[0]);
 
     submit(&mut visual, "/clear");
 
-    let stored = stored_sessions();
-    assert_eq!(stored.len(), 2);
-    let created = stored
-        .iter()
-        .find(|summary| summary.id != ids[0])
-        .expect("a new session is stored");
-    assert_eq!(listed_names(&view, &visual).len(), 2);
-    assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
-    assert_eq!(chat_shows(&view, &visual), Some((created.name.clone(), 0)));
-    assert!(rendered(&mut visual, leak(row_selector(&created.id))).is_some());
-    assert_eq!(
-        saved_config().window.last_session.as_deref(),
-        Some(created.id.as_str())
-    );
-}
-
-fn wizard_is_offered(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    view.read_with(visual, |view, _| view.new_chat_wizard().is_some())
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
+    assert_eq!(saved_config().window.last_session.as_ref(), Some(&ids[0]));
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -480,32 +466,24 @@ async fn the_library_button_opens_the_library(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_new_chat_button_opens_the_wizard_and_stores_nothing_yet(cx: &mut TestAppContext) {
+async fn the_plus_button_opens_the_start_screen_and_leaves_the_draft_with_its_session(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = seeded_startup(&[("Alpha", 0)]);
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    type_message(&mut visual, "For Alpha");
 
-    allow_library_reads(&visual);
     click(&mut visual, NEW_CHAT_SELECTOR);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
-    assert!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR).is_some());
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(!wizard_is_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(stored_sessions().len(), 1);
-}
-
-#[gpui::test]
-async fn with_no_sessions_the_list_offers_one_new_chat(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    let offered = bounds_of(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
-    assert!(offered.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
-    assert!(offered.bottom() <= bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR).top());
-
-    allow_library_reads(&visual);
-    click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
-
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    click_row(&mut visual, &ids[0]);
+    assert_eq!(composer_text(&view, &visual), "For Alpha");
 }
 
 #[gpui::test]
@@ -520,12 +498,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
     allow_library_reads(&visual);
-    // The sidebar's shortcut lands in the search field, and Tab passes its two buttons.
-    keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "tab tab tab");
-    // The third stop is the list's New session.
-    activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    open_wizard(&view, &mut visual);
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard, cx| {
             !wizard.card_labels(cx).is_empty()
@@ -535,8 +508,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     for _ in 0..3 {
         keys(&mut visual, primary_enter());
     }
-    assert!(!wizard_is_offered(&view, &visual));
-    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    assert!(!wizard_is_open(&view, &visual));
     assert_typing_reaches_the_composer(&view, &mut visual);
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
 
@@ -609,11 +581,6 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
         "a Sessions group with no session is left out"
     );
     assert_eq!(rendered(&mut visual, CHATS_HEADING_SELECTOR), None);
-    assert_eq!(
-        rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
-        None,
-        "a filter that matches nothing is not an empty list of sessions"
-    );
 
     search_chats(&mut visual, "");
 
@@ -895,19 +862,21 @@ fn open_with_a_focused_row(
 }
 
 #[gpui::test]
-async fn the_new_item_key_in_the_session_list_opens_the_new_chat_wizard(cx: &mut TestAppContext) {
+async fn the_new_item_key_in_the_session_list_focuses_the_start_screen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _ids) = open_with_a_focused_row(cx);
     allow_library_reads(&visual);
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(composer_focused(&view, &mut visual));
     assert_eq!(stored_sessions().len(), 3, "nothing is stored yet");
 }
 
 #[gpui::test]
-async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
+async fn the_new_item_key_in_an_empty_session_list_focuses_the_start_screen(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -917,7 +886,9 @@ async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]

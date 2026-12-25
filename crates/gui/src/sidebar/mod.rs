@@ -20,10 +20,8 @@ use adamantine_core::character::CharacterId;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
@@ -49,8 +47,7 @@ pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const SEARCH_TOOLTIP: &str = "role: before: after: session: · \"phrase\" · m: raw";
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
-/// The New session button that a list with no sessions offers.
-pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
+pub const SESSION_LIST_SELECTOR: &str = "session-list";
 pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
 pub const MESSAGES_HEADING_SELECTOR: &str = "messages-heading";
 /// The muted line in place of the Messages group: the hint or why the query cannot be searched.
@@ -115,7 +112,7 @@ fn matches_search(name: &str, query: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
-    /// Open the new-chat wizard.
+    /// Open the start screen.
     NewChat,
     OpenLibrary,
     Open(String),
@@ -581,8 +578,7 @@ impl Sidebar {
         );
     }
 
-    /// The search results, or the session rows with a New session button for an empty store:
-    /// under a query, the Sessions group with its heading, then the Messages group.
+    /// The session rows, followed by the message hits while searching.
     fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let heading = self.chats_heading().map(|heading| {
@@ -601,8 +597,9 @@ impl Sidebar {
             .map(|summary| self.render_row(summary, cx))
             .collect();
         let message_group = self.message_group(cx);
-        let list = v_flex()
-            .id("session-list")
+        v_flex()
+            .id(SESSION_LIST_SELECTOR)
+            .debug_selector(|| SESSION_LIST_SELECTOR.to_owned())
             .role(gpui::Role::List)
             .aria_label("Sessions")
             .flex_1()
@@ -612,27 +609,7 @@ impl Sidebar {
             .gap(SESSION_ROW_GAP)
             .children(heading)
             .children(rows)
-            .children(message_group);
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap(SECTION_GAP)
-            .when(self.sessions.is_empty(), |column| {
-                column.child(self.empty_new_chat(cx))
-            })
-            .child(list)
-    }
-
-    fn empty_new_chat(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .debug_selector(|| EMPTY_NEW_CHAT_SELECTOR.to_owned())
-            .child(
-                Button::new("empty-new-chat")
-                    .primary()
-                    .w_full()
-                    .label("New session")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
-            )
+            .children(message_group)
     }
 }
 

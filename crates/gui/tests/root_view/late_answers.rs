@@ -14,6 +14,7 @@ use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::{Session, generate_session_id};
 use adamantine_core::worldinfo::WorldBook;
 use adamantine_gui::app_view::{AppView, REMEMBERED_DEVICE_SETTINGS_SELECTOR};
+use adamantine_gui::chat_view::START_CHARACTER_SELECTOR;
 use adamantine_gui::composer_chips::{
     SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, sampling_duplicate_selector,
     sampling_edit_selector, world_book_edit_selector, world_book_option_selector,
@@ -34,7 +35,7 @@ use adamantine_gui::library::{
     CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, object_selector, rail_selector,
 };
 use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
-use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use uuid::Uuid;
@@ -338,31 +339,16 @@ async fn an_editor_that_cannot_open_opens_no_library_nor_the_editor_asked_for_be
 #[gpui::test]
 async fn of_the_library_and_the_wizard_the_last_one_asked_for_opens(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let mut book = None;
-    let startup = startup_after(|db| {
-        store_group(db);
-        let lore = WorldBook {
-            name: "Lore".to_owned(),
-            entries: Vec::new(),
-        };
-        book = Some(db.insert_worldbook(&lore).expect("the book is stored"));
-    });
-    let book = book.expect("the book has an id");
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     activate_window(&mut visual);
     allow_library_reads(&visual);
-    let library: &[&str] = &[LIBRARY_BUTTON_SELECTOR];
-    let wizard: &[&str] = &[NEW_CHAT_SELECTOR];
+    let library = LIBRARY_BUTTON_SELECTOR;
+    let wizard = START_CHARACTER_SELECTOR;
 
     let opened = [(library, wizard), (wizard, library)].map(|(first, last)| {
-        click(&mut visual, WORLD_BOOKS_CHIP_SELECTOR);
-        let held = hold_write_lock();
-        click_unsettled(&mut visual, leak(world_book_option_selector(book)));
-        press_unsettled(&mut visual, "escape");
-        for selector in first.iter().chain(last) {
-            click_unsettled(&mut visual, selector);
-        }
-        store_what_waits(held, &mut visual);
+        click_without_running_tasks(&mut visual, first);
+        click_without_running_tasks(&mut visual, last);
+        settle_stored_work(&mut visual);
         let open = view.read_with(&visual, |view, _| {
             (view.library().is_some(), view.new_chat_wizard().is_some())
         });

@@ -213,17 +213,22 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
 }
 
 #[gpui::test]
-async fn slash_clear_starts_a_blank_session_without_the_wizard(cx: &mut TestAppContext) {
+async fn sending_from_the_start_screen_links_the_assistant_prompt(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
 
     submit(&mut visual, "/clear");
+    assert_eq!(open_id(&view, &visual), None);
+    submit(&mut visual, "Hello");
+    wait_for_idle_chat(&view, &mut visual);
 
-    let created = open_id(&view, &visual).expect("the new chat is open");
+    let created = open_id(&view, &visual).expect("the new session is open");
     assert_ne!(created, first);
-    assert_eq!(shown_messages(&view, &visual), Vec::new());
     assert_eq!(stored_roles(&created), (None, None));
+    assert_eq!(linked_prompt(&created).id, ASSISTANT_SYSTEM_PROMPT_ID);
 }
 
 fn roles_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -286,14 +291,16 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     submit(&mut visual, "/clear");
-    let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
+    submit(&mut visual, "Hello");
+    let plain = chat_error(&view, &visual).expect("the refusal is shown");
 
     assert!(
         plain.contains("Default persona in Settings › General"),
         "{plain}"
     );
     assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), Some(first));
+    assert_eq!(stored_sessions()[0].id, first);
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]

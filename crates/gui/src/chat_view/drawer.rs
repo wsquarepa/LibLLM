@@ -371,7 +371,7 @@ mod tests {
         for (text, expected) in [
             ("/ret", &["/retry"][..]),
             ("/cont", &["/continue"]),
-            ("/EMPTY", &["/clear"]),
+            ("/SCREEN", &["/clear"]),
         ] {
             assert_eq!(listed(text, &NONE_STORED).expect(text), expected, "{text}");
         }

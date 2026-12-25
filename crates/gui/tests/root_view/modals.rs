@@ -329,17 +329,17 @@ const OPENED: [Opened; 4] = [
     },
     Opened {
         name: "the wizard",
-        open: |_, visual| press(visual, NEW_ITEM_KEYS),
-        by_key: true,
+        open: open_wizard,
+        by_key: false,
         changed: false,
     },
     Opened {
         name: "the Library over the wizard",
-        open: |_, visual| {
-            press(visual, NEW_ITEM_KEYS);
+        open: |view, visual| {
+            open_wizard(view, visual);
             new_preset_from_the_wizard(visual);
         },
-        by_key: true,
+        by_key: false,
         changed: false,
     },
 ];

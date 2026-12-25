@@ -11,7 +11,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::launch::Startup;
-use adamantine_gui::new_chat::{WIZARD_NEXT_SELECTOR, WIZARD_WITHOUT_CHARACTER_SELECTOR};
+use adamantine_gui::sidebar::NEW_CHAT_SELECTOR;
 use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
@@ -269,8 +269,7 @@ impl Place {
     }
 }
 
-/// Takes the step `way` names to another session than the one open, which a wizard asks for only
-/// once it is open and filled in.
+/// Takes the step `way` names to leave the open session.
 fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
     match way {
         "its row" => click_row(visual, other),
@@ -279,8 +278,7 @@ fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
             focus_message(visual, 0);
             press(visual, "f");
         }
-        "Start without a character" => click(visual, WIZARD_WITHOUT_CHARACTER_SELECTOR),
-        "Create" => click(visual, WIZARD_NEXT_SELECTOR),
+        "New session" => click(visual, NEW_CHAT_SELECTOR),
         command => submit(visual, command),
     }
 }
@@ -290,13 +288,7 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
-    let both = [
-        "its row",
-        "a hit in it",
-        "Fork",
-        "Start without a character",
-        "Create",
-    ];
+    let both = ["its row", "a hit in it", "Fork", "New session"];
     let in_composer = both.map(|way| (Place::Composer, way));
     // No command runs while the composer holds an edit.
     let in_row = both.map(|way| (Place::Row, way));
@@ -310,15 +302,6 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
         let (startup, ids) = two_chats();
         let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
         let text = place.edit(&mut visual);
-        if way == "Create" {
-            import_card(&stored_database(), BOB_CARD);
-            open_wizard(&view, &mut visual);
-            click(&mut visual, leak(new_chat_card(BOB_NAME)));
-            press(&mut visual, primary_enter());
-            press(&mut visual, primary_enter());
-        } else if way == "Start without a character" {
-            open_wizard(&view, &mut visual);
-        }
         let stored = || {
             let heads: Vec<_> = ids
                 .iter()

@@ -1296,17 +1296,20 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert!(listed_names(&view, &visual).is_empty());
 
+    settle_stored_work(&mut visual);
     visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.simulate_input("clear");
     activate_focused(&mut visual);
-    assert_eq!(listed_names(&view, &visual).len(), 1);
-    assert!(open_id(&view, &visual).is_some());
+    assert!(listed_names(&view, &visual).is_empty());
+    assert!(open_id(&view, &visual).is_none());
     assert!(shown_texts(&view, &visual).is_empty());
 
     visual.simulate_keystrokes(PANE_FOCUS_KEYS[2]);
     visual.simulate_input("Tell a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "A partial reply");
+    assert_eq!(listed_names(&view, &visual).len(), 1);
+    assert!(open_id(&view, &visual).is_some());
     assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
     assert_eq!(shown_texts(&view, &visual), ["Tell a story"]);
 

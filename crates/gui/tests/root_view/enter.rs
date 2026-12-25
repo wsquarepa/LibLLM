@@ -506,18 +506,16 @@ async fn enter_says_to_wait_while_a_chat_is_opened(cx: &mut TestAppContext) {
     let startup = plaintext_startup();
     save_chat_config(&server, None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    type_message(&mut visual, "/clear");
+    type_message(&mut visual, "Hello");
     let held = hold_write_lock();
     press_enter(&mut visual);
     visual.run_until_parked();
 
-    type_anew(&mut visual, "Hello");
     assert_refused(&view, &mut visual, OPENING);
 
     store_what_waits(held, &mut visual);
     assert_eq!(stored_sessions().len(), 1);
     assert_eq!(chat_note(&view, &visual), None);
-    press_enter(&mut visual);
     wait_until(&mut visual, |visual| {
         shown_texts(&view, visual).first().map(String::as_str) == Some("Hello")
     });

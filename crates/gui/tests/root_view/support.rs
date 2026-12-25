@@ -52,8 +52,8 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, ChatViewEvent, DRAWER_SELECTOR, NEW_MACRO_LABEL,
-    ViewedAttachment, author_selector, body_selector, header_portrait_selector,
-    shown_actions_selector, timestamp_selector,
+    START_CHARACTER_SELECTOR, ViewedAttachment, author_selector, body_selector,
+    header_portrait_selector, shown_actions_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, ComposerChips, character_option_selector, chip_chevron_selector,
@@ -261,6 +261,22 @@ pub(crate) fn open_app_authenticating(
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
+    inputs: TestInputs,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    let (window, view) = start_app(cx, config, startup, update_check, inputs);
+    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        wait_until(&mut visual, |visual| is_idle(&view, visual));
+    }
+    (window, view)
+}
+
+/// Opens the window before the foreground handles the result of opening the database.
+pub(crate) fn start_app(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    update_check: UpdateCheck,
     TestInputs {
         askpass,
         environment,
@@ -313,10 +329,6 @@ pub(crate) fn open_app_authenticating(
                 .expect("root hosts the app view")
         })
         .expect("window is open");
-    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        wait_until(&mut visual, |visual| is_idle(&view, visual));
-    }
     (window, view)
 }
 
@@ -3531,12 +3543,15 @@ pub(crate) fn wizard_value<T>(
     wizard(view, visual).read_with(visual, read)
 }
 
-/// Presses the sidebar's New session button and waits for the wizard.
+/// Opens the wizard from the start screen.
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
     allow_library_reads(visual);
-    press_new_chat_button(visual);
+    if open_id(view, visual).is_some() {
+        press_new_chat_button(visual);
+    }
+    click(visual, START_CHARACTER_SELECTOR);
     wait_until(visual, |visual| wizard_is_open(view, visual));
 }
 

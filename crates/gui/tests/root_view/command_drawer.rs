@@ -168,7 +168,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     for (text, expected, matched_through) in [
         ("/ret", "/retry", "a name"),
         ("/cont", "/continue", "an alias"),
-        ("/EMPTY", "/clear", "a description, in any case"),
+        ("/SCREEN", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
         assert_eq!(
@@ -189,7 +189,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     );
 }
 
-/// Lists the commands that match "re", `/retry` and then `/continue`, has `take` take `/continue`,
+/// Lists the commands that match "res", `/retry` and then `/continue`, has `take` take `/continue`,
 /// and expects it to have run.
 fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestContext)) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -200,7 +200,7 @@ fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestCo
     let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &messages);
     open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "re");
+    type_into_focus(&mut visual, "res");
     assert_eq!(
         drawer_commands(&view, &visual)[..2],
         ["/retry", "/continue"]
@@ -386,7 +386,7 @@ async fn the_drawer_highlights_the_current_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "re");
+    type_into_focus(&mut visual, "res");
     let accent = visual.update(|_, cx| Theme::global(cx).accent);
 
     for (keys, current) in [
@@ -632,7 +632,8 @@ async fn switching_windows_leaves_the_highlight(cx: &mut TestAppContext) {
     assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
-    assert_eq!(stored_sessions().len(), 2);
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -1161,7 +1162,7 @@ async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_t
     type_message(&mut visual, "/c");
 
     let continue_row = "/continue, Continue the last assistant response".to_owned();
-    let clear_row = "/clear, Start a new, empty session".to_owned();
+    let clear_row = "/clear, Open the start screen".to_owned();
     assert_eq!(
         drawer_options(&view, &visual)[..2],
         [(continue_row.clone(), true), (clear_row.clone(), false)]

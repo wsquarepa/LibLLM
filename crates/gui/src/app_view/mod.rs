@@ -392,7 +392,7 @@ impl AppView {
                         view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
                     }
                 }
-                ChatViewEvent::NewSession => view.open_new_session(window, cx),
+                ChatViewEvent::NewSession => view.open_start_screen(window, cx),
                 ChatViewEvent::ChooseCharacter => view.open_new_chat(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
@@ -518,9 +518,13 @@ impl AppView {
             .map(|directory| directory.path())
     }
 
-    /// Leaves the open session for a new, empty one.
-    pub fn open_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_session(window, cx, |view, _, cx| view.create_session(cx));
+    fn open_start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_session(window, cx, |view, window, cx| {
+            if view.open.is_some() || view.sessions_opening.is_some() {
+                view.show_sessions(Opening::Nothing, cx);
+            }
+            view.focus_shown_chat(window, cx);
+        });
     }
 
     /// Opens the command drawer on the composer of the main screen, unless a modal is open.
@@ -543,7 +547,7 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.open_new_chat(window, cx),
+            SidebarEvent::NewChat => self.open_start_screen(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(|_, _, _| {}, cx),
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, window, cx);

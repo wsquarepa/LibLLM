@@ -11,12 +11,12 @@ use adamantine_gui::app_view::{
     BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar,
     WORDMARK_SELECTOR,
 };
-use adamantine_gui::chat_view::SEND_SELECTOR;
+use adamantine_gui::chat_view::{SEND_SELECTOR, START_CHARACTER_SELECTOR};
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::sidebar::{
-    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
+    LIBRARY_BUTTON_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
 };
 #[cfg(target_os = "linux")]
 use adamantine_gui::startup::init;
@@ -518,9 +518,12 @@ async fn closing_a_modal_opened_by_mouse_puts_the_keyboard_in_the_composer_or_a_
     for button in [
         SETTINGS_BUTTON_SELECTOR,
         LIBRARY_BUTTON_SELECTOR,
-        NEW_CHAT_SELECTOR,
+        START_CHARACTER_SELECTOR,
     ] {
         click_row(&mut visual, &ids[0]);
+        if button == START_CHARACTER_SELECTOR {
+            press_new_chat_button(&mut visual);
+        }
         open_and_close_a_modal(&mut visual, |visual| click(visual, button));
         assert_typing_reaches_the_composer(&view, &mut visual);
 

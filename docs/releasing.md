@@ -13,7 +13,7 @@ A tag older than the highest existing one, as for a backport, does not become th
 
 ## Release assets
 
-Every target builds both binaries on a runner of its own architecture, never cross-compiled.
+Every target builds both binaries. Linux and Windows targets build on a runner of their own architecture: a Linux build links system libraries of its target, and cross-compiling the app for Windows on ARM is untested. Both macOS targets build on Apple silicon, because one Xcode SDK serves both architectures.
 
 | Target | Assets |
 | --- | --- |

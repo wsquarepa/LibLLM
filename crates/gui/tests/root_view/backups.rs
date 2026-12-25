@@ -364,6 +364,11 @@ async fn a_restore_result_stays_when_the_backup_index_then_cannot_open(cx: &mut 
 
     assert!(rendered(&mut visual, said).is_some());
     assert_eq!(rendered(&mut visual, BACKUP_POINTS_NOTICE_SELECTOR), None);
+    let why_none = leak(settings_status_selector(Row::BackUpNow));
+    assert!(
+        rendered(&mut visual, why_none).is_some(),
+        "the row the index now locks keeps why no backup was taken"
+    );
 }
 
 #[gpui::test]

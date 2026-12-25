@@ -31,12 +31,12 @@ use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
     FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row,
     SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR,
-    THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
-    number_selector, option_title_selector, preset_edit_selector, preset_option_selector,
-    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
-    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
-    settings_status_details_selector, settings_status_selector, theme_option_selector,
+    Section, TEST_CONNECTION_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    chat_width_option_selector, default_persona_option_selector, number_selector,
+    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
+    settings_row_selector, settings_status_details_selector, settings_status_selector,
+    theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1659,7 +1659,9 @@ fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
         (Vec::new(), None, Some(name.to_owned())),
         "the chosen name is shown, never replaced by the built-in that stands in"
     );
-    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Theme))).is_some());
+    let below = leak(settings_row_selector(Row::ChatWidth));
+    let marked = bounds_of(&mut visual, below);
 
     pick_theme(&mut visual, &ThemeChoice::Light);
 
@@ -1667,7 +1669,8 @@ fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
         shown(&mut visual),
         (Vec::new(), Some(ThemeChoice::Light), None)
     );
-    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_none());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Theme))).is_none());
+    assert_eq!(bounds_of(&mut visual, below), marked);
 }
 
 #[gpui::test]
@@ -2834,7 +2837,9 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert!(
         rendered(
             &mut visual,
-            leak(preset_unresolved_selector(PresetKind::Instruct))
+            leak(settings_status_selector(Row::DefaultPreset(
+                PresetKind::Instruct
+            )))
         )
         .is_some()
     );
@@ -2842,6 +2847,10 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
         settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Context, cx)),
         None
     );
+    let below = leak(settings_row_selector(Row::DefaultPreset(
+        PresetKind::Context,
+    )));
+    let warned = bounds_of(&mut visual, below);
 
     pick(
         &mut visual,
@@ -2855,10 +2864,13 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert_eq!(
         rendered(
             &mut visual,
-            leak(preset_unresolved_selector(PresetKind::Instruct))
+            leak(settings_status_selector(Row::DefaultPreset(
+                PresetKind::Instruct
+            )))
         ),
         None
     );
+    assert_eq!(bounds_of(&mut visual, below), warned);
 }
 
 #[gpui::test]

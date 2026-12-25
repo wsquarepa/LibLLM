@@ -133,10 +133,6 @@ pub fn auth_mode_selector(kind: AuthKind) -> &'static str {
 /// shown.
 pub const THEME_SELECT_EDIT_SELECTOR: &str = "settings-theme-edit";
 
-/// Names the error marker of the theme select, drawn while the custom theme the config chooses
-/// is missing or invalid.
-pub const THEME_MARKER_SELECTOR: &str = "settings-theme-marker";
-
 /// Names the chat width select.
 pub const CHAT_WIDTH_SELECTOR: &str = "settings-chat-width";
 
@@ -173,12 +169,7 @@ pub fn preset_edit_selector(kind: PresetKind) -> String {
     format!("{}-edit", preset_select_selector(kind))
 }
 
-/// Names the warning under a default preset whose configured preset is not stored.
-pub fn preset_unresolved_selector(kind: PresetKind) -> String {
-    format!("{}-unresolved", preset_select_selector(kind))
-}
-
-/// The warning under a default preset whose configured preset is not stored, naming `used`, the
+/// The warning of a default preset whose configured preset is not stored, naming `used`, the
 /// kind's default in use in its place.
 fn unresolved_warning(used: &str) -> String {
     format!("The chosen preset no longer exists; using \"{used}\"")
@@ -890,7 +881,7 @@ impl SettingsModal {
         Some(stored.chosen_id(kind, self.saved(cx)))
     }
 
-    /// What the warning under the default-preset select of `kind` says, while it shows one: the
+    /// What the warning in the default-preset row of `kind` says, while it shows one: the
     /// config names no stored preset, and the kind's default is in use in its place.
     pub fn preset_warning(&self, kind: PresetKind, cx: &App) -> Option<String> {
         self.presets

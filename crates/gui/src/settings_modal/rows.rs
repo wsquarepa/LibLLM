@@ -30,9 +30,8 @@ use super::{
     OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, PAGE_PADDING_X, REBUILD_INDEX_SELECTOR,
     REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR,
     SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
-    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    dismissed_templates_title, preset_edit_selector, preset_select_selector,
-    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector,
+    THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title,
+    preset_edit_selector, preset_select_selector, prompt_expand_selector, prompt_reset_selector,
     settings_row_selector, settings_status_selector,
 };
 use crate::app_view::feedback::show_in_folder_button;
@@ -409,12 +408,9 @@ impl SettingsModal {
             }
             Row::Theme => {
                 let select = Select::new(&self.theme.select).accessibility_label(title);
-                let (marker, select) = match self.unavailable_theme(cx) {
-                    Some(name) => (
-                        Some(error_marker(THEME_MARKER_SELECTOR, THEME_NOT_LOADED, cx)),
-                        select.placeholder(name.to_owned()),
-                    ),
-                    None => (None, select),
+                let select = match self.unavailable_theme(cx) {
+                    Some(name) => select.placeholder(name.to_owned()),
+                    None => select,
                 };
                 // A built-in, or a theme that is not listed, is edited as a new copy.
                 let tooltip = if self.custom_theme_shown(cx) {
@@ -431,7 +427,7 @@ impl SettingsModal {
                 );
                 let select = select_box(THEME_SELECTOR, SELECT_WIDTH, select);
                 (
-                    marker,
+                    None,
                     select_with_edit(select, edit, self.backups.is_narrow()),
                 )
             }
@@ -495,14 +491,6 @@ impl SettingsModal {
                 let locked = self
                     .preset_in_use(kind, cx)
                     .is_some_and(|id| kind.locked_id() == Some(id));
-                let warning = self.preset_warning(kind, cx).map(|warning| {
-                    div()
-                        .debug_selector(move || preset_unresolved_selector(kind))
-                        .text_size(SECONDARY_SIZE)
-                        .text_color(cx.theme().danger)
-                        .child(warning)
-                        .into_any_element()
-                });
                 let select = select_box(
                     preset_select_selector(kind),
                     SELECT_WIDTH,
@@ -520,7 +508,7 @@ impl SettingsModal {
                     cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::EditPreset(kind))),
                 );
                 (
-                    warning,
+                    None,
                     select_with_edit(select, edit, self.backups.is_narrow()),
                 )
             }
@@ -692,13 +680,18 @@ impl SettingsModal {
             // Why OS sign-in is locked is read after Settings opens, so it is said here too.
             Row::OsSignIn => self.os_sign_in_status(),
             Row::Passkey => in_place.map(RowStatus::quiet),
-            // Why nothing was replaced stays, also when it is the index that now locks the row.
-            Row::ReplaceDatabase => self.operation_status(row),
+            // How an operation ended stays, also when it is the index that now locks the row.
+            Row::BackUpNow
+            | Row::Verify
+            | Row::RebuildIndex
+            | Row::ReplaceDatabase
+            | Row::ExportDatabase => self.operation_status(row),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
-            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ExportDatabase => {
-                self.operation_status(row)
-            }
+            Row::Theme => self
+                .unavailable_theme(cx)
+                .map(|_| RowStatus::failed(THEME_NOT_LOADED)),
+            Row::DefaultPreset(kind) => self.preset_warning(kind, cx).map(RowStatus::failed),
             Row::TestConnection => self
                 .not_started_status(row)
                 .or_else(|| self.connection_status()),

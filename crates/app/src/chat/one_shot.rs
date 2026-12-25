@@ -542,7 +542,7 @@ fn report_condensed(
         Ok(Condensed::NotNeeded | Condensed::Cancelled) => Ok(()),
         Err(error) => writeln!(
             diagnostics,
-            "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
+            "Warning: could not condense the session; sending with the oldest messages left out: {}",
             user_text(error)
         ),
     }

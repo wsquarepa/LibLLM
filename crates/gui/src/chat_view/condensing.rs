@@ -17,7 +17,7 @@ use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
 /// The title of the docked banner, and of its report, about a condensing that failed.
-pub(super) const CONDENSE_FAILED_TITLE: &str = "The conversation could not be condensed";
+pub(super) const CONDENSE_FAILED_TITLE: &str = "The session could not be condensed";
 
 /// Condensing under way on its own. Dropping it, as showing another session does, cancels it.
 pub(super) struct ActiveCondensing {

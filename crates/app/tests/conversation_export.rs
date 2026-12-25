@@ -319,7 +319,7 @@ fn the_suggested_name_is_the_title_made_safe_with_the_formats_extension() {
     assert_eq!(suggested(&tea, ExportFormat::Html), "Tea _ Biscuits.html");
     assert_eq!(suggested(&tea, ExportFormat::Markdown), "Tea _ Biscuits.md");
     assert_eq!(suggested(&tea, ExportFormat::Jsonl), "Tea _ Biscuits.jsonl");
-    assert_eq!(suggested(&dots, ExportFormat::Markdown), "Conversation.md");
+    assert_eq!(suggested(&dots, ExportFormat::Markdown), "Session.md");
 }
 
 #[test]

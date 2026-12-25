@@ -15,7 +15,7 @@ use super::work::{Exported, Read, run_blocking};
 use super::{AppView, feedback};
 use crate::file_dialog::after_dialog;
 
-const CONVERSATION_EXPORT_FAILED: &str = "Could not export the conversation";
+const CONVERSATION_EXPORT_FAILED: &str = "Could not export the session";
 
 /// Logs `error` and shows `failure_title` with it as the details.
 pub(super) fn report_export_failure(

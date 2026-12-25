@@ -2258,7 +2258,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         chat_value(&view, visual, |chat, _| {
-            chat.drawn_writing_status() == Some("Condensing conversation\u{2026}")
+            chat.drawn_writing_status() == Some("Condensing the session\u{2026}")
         })
     });
     click(&mut visual, STOP_SELECTOR);

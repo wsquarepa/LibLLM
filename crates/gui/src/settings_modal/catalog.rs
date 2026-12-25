@@ -159,12 +159,12 @@ impl Row {
             Row::Number(NumberSetting::PerMessageBytes) => "Per-message limit (KB)",
             Row::Prompt(PromptKind::File) => "File summary prompt",
             Row::Number(NumberSetting::ContextSize) => "Context size",
-            Row::CondensingEnabled => "Condense long conversations",
+            Row::CondensingEnabled => "Condense long sessions",
             Row::Number(NumberSetting::TriggerPercent) => "Condense at % of context",
             Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
             Row::SummaryApiUrl => "Summary API URL",
-            Row::Prompt(PromptKind::Conversation) => "Conversation summary prompt",
+            Row::Prompt(PromptKind::Conversation) => "Session summary prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
@@ -258,13 +258,13 @@ impl Row {
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
             Row::FilesEnabled
             | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes) => "",
-            Row::Prompt(PromptKind::File) => {
-                "How a file is summarized when a conversation is condensed"
-            }
+            Row::Prompt(PromptKind::File) => "How a file is summarized when a session is condensed",
             Row::Number(NumberSetting::ContextSize) => {
                 "In tokens. If the server allows less, its limit is used."
             }
-            Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
+            Row::CondensingEnabled => {
+                "Sends the model a summary of older messages near the context limit"
+            }
             Row::Number(number @ (NumberSetting::TriggerPercent | NumberSetting::KeptMessages)) => {
                 return sentence_case(&number.range().to_string()).into();
             }
@@ -660,11 +660,11 @@ mod tests {
                 "Per-message limit (KB)",
                 "File summary prompt",
                 "Context size",
-                "Condense long conversations",
+                "Condense long sessions",
                 "Condense at % of context",
                 "Messages kept verbatim",
                 "Summary API URL",
-                "Conversation summary prompt",
+                "Session summary prompt",
                 "Max consecutive replies",
                 "Speaker nudge",
             ]

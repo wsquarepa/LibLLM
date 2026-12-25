@@ -286,16 +286,14 @@ async fn a_failed_export_is_a_toast_whose_details_name_the_path_and_the_error(
     assert!(!unwritable.exists());
     assert_eq!(
         shown.borrow().last(),
-        Some(&FeedbackText::Toast(
-            "Could not export the conversation".into()
-        ))
+        Some(&FeedbackText::Toast("Could not export the session".into()))
     );
     // A toast takes its clicks once it has finished appearing.
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(
         &shown,
-        "Could not export the conversation",
+        "Could not export the session",
         &[
             "could not write the file",
             &unwritable.display().to_string(),
@@ -334,7 +332,7 @@ async fn a_save_dialog_that_fails_says_so_in_a_toast(cx: &mut TestAppContext) {
     fail_save_prompt(&mut visual);
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
 
-    assert_toast_text(&shown, "Could not export the conversation");
+    assert_toast_text(&shown, "Could not export the session");
 }
 
 #[gpui::test]

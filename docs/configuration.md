@@ -171,7 +171,7 @@ per_message_bytes = 4194304
 
 These are the **Attachments** group of Settings › Generation, which shows the limits in kilobytes of 1024 bytes, rounded up. They apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
 
-`summary_prompt` is the instruction for the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable".
+`summary_prompt` is the instruction for the short summary that stands in for an attached file when the session is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable".
 
 ## Group Chats
 

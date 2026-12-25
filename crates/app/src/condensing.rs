@@ -22,7 +22,7 @@ use crate::prompt::{RoleNames, TurnPrompt};
 
 /// What a front end tells the user while condensing runs: the desktop app's status line, and
 /// `admc`'s stderr.
-pub const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
+pub const CONDENSING_STATUS: &str = "Condensing the session\u{2026}";
 
 /// What condensing did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub enum Condensed {
 
 #[derive(Debug, Error)]
 pub enum CondenseError {
-    #[error("the conversation could not be read")]
+    #[error("the session could not be read")]
     Read(#[source] ChatError),
     #[error("the next turn prompt could not be counted")]
     Count(#[source] ApiError),
@@ -58,7 +58,7 @@ pub enum CondenseError {
     #[error("message {node_id} of session {session_id} changed before the summary could be saved")]
     BranchChanged { session_id: String, node_id: NodeId },
     /// The database failed a read or a write, as the Summary is planned or stored.
-    #[error("the conversation's database could not be read or written")]
+    #[error("the session's database could not be read or written")]
     Storage(#[from] DbError),
     #[error("the summaries of the attached files could not be made")]
     FileSummaries(#[source] FileSummaryError),

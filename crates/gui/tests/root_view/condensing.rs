@@ -25,7 +25,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
+const CONDENSING_STATUS: &str = "Condensing the session\u{2026}";
 const NOTES_SUMMARY: &str = "The notes list three errands.";
 
 /// The prompts of the file summary requests the server received, oldest first.
@@ -719,7 +719,7 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     assert_report_text(
         &feedback,
-        "The conversation could not be condensed",
+        "The session could not be condensed",
         &["summarizer down"],
     );
     visual.simulate_keystrokes("escape");

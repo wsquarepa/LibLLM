@@ -2197,7 +2197,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
-    find_setting(&mut visual, "conversation summary prompt");
+    find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
 
     click(&mut visual, prompt_selector(PromptKind::Conversation));
@@ -2213,7 +2213,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
         .expect("the refusal is shown");
     assert!(
-        error.starts_with("Conversation summary prompt cannot be empty"),
+        error.starts_with("Session summary prompt cannot be empty"),
         "{error}"
     );
     let status = leak(settings_status_selector(Row::Prompt(
@@ -2398,7 +2398,7 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
         SUMMARY_API_URL_SELECTOR,
         &mock_backend_url(&summarizer),
     );
-    find_setting(&mut visual, "conversation summary prompt");
+    find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
     click(&mut visual, prompt_selector(PromptKind::Conversation));
     keys(&mut visual, "ctrl-a");

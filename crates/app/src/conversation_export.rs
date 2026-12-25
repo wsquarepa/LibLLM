@@ -26,7 +26,7 @@ use crate::sessions_store::{SessionStoreError, open_session};
 use crate::worldbooks::applying_ids;
 
 /// The stem of the suggested file name of a Session whose title leaves none.
-const FALLBACK_STEM: &str = "Conversation";
+const FALLBACK_STEM: &str = "Session";
 
 /// A format a conversation is exported in. The menu item the user picks is the format, so no
 /// name is ever parsed into one.

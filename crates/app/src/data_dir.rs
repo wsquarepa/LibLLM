@@ -199,9 +199,9 @@ impl SaltLost {
     /// (`data.db` is missing or empty). Files of 3.x awaiting migration never had one.
     ///
     /// The backup index says whether a backup is encrypted, and when it is missing, empty or
-    /// unreadable, the full backup files do. Those older than their header do not tell (see
-    /// [`holds_encrypted_base`]), so with only such files and no index the directory still counts
-    /// as a first run.
+    /// unreadable, the full backup files do. Those older than their header do not tell, and nor do
+    /// diffs (see [`holds_encrypted_base`]), so with only such files and no such index the
+    /// directory still counts as a first run.
     pub fn find(path: &Path) -> Result<Option<Self>, InspectError> {
         if exists(&path.join(SALT_FILE))? || has_database(path)? || has_legacy_data(path) {
             return Ok(None);

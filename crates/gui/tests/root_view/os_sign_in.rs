@@ -608,6 +608,8 @@ async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &m
 }
 
 const ACTION_MISSING: &str = "the polkit action dev.wsquarepa.Adamantine.unlock is not installed";
+/// What the row says of a missing polkit action.
+const NOT_SET_UP: &str = "OS sign-in is not set up yet";
 
 /// polkit without the action registered, until the scripted installer installs it.
 #[derive(Debug, Default)]
@@ -731,7 +733,7 @@ fn unregistered(action: &Arc<UnregisteredAction>) -> Arc<dyn OsAuthenticator> {
     action.clone()
 }
 
-/// Clicks Install polkit action… and lets the install start.
+/// Clicks "Set up OS sign-in…" and lets the install start.
 fn start_install(setup: &mut InstallSetup) {
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     let installer = setup.installer.clone();
@@ -753,7 +755,7 @@ async fn a_missing_polkit_action_locks_the_row_and_offers_to_install_it(cx: &mut
 
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(NOT_SET_UP)
     );
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR).is_some());
     assert_eq!(
@@ -828,14 +830,12 @@ async fn an_install_polkit_has_not_loaded_yet_says_to_reopen_settings(cx: &mut T
 
     finish_install(&mut setup, Ok(()));
 
-    assert_eq!(
-        row(&setup.view, &setup.visual).problem.as_deref(),
-        Some(POLKIT_NOT_RELOADED)
-    );
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
     assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(POLKIT_NOT_RELOADED),
+        "it does not also say that nothing is set up"
     );
 
     setup
@@ -877,7 +877,7 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
     assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(NOT_SET_UP)
     );
 
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
@@ -896,7 +896,7 @@ async fn without_pkexec_the_reason_points_to_the_manual_steps(cx: &mut TestAppCo
     finish_install(&mut setup, Err(PolicyInstallError::NoPkexec));
 
     let reason = locked_reason(&setup.view, &setup.visual).expect("the row stays locked");
-    assert!(reason.starts_with(ACTION_MISSING), "{reason}");
+    assert!(reason.starts_with(NOT_SET_UP), "{reason}");
     assert!(reason.contains("pkexec is not on PATH"), "{reason}");
     assert!(reason.contains("manual steps"), "{reason}");
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_MANUAL_STEPS_SELECTOR).is_some());
@@ -916,7 +916,7 @@ async fn without_pkexec_on_path_the_row_points_to_the_manual_steps_on_every_open
 
     for opening in ["first", "reopened"] {
         let reason = locked_reason(&setup.view, &setup.visual).expect("the row is locked");
-        assert!(reason.starts_with(ACTION_MISSING), "{opening}: {reason}");
+        assert!(reason.starts_with(NOT_SET_UP), "{opening}: {reason}");
         assert!(
             reason.contains("pkexec is not on PATH"),
             "{opening}: {reason}"

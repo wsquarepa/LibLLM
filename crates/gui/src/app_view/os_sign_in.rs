@@ -1,6 +1,6 @@
 //! The "Require OS sign-in to unlock" row of Settings: reading whether the remembered entry
 //! requires OS re-authentication and whether the check can run here, turning it on or off, and
-//! installing a missing polkit action.
+//! setting up OS sign-in where its polkit action is missing.
 
 use std::path::Path;
 
@@ -19,7 +19,11 @@ use crate::tokio_bridge;
 const NOTHING_REMEMBERED: &str = "There is no remembered entry for this directory.";
 /// polkitd reloads its actions when it sees the new file, which can come after the install
 /// returns, so the action can still be missing when it is asked again at once.
-pub const POLKIT_NOT_RELOADED: &str = "The polkit action is installed, but polkit has not loaded it yet. Reopen Settings in a moment.";
+pub const POLKIT_NOT_RELOADED: &str =
+    "OS sign-in is set up but not active yet. Reopen Settings in a moment.";
+/// The lock reason while the polkit action is not installed. The app's own reason names the
+/// action, which the manual steps do too.
+const NOT_SET_UP: &str = "OS sign-in is not set up yet";
 
 fn locked(reason: impl Into<String>) -> OsSignIn {
     OsSignIn {
@@ -43,15 +47,16 @@ fn missing_action_offer(installer_runs: Option<bool>) -> PolkitInstall {
 }
 
 /// The lock reason of a missing polkit action that only the manual steps can install.
-fn manual_steps_reason(reason: &str) -> String {
+fn manual_steps_reason() -> String {
     format!(
-        "{reason}; {}, so install it by hand with the manual steps",
+        "{NOT_SET_UP}; {}, so set it up with the manual steps",
         PolicyInstallError::NoPkexec
     )
 }
 
 /// The row for a switch at `gate` once the check's availability is known. A missing polkit
-/// action gets `offer`, with the reason pointing to the manual steps when that is all it offers.
+/// action locks the row as not set up and gets `offer`, with the reason pointing to the manual
+/// steps when that is all it offers.
 fn available_row(gate: Gate, availability: Availability, offer: PolkitInstall) -> OsSignIn {
     let lock = match availability {
         Availability::Available => None,
@@ -59,14 +64,12 @@ fn available_row(gate: Gate, availability: Availability, offer: PolkitInstall) -
             reason,
             install: PolkitInstall::NotOffered,
         }),
-        Availability::PolkitActionMissing { reason } if offer == PolkitInstall::ManualSteps => {
-            Some(OsSignInLock {
-                reason: manual_steps_reason(&reason),
-                install: offer,
-            })
-        }
-        Availability::PolkitActionMissing { reason } => Some(OsSignInLock {
-            reason,
+        Availability::PolkitActionMissing { .. } => Some(OsSignInLock {
+            reason: if offer == PolkitInstall::ManualSteps {
+                manual_steps_reason()
+            } else {
+                NOT_SET_UP.to_owned()
+            },
             install: offer,
         }),
     };
@@ -90,27 +93,28 @@ fn read_row(read: anyhow::Result<(Option<Gate>, Availability, Option<bool>)>) ->
 }
 
 /// What the row shows after an install started from `shown`: on success, what polkit now says,
-/// with a note when it has not loaded the action yet; without `pkexec`, a lock pointing to the
-/// manual steps; on any other failure, the failure, with the install offered again.
+/// locked as not active yet when it has not loaded the action; without `pkexec`, a lock pointing
+/// to the manual steps; on any other failure, the failure, with the install offered again.
 fn installed_row(shown: OsSignIn, installed: Result<Availability, PolicyInstallError>) -> OsSignIn {
     match installed {
-        Ok(availability @ Availability::PolkitActionMissing { .. }) => OsSignIn {
-            problem: Some(POLKIT_NOT_RELOADED.to_owned()),
-            ..available_row(shown.gate, availability, PolkitInstall::Offered)
+        Ok(Availability::PolkitActionMissing { .. }) => OsSignIn {
+            gate: shown.gate,
+            lock: Some(OsSignInLock {
+                reason: POLKIT_NOT_RELOADED.to_owned(),
+                install: PolkitInstall::Offered,
+            }),
+            ..OsSignIn::default()
         },
         Ok(availability) => available_row(shown.gate, availability, PolkitInstall::Offered),
-        Err(PolicyInstallError::NoPkexec) => {
-            let reason = shown.lock.map(|lock| lock.reason).unwrap_or_default();
-            OsSignIn {
-                lock: Some(OsSignInLock {
-                    reason: manual_steps_reason(&reason),
-                    install: PolkitInstall::ManualSteps,
-                }),
-                problem: None,
-                activity: OsSignInActivity::Idle,
-                ..shown
-            }
-        }
+        Err(PolicyInstallError::NoPkexec) => OsSignIn {
+            lock: Some(OsSignInLock {
+                reason: manual_steps_reason(),
+                install: PolkitInstall::ManualSteps,
+            }),
+            problem: None,
+            activity: OsSignInActivity::Idle,
+            ..shown
+        },
         Err(error) => failed(shown, error_chain(&error)),
     }
 }

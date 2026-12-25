@@ -281,7 +281,7 @@ The app asks polkit for the action `dev.wsquarepa.Adamantine.unlock`, which requ
 The action must be installed as `/usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`:
 
 - The AUR package `adamantine-chat` installs it.
-- In a tarball or AppImage install, the locked row offers **Install polkit action…** while the action is missing. It copies the policy file built into the app with `pkexec /usr/bin/install`, so your desktop asks once for an administrator's password. If you cancel or the copy fails, the row shows `pkexec`'s exit status and error output and offers the install again. polkit can take a moment to load the new file; reopening Settings shortly after unlocks the row.
+- In a tarball or AppImage install, the locked row says that OS sign-in is not set up yet and offers **Set up OS sign-in…** while the action is missing. It copies the policy file built into the app with `pkexec /usr/bin/install`, so your desktop asks once for an administrator's password. If you cancel or the copy fails, the row shows `pkexec`'s exit status and error output and offers the install again. polkit can take a moment to load the new file, and the row then says that OS sign-in is set up but not active yet; reopening Settings shortly after unlocks the row.
 - By hand, take `dev.wsquarepa.Adamantine.policy` from the tarball, or `packaging/linux/dev.wsquarepa.Adamantine.policy` from the source of your version, and run:
 
 ```sh

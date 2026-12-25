@@ -31,7 +31,7 @@ use adamantine_app::backup_verify::VerifyScope;
 use adamantine_app::data_dir::DataDirState;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
-use adamantine_app::probes::{ConnectionReport, ServerRefusal};
+use adamantine_app::probes::{ConnectionProblem, ConnectionReport, ServerRefusal};
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     Connection, NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
@@ -351,19 +351,25 @@ impl ConnectionTest {
             ConnectionTest::Done(ConnectionReport::Failed {
                 url,
                 reason,
-                refusal,
+                problem,
             }) => {
-                let full = format!("Could not use {url}: {reason}");
-                Some(match refusal {
-                    // The server's own words lead, and the address and whole answer follow.
-                    Some(ServerRefusal { status, said }) if said.is_empty() => {
-                        format!("The server answered {status}\n{full}")
+                // What happened leads, and the address and the whole answer follow.
+                let happened = match problem {
+                    ConnectionProblem::Refused(ServerRefusal { status, said })
+                        if said.is_empty() =>
+                    {
+                        format!("The server answered {status}")
                     }
-                    Some(ServerRefusal { status, said }) => {
-                        format!("The server answered {status}: {said}\n{full}")
+                    ConnectionProblem::Refused(ServerRefusal { status, said }) => {
+                        format!("The server answered {status}: {said}")
                     }
-                    None => full,
-                })
+                    ConnectionProblem::TimedOut => "The server did not answer in time".to_owned(),
+                    ConnectionProblem::NotConnected(cause) => format!("Could not connect: {cause}"),
+                    ConnectionProblem::Other(cause) => {
+                        format!("Could not use the server: {cause}")
+                    }
+                };
+                Some(format!("{happened}\nCould not use {url}: {reason}"))
             }
         }
     }

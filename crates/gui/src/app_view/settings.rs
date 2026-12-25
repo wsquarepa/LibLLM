@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_app::data_dir::{DEV_CHANNEL, DataDirState};
-use adamantine_app::probes::{self, ConnectionReport};
+use adamantine_app::probes::{self, ConnectionProblem, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, ThemeChoice, WindowConfig};
@@ -558,7 +558,7 @@ impl AppView {
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
             let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
-                refusal: None,
+                problem: ConnectionProblem::Other(error.to_string()),
                 url,
                 reason: error_chain(&error),
             });

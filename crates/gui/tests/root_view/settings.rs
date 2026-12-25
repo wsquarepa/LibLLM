@@ -3015,6 +3015,25 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
 }
 
 #[gpui::test]
+async fn a_connection_test_with_nothing_listening_leads_with_that_and_not_the_address(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    // Nothing listens on the discard port.
+    let address = "http://127.0.0.1:9/v1";
+    let (view, mut visual) = open_chatting(cx, address, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+
+    let message = test_the_connection(&view, &mut visual)
+        .message()
+        .expect("a result is shown");
+
+    let (first, rest) = message.split_once('\n').expect("the rest is under Details");
+    assert_eq!(first, "Could not connect: connection refused");
+    assert!(rest.contains(address), "{rest}");
+}
+
+#[gpui::test]
 async fn a_refused_connection_test_leads_with_the_servers_reason(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());

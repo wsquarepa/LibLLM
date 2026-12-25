@@ -29,6 +29,7 @@ pub const ERROR_TITLE_SELECTOR: &str = "error-title";
 pub const QUIT_SELECTOR: &str = "error-quit";
 pub const REMEMBER_SELECTOR: &str = "remember-device";
 pub const REMEMBER_NOTE_SELECTOR: &str = "remember-device-note";
+pub const UNLOCK_BUTTON_SELECTOR: &str = "unlock-button";
 pub const TYPE_PASSKEY_SELECTOR: &str = "type-passkey-instead";
 
 pub const REMEMBER_LABEL: &str = "Remember on this device";
@@ -218,6 +219,8 @@ pub struct UnlockScreen {
     /// A passkey source other than the field is being asked, so the field waits and the user can
     /// give up on the source.
     waiting_on_source: bool,
+    /// Such a source was asked, so the room of the button that gives up on it stays.
+    asked_source: bool,
     can_remember: bool,
     remember: bool,
 }
@@ -241,6 +244,7 @@ impl UnlockScreen {
             busy: false,
             progress: UNLOCKING,
             waiting_on_source: false,
+            asked_source: false,
             can_remember,
             remember: false,
         }
@@ -273,6 +277,7 @@ impl UnlockScreen {
     pub fn begin_automatic_unlock(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
         self.waiting_on_source = true;
+        self.asked_source = true;
         self.error = None;
         cx.notify();
     }
@@ -366,6 +371,7 @@ impl Render for UnlockScreen {
             ))
             .child(
                 Button::new("unlock")
+                    .debug_selector(|| UNLOCK_BUTTON_SELECTOR.to_owned())
                     .accessibility_label("Unlock")
                     .primary()
                     .label(if self.busy { self.progress } else { "Unlock" })
@@ -375,15 +381,15 @@ impl Render for UnlockScreen {
                         cx.listener(|screen, _, window, cx| screen.submit_requested(window, cx)),
                     ),
             )
-            .children(self.waiting_on_source.then(|| {
-                Button::new("type-passkey")
-                    .debug_selector(|| TYPE_PASSKEY_SELECTOR.to_owned())
-                    .label("Type passkey instead")
-                    .on_click(
-                        cx.listener(|screen, _, window, cx| {
+            .children(self.asked_source.then(|| {
+                v_flex().h_8().children(self.waiting_on_source.then(|| {
+                    Button::new("type-passkey")
+                        .debug_selector(|| TYPE_PASSKEY_SELECTOR.to_owned())
+                        .label("Type passkey instead")
+                        .on_click(cx.listener(|screen, _, window, cx| {
                             screen.type_passkey_instead(window, cx)
-                        }),
-                    )
+                        }))
+                }))
             }));
         centred_form(UNLOCK_SELECTOR, cx)
             .id("unlock-screen")

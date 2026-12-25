@@ -452,10 +452,10 @@ fn prepare_data_dir(data_dir: &Path, origin: DataDirOrigin) -> Result<()> {
 }
 
 /// Errors when `data_dir` lost its database and the `.salt` of its encrypted backups (see
-/// [`SaltLost`]), where a writing `command` would create new
-/// ones. Call it before the lock is taken, which leaves its files behind. `recover` goes on: it
-/// creates no `.salt`, and the only database it creates is one that a backup holds. A path that is
-/// no directory is left to the validation, which says so.
+/// [`SaltLost`]), where a writing `command` would create new ones. Call it before the lock is
+/// taken, which leaves its files behind. `recover` goes on: it creates no `.salt`, and the only
+/// database it creates is one that a backup holds. A path that is no directory is left to the
+/// validation, which says so.
 fn require_salt_of_backups(data_dir: &Path, command: Option<&cli::Command>) -> Result<()> {
     if matches!(command, Some(cli::Command::Recover { .. })) || !data_dir.is_dir() {
         return Ok(());

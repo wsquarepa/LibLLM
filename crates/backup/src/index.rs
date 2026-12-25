@@ -452,8 +452,8 @@ pub fn backup_file_ids(backups_dir: &Path) -> Result<HashSet<String>> {
 /// Whether a full backup in `backups_dir` says on its own that it is encrypted, whatever the index
 /// lists. Reads only the first bytes of each, so it stays cheap beside large backups. An encrypted
 /// one from before those files carried a header looks like a damaged one and does not count, and nor
-/// does a diff, which never carries one. A missing directory has none. Errors with [`BackupError::Io`], which names the directory or the
-/// file that cannot be read.
+/// does a diff, which never carries one. A missing directory has none. Errors with
+/// [`BackupError::Io`], which names the directory or the file that cannot be read.
 pub fn holds_encrypted_base(backups_dir: &Path) -> Result<bool> {
     for id in backup_file_ids(backups_dir)? {
         let base = backups_dir.join(backup_filename(&id, &BackupFileKind::Base));

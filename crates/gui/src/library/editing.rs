@@ -103,7 +103,7 @@ struct WayOut {
 
 /// What becomes on the way out of what the form holds beyond what the save was sent.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rest {
+pub(crate) enum Rest {
     /// The unsaved-changes guard asks about it.
     AskAbout,
     /// It is saved in turn, as the user answered the guard already.
@@ -293,28 +293,31 @@ impl Library {
             })
     }
 
-    /// Keeps the window open after the save that runs, which then leads where Save leads. Returns
-    /// whether the window was to close.
-    pub(crate) fn stay_open_after_save(&mut self) -> bool {
+    /// Keeps the window open after the save that runs, which then leads where Save leads. If the
+    /// window was to close, returns what was to become of the rest, which
+    /// [`Self::close_window_after_save`] takes back.
+    pub(crate) fn stay_open_after_save(&mut self) -> Option<Rest> {
         if !self.saves_to_close_window() {
-            return false;
+            return None;
         }
-        if let Some(editor) = self.editor.as_mut() {
-            let finished = editor.finished();
-            if let Some(saving) = &mut editor.saving {
-                saving.leaving = None;
-                if saving.then == Leave::CloseWindow {
-                    saving.then = finished;
-                }
-            }
+        let editor = self.editor.as_mut()?;
+        let finished = editor.finished();
+        let saving = editor.saving.as_mut()?;
+        if saving.then == Leave::CloseWindow {
+            saving.then = finished;
         }
-        true
+        let leaving = saving.leaving.take();
+        Some(leaving.map_or(Rest::AskAbout, |way| way.rest))
     }
 
-    /// Has the window close once the save that runs, if one still does, has ended.
-    pub(crate) fn close_window_after_save(&mut self) {
+    /// Has the window close once the save that runs, if one still does, has ended, with the `rest`
+    /// treated as the user answered before.
+    pub(crate) fn close_window_after_save(&mut self, rest: Rest) {
         if let Some(saving) = self.editor.as_mut().and_then(|open| open.saving.as_mut()) {
-            saving.leaving = Some(WayOut::asking(Leave::CloseWindow));
+            saving.leaving = Some(WayOut {
+                to: Leave::CloseWindow,
+                rest,
+            });
         }
     }
 

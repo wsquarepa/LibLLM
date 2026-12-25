@@ -340,17 +340,17 @@ impl AppView {
     fn ask_to_discard(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         self.stay_open(cx);
-        let ended_with_save = self
-            .library()
-            .cloned()
-            .filter(|library| library.update(cx, |library, _| library.stay_open_after_save()));
+        let ended_with_save = self.library().cloned().and_then(|library| {
+            let rest = library.update(cx, |library, _| library.stay_open_after_save())?;
+            Some((library, rest))
+        });
         let question = self.what_closing_discards(&unkept, cx);
         let this = cx.weak_entity();
         let discard = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
                 view.closing.given_up = unkept.clone();
-                if let Some(library) = &ended_with_save {
-                    library.update(cx, |library, _| library.close_window_after_save());
+                if let Some((library, rest)) = &ended_with_save {
+                    library.update(cx, |library, _| library.close_window_after_save(*rest));
                 }
                 view.close_window(window, cx);
             })

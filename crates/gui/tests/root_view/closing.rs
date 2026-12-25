@@ -552,6 +552,34 @@ async fn a_close_after_the_rest_is_discarded_does_not_wait_for_the_save(cx: &mut
 }
 
 #[gpui::test]
+async fn a_discarded_rest_is_asked_about_again_only_if_the_question_about_a_message_is_cancelled(
+    cx: &mut TestAppContext,
+) {
+    for cancelled in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let mut app = open_app(cx, Ends::Save);
+        app.type_message();
+        let Running::Write(held) = app.ask_over(Asks::Draft, Ends::Save) else {
+            panic!("a save runs");
+        };
+        discard_the_rest(&mut app);
+        app.close();
+
+        if cancelled {
+            click_unsettled(&mut app.visual, CONFIRM_CANCEL_SELECTOR);
+            app.close();
+            app.close();
+            assert!(guard_open(&mut app.visual));
+            app.visual.update(|window, _| window.remove_window());
+        } else {
+            click_unsettled(&mut app.visual, CONFIRM_ACCEPT_SELECTOR);
+            assert!(app.visual.windows().is_empty(), "nothing is asked again");
+        }
+        store_what_waits(held, &mut app.visual);
+    }
+}
+
+#[gpui::test]
 async fn a_held_quit_shortcut_waits_for_a_save_that_closes_the_window(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();

@@ -4,7 +4,7 @@
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::UnsavedReply;
-use adamantine_app::chat::failure::ReplyFailure;
+use adamantine_app::chat::failure::{FrontEnd, ReplyFailure};
 use adamantine_app::chat::turn::{Ask, TurnEnd, TurnEvent};
 use adamantine_app::condensing::Wanted;
 use adamantine_app::message_header::sent_label;
@@ -32,8 +32,13 @@ pub(crate) const MESSAGE_NOT_SENT: &str = "A message was not sent";
 /// that arrived, or the message that `ask` posts.
 pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, cx: &mut App) {
     match event {
-        TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. }) => {
-            let report = format!("{message}\n\n{}", reply.text());
+        TurnEvent::Ended(TurnEnd::StorageFailed {
+            error,
+            request,
+            reply,
+        }) => {
+            let why = error.described(request.as_ref(), FrontEnd::DesktopApp);
+            let report = format!("{why}\n\n{}", reply.text());
             feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
         TurnEvent::Ended(TurnEnd::Refused(error)) => {
@@ -254,8 +259,13 @@ impl ChatView {
                 let message = format!("The session could not be read: {}", error_chain(&error));
                 self.generation_failed(message, cx);
             }
-            TurnEnd::StorageFailed { message, reply, .. } => {
-                self.reply_not_saved(&message, reply, cx);
+            TurnEnd::StorageFailed {
+                error,
+                request,
+                reply,
+            } => {
+                let why = error.described(request.as_ref(), FrontEnd::DesktopApp);
+                self.reply_not_saved(&why, reply, cx);
             }
         }
     }
@@ -276,8 +286,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.open.failure = Some(Failure {
-            reason: failure.to_string().into(),
-            report: format!("{}\n\n{}", failure.described(), failure.details).into(),
+            reason: failure.words(FrontEnd::DesktopApp).into(),
+            report: whole_report(failure).into(),
             retry: self.ask_again(partial),
         });
         self.finish_generation(cx);
@@ -334,4 +344,13 @@ impl ChatView {
         }
         Some(again)
     }
+}
+
+/// All there is to say of a request that failed, for Details.
+pub(super) fn whole_report(failure: &ReplyFailure) -> String {
+    format!(
+        "{}\n\n{}",
+        failure.described(FrontEnd::DesktopApp),
+        failure.details
+    )
 }

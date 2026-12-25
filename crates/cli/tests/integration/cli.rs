@@ -1902,7 +1902,7 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/completions"))
-        .respond_with(ResponseTemplate::new(500).set_body_string("model unavailable"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("model unavailable"))
         .expect(1)
         .mount(&server)
         .await;
@@ -1923,6 +1923,12 @@ async fn a_failed_one_shot_leaves_the_existing_branch_unchanged() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("model unavailable"), "{stderr}");
+    // `admc` has no Settings window to send its user to.
+    assert!(!stderr.contains("Settings"), "{stderr}");
+    assert!(
+        stderr.contains("(--api-url, ADAMANTINE_API_URL, or api_url in config.toml)"),
+        "{stderr}"
+    );
     assert!(output.stdout.is_empty());
     let db = Database::open_for_reading(&db_path, None).unwrap();
     let stored = db.load_session("existing").unwrap();

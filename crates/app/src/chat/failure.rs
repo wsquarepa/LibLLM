@@ -1,7 +1,6 @@
 //! Why a reply's request did not complete, in the words the desktop app and `admc` show.
 
 use std::error::Error;
-use std::fmt;
 use std::io;
 
 use adamantine_core::text::truncate_bytes_with_ellipsis;
@@ -9,14 +8,15 @@ use adamantine_protocol::ApiError;
 use adamantine_protocol::client::{ApiClient, AuthError};
 use adamantine_protocol::error::user_text;
 
+use crate::settings::{API_URL_ENV, AUTH_BEARER_TOKEN_ENV, AUTH_HEADER_VALUE_ENV};
+
 /// How much of what the server said about its failure the words quote.
 const MAX_QUOTED_BYTES: usize = 500;
 
-/// A request that did not complete. `Display` says what happened and then what to do about it,
-/// leading with what the server said and naming settings as the settings window does, because the
-/// desktop app cuts the words to two lines. It names the address only where what to do is about
-/// the address or the connection to it, and never what authenticates the request;
-/// [`ReplyFailure::described`] is the whole account.
+/// A request that did not complete. [`ReplyFailure::words`] says what happened and then what to do
+/// about it, leading with what the server said, because the desktop app cuts the words to two
+/// lines. It names the address only where what to do is about the address or the connection to it,
+/// and never what authenticates the request; [`ReplyFailure::described`] is the whole account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyFailure {
     pub kind: FailureKind,
@@ -28,28 +28,47 @@ pub struct ReplyFailure {
     pub details: String,
 }
 
-/// The settings row that says where a request goes.
+/// The program that shows a failure, whose words say where its user changes a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UrlSetting {
+pub enum FrontEnd {
+    DesktopApp,
+    Admc,
+}
+
+/// The setting that says where a request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlSetting {
     Api,
     SummaryApi,
 }
 
 impl UrlSetting {
-    fn row(self) -> &'static str {
+    /// The title of its row in Settings.
+    pub const fn title(self) -> &'static str {
         match self {
             Self::Api => "API URL",
             Self::SummaryApi => "Summary API URL",
         }
     }
 
-    fn page(self) -> &'static str {
-        match self {
-            Self::Api => "Connection",
-            Self::SummaryApi => "Generation",
+    /// Where the user of `front_end` changes it, to follow its title.
+    fn place(self, front_end: FrontEnd) -> String {
+        match (front_end, self) {
+            (FrontEnd::DesktopApp, Self::Api) => CONNECTION_PAGE.to_owned(),
+            (FrontEnd::DesktopApp, Self::SummaryApi) => {
+                "in Settings \u{203a} Generation".to_owned()
+            }
+            (FrontEnd::Admc, Self::Api) => {
+                format!("(--api-url, {API_URL_ENV}, or api_url in config.toml)")
+            }
+            (FrontEnd::Admc, Self::SummaryApi) => {
+                "(api_url under [summarization] in config.toml)".to_owned()
+            }
         }
     }
 }
+
+const CONNECTION_PAGE: &str = "in Settings \u{203a} Connection";
 
 /// What went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,14 +119,85 @@ impl ReplyFailure {
         }
     }
 
+    /// What happened and what the user of `front_end` can do about it.
+    pub fn words(&self, front_end: FrontEnd) -> String {
+        let url = &self.url;
+        let title = self.url_setting.title();
+        let place = self.url_setting.place(front_end);
+        let auth_place = |admc: String| match front_end {
+            FrontEnd::DesktopApp => CONNECTION_PAGE.to_owned(),
+            FrontEnd::Admc => format!("({admc} under [auth] in config.toml)"),
+        };
+        match &self.kind {
+            FailureKind::LoginHeaderName => format!(
+                "Authentication could not be sent: its header name is empty or has a character \
+                 that header names cannot have. Correct it {}.",
+                auth_place("--auth-header-name, or name".to_owned())
+            ),
+            FailureKind::LoginValue => format!(
+                "Authentication could not be sent: its value or token has a character, such as a \
+                 line break, that cannot be sent. Correct it {}.",
+                auth_place(format!(
+                    "{AUTH_HEADER_VALUE_ENV} or {AUTH_BEARER_TOKEN_ENV}, or value or token"
+                ))
+            ),
+            FailureKind::NotAnAddress => format!(
+                "The {title} is not valid: {url} is not a whole http or https address. Correct it \
+                 {place}."
+            ),
+            FailureKind::NothingListening => format!(
+                "Could not reach the server: nothing is running at {url}. Start the server, or \
+                 correct the {title} {place}."
+            ),
+            FailureKind::NotSecure => format!(
+                "Could not make a secure connection to {url}. Check that the server uses https \
+                 and that its certificate is valid."
+            ),
+            FailureKind::NoAnswer => format!(
+                "Could not reach the server: no answer from {url}. Check the {title} {place} and \
+                 your network connection."
+            ),
+            FailureKind::Refused { status, said } => {
+                let happened = if said.is_empty() {
+                    format!("The server answered with HTTP status {status}.")
+                } else {
+                    format!("The server failed{}", because(said))
+                };
+                match status {
+                    401 | 403 => format!(
+                        "{happened} Check Authentication {}.",
+                        auth_place(
+                            "--auth-type, the ADAMANTINE_AUTH_ variables, or type".to_owned()
+                        )
+                    ),
+                    404 | 405 => format!("{happened} Correct the {title} {place}."),
+                    429 | 503 => format!("{happened} Wait a moment, then try again."),
+                    _ => happened,
+                }
+            }
+            FailureKind::ServerError { said } => {
+                format!("The server stopped with an error{}", because(said))
+            }
+            FailureKind::ConnectionLost => format!(
+                "The connection was lost before the reply ended. Check that the server at {url} \
+                 is still running, then try again."
+            ),
+            FailureKind::Unreadable => format!(
+                "The server's answer could not be read. Correct the {title} {place}: {url} must \
+                 be that of a completions API."
+            ),
+        }
+    }
+
     /// The words, followed for a refused request by a line with its status and address, which
     /// the words leave out. For where no line has to be kept short.
-    pub fn described(&self) -> String {
+    pub fn described(&self, front_end: FrontEnd) -> String {
+        let words = self.words(front_end);
         match &self.kind {
             FailureKind::Refused { status, .. } => {
-                format!("{self}\nHTTP status {status} from {}", self.url)
+                format!("{words}\nHTTP status {status} from {}", self.url)
             }
-            _ => self.to_string(),
+            _ => words,
         }
     }
 }
@@ -216,72 +306,6 @@ fn because(said: &str) -> String {
     }
 }
 
-impl fmt::Display for ReplyFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let url = &self.url;
-        let row = self.url_setting.row();
-        let page = self.url_setting.page();
-        match &self.kind {
-            FailureKind::LoginHeaderName => f.write_str(
-                "Authentication could not be sent: its header name is empty or has a character \
-                 that header names cannot have. Correct it in Settings \u{203a} Connection.",
-            ),
-            FailureKind::LoginValue => f.write_str(
-                "Authentication could not be sent: its value or token has a character, such as a \
-                 line break, that cannot be sent. Correct it in Settings \u{203a} Connection.",
-            ),
-            FailureKind::NotAnAddress => write!(
-                f,
-                "The {row} is not valid: {url} is not a whole http or https address. Correct it \
-                 in Settings \u{203a} {page}."
-            ),
-            FailureKind::NothingListening => write!(
-                f,
-                "Could not reach the server: nothing is running at {url}. Start the server, or \
-                 correct the {row} in Settings \u{203a} {page}."
-            ),
-            FailureKind::NotSecure => write!(
-                f,
-                "Could not make a secure connection to {url}. Check that the server uses \
-                 https and that its certificate is valid."
-            ),
-            FailureKind::NoAnswer => write!(
-                f,
-                "Could not reach the server: no answer from {url}. Check the {row} in Settings \
-                 \u{203a} {page} and your network connection."
-            ),
-            FailureKind::Refused { status, said } => {
-                if said.is_empty() {
-                    write!(f, "The server answered with HTTP status {status}.")?;
-                } else {
-                    write!(f, "The server failed{}", because(said))?;
-                }
-                match status {
-                    401 | 403 => {
-                        f.write_str(" Check Authentication in Settings \u{203a} Connection.")
-                    }
-                    404 | 405 => write!(f, " Correct the {row} in Settings \u{203a} {page}."),
-                    429 | 503 => f.write_str(" Wait a moment, then try again."),
-                    _ => Ok(()),
-                }
-            }
-            FailureKind::ServerError { said } => {
-                write!(f, "The server stopped with an error{}", because(said))
-            }
-            FailureKind::ConnectionLost => write!(
-                f,
-                "The connection was lost before the reply ended. Check that the server at {url} \
-                 is still running, then try again."
-            ),
-            FailureKind::Unreadable => write!(
-                f,
-                "The server's answer could not be read. Correct the {row} in Settings \u{203a} \
-                 {page}: {url} must be that of a completions API."
-            ),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use adamantine_core::config::Auth;
@@ -329,7 +353,9 @@ mod tests {
         };
         let failure = ReplyFailure::new(&client, &read.await.unwrap_err());
         assert_eq!(
-            failure.to_string().replace(address, "ADDRESS"),
+            failure
+                .words(FrontEnd::DesktopApp)
+                .replace(address, "ADDRESS"),
             words,
             "{failure:?}"
         );
@@ -469,7 +495,7 @@ mod tests {
         );
 
         assert_eq!(
-            failure.described(),
+            failure.described(FrontEnd::DesktopApp),
             "The server failed: Out of memory.\nHTTP status 500 from http://h/v1/completions"
         );
     }
@@ -485,7 +511,7 @@ mod tests {
                     body: String::new(),
                 },
             )
-            .to_string()
+            .words(FrontEnd::DesktopApp)
         };
 
         assert_eq!(
@@ -513,7 +539,36 @@ mod tests {
             },
         );
 
-        assert!(failure.to_string().len() < 700, "{failure}");
+        let words = failure.words(FrontEnd::DesktopApp);
+        assert!(words.len() < 700, "{words}");
         assert!(failure.details.contains(body.trim()), "{failure:?}");
+    }
+
+    #[test]
+    fn admc_is_told_the_key_and_the_flag_or_variable_of_a_setting_and_no_window() {
+        let client = ApiClient::new("http://h/v1", false, Auth::None);
+        let refused = |status| ApiError::HttpStatus {
+            status,
+            body: "No".to_owned(),
+        };
+        for (failure, words) in [
+            (
+                ReplyFailure::new(&client, &refused(401)),
+                "The server failed: No. Check Authentication (--auth-type, the ADAMANTINE_AUTH_ \
+                 variables, or type under [auth] in config.toml).",
+            ),
+            (
+                ReplyFailure::new(&client, &refused(404)),
+                "The server failed: No. Correct the API URL (--api-url, ADAMANTINE_API_URL, or \
+                 api_url in config.toml).",
+            ),
+            (
+                ReplyFailure::of_summary_url(&client, &refused(404)),
+                "The server failed: No. Correct the Summary API URL (api_url under \
+                 [summarization] in config.toml).",
+            ),
+        ] {
+            assert_eq!(failure.words(FrontEnd::Admc), words);
+        }
     }
 }

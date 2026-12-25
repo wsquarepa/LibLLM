@@ -1,5 +1,6 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
+use adamantine_app::chat::failure::UrlSetting;
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
@@ -163,7 +164,7 @@ impl Row {
             Row::Number(NumberSetting::TriggerPercent) => "Condense at % of context",
             Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
-            Row::SummaryApiUrl => "Summary API URL",
+            Row::SummaryApiUrl => UrlSetting::SummaryApi.title(),
             Row::Prompt(PromptKind::Conversation) => "Session summary prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
             Row::Passkey => "Passkey",

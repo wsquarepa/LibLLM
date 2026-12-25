@@ -201,11 +201,11 @@ pub enum TurnEnd {
     /// of the chain, or to have the one asked for reply. What the turn stored before stays stored.
     Unreadable(ChatError),
     /// The reply could not be stored, because of `error`. What had streamed so far is not saved,
-    /// and `reply` can store it later (see [`super::store_unsaved_reply`]). `message` says why,
-    /// and also why the request failed when it did.
+    /// and `reply` can store it later (see [`super::store_unsaved_reply`]). `request` says why
+    /// the request failed, when it did too.
     StorageFailed {
-        message: String,
         error: StoreError,
+        request: Option<ReplyFailure>,
         reply: Box<UnsavedReply>,
     },
 }
@@ -939,6 +939,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::chat::failure::FrontEnd;
     use crate::chat::tests::{
         ANSWER, FAIL_HEAD_UPDATES, FAIL_REPLIES, all_events, api_url, assert_shown, context_at,
         next_event, refusal, say, sse_body, stalled_stream, start, turn,
@@ -1880,7 +1881,8 @@ mod tests {
             let TurnEnd::Failed { failure, node_id } = end(&events) else {
                 panic!("the failure ends the chain: {events:?}");
             };
-            assert!(failure.to_string().contains("model crashed"), "{failure}");
+            let words = failure.words(FrontEnd::Admc);
+            assert!(words.contains("model crashed"), "{words}");
             assert_eq!(speakers(&events), ["Alice"]);
             assert_eq!(node_id.is_some(), kept.is_some());
             let mut branch = vec![(Role::User, None, "Hello".to_owned())];

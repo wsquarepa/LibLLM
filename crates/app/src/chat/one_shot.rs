@@ -26,7 +26,7 @@ use crate::attachments::{
 use crate::characters::{
     CharacterImportError, DeletedCast, deleted_cast, import_character, start_with_greetings,
 };
-use crate::chat::failure::ReplyFailure;
+use crate::chat::failure::{FrontEnd, ReplyFailure};
 use crate::chat::group_turn::cast_member;
 use crate::chat::turn::{Ask, Storing, Turn, TurnEnd, TurnEvent, run_turn};
 use crate::chat::{
@@ -158,7 +158,7 @@ pub enum OneShotError {
     #[error("the reply could not be written")]
     Output(#[source] std::io::Error),
     /// A one-character chat's request did not complete, so none of the turn is stored.
-    #[error("{}", .0.described())]
+    #[error("{}", .0.described(FrontEnd::Admc))]
     Completion(ReplyFailure),
     /// `flag` would change a `setting` of a continued group, which is fixed at creation.
     #[error(
@@ -176,7 +176,7 @@ pub enum OneShotError {
     #[error(
         "a reply in session {id} failed{}: {}",
         if stored.is_some() { ", and what arrived of it is stored" } else { "" },
-        failure.described()
+        failure.described(FrontEnd::Admc)
     )]
     GroupReply {
         id: String,
@@ -521,7 +521,8 @@ fn group_turn_ended(
         TurnEnd::Unreadable(source) => {
             return Err(OneShotError::GroupTurnUnreadable { id, source });
         }
-        TurnEnd::StorageFailed { message, .. } => {
+        TurnEnd::StorageFailed { error, request, .. } => {
+            let message = error.described(request.as_ref(), FrontEnd::Admc);
             return Err(OneShotError::GroupReplyNotStored { id, message });
         }
     };

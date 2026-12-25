@@ -21,8 +21,8 @@ use uuid::Uuid;
 const SUMMARY_API_URL_FIELD: &str = "summarization.api_url";
 pub const API_URL_ENV: &str = "ADAMANTINE_API_URL";
 const AUTH_BASIC_PASSWORD_ENV: &str = "ADAMANTINE_AUTH_BASIC_PASSWORD";
-const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
-const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
+pub(crate) const AUTH_BEARER_TOKEN_ENV: &str = "ADAMANTINE_AUTH_BEARER_TOKEN";
+pub(crate) const AUTH_HEADER_VALUE_ENV: &str = "ADAMANTINE_AUTH_HEADER_VALUE";
 const AUTH_QUERY_VALUE_ENV: &str = "ADAMANTINE_AUTH_QUERY_VALUE";
 /// Names another releases API for the desktop app's update check. Empty counts as unset.
 pub const UPDATE_API_BASE_ENV: &str = "ADAMANTINE_UPDATE_API_BASE";

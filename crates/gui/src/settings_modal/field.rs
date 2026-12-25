@@ -1,5 +1,6 @@
 //! The connection settings typed as text.
 
+use adamantine_app::chat::failure::UrlSetting;
 use adamantine_app::settings::{Connection, Environment, EnvironmentSetting, SettingChange};
 use adamantine_core::config::{Auth, AuthKind};
 
@@ -43,7 +44,7 @@ impl Field {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Field::ApiUrl => "API URL",
+            Field::ApiUrl => UrlSetting::Api.title(),
             Field::BasicUsername => "Username",
             Field::BasicPassword => "Password",
             Field::BearerToken => "Token",

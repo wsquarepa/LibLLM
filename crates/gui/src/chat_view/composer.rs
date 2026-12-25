@@ -20,9 +20,9 @@ use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_eleme
 use super::{
     Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
-    PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    WRITING_STATUS_SELECTOR, duration_label,
+    PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR,
+    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::startup::MIN_WINDOW_HEIGHT;
@@ -623,18 +623,29 @@ impl ChatView {
     }
 
     /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
-    /// again.
+    /// again. While the reply on screen is not saved, its Save stands there instead: a new reply
+    /// would take that one's place.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.open.failure.as_ref()?;
-        let retry = failure.retry.as_ref().map(|_| {
+        let button = if self.is_draft_unsaved() {
+            let save = Button::new(SAVE_UNSAVED_SELECTOR)
+                .label("Save")
+                .disabled(self.open.turn.is_saving_reply() || self.open.condensing.is_some())
+                .on_click(cx.listener(|view, _, _, cx| view.save_unsaved_reply(cx)));
+            Some((SAVE_UNSAVED_SELECTOR, save))
+        } else {
+            failure.retry.as_ref().map(|_| {
+                let retry = Button::new(RETRY_SELECTOR)
+                    .label("Retry")
+                    .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx)));
+                (RETRY_SELECTOR, retry)
+            })
+        };
+        let button = button.map(|(selector, button)| {
             div()
                 .flex_shrink_0()
-                .debug_selector(|| RETRY_SELECTOR.to_owned())
-                .child(
-                    Button::new(RETRY_SELECTOR)
-                        .label("Retry")
-                        .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx))),
-                )
+                .debug_selector(|| selector.to_owned())
+                .child(button)
         });
         Some(
             h_flex()
@@ -652,7 +663,7 @@ impl ChatView {
                     )
                     .two_lines(),
                 )
-                .children(retry),
+                .children(button),
         )
     }
 

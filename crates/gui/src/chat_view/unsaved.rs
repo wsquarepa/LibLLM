@@ -82,12 +82,12 @@ impl ChatView {
                     reply, progress, ..
                 },
             ) if reply == saved_reply => {
-                let retry = self.open.failure.take().and_then(|failure| failure.retry);
+                self.open.failure = None;
                 *progress = match saved {
                     Ok(()) => Progress::Stored,
                     Err(reason) => {
                         let reason = format!("The reply could not be saved: {reason}");
-                        self.open.failure = Some(Failure::plain(reason, retry));
+                        self.open.failure = Some(Failure::plain(reason, None));
                         Progress::NotSaving
                     }
                 };

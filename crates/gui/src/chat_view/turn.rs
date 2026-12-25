@@ -272,10 +272,13 @@ impl ChatView {
     }
 
     /// Storage failed with `message`. The `reply` that arrived stays on screen, marked unsaved,
-    /// with a Save that stores it, until a request that waits for the reload takes its place.
+    /// with a Save under the reason that stores it, until a request that waits for the reload takes its place.
     fn reply_not_saved(&mut self, message: &str, reply: Box<UnsavedReply>, cx: &mut Context<Self>) {
         let message = format!("The reply could not be saved: {message}");
-        self.open.failure = Some(Failure::plain(message, self.ask_again(None)));
+        // Nothing is stored, so a wait for the last reply becomes one for this. No new reply is
+        // offered for it while it is on screen: see the failure line's Save.
+        self.ask_again(None);
+        self.open.failure = Some(Failure::plain(message, None));
         let Some(running) = self.open.turn.running_mut() else {
             return;
         };

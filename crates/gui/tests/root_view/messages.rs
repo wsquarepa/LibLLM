@@ -1,16 +1,18 @@
 //! A message row: keys, fork, unsaved replies, headers and layout, the action pill and the
 //! message menu.
 
+use std::time::Duration;
+
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
     EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR,
-    UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector, fork_selector,
-    header_portrait_selector, message_selector, raw_toggle_selector, reasoning_body_selector,
-    retry_row_selector, shown_actions_selector,
+    PORTRAIT_VIEWER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR,
+    body_selector, copy_selector, edit_selector, fork_selector, header_portrait_selector,
+    message_selector, raw_toggle_selector, reasoning_body_selector, retry_row_selector,
+    shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -220,7 +222,7 @@ async fn a_messages_action_pill_and_menu_both_fork_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry(
+async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_until_a_retry(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -252,7 +254,7 @@ async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry
 
     db.execute_batch("DROP TRIGGER refuse_replies;")
         .expect("the trigger is dropped");
-    click(&mut visual, RETRY_SELECTOR);
+    submit(&mut visual, "/retry");
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(draft(&view, &visual), None);

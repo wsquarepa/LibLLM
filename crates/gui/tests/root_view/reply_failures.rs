@@ -11,8 +11,8 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN, MESSAGE_LIST_SELECTOR,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector, previous_selector,
-    retry_row_selector,
+    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, UNSAVED_DRAFT_SELECTOR, edit_selector,
+    previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::sidebar::row_selector;
@@ -242,6 +242,12 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
     for said in ["injected reply failure", "Model disconnected"] {
         assert!(shown.contains(said), "{shown}");
     }
+    // The one Save is the error line's, under the reply that is marked, and the line asks for no
+    // new reply.
+    let marker = bounds_of(&mut visual, UNSAVED_DRAFT_SELECTOR);
+    let save = bounds_of(&mut visual, SAVE_UNSAVED_SELECTOR);
+    assert!(save.top() >= marker.bottom(), "{save:?} {marker:?}");
+    assert_eq!(rendered(&mut visual, RETRY_SELECTOR), None);
     stored_database()
         .execute_batch("DROP TRIGGER refuse_replies;")
         .expect("the trigger is dropped");
@@ -862,7 +868,7 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
     let server = streaming_backend(&runtime, "Half a");
     cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
-    for way in ["next message", "Retry", "branch switch", "hit"] {
+    for way in ["next message", "/retry", "branch switch", "hit"] {
         let _data_dir = isolated_data_dir();
         let (startup, _) = two_chats();
         let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -873,7 +879,7 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
 
         match way {
             "next message" => submit(&mut visual, "And then"),
-            "Retry" => click(&mut visual, RETRY_SELECTOR),
+            "/retry" => submit(&mut visual, "/retry"),
             "branch switch" => click(&mut visual, leak(previous_selector(1))),
             _ => jump_to_first_hit(&mut visual, "another"),
         }
@@ -994,7 +1000,7 @@ async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_
     settle_stored_work(&mut visual);
 
     assert_eq!(shown_failure(&view, &visual), reason);
-    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
     let note = chat_note(&view, &visual).expect("a note says why the edit is refused");
     assert!(note.contains("injected reply failure"), "{note}");
 

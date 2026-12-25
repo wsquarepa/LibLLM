@@ -22,10 +22,10 @@ use super::summary_row::UNSENT_OPACITY;
 use super::{
     ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, Editing, MessageHeader,
-    SAVE_UNSAVED_SELECTOR, UNSAVED_DRAFT_SELECTOR, author_selector, body_selector,
-    display_rules_badge_selector, header_portrait_selector, message_selector, raw_selector,
-    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    UNSAVED_DRAFT_SELECTOR, author_selector, body_selector, display_rules_badge_selector,
+    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
+    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
+    timestamp_selector,
 };
 use crate::markdown::read_only_markdown;
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -655,27 +655,11 @@ impl ChatView {
         );
         if self.is_draft_unsaved() {
             parts.push(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .debug_selector(|| UNSAVED_DRAFT_SELECTOR.to_owned())
-                            .text_size(SECONDARY_SIZE)
-                            .text_color(cx.theme().danger)
-                            .child("Not saved"),
-                    )
-                    .child(
-                        Button::new("chat-draft-save")
-                            .debug_selector(|| SAVE_UNSAVED_SELECTOR.to_owned())
-                            .label("Save")
-                            .xsmall()
-                            .disabled(
-                                self.open.turn.is_saving_reply() || self.open.condensing.is_some(),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.save_unsaved_reply(cx);
-                            })),
-                    )
+                div()
+                    .debug_selector(|| UNSAVED_DRAFT_SELECTOR.to_owned())
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(cx.theme().danger)
+                    .child("Not saved")
                     .into_any_element(),
             );
         }

@@ -3231,4 +3231,15 @@ async fn a_change_of_its_keys_withdraws_the_refusal_that_names_an_entry_by_them(
     press(&mut visual, "enter");
 
     assert_eq!(editor_error(&view, &visual), None);
+
+    replace_text(&mut visual, EDITOR_NAME_SELECTOR, "");
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "4");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    let refused = name_error(&view, &visual);
+    assert!(refused.is_some());
+    click(&mut visual, ENTRY_KEYS_SELECTOR);
+    type_into_focus(&mut visual, "quay");
+    press(&mut visual, "enter");
+
+    assert_eq!(name_error(&view, &visual), refused, "it is not about keys");
 }

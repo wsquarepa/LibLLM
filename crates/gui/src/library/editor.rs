@@ -191,6 +191,11 @@ impl DraftHead {
         self.error.take_if(|error| error.as_ref() == reason);
     }
 
+    /// Forgets why the last save was refused, unless that was for its name.
+    pub(super) fn clear_error(&mut self) {
+        self.error = None;
+    }
+
     /// Forgets why the last save was refused, as the draft it was about changed.
     pub(super) fn clear(&mut self) {
         self.name_error = None;

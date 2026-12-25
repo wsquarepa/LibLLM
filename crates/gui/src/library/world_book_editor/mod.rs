@@ -546,7 +546,7 @@ impl WorldBookEditor {
             entry.keys = keys;
             entry.secondary_keys = secondary;
             // A refusal names an entry without a title by its keys.
-            self.changed(cx);
+            self.head.clear_error();
         }
         cx.notify();
     }

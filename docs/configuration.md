@@ -250,7 +250,7 @@ height = 800.0
 sidebar_width = 260.0
 sidebar_collapsed = false
 # last_session = "..."   # the session reopened on launch
-# dismissed_release = "4.1.0"   # the release whose update notice you dismissed
+# dismissed_release = "4.1.0"   # the release you chose to skip
 ```
 
 ## Unlock

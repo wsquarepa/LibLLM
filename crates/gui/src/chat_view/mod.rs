@@ -161,6 +161,8 @@ pub const TEMPLATE_COMPARE_SELECTOR: &str = "template-banner-compare";
 pub const TEMPLATE_OPEN_PRESETS_SELECTOR: &str = "template-banner-open-presets";
 pub const TEMPLATE_DISMISS_SELECTOR: &str = "template-banner-dismiss";
 pub const RETRY_SELECTOR: &str = "chat-retry";
+/// Names the failure line's button that opens Settings.
+pub const FAILURE_SETTINGS_SELECTOR: &str = "chat-failure-settings";
 /// Names the line that says the last message has no reply.
 pub const UNANSWERED_SELECTOR: &str = "chat-unanswered";
 pub const SEND_SELECTOR: &str = "chat-send";
@@ -525,6 +527,9 @@ pub enum ChatViewEvent {
     /// The Review button of the role banner was pressed. A chat keeps its character and persona,
     /// so the owner opens the Library, where a role that cannot be read is repaired.
     ReviewRoles,
+    /// The Open Settings button of the failure line was pressed. The owner opens Settings on the
+    /// Connection page, where what failed is set right.
+    OpenConnectionSettings,
 }
 
 /// The header over one message row.
@@ -632,6 +637,8 @@ struct Failure {
     report: SharedString,
     /// What answers again the message left without a whole reply.
     retry: Option<Ask>,
+    /// Whether what sets it right is on the Connection page of Settings.
+    set_right_in_connection_settings: bool,
 }
 
 impl Failure {
@@ -642,6 +649,7 @@ impl Failure {
             report: reason.clone(),
             reason,
             retry,
+            set_right_in_connection_settings: false,
         }
     }
 }

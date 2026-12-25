@@ -21,10 +21,11 @@ use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_eleme
 use super::steering::who_speaks_least_height;
 use super::{
     Answerer, Asked, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
-    PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought, TurnState,
-    UNANSWERED_SELECTOR, WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
+    CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, FAILURE_SETTINGS_SELECTOR,
+    NO_SESSION, NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR,
+    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought, TurnState, UNANSWERED_SELECTOR,
+    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::startup::MIN_WINDOW_HEIGHT;
@@ -106,16 +107,19 @@ fn start_rows(window: &Window) -> usize {
     (START_MIN_ROWS + additional).min(START_MAX_ROWS)
 }
 
-/// A line over the composer that offers something: `text`, which takes the room, and `button`,
-/// named by its selector.
-fn line_with_button(text: impl IntoElement, button: Option<(&'static str, Button)>) -> Div {
+/// A line over the composer that offers something: `text`, which takes the room, and `buttons`,
+/// each named by its selector.
+fn line_with_buttons(
+    text: impl IntoElement,
+    buttons: impl IntoIterator<Item = (&'static str, Button)>,
+) -> Div {
     h_flex()
         .h(FAILURE_HEIGHT)
         .px(STATUS_PADDING_X)
         .pb(FAILURE_PADDING_BOTTOM)
         .gap(STATUS_GAP)
         .child(text)
-        .children(button.map(|(selector, button)| {
+        .children(buttons.into_iter().map(|(selector, button)| {
             div()
                 .flex_shrink_0()
                 .debug_selector(|| selector.to_owned())
@@ -466,7 +470,7 @@ impl ChatView {
             .text_color(cx.theme().muted_foreground)
             .child(NO_REPLY_YET);
         let retry = (RETRY_SELECTOR, Self::last_reply_button("Retry", cx));
-        Some(line_with_button(text, Some(retry)).debug_selector(|| UNANSWERED_SELECTOR.to_owned()))
+        Some(line_with_buttons(text, [retry]).debug_selector(|| UNANSWERED_SELECTOR.to_owned()))
     }
 
     /// The button that asks for the reply to the last message.
@@ -765,7 +769,8 @@ impl ChatView {
     /// Why the last request gave no whole reply, or what the user did failed, with a Retry when a
     /// reply can be asked for: the one that failed, else the one the last message still waits
     /// for. While the reply on screen is not saved, its Save stands there instead: a new reply
-    /// would take that one's place.
+    /// would take that one's place. To the left of that button is Open Settings, when what sets the
+    /// failure right is on the Connection page.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.open.failure.as_ref()?;
         let button = if self.is_draft_unsaved() {
@@ -794,7 +799,18 @@ impl ChatView {
             Tone::Failed,
         )
         .two_lines();
-        Some(line_with_button(reason, button))
+        let settings = failure.set_right_in_connection_settings.then(|| {
+            let open = Button::new(FAILURE_SETTINGS_SELECTOR)
+                .label("Open Settings")
+                .on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(ChatViewEvent::OpenConnectionSettings)),
+                );
+            (FAILURE_SETTINGS_SELECTOR, open)
+        });
+        Some(line_with_buttons(
+            reason,
+            settings.into_iter().chain(button),
+        ))
     }
 
     fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {

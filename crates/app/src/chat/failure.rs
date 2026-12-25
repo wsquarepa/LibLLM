@@ -189,6 +189,30 @@ impl ReplyFailure {
         }
     }
 
+    /// Whether what sets the failure right is changed on the Connection page of the desktop app's
+    /// Settings, which its [`words`](Self::words) then name. The address of a failed summary request
+    /// is not: that one is on the Generation page.
+    pub fn is_set_right_in_connection_settings(&self) -> bool {
+        match self.kind {
+            FailureKind::LoginHeaderName
+            | FailureKind::LoginValue
+            | FailureKind::Refused {
+                status: 401 | 403, ..
+            } => true,
+            FailureKind::NotAnAddress
+            | FailureKind::NothingListening
+            | FailureKind::NoAnswer
+            | FailureKind::Unreadable
+            | FailureKind::Refused {
+                status: 404 | 405, ..
+            } => self.url_setting == UrlSetting::Api,
+            FailureKind::NotSecure
+            | FailureKind::Refused { .. }
+            | FailureKind::ServerError { .. }
+            | FailureKind::ConnectionLost => false,
+        }
+    }
+
     /// The words, followed for a refused request by a line with its status and address, which
     /// the words leave out. For where no line has to be kept short.
     pub fn described(&self, front_end: FrontEnd) -> String {
@@ -525,6 +549,43 @@ mod tests {
             "The server answered with HTTP status 401. Check Authentication in Settings \u{203a} \
              Connection."
         );
+    }
+
+    #[test]
+    fn a_failure_is_set_right_in_connection_settings_exactly_when_its_words_say_so() {
+        let refused = |status| FailureKind::Refused {
+            status,
+            said: "No".to_owned(),
+        };
+        let kinds = [
+            FailureKind::LoginHeaderName,
+            FailureKind::LoginValue,
+            FailureKind::NotAnAddress,
+            FailureKind::NothingListening,
+            FailureKind::NotSecure,
+            FailureKind::NoAnswer,
+            FailureKind::ServerError {
+                said: "No".to_owned(),
+            },
+            FailureKind::ConnectionLost,
+            FailureKind::Unreadable,
+        ];
+        for kind in kinds.into_iter().chain((100..600).map(refused)) {
+            for url_setting in [UrlSetting::Api, UrlSetting::SummaryApi] {
+                let failure = ReplyFailure {
+                    kind: kind.clone(),
+                    url: "http://h/v1/completions".to_owned(),
+                    url_setting,
+                    details: String::new(),
+                };
+                let words = failure.words(FrontEnd::DesktopApp);
+                assert_eq!(
+                    failure.is_set_right_in_connection_settings(),
+                    words.contains("Settings \u{203a} Connection"),
+                    "{failure:?}: {words}"
+                );
+            }
+        }
     }
 
     #[test]

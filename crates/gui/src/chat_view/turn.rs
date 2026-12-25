@@ -291,6 +291,7 @@ impl ChatView {
             reason: failure.words(FrontEnd::DesktopApp).into(),
             report: whole_report(failure).into(),
             retry: self.ask_again(partial),
+            set_right_in_connection_settings: failure.is_set_right_in_connection_settings(),
         });
         self.finish_generation(cx);
     }

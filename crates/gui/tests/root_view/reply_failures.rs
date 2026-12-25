@@ -10,9 +10,9 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_COPY_SELECTOR, FEEDBACK_REPORT_SELECTOR,
 };
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN, MESSAGE_LIST_SELECTOR,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, UNSAVED_DRAFT_SELECTOR, edit_selector,
-    previous_selector, retry_row_selector,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN, FAILURE_SETTINGS_SELECTOR,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR,
+    UNSAVED_DRAFT_SELECTOR, edit_selector, previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::copy_feedback::COPIED_SELECTOR;
@@ -455,6 +455,68 @@ async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) 
     for raw in ["os error", "tcp", "client error", "hunter2"] {
         assert!(!shown.contains(raw), "{raw:?} is in {shown:?}");
     }
+}
+
+#[gpui::test]
+async fn a_failure_the_connection_settings_set_right_opens_them_from_its_line(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let unused = runtime
+        .block_on(TcpListener::bind("127.0.0.1:0"))
+        .expect("port is bound");
+    let address = unused.local_addr().expect("local address").to_string();
+    drop(unused);
+    cx.executor().allow_parking();
+    for window in [NARROWEST, WIDE] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _) = open_chat(cx, &format!("http://{address}/v1"), &[]);
+        resize(&mut visual, window);
+        let composer = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+
+        send_message(&view, &mut visual, "Anyone home?");
+        draw_again(&mut visual);
+
+        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), composer);
+        let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+        let settings = bounds_of(&mut visual, FAILURE_SETTINGS_SELECTOR);
+        let retry = bounds_of(&mut visual, RETRY_SELECTOR);
+        assert!(
+            composer.left() <= reason.left()
+                && reason.right() <= settings.left()
+                && settings.right() <= retry.left()
+                && retry.right() <= composer.right(),
+            "{window:?} {reason:?} {settings:?} {retry:?} {composer:?}"
+        );
+
+        click(&mut visual, FAILURE_SETTINGS_SELECTOR);
+
+        let shown = settings_modal(&view, &visual)
+            .read_with(&visual, |settings, cx| settings.breadcrumb(cx));
+        assert_eq!(shown, "Settings / Connection");
+    }
+}
+
+#[gpui::test]
+async fn a_failure_no_setting_sets_right_offers_only_retry(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+
+    send_message(&view, &mut visual, "Anyone home?");
+
+    let shown = shown_failure(&view, &visual);
+    assert!(shown.contains("HTTP status 503"), "{shown}");
+    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+    assert_eq!(rendered(&mut visual, FAILURE_SETTINGS_SELECTOR), None);
 }
 
 #[gpui::test]

@@ -407,6 +407,9 @@ impl AppView {
                 ChatViewEvent::RunMacro(ref invocation) => view.run_macro(invocation, cx),
                 ChatViewEvent::NewMacro => view.open_new_macro(cx),
                 ChatViewEvent::ReviewRoles => view.open_library(|_, _, _| {}, cx),
+                ChatViewEvent::OpenConnectionSettings => {
+                    view.open_settings(Section::Connection, window, cx);
+                }
                 ChatViewEvent::DisplayRead => view.display = view.chat.read(cx).display(),
             },
         ));

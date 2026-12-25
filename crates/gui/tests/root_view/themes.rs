@@ -3271,7 +3271,7 @@ async fn the_circle_of_the_mode_not_chosen_is_edged_like_an_unchecked_box(cx: &m
 }
 
 #[gpui::test]
-async fn the_group_headings_start_where_the_colour_labels_do_filtering_or_not(
+async fn the_group_headings_stay_in_place_whatever_their_length_and_the_filter(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();

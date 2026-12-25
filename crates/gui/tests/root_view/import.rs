@@ -10,7 +10,6 @@ use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
-#[cfg(unix)]
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
 #[cfg(unix)]

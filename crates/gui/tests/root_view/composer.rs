@@ -8,9 +8,9 @@ use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
+    DOCK_SELECTOR, DRAFT_BODY_SELECTOR, NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, RETRY_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNANSWERED_SELECTOR, WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
@@ -489,4 +489,111 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
     assert_eq!(send.size, size(px(32.), px(32.)));
     assert_eq!(card.right() - send.right(), px(9.));
     assert_eq!(card.bottom() - send.bottom(), px(9.));
+}
+
+#[gpui::test]
+async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![
+            phase(&[]),
+            phase(&["plan"]),
+            phase(&["\n</think>\n\n", "Done."]),
+        ],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    let drawn = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, cx| chat.rendered_draft_text(cx)).unwrap_or_default()
+    };
+    wait_until(&mut visual, |visual| {
+        drawn(&view, visual).trim_end() == "..."
+    });
+    let waiting = bounds_of(&mut visual, DRAFT_BODY_SELECTOR).size;
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.reasoning().contains("plan"))
+    });
+    visual.executor().advance_clock(Duration::from_secs(9));
+    visual.run_until_parked();
+
+    assert_eq!(drawn(&view, &visual).trim_matches([' ', '\n']), "\u{a0}");
+    assert_eq!(bounds_of(&mut visual, DRAFT_BODY_SELECTOR).size, waiting);
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is thinking\u{2026} 9s")
+    );
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
+    });
+
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 9s")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn a_message_left_without_a_reply_offers_retry_over_the_composer(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    // As a session opened after a restart is.
+    let long = "Words that fill the list. ".repeat(60);
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[(Role::User, &long)]);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    draw_again(&mut visual);
+    draw_again(&mut visual);
+
+    let line = bounds_of(&mut visual, UNANSWERED_SELECTOR);
+    let text = body_text_bounds(&mut visual, 0);
+    assert_eq!(line.size.height, px(36.));
+    assert!(line.top() >= text.bottom(), "{line:?} covers {text:?}");
+    assert_eq!(rendered(&mut visual, CHAT_ERROR_SELECTOR), None);
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Answered.");
+
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_reply_stopped_before_it_said_anything_leaves_retry_behind(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    draw_again(&mut visual);
+
+    assert!(rendered(&mut visual, UNANSWERED_SELECTOR).is_some());
 }

@@ -18,16 +18,18 @@ use gpui_kit_assets::IconName;
 
 use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
 use super::{
-    Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    Answerer, Asked, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
     PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought,
-    WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought, TurnState,
+    UNANSWERED_SELECTOR, WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::startup::MIN_WINDOW_HEIGHT;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, HEADING_SIZE, SECONDARY_SIZE};
 
+/// What the line over the composer says of a last message that no reply follows.
+const NO_REPLY_YET: &str = "No reply yet";
 const CARD_BORDER: Pixels = px(1.);
 const CARD_RADIUS: Pixels = px(16.);
 const CARD_SHADOW_OFFSET_Y: Pixels = px(1.);
@@ -289,7 +291,7 @@ impl ChatView {
             floating_layer().mb(-missing).bg(background).child(line)
         };
         let status = status.map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
-        let failure = self.failure_line(cx);
+        let failure = self.failure_line(cx).or_else(|| self.unanswered_line(cx));
         let edit_line = self.composer_edit_line(cx);
         let mut note = self
             .open
@@ -336,7 +338,7 @@ impl ChatView {
                     .flatten();
                 let shown = note.is_some() || banner.is_some();
                 let layer = floating_layer()
-                    .mb(self.floating_line_height())
+                    .mb(self.floating_line_height(cx))
                     .children(note)
                     .children(banner);
                 (
@@ -370,9 +372,57 @@ impl ChatView {
             .when(start, |area| area.child(choose_character(cx)))
     }
 
+    /// The line that asks for the reply to the last message, when that is the user's and nothing
+    /// is going to answer it: nothing runs or failed, and a reply could be asked for now. It is
+    /// read from the state, so it is there again after a restart or a change of session.
+    fn unanswered_line(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.is_unanswered(cx) {
+            return None;
+        }
+        let retry = div()
+            .flex_shrink_0()
+            .debug_selector(|| RETRY_SELECTOR.to_owned())
+            .child(
+                Button::new(RETRY_SELECTOR)
+                    .label("Retry")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.begin(Asked::LastReply, window, cx);
+                    })),
+            );
+        Some(
+            h_flex()
+                .debug_selector(|| UNANSWERED_SELECTOR.to_owned())
+                .h(FAILURE_HEIGHT)
+                .px(STATUS_PADDING_X)
+                .pb(FAILURE_PADDING_BOTTOM)
+                .gap(STATUS_GAP)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(SECONDARY_SIZE)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(NO_REPLY_YET),
+                )
+                .child(retry),
+        )
+    }
+
+    fn is_unanswered(&self, cx: &App) -> bool {
+        matches!(self.open.turn, TurnState::Idle)
+            && self.open.failure.is_none()
+            && self.composer_edit.is_none()
+            && self.who_speaks_next().is_none()
+            && self
+                .messages()
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+            && self.holds_request(cx).is_none()
+    }
+
     /// The height of the line over the composer, which the banner and the note stand clear of.
-    fn floating_line_height(&self) -> Pixels {
-        if self.open.failure.is_some() {
+    fn floating_line_height(&self, cx: &App) -> Pixels {
+        if self.open.failure.is_some() || self.is_unanswered(cx) {
             FAILURE_HEIGHT
         } else if self.drawn_status.is_some() {
             STATUS_HEIGHT

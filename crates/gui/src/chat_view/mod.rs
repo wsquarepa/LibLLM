@@ -150,6 +150,8 @@ pub const TEMPLATE_COMPARE_SELECTOR: &str = "template-banner-compare";
 pub const TEMPLATE_OPEN_PRESETS_SELECTOR: &str = "template-banner-open-presets";
 pub const TEMPLATE_DISMISS_SELECTOR: &str = "template-banner-dismiss";
 pub const RETRY_SELECTOR: &str = "chat-retry";
+/// Names the line that says the last message has no reply.
+pub const UNANSWERED_SELECTOR: &str = "chat-unanswered";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";

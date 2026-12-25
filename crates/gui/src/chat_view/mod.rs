@@ -54,7 +54,7 @@ pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::ComposerEdit;
 use self::composer_rooms::ComposerRooms;
-use self::condensing::ActiveCondensing;
+use self::condensing::{ActiveCondensing, CondenseFailure};
 use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
@@ -847,7 +847,7 @@ struct Open {
     summarizing: bool,
     /// Why the last condensing failed, which the docked banner reports until a later one
     /// succeeds.
-    condense_failure: Option<SharedString>,
+    condense_failure: Option<CondenseFailure>,
     failure: Option<Failure>,
     /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
     /// floating over the composer until they type or send.
@@ -898,7 +898,7 @@ struct MessageLook {
     /// Whether the first lines of a Summary, as last drawn, leave some of its text out.
     cut: bool,
     /// Why the last regeneration of a Summary failed, until it is regenerated or edited.
-    summary_failure: Option<SharedString>,
+    summary_failure: Option<CondenseFailure>,
 }
 
 pub struct ChatView {

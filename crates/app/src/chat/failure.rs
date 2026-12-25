@@ -261,8 +261,8 @@ pub(crate) fn refusal_words(body: &str) -> String {
 }
 
 /// The reason in the body of a refusal: in JSON, the first string among the whole body,
-/// `error.message`, `error`, `message` and `detail`, else each `msg` of a `detail` list, and empty for any other JSON. A body
-/// that is not JSON is the reason itself, unless it is a web page.
+/// `error.message`, `error`, `message` and `detail`, else each `msg` of a `detail` list, and empty
+/// for any other JSON. A body that is not JSON is the reason itself, unless it is a web page.
 fn refusal_reason(body: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(json) => [

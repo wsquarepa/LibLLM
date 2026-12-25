@@ -754,7 +754,7 @@ impl ChatView {
             });
         parts.extend(shown);
         if message.role == Role::Summary
-            && let Some(failure) = self.summary_failure_part(index, cx)
+            && let Some(failure) = self.summary_failure_part(index)
         {
             parts.push(failure);
         }

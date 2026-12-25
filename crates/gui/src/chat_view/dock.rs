@@ -196,7 +196,9 @@ impl ChatView {
     /// condensing cannot run, and Details.
     fn condense_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.condense_failure()?;
-        let waits = self.condense_blocked().map(|blocked| blocked.reason());
+        let waits = self
+            .condense_retry_blocked()
+            .map(|blocked| blocked.reason());
         let retry = banner_button(CONDENSE_RETRY_SELECTOR, RETRY_LABEL)
             .primary()
             .disabled(waits.is_some())

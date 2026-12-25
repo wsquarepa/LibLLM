@@ -23,7 +23,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
 use crate::chat::ChatContext;
-use crate::chat::failure::{FrontEnd, ReplyFailure};
+use crate::chat::failure::FrontEnd;
 
 /// The reason a file whose summary request would not fit the context is failed with.
 const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
@@ -323,11 +323,7 @@ impl FileSummarizer {
             Ok(summary) if summary.is_empty() => FileSummary::Failed(EMPTY_SUMMARY.to_owned()),
             Ok(summary) => FileSummary::Done(summary),
             Err(error) => {
-                let failure = if self.ctx.summary_url().is_some() {
-                    ReplyFailure::of_summary_url(&client, &error)
-                } else {
-                    ReplyFailure::new(&client, &error)
-                };
+                let failure = self.ctx.summary_request_failure(&client, &error);
                 // Only the desktop app shows the reason, also of one that `admc` stored.
                 FileSummary::Failed(failure.described(FrontEnd::DesktopApp))
             }

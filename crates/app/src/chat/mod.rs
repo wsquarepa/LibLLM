@@ -113,6 +113,19 @@ impl ChatContext {
         }
     }
 
+    /// The failure of a summary request of `client`, [`ChatContext::summarization_client`], that
+    /// ended in `error`.
+    pub(crate) fn summary_request_failure(
+        &self,
+        client: &ApiClient,
+        error: &ApiError,
+    ) -> ReplyFailure {
+        match self.summary_url() {
+            Some(_) => ReplyFailure::of_summary_url(client, error),
+            None => ReplyFailure::new(client, error),
+        }
+    }
+
     /// `[summarization] api_url`, when it names an address.
     pub(crate) fn summary_url(&self) -> Option<&str> {
         self.summarization

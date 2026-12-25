@@ -748,6 +748,21 @@ async fn the_condensing_retry_says_why_it_waits(cx: &mut TestAppContext) {
     assert!(buttons.contains(&retry), "{buttons:?}");
     keys(&mut visual, "escape");
     wait_for_idle_chat(&view, &mut visual);
+
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    chat.update(&mut visual, |chat, cx| {
+        chat.disconnect("The settings are not readable.".to_owned(), cx);
+    });
+    let failure = condense_failure(&view, &visual);
+    assert!(failure.is_some());
+    let retry = (
+        "Retry".to_owned(),
+        "The settings are not readable.".to_owned(),
+    );
+    let buttons = spoken(&mut visual, "Button");
+    assert!(buttons.contains(&retry), "{buttons:?}");
+    click(&mut visual, CONDENSE_RETRY_SELECTOR);
+    assert_eq!(condense_failure(&view, &visual), failure);
 }
 
 #[gpui::test]
@@ -793,14 +808,14 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR);
     assert!(banner.is_some(), "the docked banner shows");
     let failure = condense_failure(&view, &visual).expect("a failure is shown");
-    assert!(failure.contains("500"), "{failure}");
+    assert_eq!(failure, "The server failed: summarizer down.");
     click(&mut visual, CONDENSE_DETAILS_SELECTOR);
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
-    assert_report_text(
-        &feedback,
-        "The session could not be condensed",
-        &["summarizer down"],
+    let status = format!(
+        "The server failed: summarizer down.\nHTTP status 500 from {}/completions",
+        mock_backend_url(&server)
     );
+    assert_report_text(&feedback, "The session could not be condensed", &[&status]);
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
@@ -1536,6 +1551,68 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
     );
     assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
     assert!(condense_failure(&view, &visual).is_none());
+}
+
+#[gpui::test]
+async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_reach(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for (width, height) in [(1200., 800.), NARROWEST] {
+        let _data_dir = isolated_data_dir();
+        let (_view, mut visual, _) = open_chat(
+            cx,
+            &mock_backend_url(&server),
+            &[
+                (Role::User, "Covered question"),
+                (Role::Summary, SUMMARY),
+                (Role::User, "Kept question"),
+            ],
+        );
+        visual.simulate_resize(size(px(width), px(height)));
+        focus_message(&mut visual, 1);
+        let places = |visual: &mut VisualTestContext| {
+            [0, 1, 2].map(|index| bounds_of(visual, leak(message_selector(index))))
+        };
+        let before = places(&mut visual);
+
+        click(&mut visual, leak(summary_regenerate_selector(1)));
+        let failure = summary_failure_selector(1);
+        wait_until(&mut visual, |visual| {
+            rendered(visual, leak(failure.clone())).is_some()
+        });
+
+        assert_eq!(places(&mut visual), before, "at {width}x{height}");
+        let line = bounds_of(&mut visual, leak(failure.clone()));
+        let summary = bounds_of(&mut visual, leak(body_selector(1)));
+        assert!(summary.bottom() <= line.top() && line.bottom() <= before[1].bottom());
+        assert_eq!(line.size.width, summary.size.width);
+        let alerts = spoken(&mut visual, "Alert");
+        assert_eq!(
+            alerts,
+            [(
+                "Not regenerated. The server failed: summarizer down.".to_owned(),
+                String::new()
+            )]
+        );
+        click(&mut visual, leak(format!("{failure}-details")));
+        assert_report_text(
+            &feedback,
+            "The summary could not be regenerated",
+            &["The server failed: summarizer down.\nHTTP status 500 from "],
+        );
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
 }
 
 #[gpui::test]

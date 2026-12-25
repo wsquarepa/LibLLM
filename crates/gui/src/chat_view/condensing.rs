@@ -5,20 +5,50 @@
 use std::sync::Arc;
 
 use adamantine_app::chat::StopHandle;
+use adamantine_app::chat::failure::FrontEnd;
 use adamantine_app::condensing::{self, CondenseError, Condensed, Wanted};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_protocol::error::user_text;
-use gpui::{Context, Task, Window};
+use gpui::{Context, SharedString, Task, Window};
 use tokio::sync::OwnedMutexGuard;
 
 use super::enter::Blocked;
+use super::turn::whole_report;
 use super::{ChatView, ChatViewEvent};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
 
 /// The title of the docked banner, and of its report, about a condensing that failed.
 pub(super) const CONDENSE_FAILED_TITLE: &str = "The session could not be condensed";
+
+/// Why a Summary could not be made.
+pub(super) struct CondenseFailure {
+    pub(super) reason: SharedString,
+    /// What its Details shows.
+    pub(super) report: SharedString,
+}
+
+impl CondenseFailure {
+    /// A failure that `reason` says everything about.
+    fn plain(reason: impl Into<SharedString>) -> Self {
+        let reason = reason.into();
+        Self {
+            report: reason.clone(),
+            reason,
+        }
+    }
+
+    fn of(error: &CondenseError) -> Self {
+        match error {
+            CondenseError::Request { failure, .. } => Self {
+                reason: failure.words(FrontEnd::DesktopApp).into(),
+                report: whole_report(failure).into(),
+            },
+            error => Self::plain(user_text(error)),
+        }
+    }
+}
 
 /// Condensing under way on its own. Dropping it, as showing another session does, cancels it.
 pub(super) struct ActiveCondensing {
@@ -39,7 +69,10 @@ impl Drop for ActiveCondensing {
 impl ChatView {
     /// Why the last condensing failed, while its banner shows.
     pub fn condense_failure(&self) -> Option<&str> {
-        self.open.condense_failure.as_deref()
+        self.open
+            .condense_failure
+            .as_ref()
+            .map(|failure| failure.reason.as_ref())
     }
 
     pub(super) fn is_regenerating_summary(&self, node_id: NodeId) -> bool {
@@ -137,17 +170,13 @@ impl ChatView {
                 tracing::warn!(?wanted, error = %error_chain(&error), "chat.condense");
                 match wanted {
                     Wanted::Again(node_id) => {
-                        let failure = format!(
-                            "The summary could not be regenerated. {}",
-                            user_text(&error)
-                        );
-                        self.look_mut(node_id).summary_failure = Some(failure.into());
+                        self.look_mut(node_id).summary_failure = Some(CondenseFailure::of(&error));
                     }
                     // A prompt the server could not count asked for no summary, so the banner
                     // has nothing to report: the next request counts again, and goes out with
                     // the oldest messages left out meanwhile.
                     Wanted::IfDue if matches!(error, CondenseError::Count(_)) => {}
-                    Wanted::IfDue => self.open.condense_failure = Some(user_text(&error).into()),
+                    Wanted::IfDue => self.open.condense_failure = Some(CondenseFailure::of(&error)),
                 }
             }
         }
@@ -158,25 +187,36 @@ impl ChatView {
     fn condensing_ended_without_result(&mut self, cx: &mut Context<Self>) {
         if self.open.condensing.take().is_some() {
             self.open.summarizing = false;
-            self.open.condense_failure = Some("Condensing ended without a result.".into());
+            self.open.condense_failure =
+                Some(CondenseFailure::plain("Condensing ended without a result."));
             cx.notify();
         }
     }
 
-    /// Condenses again after a failure, from the banner's Retry, unless a request or condensing
-    /// runs; the banner's Retry is disabled then.
+    /// Why the banner's Retry does nothing now, or `None` while it condenses again.
+    pub(super) fn condense_retry_blocked(&self) -> Option<Blocked> {
+        self.condense_blocked().or_else(|| {
+            self.connection
+                .is_none()
+                .then(|| Blocked::NotConnected(self.unavailable.clone()))
+        })
+    }
+
+    /// Condenses again after a failure, from the banner's Retry.
     pub(super) fn retry_condensing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_condense() {
+        if self.condense_retry_blocked().is_some() {
             return;
         }
-        self.open.condense_failure = None;
         self.start_condensing(Wanted::IfDue, window, cx);
+        if self.open.condensing.is_some() {
+            self.open.condense_failure = None;
+        }
     }
 
     /// Shows why condensing failed, from the banner's Details.
     pub(super) fn show_condense_details(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(report) = self.open.condense_failure.clone() {
-            show_report(CONDENSE_FAILED_TITLE, report, window, cx);
+        if let Some(failure) = &self.open.condense_failure {
+            show_report(CONDENSE_FAILED_TITLE, failure.report.clone(), window, cx);
         }
     }
 }

@@ -6,17 +6,20 @@ use adamantine_core::context::condensed_count;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextLayout,
-    div, prelude::FluentBuilder as _, px,
+    Pixels, SharedString, Styled as _, StyledText, TextLayout, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
 
 use super::{ChatView, body_selector};
 use crate::cut_text::watch_cut;
+use crate::feedback_line::{Tone, kept_line, summed_up_line};
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
+/// The title of the report of a regeneration that failed.
+const REGENERATE_FAILED_TITLE: &str = "The summary could not be regenerated";
 const NOT_SENT_LABEL: &str = "Messages above are not sent to the model";
 /// The lines a Summary shows until it is expanded.
 const COLLAPSED_LINES: usize = 2;
@@ -95,22 +98,19 @@ impl ChatView {
             .child(role_name(Role::Summary))
     }
 
-    pub(super) fn summary_failure_part(
-        &self,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let message = self.look(index)?.summary_failure.as_ref()?;
-        Some(
-            div()
-                .id(("chat-summary-failure", index))
-                .debug_selector(|| summary_failure_selector(index))
-                .role(gpui::Role::Alert)
-                .text_size(SECONDARY_SIZE)
-                .text_color(cx.theme().danger)
-                .child(message.clone())
-                .into_any_element(),
-        )
+    /// Why the last regeneration of the Summary at row `index` failed, in the room the row keeps
+    /// free under its text, so that it moves nothing.
+    pub(super) fn summary_failure_part(&self, index: usize) -> Option<AnyElement> {
+        let failure = self.look(index)?.summary_failure.as_ref()?;
+        let line = summed_up_line(
+            summary_failure_selector(index),
+            REGENERATE_FAILED_TITLE,
+            format!("Not regenerated. {}", failure.reason).into(),
+            failure.report.clone(),
+            Tone::Failed,
+        );
+        let room = kept_line(Some(line)).absolute().top_full().left_0();
+        Some(room.into_any_element())
     }
 
     /// Whether the Summary at row `index` was cut short when last drawn collapsed. Its toggle is

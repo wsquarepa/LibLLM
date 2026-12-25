@@ -430,35 +430,44 @@ impl WorldBookEditor {
     /// Removes the entry at `index`, without asking. Another entry that is selected stays
     /// selected, with its form as typed. In place of the selected one its nearest shown neighbour
     /// is selected and takes the focus, and when the filter leaves nothing shown, nothing is
-    /// selected and the filter takes it.
+    /// selected and the filter takes it. The focus also goes there from the row of another entry
+    /// that is removed.
     fn delete_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.entries.len() {
             return;
         }
         let was_selected = self.selected == Some(index);
-        self.entries.remove(index);
-        if !was_selected {
-            self.selected = self
-                .selected
-                .map(|selected| selected - usize::from(selected > index));
-            self.changed(cx);
-            return;
-        }
+        let had_focus = self.entries.remove(index).focus.is_focused(window);
         let shown = self.shown(cx);
-        self.selected = shown
+        let neighbour = shown
             .iter()
             .copied()
             .find(|&shown| shown >= index)
             .or_else(|| shown.last().copied());
-        self.load_form(window, cx);
-        match self.selected.and_then(|index| self.entries.get(index)) {
+        if was_selected {
+            self.selected = neighbour;
+            self.load_form(window, cx);
+        } else {
+            self.selected = self
+                .selected
+                .map(|selected| selected - usize::from(selected > index));
+        }
+        if was_selected || had_focus {
+            self.focus_entry(neighbour, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// Gives the focus to the row of the entry at `index`, or without one to the filter, which then
+    /// hides every entry, or to the Name field where the book has none.
+    fn focus_entry(&self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        match index.and_then(|index| self.entries.get(index)) {
             Some(entry) => window.focus(&entry.focus, cx),
             None if self.entries.is_empty() => window.focus(&self.head.focus_handle(cx), cx),
             None => self
                 .filter
                 .update(cx, |filter, cx| filter.focus(window, cx)),
         }
-        self.changed(cx);
     }
 
     fn title_changed(&mut self, cx: &mut Context<Self>) {
@@ -467,7 +476,8 @@ impl WorldBookEditor {
             && entry.title != text
         {
             entry.title = text;
-            cx.notify();
+            // A refusal names the entry it is about.
+            self.changed(cx);
         }
     }
 

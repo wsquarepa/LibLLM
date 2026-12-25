@@ -3086,6 +3086,48 @@ async fn deleting_an_entry_withdraws_the_refusal_of_its_number(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn renaming_an_entry_withdraws_the_refusal_that_names_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "x");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(editor_error(&view, &visual).is_some());
+
+    type_into(&mut visual, ENTRY_TITLE_SELECTOR, "Renamed");
+
+    assert_eq!(editor_error(&view, &visual), None);
+}
+
+/// The filter hides the selected entry, so the row shown has the focus without being selected.
+#[gpui::test]
+async fn removing_a_focused_row_that_is_not_selected_leaves_the_keyboard_somewhere(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    select_entry(&mut visual, 1);
+    click(&mut visual, ENTRY_FILTER_SELECTOR);
+    type_into_focus(&mut visual, "harbour");
+    assert_eq!(entry_labels(&view, &visual).len(), 1);
+    while editor_part(&view, &mut visual) != Some(EditorPart::EntryList) {
+        press(&mut visual, "tab");
+    }
+
+    click(&mut visual, leak(entry_remove_selector(0)));
+
+    assert_eq!(editor_entries(&view, &visual).len(), 2);
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Filter));
+}
+
+#[gpui::test]
 async fn filtering_keeps_the_rows_in_place_and_says_when_nothing_matches(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();

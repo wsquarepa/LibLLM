@@ -328,11 +328,11 @@ fn chain_by_chain<'a>(index: &'a BackupIndex, points: &[&'a BackupEntry]) -> Vec
     ordered
 }
 
-/// Checks `points` of `index` in the order of [`chain_by_chain`]: each file, then, when `replay` gives a key for the point (`Some(None)` for an
-/// unencrypted chain), the point. One that needs a file found damaged is not replayed and has no
-/// error of its own, because that file's error counts it. Stops before the
-/// next point once `progress` is cancelled, the first included, so a point that has begun is
-/// always finished.
+/// Checks `points` of `index` in the order of [`chain_by_chain`]: each file, then, when `replay`
+/// gives a key for the point (`Some(None)` for an unencrypted chain), the point. One that needs a
+/// file found damaged is not replayed and has no error of its own, because that file's error counts
+/// it. Stops before the next point once `progress` is cancelled, the first included, so a point
+/// that has begun is always finished.
 fn check_points<'k>(
     backups_dir: &Path,
     index: &BackupIndex,

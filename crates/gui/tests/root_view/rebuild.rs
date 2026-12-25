@@ -382,7 +382,7 @@ async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
     });
     wait_until(&mut visual, |visual| {
         backup_points_status(&view, visual)
-            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+            .is_some_and(|status| status.starts_with("The list of backup points is damaged."))
     });
 }
 

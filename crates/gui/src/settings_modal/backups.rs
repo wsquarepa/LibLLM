@@ -32,6 +32,7 @@ use gpui_kit_assets::IconName;
 use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
 use super::rows::{RowStatus, narrow_below};
 use super::{SettingsEvent, SettingsModal};
+use crate::app_view::feedback::show_report;
 use crate::feedback_line::{FeedbackLine, Tone, details_button, details_selector, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
@@ -445,6 +446,7 @@ impl SettingsModal {
                             details_selector(BACKUP_POINTS_STATUS_ID).into(),
                             BACKUP_POINTS_HEADING,
                             report,
+                            show_report,
                         ))
                     });
                     said.role(Role::Alert)
@@ -452,7 +454,7 @@ impl SettingsModal {
                         .child(summary)
                         .children(details)
                 }
-                Tone::Quiet => said.child(text),
+                Tone::Quiet | Tone::Warning => said.child(text),
             });
         }
         let row_height = self.backups.row_height;

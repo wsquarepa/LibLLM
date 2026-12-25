@@ -66,11 +66,11 @@ impl SettingsModal {
                 .line_height(BASE_LINE_HEIGHT)
                 .font_semibold()
                 .child(heading);
-            // That the index cannot open is said once for the rows below that it disables, and
-            // comes before how the last restore ended.
+            // How the last restore ended is said nowhere else, while the Backups heading says too
+            // that the index cannot open.
             let said = self
-                .index_notice_line(heading)
-                .or_else(|| self.restore_line(heading));
+                .restore_line(heading)
+                .or_else(|| self.index_notice_line(heading));
             let line = beside(title, said);
             // The points' result stands beside their heading, not in their row.
             match rows[0] {

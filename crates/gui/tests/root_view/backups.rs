@@ -342,9 +342,7 @@ async fn what_back_up_now_and_a_restore_say_moves_no_row_at_the_smallest_window(
 }
 
 #[gpui::test]
-async fn an_unavailable_backup_index_takes_the_place_of_the_restore_result(
-    cx: &mut TestAppContext,
-) {
+async fn a_restore_result_stays_when_the_backup_index_then_cannot_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
     open_settings_at(&mut visual, Section::DataSecurity);
@@ -361,10 +359,11 @@ async fn an_unavailable_backup_index_takes_the_place_of_the_restore_result(
     scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
     click(&mut visual, BACK_UP_NOW_SELECTOR);
     wait_until(&mut visual, |visual| {
-        rendered(visual, BACKUP_POINTS_NOTICE_SELECTOR).is_some()
+        rendered(visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some()
     });
 
-    assert_eq!(rendered(&mut visual, said), None);
+    assert!(rendered(&mut visual, said).is_some());
+    assert_eq!(rendered(&mut visual, BACKUP_POINTS_NOTICE_SELECTOR), None);
 }
 
 #[gpui::test]

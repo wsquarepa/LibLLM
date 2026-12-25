@@ -168,7 +168,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     for (text, expected, matched_through) in [
         ("/ret", "/retry", "a name"),
         ("/cont", "/continue", "an alias"),
-        ("/SESSION", "/clear", "a description, in any case"),
+        ("/SCREEN", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
         assert_eq!(
@@ -1159,7 +1159,7 @@ async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_t
     type_message(&mut visual, "/c");
 
     let continue_row = "/continue, Continue the last reply".to_owned();
-    let clear_row = "/clear, Start a new session".to_owned();
+    let clear_row = "/clear, Open the start screen".to_owned();
     assert_eq!(
         drawer_options(&view, &visual)[..2],
         [(continue_row.clone(), true), (clear_row.clone(), false)]

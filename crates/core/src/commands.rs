@@ -47,7 +47,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: Action::NewChat,
         name: "/clear",
         aliases: &[],
-        description: "Start a new session",
+        description: "Open the start screen",
     },
     MACRO,
     CommandInfo {
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_bare_query_also_matches_descriptions_ignoring_case() {
-        assert_eq!(matched_names("NEW session"), ["/clear"]);
+        assert_eq!(matched_names("START screen"), ["/clear"]);
     }
 
     #[test]
@@ -263,7 +263,10 @@ mod tests {
 
     #[test]
     fn name_matches_rank_before_description_matches() {
-        assert_eq!(matched_names("re"), ["/retry", "/continue", "/next"]);
+        assert_eq!(
+            matched_names("re"),
+            ["/retry", "/continue", "/clear", "/next"]
+        );
     }
 
     #[test]

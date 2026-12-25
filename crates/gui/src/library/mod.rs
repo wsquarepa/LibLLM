@@ -1003,7 +1003,7 @@ impl CardGridHost for Library {
         object_selector(kind.kind(), id.uuid())
     }
 
-    fn card_width(&self) -> Pixels {
+    fn card_min_width(&self) -> Pixels {
         portrait_card::SNUG_WIDTH
     }
 

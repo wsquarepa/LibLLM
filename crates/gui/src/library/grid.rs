@@ -20,6 +20,7 @@ use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
 use crate::portrait::PortraitId;
 use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
+use crate::tooltip::tooltipped;
 
 /// How a view lays out a list and the details of what it selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,12 @@ fn moved(cursor: Option<usize>, movement: CardMove, count: usize, columns: usize
 /// one.
 fn column_count(width: Pixels, card_width: Pixels) -> usize {
     (((width + GAP) / (card_width + GAP)).floor() as usize).max(1)
+}
+
+/// The width of each of the `columns` cards that fill a row of `width`, [`GAP`] apart, in whole
+/// pixels so that no card is drawn between two.
+fn shared_width(width: Pixels, columns: usize) -> Pixels {
+    ((width - GAP * (columns - 1) as f32) / columns as f32).floor()
 }
 
 /// Whether `name` contains `query`, ignoring case.
@@ -248,7 +255,8 @@ pub(crate) trait CardGridHost: Render {
         None
     }
 
-    fn card_width(&self) -> Pixels;
+    /// The narrowest a card is drawn. The cards of a row share what width it leaves over.
+    fn card_min_width(&self) -> Pixels;
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
 
@@ -346,7 +354,8 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
     cx: &Context<H>,
 ) -> impl IntoElement + use<H> {
     let width = (width - RING * 2.).max(px(0.));
-    let columns = column_count(width, host.card_width());
+    let columns = column_count(width, host.card_min_width());
+    let card_width = shared_width(width, columns);
     let state = host.card_grid();
     let rows = state.filtered.len().div_ceil(columns);
     let grid = div()
@@ -382,7 +391,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         .on_action(
             cx.listener(move |host: &mut H, _: &ShowItemMenu, window, cx| {
                 if let Some(position) = host.card_grid().cursor {
-                    let at = menu_origin(host, position, columns);
+                    let at = menu_origin(host, position, columns, card_width);
                     host.show_card_menu(position, at, window, cx);
                 }
             }),
@@ -427,10 +436,9 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                             .items_start()
                             .gap(GAP)
                             .h(row_height)
-                            .children(
-                                (start..end)
-                                    .filter_map(|position| card(host, cards, position, layout, cx)),
-                            )
+                            .children((start..end).filter_map(|position| {
+                                card(host, cards, position, card_width, layout, cx)
+                            }))
                     })
                     .collect()
             },
@@ -451,12 +459,17 @@ fn status<H: CardGridHost>(host: &H, cards: CardKind) -> Option<SharedString> {
 
 /// Where a menu opened by key goes for the card at `position` in rows of `columns`: the top left
 /// corner of the card, kept below the top of the grid when the card is scrolled above it.
-fn menu_origin<H: CardGridHost>(host: &H, position: usize, columns: usize) -> Point<Pixels> {
+fn menu_origin<H: CardGridHost>(
+    host: &H,
+    position: usize,
+    columns: usize,
+    card_width: Pixels,
+) -> Point<Pixels> {
     let grid = host.card_grid();
     let scroll = grid.scroll.base_handle();
     let bounds = scroll.bounds();
     let row = position / columns;
-    let left = bounds.left() + (host.card_width() + GAP) * (position % columns) as f32;
+    let left = bounds.left() + (card_width + GAP) * (position % columns) as f32;
     let top = bounds.top() + scroll.offset().y + (portrait_card::HEIGHT + GAP) * row as f32;
     point(left, top.max(bounds.top()))
 }
@@ -465,6 +478,7 @@ fn card<H: CardGridHost>(
     host: &H,
     cards: CardKind,
     position: usize,
+    width: Pixels,
     layout: Layout,
     cx: &Context<H>,
 ) -> Option<impl IntoElement + use<H>> {
@@ -480,8 +494,11 @@ fn card<H: CardGridHost>(
     let portrait = entry.id.clone().into();
     let picture = portrait.and_then(|id| grid.picture(&id).cloned());
     let (clicked, pressed) = (entry.id.clone(), entry.id.clone());
-    Some(
-        portrait_card(&entry.name, picture, host.card_width(), state, cx)
+    let name = SharedString::from(entry.name.clone());
+    Some(tooltipped(
+        format!("{selector}-name"),
+        Some(name),
+        portrait_card(&entry.name, picture, width, state, cx)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)
@@ -510,7 +527,7 @@ fn card<H: CardGridHost>(
                     }
                 }),
             ),
-    )
+    ))
 }
 
 #[cfg(test)]

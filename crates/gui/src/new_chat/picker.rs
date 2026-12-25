@@ -382,7 +382,7 @@ impl CardGridHost for CardPicker {
         Some(self.chosen.contains(id))
     }
 
-    fn card_width(&self) -> Pixels {
+    fn card_min_width(&self) -> Pixels {
         CARD_WIDTH
     }
 

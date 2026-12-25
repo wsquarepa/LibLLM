@@ -42,8 +42,8 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px, size,
+    Entity, Focusable as _, Modifiers, Pixels, ScaledPixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use uuid::Uuid;
@@ -606,8 +606,39 @@ async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
     let at_cursor = bounds_of(&mut visual, character_card(ADA_NAME));
     let at_rest = bounds_of(&mut visual, character_card(BOB_NAME));
 
-    assert_eq!(at_cursor.size, size(px(92.), px(152.)));
+    assert!(at_cursor.size.width >= px(92.), "{at_cursor:?}");
+    assert_eq!(at_cursor.size.height, px(152.));
     assert_eq!(at_rest.size, at_cursor.size);
+
+    hover(&mut visual, character_card(ADA_NAME));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, ADA_NAME).is_some());
+}
+
+#[gpui::test]
+async fn the_cards_of_a_full_row_share_its_width(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_library(cx, many_characters_startup(20), WIDE_WINDOW);
+    let first = bounds_of(&mut visual, character_card("Card 000"));
+
+    let row_end = (1..20)
+        .filter_map(|index| {
+            rendered(
+                &mut visual,
+                character_card(leak(format!("Card {index:03}"))),
+            )
+        })
+        .filter(|card| card.top() == first.top())
+        .map(|card| card.right())
+        .fold(first.right(), Pixels::max);
+
+    let toolbar_end = bounds_of(&mut visual, LIBRARY_NEW_SELECTOR).right();
+    // Widths are whole pixels, which leaves less than one for each column of the row.
+    assert!(
+        (row_end - toolbar_end).abs() < px(8.),
+        "{row_end:?} against {toolbar_end:?}"
+    );
 }
 
 #[gpui::test]

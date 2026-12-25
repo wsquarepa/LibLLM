@@ -672,7 +672,9 @@ async fn the_wizard_marks_the_picked_card_and_frames_the_highlighted_one(cx: &mu
     open_wizard(&view, &mut visual);
     let cards @ [ada, _] = [ADA_NAME, BOB_NAME].map(|name| leak(new_chat_card(name)));
     let places = cards.map(|card| bounds_of(&mut visual, card));
-    assert_eq!(places[0].size, size(px(104.), px(152.)));
+    assert!(places[0].size.width >= px(104.), "{places:?}");
+    assert_eq!(places[0].size.height, px(152.));
+    assert_eq!(places[0].size, places[1].size);
     assert_eq!(places[1].left() - places[0].right(), px(12.));
 
     // What each card shows: the frame of the highlight, the fill and the badge of a pick.

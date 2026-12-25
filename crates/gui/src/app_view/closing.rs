@@ -71,11 +71,11 @@ pub(super) struct Closing {
 }
 
 impl AppView {
-    /// Whether the window may close now, which quits the app with it. Once a data
-    /// directory has been unlocked, the first request takes the end-of-session backup instead and
-    /// closes when it is written. A backup that fails keeps the window open with a report, which
-    /// offers to close without one. A further request while the backup is still being written closes
-    /// at once, so a slow backup never holds the app open, unless it finds something to ask about.
+    /// Whether the window may close now, which quits the app with it. Once a data directory has been
+    /// unlocked, the first request takes the end-of-session backup instead and closes when it is
+    /// written. A backup that fails keeps the window open with a report, which offers to close
+    /// without one. A further request while the backup is still being written closes at once, so a
+    /// slow backup never holds the app open, unless it finds something to ask about.
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
     /// for that one to end, with the window open. No other operation can begin while it waits, so

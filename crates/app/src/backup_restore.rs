@@ -636,7 +636,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .starts_with("stage pre-restore safety backup at"),
+                .starts_with("the safety copy of your data could not be made: "),
             "{error:?}"
         );
         assert_eq!(safety_copy_files(dir.path()), previous);

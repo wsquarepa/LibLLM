@@ -384,3 +384,35 @@ async fn a_session_after_a_damaged_full_backup_takes_a_new_one_and_names_the_che
     let next = send_a_message(dir.path()).await;
     assert!(!next.contains("Warning"), "{next}");
 }
+
+#[test]
+fn a_restore_that_cannot_make_its_safety_copy_says_so_in_plain_words() {
+    let dir = common::temp_dir();
+    drop(Database::open(&dir.path().join("data.db"), None).unwrap());
+    create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+    let index = load_index(&dir.path().join("backups/index.json")).unwrap();
+    let safety_copies = dir.path().join("pre_restore");
+    std::fs::write(&safety_copies, "").unwrap();
+
+    let output = admc(
+        dir.path(),
+        None,
+        &[
+            "--no-encrypt",
+            "recover",
+            "restore",
+            "--yes",
+            &index.entries[0].id,
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = format!(
+        "the folder for the safety copy could not be created: {}\n",
+        safety_copies.display()
+    );
+    assert!(
+        !output.status.success() && stderr.contains(&said),
+        "{stderr}"
+    );
+}

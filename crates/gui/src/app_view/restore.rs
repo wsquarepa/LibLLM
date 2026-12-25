@@ -54,56 +54,20 @@ fn consequence(taken: &str) -> String {
     )
 }
 
-/// What could not be done, for the file step the backup crate calls `action`, in words that its
-/// cause can follow. A step this does not know reads as a file that could not be read or written.
-fn failed_step(action: &str) -> &'static str {
-    match action {
-        "failed to read the backup file"
-        | "failed to open file for hashing:"
-        | "failed to read file for hashing:" => "a backup file could not be read",
-        "rewrite" | "rewrite the backup file" => "a backup file could not be rewritten",
-        "read" => "a file of the backups could not be read",
-        "remove" => "a file of the backups could not be removed",
-        "failed to write index file" => "the list of backup points could not be written",
-        "atomic write of rekey journal" => "the record of a passkey change could not be written",
-        "look for the database" => "the database could not be looked for",
-        "failed to write the restored database to" => "the restored database could not be written",
-        "failed to put the restored database in place at" => {
-            "the restored database could not be put in place"
-        }
-        "failed to remove a file of the old database," => {
-            "a file of the old database could not be removed"
-        }
-        "failed to create pre_restore directory" => {
-            "the folder for the safety copy could not be created"
-        }
-        "stage pre-restore safety backup at"
-        | "stage pre-restore safety WAL from"
-        | "commit pre-restore safety WAL to"
-        | "commit pre-restore safety backup to" => "the safety copy of your data could not be made",
-        "remove the earlier safety copy file" => "an earlier safety copy could not be removed",
-        "list the safety copies in" => "the safety copies could not be listed",
-        "flush to disk:" => "a change could not be flushed to disk",
-        _ => "a file could not be read or written",
-    }
-}
-
-/// What went wrong, without the path that the error's own text leads with, or `None` for an error
-/// whose text says it first.
+/// What went wrong, without the path that the error's own text puts before the cause, or `None` for
+/// an error whose text says it first.
 fn plain_reason(error: &RestoreError) -> Option<String> {
     let RestoreError::Backup(error) = error else {
         return None;
     };
     match error {
         BackupError::DamagedFile { .. } => Some("a backup file is damaged".to_owned()),
-        BackupError::Io { action, source, .. } => {
-            Some(format!("{}: {source}", failed_step(action)))
-        }
+        BackupError::Io { action, source, .. } => Some(format!("{action}: {source}")),
         BackupError::Write { action, source, .. } => {
             // The write's own error names a path again; what the system said is below it.
             let cause = std::error::Error::source(source)
                 .map_or_else(|| source.to_string(), ToString::to_string);
-            Some(format!("{}: {cause}", failed_step(action)))
+            Some(format!("{action}: {cause}"))
         }
         BackupError::IndexRead { .. } | BackupError::IndexParse { .. } => {
             Some("the list of backup points could not be read".to_owned())
@@ -358,7 +322,7 @@ mod tests {
             source: cause(),
         };
         let write = BackupError::Write {
-            action: "failed to write index file",
+            action: "the list of backup points could not be written",
             path: "/data".into(),
             source: CryptoError::AtomicRename {
                 path: "/data".into(),
@@ -368,11 +332,11 @@ mod tests {
 
         for (error, said) in [
             (
-                io("flush to disk:"),
+                io("a change could not be flushed to disk"),
                 "a change could not be flushed to disk",
             ),
             (
-                io("failed to write the restored database to"),
+                io("the restored database could not be written"),
                 "the restored database could not be written",
             ),
             (write, "the list of backup points could not be written"),

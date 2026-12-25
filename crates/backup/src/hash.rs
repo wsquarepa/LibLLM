@@ -15,10 +15,10 @@ pub fn hash_bytes(data: &[u8]) -> String {
 /// (multi-hundred-MB backups) are not materialized into a heap buffer.
 pub fn hash_file(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path)
-        .map_err(BackupError::io("failed to open file for hashing:", path))?;
+        .map_err(BackupError::io("a backup file could not be read", path))?;
     let mut hasher = blake3::Hasher::new();
     std::io::copy(&mut file, &mut hasher)
-        .map_err(BackupError::io("failed to read file for hashing:", path))?;
+        .map_err(BackupError::io("a backup file could not be read", path))?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 

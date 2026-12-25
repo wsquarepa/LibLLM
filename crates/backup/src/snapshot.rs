@@ -71,7 +71,7 @@ fn snapshot(
 ) -> Result<Snapshot> {
     let backups_dir = data_dir.join("backups");
     std::fs::create_dir_all(&backups_dir).map_err(BackupError::io(
-        "failed to create backups directory",
+        "the backups folder could not be created",
         &backups_dir,
     ))?;
 
@@ -131,7 +131,7 @@ fn snapshot(
     let (id, filename, file_path) = unique_backup_id(&backups_dir, &kind)?;
 
     write_atomic(&file_path, &stored).map_err(BackupError::write(
-        "failed to write backup file",
+        "a backup file could not be written",
         &file_path,
     ))?;
     crate::kill_point::reached("backup point file");
@@ -177,7 +177,7 @@ fn unique_backup_id(
     kind: &BackupFileKind,
 ) -> Result<(String, String, PathBuf)> {
     let taken = backup_file_ids(backups_dir).map_err(BackupError::io(
-        "failed to read backups directory",
+        "the backups folder could not be read",
         backups_dir,
     ))?;
     let time_id = generate_backup_id();
@@ -454,11 +454,11 @@ impl BackupFile {
 fn backup_files(backups_dir: &Path, warnings: &mut Vec<SkippedFile>) -> Result<Vec<BackupFile>> {
     let mut files = Vec::new();
     for dir_entry in std::fs::read_dir(backups_dir).map_err(BackupError::io(
-        "failed to read backups directory",
+        "the backups folder could not be read",
         backups_dir,
     ))? {
         let dir_entry = dir_entry.map_err(BackupError::io(
-            "failed to read directory entry in",
+            "the backups folder could not be read",
             backups_dir,
         ))?;
         let name = dir_entry.file_name().to_string_lossy().into_owned();

@@ -44,12 +44,18 @@ pub fn run_migrations(
 
 fn read(backups_dir: &Path, entry: &BackupEntry) -> Result<Vec<u8>> {
     let path = backups_dir.join(&entry.filename);
-    std::fs::read(&path).map_err(BackupError::io("read", &path))
+    std::fs::read(&path).map_err(BackupError::io(
+        "a file of the backups could not be read",
+        &path,
+    ))
 }
 
 fn write(backups_dir: &Path, entry: &BackupEntry, file: &[u8]) -> Result<()> {
     let path = backups_dir.join(&entry.filename);
-    write_atomic(&path, file).map_err(BackupError::write("rewrite", &path))?;
+    write_atomic(&path, file).map_err(BackupError::write(
+        "a backup file could not be rewritten",
+        &path,
+    ))?;
     kill_point::reached("backup file rewritten");
     Ok(())
 }

@@ -90,7 +90,9 @@ fn apply_prune(mut index: BackupIndex, prunable_ids: &[String], index_path: &Pat
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(BackupError::io("delete pruned backup", &path)(source)),
+            Err(source) => {
+                return Err(BackupError::io("an old backup could not be deleted", &path)(source));
+            }
         }
     }
     Ok(())

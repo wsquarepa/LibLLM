@@ -17,8 +17,9 @@ const PASSKEYS_TO_TRY: &str = "Try each passkey this data directory has had sinc
 /// acts on, or that tells the user what to do or which point is wrong.
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
-    /// A file or directory could not be read, written, moved or removed.
-    #[error("{action} {path}")]
+    /// A file or directory could not be read, written, moved or removed. `action` is a clause that
+    /// says so in plain words, which both front ends show.
+    #[error("{action}: {path}")]
     Io {
         action: &'static str,
         path: PathBuf,
@@ -26,8 +27,9 @@ pub enum BackupError {
         source: std::io::Error,
     },
 
-    /// A file could not be replaced as a whole. It is as it was before.
-    #[error("{action} {path}")]
+    /// A file could not be replaced as a whole. It is as it was before. `action` is as in
+    /// [`Self::Io`].
+    #[error("{action}: {path}")]
     Write {
         action: &'static str,
         path: PathBuf,
@@ -339,8 +341,9 @@ pub enum BackupError {
 }
 
 impl BackupError {
-    /// Maps the error of a step on the file or directory at `path` to [`Self::Io`]. `action` names
-    /// the step and stands before the path in the message.
+    /// Maps the error of a step on the file or directory at `path` to [`Self::Io`]. `action` says
+    /// in a plain clause what could not be done, such as "a backup file could not be read"; the path
+    /// follows it in the message.
     pub(crate) fn io(action: &'static str, path: &Path) -> impl Fn(std::io::Error) -> Self + use<> {
         let path = path.to_owned();
         move |source| Self::Io {

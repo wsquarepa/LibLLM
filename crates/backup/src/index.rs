@@ -515,7 +515,10 @@ pub fn save_index(path: &Path, index: &BackupIndex) -> Result<()> {
         action: "failed to serialize index",
         source: source.into(),
     })?;
-    write_atomic(path, &data).map_err(BackupError::write("failed to write index file", path))
+    write_atomic(path, &data).map_err(BackupError::write(
+        "the list of backup points could not be written",
+        path,
+    ))
 }
 
 /// Loads an index under the caller's writer lock, settling any pending passkey change (see
@@ -535,7 +538,10 @@ pub fn open_index(path: &Path, keys: Option<&KeySet>) -> Result<BackupIndex> {
     crate::migrations::run_migrations(&mut index, backups_dir, keys.map(KeySet::backup_key))?;
     if index.version != starting_version {
         // A migrated index must not outlive, in a power cut, the files it describes.
-        sync_dir(backups_dir).map_err(BackupError::io("flush to disk:", backups_dir))?;
+        sync_dir(backups_dir).map_err(BackupError::io(
+            "a change could not be flushed to disk",
+            backups_dir,
+        ))?;
         save_index(path, &index)?;
     }
     Ok(index)

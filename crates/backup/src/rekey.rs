@@ -58,7 +58,10 @@ pub fn write_journal(backups_dir: &Path, journal: &RekeyJournal) -> Result<()> {
         source: source.into(),
     })?;
     let path = journal_path(backups_dir);
-    write_atomic(&path, &bytes).map_err(BackupError::write("atomic write of rekey journal", &path))
+    write_atomic(&path, &bytes).map_err(BackupError::write(
+        "the record of a passkey change could not be written",
+        &path,
+    ))
 }
 
 fn read_journal(backups_dir: &Path) -> Result<Option<RekeyJournal>> {
@@ -66,7 +69,12 @@ fn read_journal(backups_dir: &Path) -> Result<Option<RekeyJournal>> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(BackupError::io("read", &path)(source)),
+        Err(source) => {
+            return Err(BackupError::io(
+                "a file of the backups could not be read",
+                &path,
+            )(source));
+        }
     };
     serde_json::from_slice(&bytes)
         .map(Some)
@@ -186,9 +194,10 @@ fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
         connection.execute_batch(&keys.db_key().key_pragma())?;
         connection.query_row("PRAGMA schema_version", [], |_| Ok(()))
     };
-    let exists = path
-        .try_exists()
-        .map_err(BackupError::io("look for the database", path))?;
+    let exists = path.try_exists().map_err(BackupError::io(
+        "the database could not be looked for",
+        path,
+    ))?;
     if !exists {
         return Ok(true);
     }
@@ -275,7 +284,10 @@ fn restore_index_from_sidecar(backups_dir: &Path, current: &str) -> Result<()> {
         Ok(copy) => copy,
         // Not as an index that cannot be read, which a rebuild would replace.
         Err(BackupError::IndexRead { path, source }) => {
-            return Err(BackupError::io("read", &path)(source));
+            return Err(BackupError::io(
+                "a file of the backups could not be read",
+                &path,
+            )(source));
         }
         Err(error) => {
             tracing::warn!(error = %error_chain(&error), "backup.rekey.index_copy_damaged");
@@ -329,14 +341,19 @@ fn embed_wrap(backups_dir: &Path, entry: &BackupEntry, wrapped: &WrappedDek) -> 
         None => &bytes,
     };
     let path = backups_dir.join(&entry.filename);
-    write_atomic(&path, &encode_base_blob(wrapped, payload)?)
-        .map_err(BackupError::write("rewrite the backup file", &path))?;
+    write_atomic(&path, &encode_base_blob(wrapped, payload)?).map_err(BackupError::write(
+        "a backup file could not be rewritten",
+        &path,
+    ))?;
     kill_point::reached("base header");
     Ok(())
 }
 
 fn sync(backups_dir: &Path) -> Result<()> {
-    sync_dir(backups_dir).map_err(BackupError::io("flush to disk:", backups_dir))
+    sync_dir(backups_dir).map_err(BackupError::io(
+        "a change could not be flushed to disk",
+        backups_dir,
+    ))
 }
 
 /// Removes the file at `path` if there is one; `change` names that to [`kill_point`].
@@ -347,7 +364,10 @@ fn remove(path: &Path, change: &'static str) -> Result<()> {
             Ok(())
         }
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(BackupError::io("remove", path)(source)),
+        Err(source) => Err(BackupError::io(
+            "a file of the backups could not be removed",
+            path,
+        )(source)),
     }
 }
 

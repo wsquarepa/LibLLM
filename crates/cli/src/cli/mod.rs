@@ -481,7 +481,7 @@ pub struct Args {
     #[arg(long)]
     pub tls_skip_verify: bool,
 
-    /// Do not condense the conversation for this run, even when condensing is on
+    /// Do not condense the session for this run, even when condensing is on
     #[arg(long)]
     pub no_summarize: bool,
 

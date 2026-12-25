@@ -92,7 +92,7 @@ async fn the_open_sessions_menu_exports_it_as_markdown_from_the_keyboard(cx: &mu
 
     assert_eq!(opened_in, dirs::home_dir().unwrap_or_default());
     let markdown = written(&file);
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     assert!(
         markdown.contains("message 0") && markdown.contains("message 1"),
         "{markdown}"

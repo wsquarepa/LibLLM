@@ -24,7 +24,7 @@ These go before a subcommand, as in `admc -d ./data recover list`, and override 
 | `--chat-mode <MODE>` | Speaker mode of a new group chat, how the next speaker is picked: `action-value` (the default, By talkativeness in the app), `round-robin`, `weighted-random`, or `directed` |
 | `--talkativeness <VALUES>` | Per-character weights of a new group chat, such as `alice=0.7,bob=0.3` |
 | `--speaker <NAME>` | Make this member of a group chat's cast reply, printed as `Name: text`; exits with code 2 outside a group or for a name not in the cast |
-| `--no-summarize` | Do not condense the conversation for this run, even when condensing is on |
+| `--no-summarize` | Do not condense the session for this run, even when condensing is on |
 | `-t`, `--template <NAME>` | Instruct preset by its exact, case-sensitive name, such as `Mistral V3-Tekken`, `ChatML`, or `Raw`; an unknown name fails and lists the valid ones |
 | `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--repeat-last-n`, `--repeat-penalty` `<N>` | Sampling values |
 | `--max-tokens <N>` | Maximum tokens to generate; `-1` means unlimited |

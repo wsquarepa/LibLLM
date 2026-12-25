@@ -134,7 +134,7 @@ impl<'a> ExportMeta<'a> {
     /// The title, each name in it rendered by `render`.
     fn title_with(&self, render: impl Fn(&str) -> String) -> String {
         if self.persona.is_none() && !self.has_character() {
-            "Conversation".to_owned()
+            "Session".to_owned()
         } else {
             format!(
                 "{} & {}",
@@ -1155,7 +1155,7 @@ mod tests {
         let msgs = test_messages();
         let meta = meta_blank();
         let result = render_markdown(&described(meta, &msgs, None));
-        assert!(result.starts_with("# Conversation\n\n"));
+        assert!(result.starts_with("# Session\n\n"));
         assert!(!result.contains("- **Character:**"));
         assert!(!result.contains("- **Persona:**"));
         assert!(result.contains("## Bob · 2026-01-15T10:00:00Z\n\nHello {{char}}\n"));
@@ -1272,8 +1272,8 @@ mod tests {
         let msgs = test_messages();
         let meta = meta_blank();
         let result = render_html(&described(meta, &msgs, None));
-        assert!(result.contains("<title>Conversation — Transcript</title>"));
-        assert!(result.contains("<h1>Conversation</h1>"));
+        assert!(result.contains("<title>Session — Transcript</title>"));
+        assert!(result.contains("<h1>Session</h1>"));
         assert!(!result.contains("<dt>Character</dt>"));
         assert!(!result.contains("<dt>Persona</dt>"));
         assert!(!result.contains("class=\"ampersand\""));

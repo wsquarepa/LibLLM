@@ -138,7 +138,7 @@ fn markdown_renders_the_branch_path_to_the_head() {
     let file = export(&db, &Config::default(), &id, ExportFormat::Markdown, None);
 
     let markdown = text(&file);
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     assert!(
         markdown.contains(&format!("## User · {SENT_AT}\n\nHello\n")),
         "{markdown}"
@@ -557,7 +557,7 @@ fn a_session_with_neither_card_nor_persona_is_a_conversation() {
         None,
     ));
 
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     assert!(!markdown.contains("- **Persona:**"), "{markdown}");
     assert!(
         markdown.contains(&format!(
@@ -709,7 +709,7 @@ fn deleted_references_are_left_out_of_the_metadata() {
     let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
     let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
 
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     for label in ["Character", "Persona", "Worldbooks"] {
         assert_eq!(markdown_field(&markdown, label), None, "{markdown}");
     }

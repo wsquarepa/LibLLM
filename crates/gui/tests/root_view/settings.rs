@@ -1,6 +1,7 @@
 //! The Settings dialog: its sections and search, general settings, the connection and
 //! authentication.
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::{
@@ -3369,4 +3370,36 @@ async fn the_settings_search_has_a_button_that_clears_it(cx: &mut TestAppContext
 
     let settings = settings_modal(&view, &visual);
     assert_eq!(settings.read_with(&visual, |s, cx| s.query(cx)), "");
+}
+
+#[gpui::test]
+async fn text_typed_in_settings_is_saved_however_the_window_goes_while_another_operation_runs(
+    cx: &mut TestAppContext,
+) {
+    for by_the_platform in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        let _rebuilding = view
+            .read_with(&visual, |view, _| {
+                view.data_operations().begin(DataOperation::RebuildIndex)
+            })
+            .expect("nothing else runs");
+        open_settings_at(&mut visual, Section::Connection);
+        type_without_leaving(&mut visual, Field::ApiUrl.selector(), "http://left.test/v1");
+
+        if by_the_platform {
+            cx.quit();
+        } else {
+            assert!(!visual.simulate_close(), "the close waits for the backup");
+            visual.run_until_parked();
+            assert!(visual.simulate_close(), "asking again closes at once");
+            settle_stored_work(&mut visual);
+        }
+
+        assert_eq!(
+            saved_config().api_url.as_deref(),
+            Some("http://left.test/v1"),
+            "{by_the_platform}"
+        );
+    }
 }

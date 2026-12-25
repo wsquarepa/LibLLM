@@ -211,7 +211,7 @@ Automatic backups are taken when the window closes, every hour while the databas
 
 A backup is always taken before a passkey change, a database replace, `admc db import` and an import that replaces an item. If it fails, nothing is changed. How long points are kept is under [Backups in Configuration](configuration.md#backups).
 
-On macOS, quitting from the Dock or logging out with the app open skips the backup on closing, so quit with Cmd+Q or close the window to get one.
+On macOS, quitting from the Dock or logging out with the app open skips the backup on closing and does not ask about a message that is not sent or a change that is not saved, so quit with Cmd+Q or close the window instead.
 
 Settings › Data & security offers:
 

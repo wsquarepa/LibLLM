@@ -33,6 +33,9 @@ pub(super) fn show_chat_settings(chat: &mut ChatView, config: &Config, cx: &mut 
     chat.set_files_settings(config.files.clone(), cx);
 }
 
+/// What a write of settings hands back: its outcome and the file that resulted.
+type WrittenSettings = (Result<(), SettingsWriteError>, Config);
+
 impl AppView {
     /// The settings, every change asked for included.
     pub(super) fn saved<'a>(&self, cx: &'a App) -> &'a Config {
@@ -325,26 +328,21 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = self.settings.read(cx);
-        let Some(file) = settings.file() else {
+        let Some(write) = self.settings_write(changes.clone(), cx) else {
             self.show_settings_error(DATABASE_CLOSED.to_owned(), cx);
             then(self, Err(anyhow!(DATABASE_CLOSED)), window, cx);
             return;
         };
-        let environment = settings.environment().clone();
         let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
         let (previous, refusals) = self
             .settings
-            .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
+            .update(cx, |settings, cx| settings.ask(changes, cx));
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.settings_asked(&asked, &refusals, cx));
         }
         self.write_files(
             EveryTime,
-            move || -> Result<_, ConfigError> {
-                let outcome = settings::write_settings(file.path(), &environment, &changes);
-                Ok((outcome, adamantine_config::load_at(file.path())?))
-            },
+            write,
             move |view, written, window, cx| {
                 let written = view.settings_written(&asked, written, window, cx);
                 then(view, written, window, cx);
@@ -354,12 +352,27 @@ impl AppView {
         self.show_changed_settings(&previous, window, cx);
     }
 
+    /// The write of `changes` in order, or `None` unless the directory is open.
+    fn settings_write(
+        &self,
+        changes: Vec<SettingChange>,
+        cx: &App,
+    ) -> Option<impl FnOnce() -> Result<WrittenSettings, ConfigError> + Send + use<>> {
+        let settings = self.settings.read(cx);
+        let file = settings.file()?;
+        let environment = settings.environment().clone();
+        Some(move || {
+            let outcome = settings::write_settings(file.path(), &environment, &changes);
+            Ok((outcome, adamantine_config::load_at(file.path())?))
+        })
+    }
+
     /// Takes up what the write of the settings called `asked` left: its outcome and the file, or
     /// why that cannot be read.
     fn settings_written(
         &mut self,
         asked: &[&'static str],
-        written: anyhow::Result<(Result<(), SettingsWriteError>, Config)>,
+        written: anyhow::Result<WrittenSettings>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -520,6 +533,19 @@ impl AppView {
         let changes = modal.read(cx).uncommitted_changes(cx);
         if !changes.is_empty() {
             self.apply_settings(changes, |_, _, _, _| {}, window, cx);
+        }
+    }
+
+    /// [`Self::save_typed_settings`] for an app that quits, which shows nothing any more.
+    pub(super) fn write_typed_settings(&mut self, cx: &mut Context<Self>) {
+        let changes = match self.settings_modal() {
+            Some(modal) => modal.read(cx).uncommitted_changes(cx),
+            None => return,
+        };
+        if !changes.is_empty()
+            && let Some(write) = self.settings_write(changes, cx)
+        {
+            self.write_files(EveryTime, write, |_, _, _, _| {}, cx);
         }
     }
 

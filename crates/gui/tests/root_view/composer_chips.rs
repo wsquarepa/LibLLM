@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::sampling_parameters::Parameter;
 use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
@@ -1864,6 +1865,35 @@ async fn a_close_asked_for_again_while_the_note_is_stored_closes_at_once(cx: &mu
     holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
     assert_eq!(stored_note(&id).text, "!");
+}
+
+#[gpui::test]
+async fn a_note_is_stored_however_the_window_goes_while_another_operation_runs(
+    cx: &mut TestAppContext,
+) {
+    for by_the_platform in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, id, _) = startup_with_prompts();
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let _rebuilding = view
+            .read_with(&visual, |view, _| {
+                view.data_operations().begin(DataOperation::RebuildIndex)
+            })
+            .expect("nothing else runs");
+        click(&mut visual, PROMPT_CHIP_SELECTOR);
+        write_note(&mut visual, NOTE_TEXT);
+
+        if by_the_platform {
+            cx.quit();
+        } else {
+            assert!(!visual.simulate_close(), "the close waits for the backup");
+            visual.run_until_parked();
+            assert!(visual.simulate_close(), "asking again closes at once");
+            settle_stored_work(&mut visual);
+        }
+
+        assert_eq!(stored_note(&id).text, NOTE_TEXT, "{by_the_platform}");
+    }
 }
 
 #[gpui::test]

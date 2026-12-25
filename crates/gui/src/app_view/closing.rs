@@ -108,7 +108,8 @@ impl AppView {
     /// waited is never discarded, and one that waited for the writes is held instead when the
     /// database went on loan meanwhile.
     ///
-    /// A request that closes at once waits for nothing, but it too asks about what would be lost.
+    /// A request that closes at once waits for nothing, but it too stores the note, what was typed
+    /// in Settings and the reply, and asks about what would be lost.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -169,15 +170,15 @@ impl AppView {
             }
             _ if ends_with_save => {
                 tracing::warn!(result = "abandoned", "app_view.close_library_save");
-                true
+                self.close_at_once(window, cx)
             }
             CloseProgress::BackingUp => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
-                true
+                self.close_at_once(window, cx)
             }
             CloseProgress::FinishingWrites => {
                 tracing::warn!(result = "abandoned", "app_view.close_writes");
-                true
+                self.close_at_once(window, cx)
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_unstored(window, cx);
@@ -188,6 +189,13 @@ impl AppView {
                 true
             }
         }
+    }
+
+    /// Answers a request that no longer waits for what is under way: the window may close, and the
+    /// writes that store what is handed over here end without it.
+    fn close_at_once(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.hand_over_unstored(window, cx);
+        true
     }
 
     /// Whether the unsaved-changes guard now asks about a Library draft, for which the window stays
@@ -436,8 +444,10 @@ impl AppView {
     /// Saves the window geometry not written yet. A quit that comes from the platform (Dock Quit,
     /// logging out) arrives here without a close request and skips the closing backup: GPUI waits
     /// only `gpui::SHUTDOWN_TIMEOUT` for quit observers and cannot put the quit off, so taking the
-    /// backup here needs a GPUI that can. What arrived of a reply is stored in that time, and so
-    /// are the writes under way: the returned future ends once they are.
+    /// backup here needs a GPUI that can. What arrived of a reply, the note in the open Prompt menu
+    /// and what was typed in Settings are stored in that time, and so are the writes under way: the
+    /// returned future ends once they are. Nothing can be asked by then, so a message not sent, an
+    /// edit and a Library draft go with the app.
     pub(super) fn app_quitting(
         &mut self,
         cx: &mut Context<Self>,
@@ -455,6 +465,8 @@ impl AppView {
                 "app_view.close_backup"
             );
         }
+        self.hand_over_note(cx);
+        self.write_typed_settings(cx);
         let turn = self.chat.update(cx, |chat, _| chat.finish_for_quit());
         // A close asked for before has handed the reply over to a write that waits for it.
         let last_write = self.work.last_write();

@@ -19,15 +19,25 @@ use super::row_list::invalid_mark;
 use super::theme_editor::{StoredFile, ThemeEditor, ThemeFile, ThemeStart};
 use super::{Kind, Library, LibraryEvent};
 use crate::theme::{InvalidTheme, LoadedTheme, ThemeSource, built_in_names, mode_label};
+use crate::tooltip::tooltipped;
 
 const ROW_HEIGHT: Pixels = px(60.);
 const INVALID_ROW_HEIGHT: Pixels = px(88.);
 pub(super) const COLOUR_LABELS: [&str; 4] = ["Background", "Foreground", "Primary", "Accent"];
 
+/// How the configuration uses a valid theme.
+#[derive(Clone, Copy)]
+pub(super) enum Usage {
+    Unused,
+    Configured,
+    /// The built-in that the default choice shows while the window has the theme's mode.
+    ShownByDefault,
+}
+
 pub(super) enum ListedTheme {
     Valid {
         preview: Box<LoadedTheme>,
-        in_use: bool,
+        usage: Usage,
     },
     Invalid {
         name: String,
@@ -51,19 +61,25 @@ impl ListedTheme {
         }
     }
 
-    pub(super) fn label(&self) -> String {
+    fn in_use(&self, cx: &App) -> bool {
         match self {
-            Self::Valid { preview, in_use } => {
+            Self::Valid { preview, usage } => match usage {
+                Usage::Unused => false,
+                Usage::Configured => true,
+                Usage::ShownByDefault => preview.mode == window_mode(cx),
+            },
+            Self::Invalid { in_use, .. } => *in_use,
+        }
+    }
+
+    pub(super) fn label(&self, cx: &App) -> String {
+        let usage = if self.in_use(cx) { ", In use" } else { "" };
+        match self {
+            Self::Valid { preview, .. } => {
                 let mode = mode_label(preview.mode);
-                let usage = if *in_use { ", In use" } else { "" };
                 format!("{}, {mode}{usage}", preview.name)
             }
-            Self::Invalid {
-                name,
-                error,
-                in_use,
-            } => {
-                let usage = if *in_use { ", In use" } else { "" };
+            Self::Invalid { name, error, .. } => {
                 format!("{name}, Invalid{usage}. {}", error_chain(error.as_ref()))
             }
         }
@@ -133,18 +149,15 @@ impl ListedTheme {
 
     /// `frame` with the theme's name, mode, use and base colours, or what is wrong with its file.
     pub(super) fn draw(&self, frame: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        let in_use = self.in_use(cx);
         match self {
-            Self::Invalid {
-                name,
-                error,
-                in_use,
-            } => frame
+            Self::Invalid { name, error, .. } => frame
                 .child(
                     h_flex()
                         .gap_2()
                         .child(div().truncate().child(name.clone()))
                         .child(invalid_mark(cx))
-                        .when(*in_use, |line| line.child(div().text_xs().child("In use"))),
+                        .when(in_use, |line| line.child(in_use_badge(cx))),
                 )
                 .child(
                     div()
@@ -153,7 +166,7 @@ impl ListedTheme {
                         .line_clamp(3)
                         .child(error_chain(error.as_ref())),
                 ),
-            Self::Valid { preview, in_use } => {
+            Self::Valid { preview, .. } => {
                 let name = &preview.name;
                 let mode = mode_label(preview.mode);
                 let in_use = in_use.then(|| format!("library-theme-in-use-{name}"));
@@ -164,15 +177,12 @@ impl ListedTheme {
                         .zip(preview.swatches())
                         .map(|(label, colour)| {
                             let selector = format!("{selector}-{}", label.to_lowercase());
-                            h_flex()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    swatch(selector, label, colour, cx)
-                                        .size(px(12.))
-                                        .flex_shrink_0(),
-                                )
-                                .child(div().min_w_0().truncate().text_xs().child(label))
+                            tooltipped(
+                                format!("{selector}-name"),
+                                Some(label.into()),
+                                swatch(selector, label, colour, cx).size(px(12.)),
+                            )
+                            .flex_shrink_0()
                         }),
                 );
                 frame
@@ -182,24 +192,34 @@ impl ListedTheme {
                             .child(div().truncate().child(name.clone()))
                             .child(
                                 div()
-                                    .rounded_sm()
-                                    .px_1()
                                     .text_xs()
-                                    .bg(cx.theme().secondary)
+                                    .text_color(cx.theme().muted_foreground)
                                     .child(mode),
                             )
                             .when_some(in_use, |line, selector| {
-                                line.child(
-                                    div()
-                                        .debug_selector(move || selector)
-                                        .text_xs()
-                                        .child("In use"),
-                                )
+                                line.child(in_use_badge(cx).debug_selector(move || selector))
                             }),
                     )
                     .child(swatches)
             }
         }
+    }
+}
+
+/// Marks the theme the window's look comes from. Its fill stays visible on a selected row.
+fn in_use_badge(cx: &App) -> Div {
+    div()
+        .rounded_sm()
+        .px_1()
+        .text_xs()
+        .bg(cx.theme().muted_foreground.opacity(0.2))
+        .child("In use")
+}
+
+fn window_mode(cx: &App) -> Mode {
+    match cx.theme().mode {
+        ToolkitThemeMode::Light => Mode::Light,
+        ToolkitThemeMode::Dark => Mode::Dark,
     }
 }
 
@@ -273,10 +293,19 @@ impl Library {
             ThemeChoice::Custom(name) => Some(name.as_str()),
         };
         let configured = |name: &str| chosen.is_some_and(|chosen| same_theme_name(chosen, name));
+        let usage = |preview: &LoadedTheme| {
+            if configured(&preview.name) {
+                Usage::Configured
+            } else if chosen.is_none() && matches!(preview.source, ThemeSource::BuiltIn(_)) {
+                Usage::ShownByDefault
+            } else {
+                Usage::Unused
+            }
+        };
         let mut rows: Vec<_> = previews
             .into_iter()
             .map(|preview| ListedTheme::Valid {
-                in_use: configured(&preview.name),
+                usage: usage(&preview),
                 preview: Box::new(preview),
             })
             .chain(invalid.iter().cloned().map(|error| {
@@ -372,14 +401,10 @@ impl Library {
     /// Opens an editor on a new theme: unnamed, in the mode the window shows, with every colour
     /// derived.
     pub(super) fn new_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = match cx.theme().mode {
-            ToolkitThemeMode::Light => Mode::Light,
-            ToolkitThemeMode::Dark => Mode::Dark,
-        };
         let start = ThemeStart {
             stored: None,
             name: String::new(),
-            mode,
+            mode: window_mode(cx),
             theme: Rc::default(),
             taken: self.taken_theme_names(None),
         };

@@ -1108,6 +1108,29 @@ fn show_themes(visual: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+async fn default_marks_the_built_in_it_shows_as_in_use_and_each_swatch_names_its_colour(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_themes(cx, Config::default(), []);
+
+    show_themes(&mut visual);
+
+    assert_eq!(
+        row_labels(&view, &visual),
+        ["Dark, Dark", "Light, Light, In use"]
+    );
+    assert!(rendered(&mut visual, "library-theme-in-use-Light").is_some());
+    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_none());
+
+    hover(&mut visual, "library-theme-row-Light-accent");
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, "Accent").is_some());
+}
+
+#[gpui::test]
 async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let mut config = Config::default();

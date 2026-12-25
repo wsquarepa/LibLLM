@@ -354,7 +354,7 @@ impl Library {
     pub(super) fn row_label(&self, item: &Item, cx: &App) -> String {
         match item {
             Item::RegexRule(listed) => listed.label(),
-            Item::Theme(theme) => theme.label(),
+            Item::Theme(theme) => theme.label(cx),
             Item::SamplingPreset(_) | Item::SystemPrompt(_) => item.name().to_owned(),
             Item::WorldBook(_) | Item::GlobalPreset(_) | Item::Macro(_) => {
                 let invalid = item.is_invalid_macro().then(|| "Invalid".to_owned());

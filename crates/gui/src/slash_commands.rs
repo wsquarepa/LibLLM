@@ -4,7 +4,7 @@ use adamantine_core::commands::{Action, CommandInfo};
 use gpui_kit_assets::IconName;
 
 /// Whether `command` only steers a group's turns, so that the command drawer lists it only in a
-/// group chat.
+/// group chat whose mode picks the speakers, which Directed does not.
 pub fn group_only(command: &CommandInfo) -> bool {
     command.action == Action::Next
 }

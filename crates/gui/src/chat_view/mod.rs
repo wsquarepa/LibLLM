@@ -2148,12 +2148,17 @@ impl ChatView {
             self.open.context_limit = None;
             return;
         }
-        if self.tokenizer_state == TokenizerState::Failed {
-            cx.emit(ChatViewEvent::TokenizerFailed);
-        }
         self.open.count_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNT_DEBOUNCE).await;
-            let Ok(Some(read)) = this.update(cx, |view, cx| view.read_next_prompt(cx)) else {
+            // The state from before the probe this asks for, which resets it: a tokenizer that has
+            // failed is not asked again until a probe answers.
+            let Ok((tokenizer, Some(read))) = this.update(cx, |view, cx| {
+                let tokenizer = view.tokenizer_state;
+                if tokenizer == TokenizerState::Failed {
+                    cx.emit(ChatViewEvent::TokenizerFailed);
+                }
+                (tokenizer, view.read_next_prompt(cx))
+            }) else {
                 return;
             };
             let prompt = match read.await {
@@ -2178,7 +2183,7 @@ impl ChatView {
             // replaced, along with any request it is waiting for.
             let (_superseded_by_next_count, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let (tokenizer, last_drop) = (view.tokenizer_state, view.open.last_drop);
+                let last_drop = view.open.last_drop;
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
@@ -2191,7 +2196,10 @@ impl ChatView {
             match counting.await {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
-                        view.tokenizer_state = counted.state;
+                        // A probe may have failed during this count, which an answer must not hide.
+                        if counted.state == TokenizerState::Failed {
+                            view.tokenizer_failed();
+                        }
                         view.open.last_drop = counted.dropped;
                         view.open.prompt_tokens = Some(counted.count);
                         view.open.context_limit = Some(context_limit);

@@ -39,12 +39,21 @@ impl Drop for AppProcess {
     }
 }
 
-fn launch(data: &Path, log: &Path) -> io::Result<AppProcess> {
-    let stderr = fs::File::create(log)?;
-    Command::new(env!("CARGO_BIN_EXE_adamantine"))
+/// The desktop app on `data`, with no display server to open a window on. GPUI starts headless when
+/// the environment names none.
+fn headless_app(data: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_adamantine"));
+    command
         .arg("--data")
         .arg(data)
-        .env("ZED_HEADLESS", "1")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY");
+    command
+}
+
+fn launch(data: &Path, log: &Path) -> io::Result<AppProcess> {
+    let stderr = fs::File::create(log)?;
+    headless_app(data)
         .env("ADAMANTINE_LOG", "adamantine=debug")
         .env(UPDATE_API_BASE_ENV, CLOSED_API_BASE)
         .env(API_URL_ENV, CLOSED_API_BASE)
@@ -196,10 +205,7 @@ fn a_log_filter_that_is_not_unicode_refuses_to_start_and_names_the_variable() {
     drop(data_dir::set_up_plaintext(&data).unwrap());
     let log = dir.path().join("stderr.log");
     let mut app = AppProcess(
-        Command::new(env!("CARGO_BIN_EXE_adamantine"))
-            .arg("--data")
-            .arg(&data)
-            .env("ZED_HEADLESS", "1")
+        headless_app(&data)
             .env("ADAMANTINE_LOG", std::ffi::OsStr::from_bytes(b"de\xffbug"))
             .stdout(Stdio::null())
             .stderr(fs::File::create(&log).unwrap())

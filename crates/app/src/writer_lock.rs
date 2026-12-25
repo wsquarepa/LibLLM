@@ -27,11 +27,24 @@ pub enum WriterLockError {
 
 pub type Result<T> = std::result::Result<T, WriterLockError>;
 
+/// Unlocks the file when dropped. Closing it is not enough: a child process has a copy of every open
+/// file until it runs its program, and the OS lock lasts until the last copy is closed.
+#[derive(Debug)]
+struct LockedFile(File);
+
+impl Drop for LockedFile {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(error = %error_chain(&error), "writer_lock.unlock");
+        }
+    }
+}
+
 /// Holds the OS lock until dropped. The lock file remains for subsequent writers, unless the
 /// holder refuses the directory with [`WriterLock::discard`].
 #[derive(Debug)]
 pub struct WriterLock {
-    _file: File,
+    _file: LockedFile,
     /// The lock files that did not exist before this acquisition, in the order to remove them.
     created: Vec<PathBuf>,
 }
@@ -51,14 +64,14 @@ impl WriterLock {
         };
         let (file, created_lock) = loop {
             let (file, created) = open_lock_file(&path).map_err(io_error)?;
-            match file.try_lock() {
-                Ok(()) => {}
+            let file = match file.try_lock() {
+                Ok(()) => LockedFile(file),
                 Err(TryLockError::WouldBlock) => return Err(held(data_dir, pid_path)),
                 Err(TryLockError::Error(source)) => return Err(io_error(source)),
-            }
+            };
             // A holder that refused the directory may have removed the file between the open
             // and the lock, which would leave this lock excluding nobody.
-            if is_still_at(&file, &path).map_err(io_error)? {
+            if is_still_at(&file.0, &path).map_err(io_error)? {
                 break (file, created);
             }
         };
@@ -68,7 +81,7 @@ impl WriterLock {
                 path: pid_path.clone(),
                 source,
             })?;
-        file.set_len(0).map_err(io_error)?;
+        file.0.set_len(0).map_err(io_error)?;
         write_atomic(&pid_path, format!("{}\n", std::process::id()).as_bytes()).map_err(
             |source| WriterLockError::Io {
                 path: pid_path.clone(),
@@ -180,7 +193,10 @@ pub(crate) fn is_held(data_dir: &Path) -> Result<bool> {
     };
     // A shared probe, so that two probes never take each other for a writer.
     match file.try_lock_shared() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            drop(LockedFile(file));
+            Ok(false)
+        }
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(source)) => Err(io_error(source)),
     }
@@ -237,6 +253,17 @@ mod tests {
         assert!(super::is_held(dir.path()).unwrap());
         drop(guard);
         assert!(!super::is_held(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn releasing_frees_the_lock_while_a_copy_of_its_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = WriterLock::acquire(dir.path()).unwrap();
+        let _copy = guard._file.0.try_clone().unwrap();
+
+        drop(guard);
+
+        let _next = WriterLock::acquire(dir.path()).unwrap();
     }
 
     #[test]

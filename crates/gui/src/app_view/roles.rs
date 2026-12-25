@@ -1,4 +1,4 @@
-//! Stored role names and portraits, the replacement character picker and composer menu actions.
+//! Stored portraits, the replacement character picker and composer menu actions.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -7,16 +7,15 @@ use std::sync::Arc;
 use adamantine_app::characters::{self, CharacterEntry};
 use adamantine_app::sessions_store::SessionStoreError;
 use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
-use gpui::{Context, Entity, Image};
+use gpui::{Context, Entity, Image, Window};
 
 use super::AppView;
 use super::sessions::SessionWrite;
 use super::work::Read;
-use crate::composer_chips::{ChipEvent, ComposerChips, RolePictures};
+use crate::composer_chips::{ChipEvent, ComposerChips};
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, EditorStart};
 use crate::library::sampling_editor::PresetDraft;
@@ -32,22 +31,23 @@ pub(super) struct ReadPicture<K> {
 }
 
 impl<K> ReadPicture<K> {
-    /// Reads the bytes of the picture `key` of `portrait`, unless `live` holds the key: a key
-    /// that had a live image as the read began takes its image from the cache.
+    /// Reads the bytes of the picture `key` of `portrait` and adds the key to `held`, unless
+    /// `held` has it: a key that had a live image as the read began, or whose bytes were read
+    /// before, takes its image from the cache.
     pub(super) fn read(
         db: &Database,
         portrait: &PortraitId,
         key: String,
         shown_for: K,
-        live: &HashSet<String>,
+        held: &mut HashSet<String>,
     ) -> Self {
-        let png = if live.contains(&key) {
-            Ok(None)
-        } else {
+        let png = if held.insert(key.clone()) {
             match portrait {
                 PortraitId::Character(id) => db.load_character_picture_for_key(id, &key),
                 PortraitId::Persona(id) => db.load_persona_picture_for_key(id, &key),
             }
+        } else {
+            Ok(None)
         };
         Self {
             shown_for,
@@ -57,12 +57,12 @@ impl<K> ReadPicture<K> {
     }
 }
 
-/// The pictures of the choices with these ids, as [`ReadPicture::read`] reads them. A picture
-/// whose key cannot be read is logged and left out.
+/// The pictures of the characters and personas with these ids, as [`ReadPicture::read`] reads
+/// them. A picture whose key cannot be read is logged and left out.
 pub(super) fn read_pictures<'a, Id>(
     db: &Database,
     ids: impl Iterator<Item = &'a Id>,
-    live: &HashSet<String>,
+    held: &mut HashSet<String>,
 ) -> Vec<ReadPicture<Id>>
 where
     Id: Clone + Into<PortraitId> + 'a,
@@ -80,28 +80,24 @@ where
                 return None;
             }
         };
-        Some(ReadPicture::read(db, &portrait, key, id.clone(), live))
+        Some(ReadPicture::read(db, &portrait, key, id.clone(), held))
     })
     .collect()
 }
 
-/// The stored characters and personas with their pictures, as one read found them.
-struct RolesRead {
+/// The stored characters with their pictures, as one read found them.
+struct ReplacementsRead {
     cards: Vec<CharacterEntry>,
-    character_pictures: Vec<ReadPicture<CharacterId>>,
-    persona_pictures: Vec<ReadPicture<PersonaId>>,
+    pictures: Vec<ReadPicture<CharacterId>>,
 }
 
-fn read_roles(db: &Database, live: &HashSet<String>) -> Result<RolesRead, SessionStoreError> {
+fn read_replacements(
+    db: &Database,
+    mut live: HashSet<String>,
+) -> Result<ReplacementsRead, SessionStoreError> {
     let cards = characters::list_characters(db)?;
-    let personas = characters::list_personas(db)?;
-    let character_pictures = read_pictures(db, cards.iter().map(|card| &card.id), live);
-    let persona_pictures = read_pictures(db, personas.iter().map(|persona| &persona.id), live);
-    Ok(RolesRead {
-        cards,
-        character_pictures,
-        persona_pictures,
-    })
+    let pictures = read_pictures(db, cards.iter().map(|card| &card.id), &mut live);
+    Ok(ReplacementsRead { cards, pictures })
 }
 
 impl AppView {
@@ -189,9 +185,34 @@ impl AppView {
         self.chat.read(cx).chips().clone()
     }
 
+    /// [`Self::read`] for a `read` of pictures, which gets the content keys of the live images and
+    /// reads no bytes for them. Those images are held until `show` returns, because the view that
+    /// shows one may close meanwhile and the cache alone keeps none.
+    pub(super) fn read_with_pictures<T, E>(
+        &mut self,
+        key: Read,
+        read: impl FnOnce(&Database, HashSet<String>) -> Result<T, E> + Send + 'static,
+        show: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        E: From<DbError> + Into<anyhow::Error> + 'static,
+    {
+        let live = self.portraits.live();
+        let live_keys = live.keys().cloned().collect();
+        self.read(
+            key,
+            move |db| read(db, live_keys),
+            move |view, outcome, window, cx| {
+                show(view, outcome, window, cx);
+                drop(live);
+            },
+            cx,
+        );
+    }
+
     /// The images of `pictures` by what each is shown for, through the shared cache. A picture
-    /// that cannot be read draws a monogram, as does one whose live image was dropped while it
-    /// was read.
+    /// that cannot be read draws a monogram.
     pub(super) fn cache_pictures<K: Eq + Hash>(
         &mut self,
         pictures: Vec<ReadPicture<K>>,
@@ -211,39 +232,43 @@ impl AppView {
             .collect()
     }
 
-    /// Reads the stored characters and personas with their pictures off the foreground, then
-    /// gives them to the composer's chips with the open session's choice. A reading that a later
-    /// one overtakes is dropped.
-    pub(super) fn publish_roles(&mut self, cx: &mut Context<Self>) {
-        if self.session.open.is_none() {
+    /// Reads the stored characters with their pictures off the foreground, then offers them in
+    /// place of the open session's deleted one. Any other session needs no such list, so none is
+    /// read, and a reading under way is dropped, as is one that a later one overtakes.
+    pub(super) fn publish_replacements(&mut self, cx: &mut Context<Self>) {
+        let wanted = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.character_deleted);
+        if self.session.open.is_none() || !wanted {
+            self.work.forget_read(&Read::Replacements);
             return;
         }
-        let live = self.portraits.live_keys();
-        self.read(
-            Read::Roles,
-            move |db| read_roles(db, &live),
-            |view, read, _, cx| view.show_roles(read, cx),
+        self.read_with_pictures(
+            Read::Replacements,
+            read_replacements,
+            |view, read, _, cx| view.show_replacements(read, cx),
             cx,
         );
     }
 
-    fn show_roles(&mut self, read: anyhow::Result<RolesRead>, cx: &mut Context<Self>) {
+    fn show_replacements(
+        &mut self,
+        read: anyhow::Result<ReplacementsRead>,
+        cx: &mut Context<Self>,
+    ) {
         let read = match read {
             Ok(read) => read,
             Err(error) => {
-                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_roles");
-                let message = format!("The characters and personas cannot be listed: {error:#}");
+                tracing::error!(error = %error_chain(error.as_ref()), "app_view.list_replacements");
+                let message = format!("The characters cannot be listed: {error:#}");
                 self.composer_chips(cx)
                     .update(cx, |chips, cx| chips.show_unavailable(message, cx));
                 return;
             }
         };
-        let pictures = RolePictures {
-            characters: self.cache_pictures(read.character_pictures),
-            personas: self.cache_pictures(read.persona_pictures),
-        };
-        self.composer_chips(cx).update(cx, |chips, cx| {
-            chips.show(read.cards, pictures, cx);
-        });
+        let pictures = self.cache_pictures(read.pictures);
+        self.composer_chips(cx)
+            .update(cx, |chips, cx| chips.show(read.cards, pictures, cx));
     }
 }

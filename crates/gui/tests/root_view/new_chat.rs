@@ -627,6 +627,44 @@ async fn the_wizard_grid_loads_the_pictures_of_its_cards(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn a_created_chat_keeps_the_pictures_only_the_wizard_showed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _) = open_wizard_app(cx, Some(CHARLES_NAME));
+    let (ada, charles) = (character_id(ADA_NAME), persona_id(CHARLES_NAME));
+    let db = stored_database();
+    db.set_character_picture(&ada, b"Ada")
+        .expect("the picture of the character is stored");
+    db.set_persona_picture(&charles, b"Charles")
+        .expect("the picture of the persona is stored");
+    open_wizard(&view, &mut visual);
+    wait_until(&mut visual, |visual| {
+        wizard_picture(&view, visual, &ada.clone().into()).is_some()
+    });
+    click(&mut visual, leak(new_chat_card(ADA_NAME)));
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        wizard_picture(&view, visual, &charles.clone().into()).is_some()
+    });
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    click(&mut visual, WIZARD_NEXT_SELECTOR);
+
+    assert!(!wizard_is_open(&view, &visual));
+    let header = chat_value(&view, &visual, |chat, cx| chat.message_header(0, cx))
+        .expect("the greeting has a header");
+    let persona = chat_value(&view, &visual, |chat, _| {
+        chat.shown()?.portraits.get(&charles.into()).cloned()
+    });
+    let row = view.read_with(&visual, |view, cx| {
+        view.sidebar().read(cx).character_picture(&ada).cloned()
+    });
+    assert_eq!(
+        [header.picture, row, persona].map(|picture| picture.map(|it| it.bytes.clone())),
+        [&b"Ada"[..], b"Ada", b"Charles"].map(|bytes| Some(bytes.to_vec()))
+    );
+}
+
+#[gpui::test]
 async fn the_persona_step_shows_the_picture_of_a_default_persona_below_the_drawn_rows(
     cx: &mut TestAppContext,
 ) {

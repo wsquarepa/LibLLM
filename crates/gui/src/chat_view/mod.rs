@@ -89,6 +89,7 @@ use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
 use crate::markdown::{prepare, without_trailing_line_endings};
 use crate::panes::CHAT_SELECTOR;
+use crate::portrait::PortraitId;
 use crate::row_menu::RowMenu;
 use crate::sidebar::message_hits::UnopenedHit;
 use crate::theme;
@@ -415,6 +416,8 @@ pub struct ShownSession {
     pub messages: Vec<ChatMessage>,
     /// Who the message headers name, and the names that fill each message's macros.
     pub authors: MessageAuthors,
+    /// The stored pictures of the `authors`. One without a picture draws a monogram.
+    pub portraits: HashMap<PortraitId, Arc<Image>>,
     /// How a group picks its next speaker; `None` for a session that is not a group.
     pub(crate) speaker_mode: Option<ChatMode>,
     /// Who speaks first in a new round of the group's turn chain.
@@ -1268,11 +1271,12 @@ impl ChatView {
             }
         };
         let nobody = MessageAuthors::default();
-        let authors = self.shown().map_or(&nobody, |shown| &shown.authors);
+        let shown = self.shown();
+        let authors = shown.map_or(&nobody, |shown| &shown.authors);
         let author = authors.author(role, speaker);
         let picture = author
             .portrait
-            .and_then(|portrait| self.chips.read(cx).picture(&portrait.into()).cloned());
+            .and_then(|portrait| shown?.portraits.get(&portrait.into()).cloned());
         let name_colour = speaker
             .filter(|_| role == Role::Assistant)
             .and_then(|speaker| authors.cast_position(speaker))
@@ -2564,6 +2568,7 @@ mod tests {
             message_count: messages.len(),
             messages,
             authors: MessageAuthors::default(),
+            portraits: HashMap::new(),
             speaker_mode: None,
             next_speaker: NextSpeaker::Nobody,
             character_deleted: false,

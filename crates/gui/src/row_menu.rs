@@ -8,9 +8,10 @@
 
 use adamantine_app::conversation_export::ExportFormat;
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, Window,
-    anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Anchor, App, Bounds, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Size,
+    Styled as _, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
@@ -153,7 +154,11 @@ impl RowMenu {
 }
 
 impl Render for RowMenu {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // `anchored` tests only against the outer edge of the window's shadow whether a menu that
+        // fits on neither side of the pointer has to move, so a menu could end in the shadow. Room
+        // as wide as the shadow around the menu makes that the edge of the frame.
+        let shadow = window.client_inset().unwrap_or_default();
         // Out of the flow, so that it takes no room in the view that holds it.
         div()
             .absolute()
@@ -161,12 +166,18 @@ impl Render for RowMenu {
                 holder.child(
                     deferred(
                         anchored()
-                            .position(open.position)
-                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                            .attach(
+                                Bounds::new(open.position, Size::default()),
+                                Anchor::BottomRight,
+                            )
+                            .offset(point(-shadow, -shadow))
+                            .snap_to_window_with_margin(WINDOW_MARGIN - shadow)
                             .child(
-                                div()
-                                    .debug_selector(|| ROW_MENU_SELECTOR.to_owned())
-                                    .child(open.menu.clone()),
+                                div().p(shadow).child(
+                                    div()
+                                        .debug_selector(|| ROW_MENU_SELECTOR.to_owned())
+                                        .child(open.menu.clone()),
+                                ),
                             ),
                     )
                     .with_priority(MENU_DRAW_PRIORITY),

@@ -18,7 +18,7 @@ use gpui::{Context, PathPromptOptions, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm;
 use crate::file_dialog::after_dialog;
 use crate::settings_modal::Row;

@@ -13,7 +13,7 @@ use gpui::{Context, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 

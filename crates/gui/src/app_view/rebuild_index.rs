@@ -22,7 +22,7 @@ use gpui_component::dialog::DialogId;
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use super::work::run_blocking;
 use crate::confirm;
 use crate::settings_modal::Row;

@@ -17,7 +17,7 @@ use adamantine_core::text::error_chain;
 use gpui::{App, Context, Window};
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 

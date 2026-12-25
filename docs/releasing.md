@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are built by `.github/workflows/release.yml`. A push to `master` publishes a prerelease to the `preview` channel, and a push to `nextgen` one to the `nextgen` channel; a push of a `vX.Y.Z` tag publishes a stable release. Every run first executes `cargo xtask ci` on Linux, then builds every target below.
+Releases are built by `.github/workflows/release.yml`. A push to `master` publishes a prerelease to the `preview` channel, and a push to `nextgen` one to the `nextgen` channel; a push of a `vX.Y.Z` tag publishes a stable release. Every run executes the full verification suite while it builds every target below, and publishes only when both succeed.
 
 ## Cutting a stable release
 

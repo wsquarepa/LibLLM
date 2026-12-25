@@ -16,7 +16,7 @@ use gpui_kit_assets::IconName as ExtraIcon;
 use uuid::Uuid;
 
 use super::{
-    NewChatWizard, WIZARD_NEW_PRESET_SELECTOR, WIZARD_PRESET_SELECTOR, WizardEvent,
+    NewChatWizard, STEP_PADDING, WIZARD_NEW_PRESET_SELECTOR, WIZARD_PRESET_SELECTOR, WizardEvent,
     new_chat_preset_selector,
 };
 use crate::detail_panel::section_label;
@@ -26,7 +26,6 @@ use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_c
 
 const PRESET_LABEL: &str = "Sampling preset";
 const NEW_PRESET_LABEL: &str = "New preset\u{2026}";
-const PADDING: Pixels = px(20.);
 const LABEL_GAP: Pixels = px(8.);
 /// Between the preset and a group's settings.
 const SECTION_GAP: Pixels = px(16.);
@@ -41,8 +40,7 @@ const SELECT_BORDER: Pixels = px(1.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Emphasis {
     Plain,
-    Cast,
-    Persona,
+    Name,
 }
 
 /// Who the new chat is with.
@@ -64,11 +62,11 @@ fn summary_runs<'a>(
             Cow::from(format!("{members} characters")),
         ),
     };
-    let mut runs = vec![(opening.into(), Emphasis::Plain), (cast, Emphasis::Cast)];
+    let mut runs = vec![(opening.into(), Emphasis::Plain), (cast, Emphasis::Name)];
     match persona {
         Some(persona) => runs.extend([
             (" as ".into(), Emphasis::Plain),
-            (persona.into(), Emphasis::Persona),
+            (persona.into(), Emphasis::Name),
         ]),
         None => runs.push((" without a persona".into(), Emphasis::Plain)),
     }
@@ -90,13 +88,11 @@ pub(super) fn styled_summary(subject: Subject<'_>, persona: Option<&str>, cx: &A
     for (run, emphasis) in summary_runs(subject, persona) {
         let start = text.len();
         text.push_str(&run);
-        let color = match emphasis {
-            Emphasis::Plain => continue,
-            Emphasis::Cast => cx.theme().foreground,
-            Emphasis::Persona => cx.theme().link,
-        };
+        if emphasis == Emphasis::Plain {
+            continue;
+        }
         let style = HighlightStyle {
-            color: Some(color),
+            color: Some(cx.theme().foreground),
             font_weight: Some(FontWeight::SEMIBOLD),
             ..HighlightStyle::default()
         };
@@ -270,10 +266,10 @@ impl NewChatWizard {
             .is_group()
             .then(|| self.finalize.group.clone());
         if self.scenario_expanded(cx) {
-            return room().p(PADDING).children(group);
+            return room().p(STEP_PADDING).children(group);
         }
         let content = v_flex()
-            .p(PADDING)
+            .p(STEP_PADDING)
             .gap(SECTION_GAP)
             .child(self.preset_section(cx))
             .children(group);
@@ -291,16 +287,16 @@ mod tests {
             summary_runs(Subject::Character("Mira"), Some("Wanderer")),
             [
                 ("Creating a session with ".into(), Emphasis::Plain),
-                ("Mira".into(), Emphasis::Cast),
+                ("Mira".into(), Emphasis::Name),
                 (" as ".into(), Emphasis::Plain),
-                ("Wanderer".into(), Emphasis::Persona),
+                ("Wanderer".into(), Emphasis::Name),
             ]
         );
         assert_eq!(
             summary_runs(Subject::Group { members: 3 }, None),
             [
                 ("Creating a group chat with ".into(), Emphasis::Plain),
-                ("3 characters".into(), Emphasis::Cast),
+                ("3 characters".into(), Emphasis::Name),
                 (" without a persona".into(), Emphasis::Plain),
             ]
         );

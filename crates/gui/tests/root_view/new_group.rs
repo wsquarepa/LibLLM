@@ -15,8 +15,7 @@ use adamantine_gui::keyboard::EXPAND_FIELD_KEYS;
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::new_chat::{
     NewChatWizard, WIZARD_BACK_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
-    WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
-    new_chat_card_selector,
+    WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, new_chat_card_selector,
 };
 use std::time::Duration;
 
@@ -56,12 +55,6 @@ fn summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String>
     wizard_value(view, visual, NewChatWizard::summary)
 }
 
-fn note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard, cx| {
-        Some(wizard.picker()?.read(cx).note()?.to_string())
-    })
-}
-
 fn error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard, _| {
         wizard.error().map(|reason| reason.to_string())
@@ -85,7 +78,7 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
         summary(&view, &visual).as_deref(),
         Some("2 characters selected")
     );
-    assert_eq!(note(&view, &visual), None);
+    assert_eq!(error(&view, &visual), None);
 
     for number in 3..=8 {
         click_card(&mut visual, &format!("C{number}"));
@@ -94,10 +87,10 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
 
     assert_eq!(chosen_names(&view, &visual).len(), 8);
     assert_eq!(
-        note(&view, &visual).as_deref(),
-        Some("A group chat takes at most 8 characters")
+        error(&view, &visual).as_deref(),
+        Some("A session takes at most 8 characters")
     );
-    assert!(rendered(&mut visual, WIZARD_NOTE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WIZARD_ERROR_SELECTOR).is_some());
 
     click_card(&mut visual, "C1");
     assert_eq!(
@@ -105,7 +98,7 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
         ["C2", "C3", "C4", "C5", "C6", "C7", "C8"],
         "a second click drops a character"
     );
-    assert_eq!(note(&view, &visual), None);
+    assert_eq!(error(&view, &visual), None);
 }
 
 #[gpui::test]

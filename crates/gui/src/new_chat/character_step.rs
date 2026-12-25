@@ -4,8 +4,8 @@ use adamantine_app::characters::LibraryEntries;
 use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::MAX_GROUP_SIZE;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Subscription, Window, prelude::*,
-    px,
+    App, AppContext as _, Context, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
+    prelude::*, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{Disableable as _, v_flex};
@@ -19,6 +19,7 @@ use crate::cast::{Cast, CastMember};
 use crate::dialog_controls::{labelled_button, tab_stop_focus};
 use crate::library::{CardKind, portrait_entries};
 use crate::portrait::PortraitId;
+use crate::tooltip::tooltipped;
 
 const WORDS: PickerWords = PickerWords {
     kind: CardKind::Character,
@@ -80,6 +81,7 @@ impl NewChatWizard {
         cx: &mut Context<Self>,
     ) {
         self.failure = None;
+        self.refusal = None;
         let was_empty = self.has_no_characters(cx);
         self.character.cast.relist(&characters);
         self.character.show_cast(cx);
@@ -113,10 +115,8 @@ impl NewChatWizard {
         if cast.contains(&id) {
             cast.remove(&id);
         } else if cast.is_full() {
-            let note = format!("A group chat takes at most {MAX_GROUP_SIZE} characters");
-            self.character
-                .picker
-                .update(cx, |picker, cx| picker.show_note(Some(note.into()), cx));
+            let reason = format!("A session takes at most {MAX_GROUP_SIZE} characters");
+            self.refusal = Some(reason.into());
         } else {
             let card = Some(PortraitId::Character(id.clone()));
             let picker = self.character.picker.read(cx);
@@ -129,7 +129,10 @@ impl NewChatWizard {
 
     /// The step while no character is stored: the ways on, in place of the grid.
     pub(super) fn no_characters_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let busy = self.data_operations.running().is_some();
+        let wait = self
+            .data_operations
+            .running()
+            .map(|running| SharedString::from(running.wait_note()));
         let way_on = |selector: &'static str, label, event: fn() -> WizardEvent| {
             labelled_button(selector, None, label, None)
                 .w_full()
@@ -148,12 +151,14 @@ impl NewChatWizard {
                     .track_focus(&self.character.without_character)
                     .primary(),
                 )
-                .child(
+                .child(tooltipped(
+                    format!("{WIZARD_IMPORT_SELECTOR}-off"),
+                    wait.clone(),
                     way_on(WIZARD_IMPORT_SELECTOR, "Import a character…", || {
                         WizardEvent::ImportCharacter
                     })
-                    .disabled(busy),
-                )
+                    .disabled(wait.is_some()),
+                ))
                 .child(way_on(
                     WIZARD_CREATE_SELECTOR,
                     "Create a character…",

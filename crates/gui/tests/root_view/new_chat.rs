@@ -25,7 +25,7 @@ use adamantine_gui::new_chat::{
     WIZARD_CLOSE_SELECTOR, WIZARD_CREATE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
     WIZARD_FILTER_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR,
     WIZARD_HEADER_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEW_PRESET_SELECTOR,
-    WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
+    WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
     WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_card_selector, new_chat_persona_selector,
     new_chat_preset_selector,
 };
@@ -106,12 +106,6 @@ fn chosen_character(view: &Entity<AppView>, visual: &VisualTestContext) -> Optio
                 .load_character_name(id)
                 .expect("the name is read")
         })
-    })
-}
-
-fn wizard_note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard, cx| {
-        Some(wizard.picker()?.read(cx).note()?.to_string())
     })
 }
 
@@ -906,7 +900,7 @@ async fn finalize_for_one_character_holds_the_sampling_preset_alone(cx: &mut Tes
     let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
     let preset = bounds_of(&mut visual, WIZARD_PRESET_SELECTOR);
     assert_eq!(preset.size, size(px(240.), px(32.)));
-    assert_eq!(preset.left() - dialog.left(), px(20.));
+    assert_eq!(preset.left() - dialog.left(), px(16.));
     // The select's own box, which is the only thing painted over exactly its wrapper's area.
     assert!(
         fill_of(&mut visual, preset).is_some(),
@@ -952,7 +946,7 @@ async fn space_picks_and_drops_a_character_and_the_footer_counts_them(cx: &mut T
     keys(&mut visual, "space");
 
     assert_eq!(chosen_character(&view, &visual), None, "Space toggles off");
-    assert_eq!(wizard_note(&view, &visual), None);
+    assert_eq!(wizard_error(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -968,8 +962,11 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
         wizard_summary(&view, &visual).as_deref(),
         Some("Choose a character to continue")
     );
-    assert_eq!(wizard_note(&view, &visual), None, "the footer says it once");
-    assert_eq!(rendered(&mut visual, WIZARD_NOTE_SELECTOR), None);
+    assert_eq!(
+        wizard_error(&view, &visual),
+        None,
+        "the footer says it once"
+    );
 
     click(&mut visual, leak(new_chat_card(BOB_NAME)));
     keys(&mut visual, primary_enter());
@@ -1198,8 +1195,17 @@ async fn the_wizard_refuses_an_unreadable_card_and_says_why(cx: &mut TestAppCont
     click(&mut visual, leak(new_chat_card(BOB_NAME)));
 
     assert_eq!(chosen_character(&view, &visual), None);
-    let note = wizard_note(&view, &visual).expect("the reason is shown");
-    assert!(note.starts_with("This card cannot be read:"), "{note}");
+    assert_eq!(
+        wizard_error(&view, &visual),
+        None,
+        "the panel beside the grid gives the reason"
+    );
+
+    visual.simulate_resize(size(px(NARROW_WINDOW), px(720.)));
+    click(&mut visual, leak(new_chat_card(BOB_NAME)));
+
+    let said = wizard_error(&view, &visual).expect("the footer gives the reason");
+    assert!(said.starts_with("This card cannot be read:"), "{said}");
 }
 
 #[gpui::test]
@@ -1220,11 +1226,13 @@ async fn the_wizard_opens_past_stored_text_that_cannot_be_read(cx: &mut TestAppC
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     open_wizard(&view, &mut visual);
+    // With no panel beside the grid, the footer is where a refusal is explained.
+    visual.simulate_resize(size(px(NARROW_WINDOW), px(720.)));
 
     let refused = |visual: &mut VisualTestContext, card: String| {
         click(visual, leak(card));
-        let note = wizard_note(&view, visual).expect("the reason is shown");
-        assert!(note.contains("cannot be read:"), "{note}");
+        let said = wizard_error(&view, visual).expect("the reason is shown");
+        assert!(said.contains("cannot be read:"), "{said}");
     };
     refused(&mut visual, new_chat_card_selector(&bob));
     assert_eq!(chosen_character(&view, &visual), None);
@@ -1752,7 +1760,7 @@ async fn an_unreadable_card_that_an_import_replaced_can_be_chosen(cx: &mut TestA
     click(&mut visual, leak(new_chat_card(ADA_NAME)));
     click(&mut visual, leak(new_chat_card(BOB_NAME)));
 
-    assert_eq!(wizard_note(&view, &visual), None);
+    assert_eq!(wizard_error(&view, &visual), None);
     assert_eq!(
         chosen_character(&view, &visual).as_deref(),
         Some(BOB_NAME),
@@ -1890,6 +1898,9 @@ async fn the_ways_on_without_a_character_are_one_aligned_column_at_every_window_
         .map(|selector| bounds_of(&mut visual, selector));
 
         assert!(without.top() > header.bottom() && create.bottom() < footer.top());
+        assert_eq!(rendered(&mut visual, WIZARD_NEXT_SELECTOR), None);
+        assert_eq!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR), None);
+        assert_eq!(footer.size.height, px(57.), "the bar keeps its height");
         assert_eq!(
             import.top() - without.bottom(),
             create.top() - import.bottom()

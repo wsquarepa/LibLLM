@@ -28,12 +28,13 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 use adamantine_gui::library::sampling_editor::SamplingEditor;
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, LIBRARY_SELECTOR, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind,
+    LIBRARY_SELECTOR, rail_selector,
 };
+use adamantine_gui::new_chat::WIZARD_IMPORT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::new_chat::{
-    WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
-    new_chat_preset_selector,
+    WIZARD_CREATE_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, new_chat_preset_selector,
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 #[cfg(unix)]
@@ -196,6 +197,31 @@ async fn files_dropped_while_a_data_operation_runs_are_ignored(cx: &mut TestAppC
 
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     drop(restore);
+}
+
+#[gpui::test]
+async fn an_import_button_held_off_by_a_data_operation_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let _restore = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Restore)
+        })
+        .expect("nothing else runs");
+    let reason: &'static str = leak(DataOperation::Restore.wait_note());
+
+    open_wizard(&view, &mut visual);
+    hover(&mut visual, WIZARD_IMPORT_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, reason).is_some(), "in the wizard");
+
+    keys(&mut visual, "escape");
+    press_library_button(&mut visual);
+    hover(&mut visual, LIBRARY_IMPORT_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, reason).is_some(), "in the Library");
 }
 
 fn in_the_library(visual: &mut VisualTestContext) -> gpui::Point<Pixels> {

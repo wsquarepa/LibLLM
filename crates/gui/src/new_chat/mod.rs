@@ -51,7 +51,6 @@ pub const WIZARD_HEADER_SELECTOR: &str = "new-chat-header";
 pub const WIZARD_FOOTER_SELECTOR: &str = "new-chat-footer";
 pub const WIZARD_FILTER_SELECTOR: &str = "new-chat-filter";
 pub const WIZARD_DETAIL_SELECTOR: &str = "new-chat-detail";
-pub const WIZARD_NOTE_SELECTOR: &str = "new-chat-note";
 pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
 /// The ways on from a Library without characters.
 pub const WIZARD_WITHOUT_CHARACTER_SELECTOR: &str = "new-chat-without-character";
@@ -67,10 +66,11 @@ pub const WIZARD_NEW_PRESET_SELECTOR: &str = "new-chat-preset-option-new";
 const TITLE: &str = "New session";
 /// The smallest the modal is drawn; it grows with the window and shrinks to fit a smaller one.
 pub(crate) const DIALOG_MINIMUM_SIZE: Size<Pixels> = size(px(780.), px(540.));
+/// Around what a step shows, which lines it up with the header's title.
+const STEP_PADDING: Pixels = px(16.);
 /// Between the header's title and the step's number.
 const TITLE_GAP: Pixels = px(8.);
 const CHOOSE_A_CHARACTER: &str = "Choose a character to continue";
-const NO_CHARACTERS: &str = "No characters yet";
 const CHOOSE_A_PERSONA: &str = "Choose a persona to continue";
 
 actions!(new_chat, [NextStep]);
@@ -181,6 +181,8 @@ pub struct NewChatWizard {
     data_operations: DataOperations,
     /// Why the last attempt to store the chat failed, until the step or the stored cards change.
     failure: Option<SharedString>,
+    /// Why the last card activated was not chosen.
+    refusal: Option<SharedString>,
     /// Whether the chat asked for is being stored. The choices it is made of take no input until
     /// then: the wizard closes, or [`Self::fail`] hands them back.
     creating: bool,
@@ -221,6 +223,7 @@ impl NewChatWizard {
             finalize,
             data_operations,
             failure: None,
+            refusal: None,
             creating: false,
             focus: cx.focus_handle(),
         };
@@ -255,7 +258,12 @@ impl NewChatWizard {
         event: &PickerEvent,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(event, PickerEvent::LoadPictures(_)) {
+            self.refusal = None;
+            cx.notify();
+        }
         match event {
+            PickerEvent::Refused(reason) => self.refusal = reason.clone(),
             PickerEvent::Activated(Some(PortraitId::Character(id))) => {
                 self.toggle_character(id.clone(), cx);
             }
@@ -313,11 +321,13 @@ impl NewChatWizard {
         self.step.announcement()
     }
 
-    /// The error shown in the footer: why the chat could not be stored, or else on the character
-    /// step, why the characters cannot make a group, and on the persona step, why the default
-    /// persona is not preselected, and on the last step, why no sampling presets are listed.
+    /// The error shown in the footer: why the chat could not be stored, else why the last card
+    /// activated was not chosen, or else on the character step, why the characters cannot make a
+    /// group, and on the persona step, why the default persona is not preselected, and on the last
+    /// step, why no sampling presets are listed.
     pub fn error(&self) -> Option<SharedString> {
-        self.failure.clone().or_else(|| match self.step {
+        let said = self.failure.clone().or_else(|| self.refusal.clone());
+        said.or_else(|| match self.step {
             Step::Character => self.character.cast.problem(),
             Step::Persona => self.persona.problem.clone(),
             Step::Finalize => self.finalize.problem.clone(),
@@ -325,10 +335,11 @@ impl NewChatWizard {
     }
 
     /// The footer's account of the step: how many characters are selected, which persona is, or
-    /// on the last step what finishing creates. A step with nothing chosen says what to do.
+    /// on the last step what finishing creates. A step with nothing chosen says what to do, and
+    /// without any character to choose there is no account.
     pub fn summary(&self, cx: &App) -> Option<String> {
         match self.step {
-            Step::Character if self.has_no_characters(cx) => Some(NO_CHARACTERS.to_owned()),
+            Step::Character if self.has_no_characters(cx) => None,
             Step::Character => Some(match self.character.cast.members().len() {
                 0 => CHOOSE_A_CHARACTER.to_owned(),
                 1 => "1 character selected".to_owned(),
@@ -393,11 +404,9 @@ impl NewChatWizard {
     }
 
     fn go_to(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picker) = self.picker() {
-            picker.update(cx, |picker, cx| picker.show_note(None, cx));
-        }
         self.step = step;
         self.failure = None;
+        self.refusal = None;
         if step == Step::Finalize {
             self.prepare_finalize(cx);
         }
@@ -500,10 +509,14 @@ impl NewChatWizard {
             Step::Finalize => (Some(IconName::Check), "Create session", None),
             Step::Character | Step::Persona => (None, "Next", Some(IconName::ArrowRight)),
         };
-        let next = labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
-            .primary()
-            .disabled(!self.can_advance(cx))
-            .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)));
+        // Without any character the ways on take Next's place.
+        let stuck = self.step == Step::Character && self.has_no_characters(cx);
+        let next = (!stuck).then(|| {
+            labelled_button(WIZARD_NEXT_SELECTOR, leading, label, trailing)
+                .primary()
+                .disabled(!self.can_advance(cx))
+                .on_click(cx.listener(|wizard, _, window, cx| wizard.advance(window, cx)))
+        });
         // An error takes the summary's place.
         let said = match self.error() {
             Some(reason) => Some(
@@ -526,7 +539,7 @@ impl NewChatWizard {
                     .into_any_element()
             }),
         };
-        footer_bar(back, said, [next], cx).debug_selector(|| WIZARD_FOOTER_SELECTOR.to_owned())
+        footer_bar(back, said, next, cx).debug_selector(|| WIZARD_FOOTER_SELECTOR.to_owned())
     }
 }
 

@@ -35,6 +35,7 @@ const BAR_PADDING_X: Pixels = px(16.);
 /// Centres the controls of a bar in its 56 px.
 const BAR_PADDING_Y: Pixels = px(12.);
 const BAR_GAP: Pixels = px(8.);
+const BAR_BORDER: Pixels = px(1.);
 const CRUMB_GAP: Pixels = px(4.);
 const COLUMN_GAP: Pixels = px(24.);
 const COLUMN_MIN_WIDTH: Pixels = px(340.);
@@ -191,6 +192,8 @@ pub(crate) fn footer_bar(
 ) -> Div {
     bar(cx)
         .border_t_1()
+        // As tall with no button as with one.
+        .min_h(CONTROL_SIZE + BAR_PADDING_Y * 2. + BAR_BORDER)
         .children(leading)
         .child(h_flex().flex_1().min_w_0().children(said))
         .children(buttons)

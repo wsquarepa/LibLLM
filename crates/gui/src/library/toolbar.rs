@@ -2,7 +2,7 @@
 //! nothing shows in their place. In the narrow layout the buttons keep only their icons, so the
 //! filter keeps its room beside both.
 
-use gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px};
+use gpui::{Context, Div, Pixels, SharedString, Stateful, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -17,31 +17,41 @@ use crate::tooltip::tooltipped;
 const GAP: Pixels = px(8.);
 
 /// A toolbar button marked `selector`: its icon and `label`, or only the icon, named by its
-/// tooltip, when `icon_only`. `finish` styles the button and gives it its action.
+/// tooltip, when `icon_only`. A button that is `off` for a reason is disabled and gives it as its
+/// tooltip. `finish` styles the button and gives it its action.
 fn toolbar_button(
     selector: &'static str,
     icon: IconName,
     label: &'static str,
     icon_only: bool,
+    off: Option<SharedString>,
     finish: impl FnOnce(Button) -> Button,
 ) -> Stateful<Div> {
-    if icon_only {
-        let button = finish(icon_button(selector, Icon::new(icon), label));
-        tooltipped(selector, Some(label.into()), button)
+    let button = if icon_only {
+        icon_button(selector, Icon::new(icon), label)
     } else {
-        let button = finish(labelled_button(selector, Some(icon), label, None));
-        tooltipped(selector, None, button)
-    }
+        labelled_button(selector, Some(icon), label, None)
+    };
+    let button = finish(button.disabled(off.is_some()));
+    let tooltip = off.or_else(|| icon_only.then(|| label.into()));
+    tooltipped(selector, tooltip, button)
 }
 
 impl Library {
     /// New, which every kind the Library shows can create.
     fn new_button(&self, icon_only: bool, cx: &Context<Self>) -> Stateful<Div> {
-        toolbar_button(NEW_SELECTOR, IconName::Plus, "New", icon_only, |button| {
-            button
-                .primary()
-                .on_click(cx.listener(|library, _, window, cx| library.new_item(window, cx)))
-        })
+        toolbar_button(
+            NEW_SELECTOR,
+            IconName::Plus,
+            "New",
+            icon_only,
+            None,
+            |button| {
+                button
+                    .primary()
+                    .on_click(cx.listener(|library, _, window, cx| library.new_item(window, cx)))
+            },
+        )
     }
 
     /// Import…, for a kind that has it, which asks for files and imports them as that kind, or
@@ -51,18 +61,20 @@ impl Library {
             return None;
         }
         let kind = self.browser.kind.import_kind();
-        let busy = self.data_operations.running().is_some();
+        let wait = self
+            .data_operations
+            .running()
+            .map(|running| running.wait_note().into());
         Some(toolbar_button(
             IMPORT_SELECTOR,
             IconName::Download,
             "Import…",
             icon_only,
+            wait,
             |button| {
-                button
-                    .disabled(busy)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(LibraryEvent::ChooseImportFiles(kind));
-                    }))
+                button.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(LibraryEvent::ChooseImportFiles(kind));
+                }))
             },
         ))
     }

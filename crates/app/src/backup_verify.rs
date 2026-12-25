@@ -394,12 +394,12 @@ fn check_points<'k>(
 mod tests {
     use std::path::Path;
 
-    use adamantine_backup::index::{BackupEntry, BackupIndex, BackupType, load_index, save_index};
+    use adamantine_backup::index::{
+        BackupEntry, BackupIndex, BackupType, KeyStatus, load_index, save_index,
+    };
+    use adamantine_backup::verify::VerifyError;
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
-
-    use adamantine_backup::index::KeyStatus;
-    use adamantine_backup::verify::VerifyError;
 
     use super::{
         ArchivedChain, ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope,

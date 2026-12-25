@@ -12,12 +12,13 @@ use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELE
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
     ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR,
-    DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
-    RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
-    thumbnail_selector,
+    ATTACHMENT_VIEWER_SUMMARY_SELECTOR, ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile,
+    COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR,
+    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector,
+    author_selector, body_selector, thumbnail_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::copy_feedback::COPIED_SELECTOR;
 use adamantine_gui::import_view::{
     ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, RowState,
 };
@@ -25,9 +26,10 @@ use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -994,7 +996,16 @@ async fn copy_puts_the_whole_extracted_text_on_the_clipboard(cx: &mut TestAppCon
     let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, &text);
 
     click(&mut visual, leak(attachment_chip_selector(0, 0)));
+    let copy = bounds_of(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR);
     click(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR);
+    assert!(
+        rendered(&mut visual, COPIED_SELECTOR).is_some(),
+        "Copy shows its check"
+    );
+    assert_eq!(
+        bounds_of(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR),
+        copy
+    );
 
     assert_eq!(
         visual.read_from_clipboard().and_then(|item| item.text()),
@@ -1148,6 +1159,46 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
     assert_eq!(summary_shown(&view, &visual).1, Some(REGENERATE));
     assert_eq!(held.prompts().len(), 1);
     assert_eq!(stored_file_summary(&id, STORED_TEXT), Some(done(SUMMARY)));
+}
+
+#[gpui::test]
+async fn the_viewers_summary_comes_under_the_text_and_moves_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let held = HeldSummaries::start(&runtime);
+    let (view, mut visual, _, _server) =
+        open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    draw_again(&mut visual);
+    open_stored_viewer(&view, &mut visual);
+    let placed = |visual: &mut VisualTestContext| {
+        [
+            ATTACHMENT_VIEWER_TEXT_SELECTOR,
+            ATTACHMENT_VIEWER_COPY_SELECTOR,
+        ]
+        .map(|selector| bounds_of(visual, selector))
+    };
+    let [text, copy] = placed(&mut visual);
+
+    wait_for_summarize_offer(&view, &mut visual);
+    draw_again(&mut visual);
+    assert_eq!(placed(&mut visual), [text, copy]);
+    let summarize = bounds_of(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    assert_eq!(summarize.center().y, copy.center().y, "in the footer row");
+    assert!(summarize.right() <= copy.left(), "{summarize:?} {copy:?}");
+    assert!(copy.bottom() <= px(MIN_WINDOW_HEIGHT), "{copy:?}");
+
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
+    draw_again(&mut visual);
+
+    assert_eq!(placed(&mut visual), [text, copy]);
+    let summary = bounds_of(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR);
+    assert!(
+        summary.top() >= text.bottom() && summary.bottom() <= copy.top(),
+        "{text:?} {summary:?} {copy:?}"
+    );
 }
 
 #[gpui::test]

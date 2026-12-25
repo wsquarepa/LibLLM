@@ -15,6 +15,7 @@ use adamantine_gui::chat_view::{
     previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
+use adamantine_gui::copy_feedback::COPIED_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
@@ -569,7 +570,13 @@ async fn details_scrolls_the_raw_error_under_the_words_and_copies_both(cx: &mut 
     visual.run_until_parked();
     let end = bounds_of(&mut visual, FEEDBACK_REPORT_SELECTOR).bottom();
     assert!(end <= copy.top(), "{end:?} over {copy:?}");
+    let copy = bounds_of(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR);
     click(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR);
+    assert!(
+        rendered(&mut visual, COPIED_SELECTOR).is_some(),
+        "Copy shows its check"
+    );
+    assert_eq!(bounds_of(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR), copy);
     let copied = visual
         .read_from_clipboard()
         .and_then(|item| item.text())

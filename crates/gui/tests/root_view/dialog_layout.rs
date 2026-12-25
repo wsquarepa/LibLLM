@@ -534,11 +534,11 @@ fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
         case: "attachment".to_owned(),
         surface: "dialog-0",
         header: &[ATTACHMENT_VIEWER_NAME_SELECTOR],
-        footer: &[ATTACHMENT_VIEWER_COPY_SELECTOR],
-        content: vec![
+        footer: &[
             ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-            ATTACHMENT_VIEWER_TEXT_SELECTOR,
+            ATTACHMENT_VIEWER_COPY_SELECTOR,
         ],
+        content: vec![ATTACHMENT_VIEWER_TEXT_SELECTOR],
     };
     let problems = viewer.problems(visual);
     press(visual, "escape");

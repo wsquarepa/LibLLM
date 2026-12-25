@@ -4,9 +4,12 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, InteractiveElement as _, Role, Stateful, StatefulInteractiveElement as _, Task,
-    div,
+    ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Task, Window, div,
+    prelude::FluentBuilder as _,
 };
+use gpui_component::button::Button;
+use gpui_component::h_flex;
 use gpui_kit_assets::IconName;
 
 /// Names the "Copied" announcement, drawn only while a Copy button shows its check.
@@ -30,6 +33,7 @@ pub fn code_block_language_selector(start: usize) -> String {
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
 const COPIED: &str = "Copied";
+const COPY: &str = "Copy";
 
 /// A copy a Copy button is confirming: `copy` names the button, which shows its check until the
 /// timer this holds runs out.
@@ -86,6 +90,46 @@ impl CopyState {
             Self::Idle => IconName::Copy,
             Self::Confirming => IconName::Check,
         }
+    }
+}
+
+/// A dialog's "Copy": the button that puts its text on the clipboard and shows its check. It is a
+/// view of its own, because a dialog is rebuilt from what is given to it and keeps no state.
+pub(crate) struct CopyTextButton {
+    selector: &'static str,
+    text: SharedString,
+    copied: Option<Confirmation<()>>,
+}
+
+impl CopyTextButton {
+    /// The button named `selector` that copies `text`.
+    pub(crate) fn new(selector: &'static str, text: SharedString) -> Self {
+        Self {
+            selector,
+            text,
+            copied: None,
+        }
+    }
+}
+
+impl Render for CopyTextButton {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.selector;
+        let state = CopyState::of(self.copied.as_ref().map(|copied| &copied.copy), &());
+        h_flex()
+            .debug_selector(|| selector.to_owned())
+            .child(
+                Button::new(selector)
+                    .icon(state.icon())
+                    .label(COPY)
+                    .on_click(cx.listener(|button, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(button.text.to_string()));
+                        confirm(button, |button| &mut button.copied, (), cx);
+                    })),
+            )
+            .when(state == CopyState::Confirming, |button| {
+                button.child(copied_status())
+            })
     }
 }
 

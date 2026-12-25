@@ -9,7 +9,7 @@ use adamantine_core::preset::RejectedPresetFile;
 use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
-    Anchor, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, FocusHandle, Global,
+    Anchor, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, FocusHandle, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
@@ -22,6 +22,7 @@ use gpui_component::{
 };
 
 use super::AppView;
+use crate::copy_feedback::CopyTextButton;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause};
 
@@ -588,13 +589,8 @@ fn open_report(
         title,
         body: report.clone(),
     });
+    let copy = cx.new(|_| CopyTextButton::new(FEEDBACK_REPORT_COPY_SELECTOR, report.clone()));
     window.open_dialog(cx, move |dialog, _, _| {
-        let copied = report.to_string();
-        let copy = Button::new(FEEDBACK_REPORT_COPY_SELECTOR)
-            .label("Copy")
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            });
         dialog
             .title(title)
             .child(
@@ -603,13 +599,7 @@ fn open_report(
                     .when_some(font.clone(), |body, font| body.font_family(font))
                     .child(report.clone()),
             )
-            .footer(
-                h_flex().justify_end().child(
-                    div()
-                        .debug_selector(|| FEEDBACK_REPORT_COPY_SELECTOR.to_owned())
-                        .child(copy),
-                ),
-            )
+            .footer(h_flex().justify_end().child(copy.clone()))
     });
 }
 
@@ -661,9 +651,7 @@ pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mu
 
 #[cfg(test)]
 mod tests {
-    use gpui::{
-        AppContext as _, Empty, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, size,
-    };
+    use gpui::{Empty, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, size};
     use gpui_component::Root;
 
     use super::*;

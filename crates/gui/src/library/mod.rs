@@ -70,7 +70,7 @@ use self::editing::{Arrival, BREADCRUMB_SELECTOR, Leave, OpenEditor};
 use self::editor::EditorId;
 use self::grid::{
     Activation, CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions,
-    render_card_grid,
+    picture_request, render_card_grid, request_pictures,
 };
 use self::importing::{HeldImport, OpenImport};
 use self::regex_editor::RegexDraft;
@@ -1077,6 +1077,9 @@ impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::of(window, cx);
         self.adapt_layout(layout, window, cx);
+        // The details can show a card that the grid does not draw.
+        let selected = self.selected().and_then(picture_request);
+        request_pictures(self, selected.into_iter().collect(), cx);
 
         let overlay = self.drop_overlay(window, cx);
         let (header, body) = match (&self.editor, &self.import) {

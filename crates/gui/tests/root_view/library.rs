@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_app::data_dir::set_up_plaintext;
+use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::regex_rules::Target as RuleTarget;
@@ -18,7 +19,8 @@ use adamantine_gui::app_view::{
     AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REVEAL_SELECTOR, FeedbackText,
     observe_path_reveals,
 };
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::composer_chips::{PROMPT_CHIP_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR};
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_SAVE_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::Act;
@@ -48,6 +50,7 @@ use gpui::{
 use gpui_component::Theme;
 use uuid::Uuid;
 
+use crate::composer_chips::GRACE_CARD;
 use crate::support::*;
 
 fn many_characters_startup(count: usize) -> Startup {
@@ -1532,6 +1535,58 @@ async fn a_card_whose_picture_cannot_be_read_ends_in_its_initials(cx: &mut TestA
     settle_stored_work(&mut visual);
 
     assert!(card_shows_initials(&mut visual, grace));
+}
+
+/// An edit begun outside the Library ends in a list that does not scroll to the card it selects.
+#[gpui::test]
+async fn the_details_show_the_picture_of_a_card_the_grid_does_not_draw(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    drop(many_characters_startup(60));
+    let grace = {
+        let mut db = stored_database();
+        let grace = import_card(&db, GRACE_CARD);
+        db.set_character_picture(
+            &grace,
+            include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+        )
+        .expect("the picture is stored");
+        sessions_store::create_chat(
+            &mut db,
+            &NewChat {
+                character: &grace,
+                persona: None,
+                sampling_preset: DEFAULT_SAMPLING_PRESET_ID,
+            },
+        )
+        .expect("a session is created");
+        grace
+    };
+    let startup = launch::acquire(&Target::explicit(&adamantine_config::data_dir()));
+    let (window, view) = open_app_with(cx, Config::default(), startup);
+    cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    allow_library_reads(&visual);
+
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
+    settle_stored_work(&mut visual);
+    keys(&mut visual, "ctrl-a");
+    type_into_focus(&mut visual, "Grace Hopper II");
+    click(&mut visual, EDITOR_BACK_SELECTOR);
+    click(&mut visual, UNSAVED_SAVE_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(
+        selected_card(&view, &visual).as_deref(),
+        Some("Grace Hopper II")
+    );
+    let card = leak(object_selector(Kind::Character, grace.uuid()));
+    assert_eq!(rendered(&mut visual, card), None, "the grid draws others");
+    let shown = library(&view, &visual).read_with(&visual, |library, _| {
+        library.picture(&PortraitId::Character(grace)).is_some()
+    });
+    assert!(shown);
 }
 
 #[gpui::test]

@@ -811,7 +811,7 @@ async fn a_preset_created_in_the_library_can_be_chosen_from_the_chip(cx: &mut Te
 }
 
 const MUSE_BODY: &str = "Be poetic.";
-const GRACE_CARD: &str = r#"{"spec": "chara_card_v2", "data": {
+pub(crate) const GRACE_CARD: &str = r#"{"spec": "chara_card_v2", "data": {
     "name": "Grace Hopper",
     "description": "{{char}} wrote the first compiler.",
     "system_prompt": "Only Grace speaks."

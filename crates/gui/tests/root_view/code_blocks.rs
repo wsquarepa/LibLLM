@@ -175,7 +175,7 @@ async fn the_menu_of_a_message_with_several_blocks_lists_each_in_a_submenu(
 
     assert_eq!(
         chat_value(&view, &visual, |chat, _| chat.code_copy_labels(1)),
-        ["1 · python · 1 line", "2 · rust · 1 line", "3 · 2 lines"]
+        ["1. python, 1 line", "2. rust, 1 line", "3. 2 lines"]
     );
     focus_message(&mut visual, 1);
     keys(&mut visual, "shift-f10");

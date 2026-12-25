@@ -26,34 +26,35 @@ pub const MACRO: CommandInfo = CommandInfo {
     action: Action::Macro,
     name: "/macro",
     aliases: &["/m"],
-    description: "Run a user-defined macro",
+    description: "Run a macro",
 };
 
+/// Every command, in the order a bare slash lists them: the two that act on the last reply first.
 pub const COMMANDS: &[CommandInfo] = &[
-    CommandInfo {
-        action: Action::NewChat,
-        name: "/clear",
-        aliases: &[],
-        description: "Open the start screen",
-    },
     CommandInfo {
         action: Action::Retry,
         name: "/retry",
         aliases: &[],
-        description: "Regenerate last response (new branch)",
+        description: "Retry the last reply on a new branch",
     },
     CommandInfo {
         action: Action::Continue,
         name: "/continue",
         aliases: &["/cont"],
-        description: "Continue the last assistant response",
+        description: "Continue the last reply",
+    },
+    CommandInfo {
+        action: Action::NewChat,
+        name: "/clear",
+        aliases: &[],
+        description: "Start a new session",
     },
     MACRO,
     CommandInfo {
         action: Action::Next,
         name: "/next",
         aliases: &[],
-        description: "Let the cast speak again in a new round",
+        description: "Start a new round of replies",
     },
 ];
 
@@ -68,9 +69,10 @@ pub fn find(name: &str) -> Option<&'static CommandInfo> {
 ///
 /// A query that starts with a slash is a command name being typed: it matches the start of a name
 /// or alias. Any other query matches the start of a name or alias without its slash, as the slash
-/// form would, and also any part of a description, ignoring case. An empty query matches every
-/// command. Name and alias matches come first, shortest matching name first, and commands matched
-/// only by their description follow in the order of [`COMMANDS`].
+/// form would, and also any part of a description, ignoring case. An empty query or a bare slash
+/// matches every command, in the order of [`COMMANDS`]. Otherwise name and alias matches come
+/// first, shortest matching name first, and commands matched only by their description follow in
+/// the order of [`COMMANDS`].
 pub fn matching_commands(query: &str) -> Vec<&'static CommandInfo> {
     let (stem, description_query) = match query.strip_prefix('/') {
         Some(stem) => (stem.to_owned(), None),
@@ -79,6 +81,9 @@ pub fn matching_commands(query: &str) -> Vec<&'static CommandInfo> {
             (lowercase.clone(), Some(lowercase))
         }
     };
+    if stem.is_empty() {
+        return COMMANDS.iter().collect();
+    }
     let mut matches: Vec<(usize, &'static CommandInfo)> = COMMANDS
         .iter()
         .filter_map(|command| {
@@ -156,7 +161,7 @@ mod tests {
     #[test]
     fn the_list_is_the_five_commands_the_chat_runs() {
         let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
-        assert_eq!(names, ["/clear", "/retry", "/continue", "/macro", "/next"]);
+        assert_eq!(names, ["/retry", "/continue", "/clear", "/macro", "/next"]);
     }
 
     #[test]
@@ -216,6 +221,15 @@ mod tests {
         assert_eq!(all.len(), COMMANDS.len());
     }
 
+    /// The order of a bare slash decides the row that Enter takes first.
+    #[test]
+    fn a_bare_slash_lists_the_commands_in_their_own_order() {
+        assert_eq!(
+            matched_names("/"),
+            ["/retry", "/continue", "/clear", "/macro", "/next"]
+        );
+    }
+
     #[test]
     fn matching_commands_shorter_first() {
         let matches = matching_commands("/c");
@@ -239,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_bare_query_also_matches_descriptions_ignoring_case() {
-        assert_eq!(matched_names("START screen"), ["/clear"]);
+        assert_eq!(matched_names("NEW session"), ["/clear"]);
     }
 
     #[test]
@@ -249,7 +263,7 @@ mod tests {
 
     #[test]
     fn name_matches_rank_before_description_matches() {
-        assert_eq!(matched_names("re"), ["/retry", "/clear", "/continue"]);
+        assert_eq!(matched_names("re"), ["/retry", "/continue", "/next"]);
     }
 
     #[test]

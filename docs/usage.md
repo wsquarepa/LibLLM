@@ -82,13 +82,13 @@ Deleting a persona removes its picture and description for good. Existing sessio
 For a group, the last step also sets each member's talkativeness, the speaker mode (By talkativeness, Weighted random, Round robin or Directed) and an optional scenario. After each message the members reply one at a time, each under their own name and portrait, until the mode hands the turn back. Stop ends the whole run of replies.
 
 - Type `@` and a name to have that member reply, with or without a message.
-- `/next` lets the members keep talking without writing anything.
+- `/next` lets the members keep talking without writing anything. A Directed group picks nobody, so its command list leaves `/next` out.
 - When nobody can reply on their own, a **Who speaks next?** banner offers a button per member.
 - The group keeps its cast, talkativeness, speaker mode and scenario from creation because its history was written under those settings. Deleting a character removes them from group casts. When one member is more likely to reply than the others, the line under the composer names them.
 
 ## Writing Messages
 
-The line under the composer says what Enter does now, such as send, save an open edit, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
+The line under the composer says what Enter does now, such as send, save an open edit, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays. Pressing Enter then marks that line, or shows a note over the composer when there is more to say than the line holds.
 
 A message that is not sent belongs to its session, or to the start screen. It waits there, with its files, while you look at another session. It is not stored, so closing the window over one asks first and says where it is. The same question names an edit or a reply that is not saved. When a restored or replaced database no longer has the open session, its message moves to the start screen. If another message waits there, it is shown in a notification instead, like the messages of other sessions that are gone.
 

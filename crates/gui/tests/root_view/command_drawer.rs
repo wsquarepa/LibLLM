@@ -168,7 +168,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     for (text, expected, matched_through) in [
         ("/ret", "/retry", "a name"),
         ("/cont", "/continue", "an alias"),
-        ("/SCREEN", "/clear", "a description, in any case"),
+        ("/SESSION", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
         assert_eq!(
@@ -200,7 +200,7 @@ fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestCo
     let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &messages);
     open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "res");
+    type_into_focus(&mut visual, "re");
     assert_eq!(
         drawer_commands(&view, &visual)[..2],
         ["/retry", "/continue"]
@@ -386,7 +386,7 @@ async fn the_drawer_highlights_the_current_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     open_drawer_with_keys(&view, &mut visual);
-    type_into_focus(&mut visual, "res");
+    type_into_focus(&mut visual, "re");
     let accent = visual.update(|_, cx| Theme::global(cx).accent);
 
     for (keys, current) in [
@@ -1161,8 +1161,8 @@ async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_t
 
     type_message(&mut visual, "/c");
 
-    let continue_row = "/continue, Continue the last assistant response".to_owned();
-    let clear_row = "/clear, Open the start screen".to_owned();
+    let continue_row = "/continue, Continue the last reply".to_owned();
+    let clear_row = "/clear, Start a new session".to_owned();
     assert_eq!(
         drawer_options(&view, &visual)[..2],
         [(continue_row.clone(), true), (clear_row.clone(), false)]

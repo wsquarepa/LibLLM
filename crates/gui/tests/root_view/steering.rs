@@ -17,8 +17,14 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
+const CAST_HEADING: &str = "Ask for a reply from";
+
 fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    drawer_rows(view, visual, "Characters")
+    listed_under(view, visual, CAST_HEADING)
+}
+
+fn listed_under(view: &Entity<AppView>, visual: &VisualTestContext, heading: &str) -> Vec<String> {
+    drawer_rows(view, visual, heading)
         .into_iter()
         .map(|(name, _)| name)
         .collect()
@@ -401,14 +407,14 @@ async fn in_a_one_character_chat_choosing_the_mention_inserts_the_plain_name(
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
 
     type_message(&mut visual, "Hi @");
-    assert_eq!(mentions_listed(&view, &visual), [ADA]);
+    assert_eq!(listed_under(&view, &visual, "Characters"), [ADA]);
     assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     press_enter(&mut visual);
     visual.run_until_parked();
 
     assert_eq!(composer_text(&view, &visual), "Hi Ada Lovelace ");
     assert_eq!(mention_chip(&view, &visual), None);
-    assert!(mentions_listed(&view, &visual).is_empty());
+    assert!(listed_under(&view, &visual, "Characters").is_empty());
 }
 
 #[gpui::test]
@@ -426,6 +432,24 @@ async fn next_is_listed_in_the_command_drawer_of_a_group(cx: &mut TestAppContext
     type_message(&mut visual, "/");
 
     assert!(drawer_commands(&view, &visual).contains(&"/next"));
+}
+
+#[gpui::test]
+async fn next_is_not_listed_in_the_command_drawer_of_a_directed_group(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        directed(),
+        &[],
+        None,
+    );
+
+    type_message(&mut visual, "/");
+
+    assert!(!drawer_commands(&view, &visual).is_empty());
+    assert!(!drawer_commands(&view, &visual).contains(&"/next"));
 }
 
 #[gpui::test]
@@ -524,8 +548,8 @@ async fn the_mention_drawer_announces_each_row_and_which_one_enter_takes(cx: &mu
 
     let options = |selected_ada: bool| {
         vec![
-            ("Ada Lovelace, Asks for a reply".to_owned(), selected_ada),
-            ("Bob Builder, Asks for a reply".to_owned(), !selected_ada),
+            (ADA.to_owned(), selected_ada),
+            (BOB.to_owned(), !selected_ada),
         ]
     };
     assert_eq!(drawer_options(&view, &visual), options(true));

@@ -341,10 +341,9 @@ async fn the_shortcut_lists_the_commands_over_a_message_and_keeps_it(cx: &mut Te
     press(&mut visual, OPEN_COMMAND_DRAWER_KEYS);
     assert_eq!(
         drawer_commands(&view, &visual),
-        ["/continue", "/clear", "/retry"],
+        ["/retry", "/continue", "/clear"],
         "a Macro is typed in the composer"
     );
-    press(&mut visual, "up");
     assert_eq!(send_hint(&view, &visual), "Enter to retry the reply");
     press(&mut visual, "tab");
     wait_for_idle_chat(&view, &mut visual);

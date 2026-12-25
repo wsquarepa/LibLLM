@@ -11,8 +11,8 @@ pub fn group_only(command: &CommandInfo) -> bool {
 
 pub(crate) fn icon_for(action: Action) -> IconName {
     match action {
-        Action::NewChat => IconName::SquarePen,
-        Action::Retry => IconName::RotateCcw,
+        Action::NewChat => IconName::Plus,
+        Action::Retry => IconName::RotateCw,
         Action::Continue => IconName::StepForward,
         Action::Macro => IconName::SquareTerminal,
         Action::Next => IconName::SkipForward,

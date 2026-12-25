@@ -544,7 +544,7 @@ impl AppView {
         let Some(client) = self.client(cx).cloned() else {
             return;
         };
-        modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
+        let tested = modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
         let url = client.shown_models_url();
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
@@ -552,7 +552,9 @@ impl AppView {
                 url,
                 reason: error_chain(&error),
             });
-            modal.update(cx, |modal, cx| modal.finish_connection_test(report, cx));
+            modal.update(cx, |modal, cx| {
+                modal.finish_connection_test(&tested, report, cx);
+            });
         })
         .detach();
     }

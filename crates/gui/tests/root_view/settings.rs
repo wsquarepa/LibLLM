@@ -1196,6 +1196,60 @@ async fn test_connection_reports_the_model_on_success(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_test_result_goes_once_the_settings_it_tested_are_no_longer_in_use(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, models_response());
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    let result = test_the_connection(&view, &mut visual);
+    let shown = |visual: &VisualTestContext| {
+        settings_modal(&view, visual).read_with(visual, |s, _| s.connection_test().clone())
+    };
+
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), "http://other.test");
+    assert_eq!(shown(&visual), result, "nothing is saved yet");
+    click(&mut visual, TLS_SELECTOR);
+
+    assert_eq!(shown(&visual), ConnectionTest::Idle);
+}
+
+#[gpui::test]
+async fn a_test_still_running_with_old_settings_is_dropped(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let delay = std::time::Duration::from_millis(300);
+    mock_models(&runtime, &server, models_response().set_delay(delay));
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Running
+    );
+
+    click(&mut visual, TLS_SELECTOR);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Idle,
+        "Test can be pressed again"
+    );
+    // Long enough for the delayed answer to arrive.
+    std::thread::sleep(delay * 4);
+    visual.run_until_parked();
+
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Idle
+    );
+}
+
+#[gpui::test]
 async fn test_connection_reports_the_url_and_status_on_failure(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());

@@ -34,7 +34,7 @@ use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
-    NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
+    Connection, NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
 };
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
@@ -535,6 +535,8 @@ pub struct SettingsModal {
     dismissed_templates: Option<u64>,
     about: About,
     test: ConnectionTest,
+    /// The connection settings that `test` is about, unless it is [`ConnectionTest::Idle`].
+    tested: Option<Connection>,
     os_sign_in: OsSignIn,
     /// Whether the directory has a passkey, which its row and some backup facts depend on.
     encrypted: bool,
@@ -677,6 +679,7 @@ impl SettingsModal {
             dismissed_templates: None,
             about,
             test: ConnectionTest::Idle,
+            tested: None,
             os_sign_in: OsSignIn::default(),
             encrypted: directory == DataDirState::Encrypted,
             passkey_form: None,
@@ -969,6 +972,11 @@ impl SettingsModal {
                 entry.show(saved, window, cx);
             }
         }
+        let in_use = self.settings.read(cx).connection();
+        if self.tested.as_ref().is_some_and(|tested| tested != in_use) {
+            self.tested = None;
+            self.test = ConnectionTest::Idle;
+        }
         let saved = self.saved(cx).clone();
         self.show_chosen_persona(window, cx);
         self.show_chosen_theme(window, cx);
@@ -1255,19 +1263,27 @@ impl SettingsModal {
         entry.refusal.as_ref()
     }
 
-    pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {
+    /// Shows a test of the connection settings in use as running, and returns them.
+    pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) -> Connection {
         self.begin_row(Row::TestConnection, cx);
         self.test = ConnectionTest::Running;
+        let tested = self.settings.read(cx).connection().clone();
+        self.tested = Some(tested.clone());
         cx.notify();
+        tested
     }
 
+    /// Shows the `report` of the test of `tested`, unless those settings are no longer in use.
     pub(crate) fn finish_connection_test(
         &mut self,
+        tested: &Connection,
         report: ConnectionReport,
         cx: &mut Context<Self>,
     ) {
-        self.test = ConnectionTest::Done(report);
-        cx.notify();
+        if self.tested.as_ref() == Some(tested) {
+            self.test = ConnectionTest::Done(report);
+            cx.notify();
+        }
     }
 
     /// The changes that save the inputs that hold text of the user's own.

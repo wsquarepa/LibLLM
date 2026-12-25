@@ -6,7 +6,7 @@ use std::path::Path;
 
 use adamantine_core::config::BackupConfig;
 use adamantine_core::text::error_chain;
-use chrono::{Datelike, Duration, IsoWeek, Utc};
+use chrono::{DateTime, Datelike, Duration, IsoWeek, Utc};
 
 use crate::error::{BackupError, Result};
 use crate::index::{BackupEntry, BackupIndex, Point, save_index};
@@ -25,8 +25,8 @@ use crate::verify::check_point_file;
 /// schedule chooses neither it nor any diff built on it.
 ///
 /// Any other entry is kept, since a good copy of its file or of its base may be put back, but it
-/// never takes a period from a point that can be restored. `is_usable` is not asked about points
-/// younger than keep_all_days, which are kept either way.
+/// never takes a period from a point that can be restored. `is_usable` may read whole files, so it
+/// is asked only about points that share their period: any other is kept either way.
 fn compute_prunable_entries(
     index: &BackupIndex,
     config: &BackupConfig,
@@ -43,28 +43,45 @@ fn compute_prunable_entries(
         Weekly(i32, IsoWeek), // (iso_year, iso_week)
         Monthly(i32, u32),    // (year, month)
     }
+    let thinned_period = |created_at: DateTime<Utc>| {
+        if created_at >= keep_all_cutoff {
+            None
+        } else if created_at >= keep_daily_cutoff {
+            Some(PeriodKey::Daily(created_at.year(), created_at.ordinal()))
+        } else if created_at >= keep_weekly_cutoff {
+            let iso = created_at.iso_week();
+            Some(PeriodKey::Weekly(iso.year(), iso))
+        } else {
+            Some(PeriodKey::Monthly(created_at.year(), created_at.month()))
+        }
+    };
 
-    let mut newest_first: Vec<&BackupEntry> = index.entries.iter().collect();
-    newest_first.sort_by_key(|entry| Reverse(entry.created_at));
+    let mut newest_first: Vec<(&BackupEntry, Option<Point<'_>>)> = index
+        .entries
+        .iter()
+        .map(|entry| (entry, index.point(&entry.id).ok()))
+        .collect();
+    newest_first.sort_by_key(|(entry, _)| Reverse(entry.created_at));
+
+    let mut points_in_period: HashMap<PeriodKey, usize> = HashMap::new();
+    for (entry, _) in newest_first.iter().filter(|(_, point)| point.is_some()) {
+        if let Some(period) = thinned_period(entry.created_at) {
+            *points_in_period.entry(period).or_default() += 1;
+        }
+    }
 
     let mut covered_periods: HashSet<PeriodKey> = HashSet::new();
     let mut kept: HashSet<&str> = HashSet::new();
-    for entry in newest_first {
-        let Ok(point) = index.point(&entry.id) else {
+    for (entry, point) in newest_first {
+        let Some(point) = point else {
             kept.insert(&entry.id);
             continue;
         };
-
-        let created_at = entry.created_at;
-        let chosen = if created_at >= keep_all_cutoff || !is_usable(point) {
-            true
-        } else if created_at >= keep_daily_cutoff {
-            covered_periods.insert(PeriodKey::Daily(created_at.year(), created_at.ordinal()))
-        } else if created_at >= keep_weekly_cutoff {
-            let iso = created_at.iso_week();
-            covered_periods.insert(PeriodKey::Weekly(iso.year(), iso))
-        } else {
-            covered_periods.insert(PeriodKey::Monthly(created_at.year(), created_at.month()))
+        let chosen = match thinned_period(entry.created_at) {
+            Some(period) if points_in_period[&period] > 1 => {
+                !is_usable(point) || covered_periods.insert(period)
+            }
+            _ => true,
         };
         if chosen {
             kept.extend(point.entries().map(|needed| needed.id.as_str()));
@@ -138,7 +155,6 @@ fn is_intact(backups_dir: &Path, entry: &BackupEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, Duration, Utc};
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
     use tempfile::TempDir;
@@ -330,6 +346,29 @@ mod tests {
         });
 
         assert_eq!(prunable, ["oldest"]);
+    }
+
+    #[test]
+    fn only_points_that_share_a_period_are_checked() {
+        let day = |ago| {
+            let date = (Utc::now() - Duration::days(ago)).date_naive();
+            date.and_hms_opt(12, 0, 0).unwrap().and_utc()
+        };
+        let index = index_of(&[
+            ("alone", None, day(12)),
+            ("earlier", None, day(10)),
+            ("later", None, day(10) + Duration::hours(1)),
+            ("recent", None, day(1)),
+        ]);
+        let mut checked = Vec::new();
+
+        let prunable = compute_prunable_entries(&index, &default_config(), |point| {
+            checked.push(point.entry().id.clone());
+            true
+        });
+
+        assert_eq!(prunable, ["earlier"]);
+        assert_eq!(checked, ["later", "earlier"]);
     }
 
     /// 1 to 20 points over 400 days, oldest first. About 1 in 5 is a base, 1 in 10 a diff whose

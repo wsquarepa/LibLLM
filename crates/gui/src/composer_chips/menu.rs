@@ -458,36 +458,42 @@ fn shell(menu: &Menu, view: &MenuView, chips: &WeakEntity<ComposerChips>, cx: &A
     };
     let previous = moving(CursorDirection::Previous);
     let next = moving(CursorDirection::Next);
-    let leaving = |event: fn(&ComposerChips, &App) -> Option<ChipEvent>| {
+    // The author's note and its depth keep these keys: they are about its text, not about a row.
+    let outside_note = |act: fn(&mut ComposerChips, &mut Window, &mut Context<ComposerChips>)| {
         let chips = chips.clone();
         move |window: &mut Window, cx: &mut App| {
-            let event = chips.read_with(cx, |chips, cx| {
-                if chips.note_fields_focused(window, cx) {
-                    None
-                } else {
-                    event(chips, cx)
-                }
-            });
-            if let Ok(Some(event)) = event {
-                leave_for(&chips, event, window, cx);
-            }
+            chips
+                .update(cx, |chips, cx| {
+                    if !chips.note_fields_focused(window, cx) {
+                        act(chips, window, cx);
+                    }
+                })
+                .ok();
         }
     };
-    let edit = leaving(ComposerChips::highlighted_edit);
-    let duplicate = leaving(ComposerChips::highlighted_duplicate);
-    let new = leaving(ComposerChips::new_event);
-    let choosing = chips.clone();
+    let choose = outside_note(ComposerChips::choose_highlighted);
+    let edit = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.highlighted_edit(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
+    let duplicate = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.highlighted_duplicate(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
+    let new = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.new_event(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
 
     v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
         .on_action(move |_: &PreviousItem, _, cx| previous(cx))
         .on_action(move |_: &NextItem, _, cx| next(cx))
-        .on_action(move |_: &ActivateItem, window, cx| {
-            choosing
-                .update(cx, |chips, cx| chips.choose_highlighted(window, cx))
-                .ok();
-        })
+        .on_action(move |_: &ActivateItem, window, cx| choose(window, cx))
         .on_action(move |_: &EditItem, window, cx| edit(window, cx))
         .on_action(move |_: &DuplicateItem, window, cx| duplicate(window, cx))
         .on_action(move |_: &NewItem, window, cx| new(window, cx))

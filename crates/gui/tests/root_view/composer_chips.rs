@@ -1346,6 +1346,11 @@ async fn row_shortcuts_do_nothing_while_the_note_or_its_depth_is_edited(cx: &mut
             assert!(library_closed(&view, &visual), "{keys} in {field}");
         }
     }
+    let prompt = chip_label(&view, &visual, ChipKind::Prompt);
+    click(&mut visual, PROMPT_DEPTH_SELECTOR);
+    press(&mut visual, "enter");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), prompt);
 
     click(&mut visual, PROMPT_NOTE_EXPAND_SELECTOR);
     click(&mut visual, PROMPT_NOTE_SELECTOR);

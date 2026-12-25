@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use adamantine_app::characters::{self, CharacterUsage, PersonaUsage};
+use adamantine_app::preset_store::{self, Origin};
+use adamantine_app::system_prompts;
 use adamantine_app::worldbooks::{self, WorldBookSummary};
-use adamantine_app::{preset_store, system_prompts};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{NamedPreset as _, PresetKind};
 use adamantine_storage::db::Database;
@@ -40,10 +41,8 @@ pub(super) fn deletion_question(
         }
         ItemId::Row(RowItem::GlobalPreset(kind, id)) => with_preset_kind!(kind, T => {
             let entries = preset_store::list::<T>(db)?;
-            let name_of = |id| {
-                let entry = entries.iter().find(|entry| entry.id == id)?;
-                Some(entry.preset.name())
-            };
+            let entry_of = |id| entries.iter().find(|entry| entry.id == id);
+            let name_of = |id| entry_of(id).map(|entry| entry.preset.name());
             let fallback = (preset_store::settings_default(
                 *kind,
                 entries.iter().map(|entry| entry.id),
@@ -51,7 +50,8 @@ pub(super) fn deletion_question(
             ) == *id)
                 .then(|| name_of(T::DEFAULT_ID))
                 .flatten();
-            global_preset_question(*kind, name_of(*id).context(NOT_STORED)?, fallback)
+            let entry = entry_of(*id).context(NOT_STORED)?;
+            global_preset_question(*kind, entry.preset.name(), entry.origin, fallback)
         }),
         ItemId::SystemPrompt(id) => {
             let entries = system_prompts::list(db)?;
@@ -145,12 +145,25 @@ fn sampling_preset_question(name: &str, sessions: usize) -> String {
     format!("Delete the sampling preset \"{name}\"?{moved} This cannot be undone.")
 }
 
-/// `fallback` takes the place of the preset that Settings uses.
-fn global_preset_question(kind: PresetKind, name: &str, fallback: Option<&str>) -> String {
+/// `origin` says what of the preset can be had again, and `fallback` takes the place of the preset
+/// that Settings uses.
+fn global_preset_question(
+    kind: PresetKind,
+    name: &str,
+    origin: Origin,
+    fallback: Option<&str>,
+) -> String {
     let fallback = fallback.map_or_else(String::new, |fallback| {
         format!(" It is the default in Settings; the default becomes \"{fallback}\".")
     });
-    format!("Delete the {kind} preset \"{name}\"?{fallback} This cannot be undone.")
+    let recovery = match origin {
+        Origin::BuiltIn => "You can restore it later.",
+        Origin::EditedBuiltIn => {
+            "You can restore the original later, but your changes to it are lost."
+        }
+        Origin::Authored => "This cannot be undone.",
+    };
+    format!("Delete the {kind} preset \"{name}\"?{fallback} {recovery}")
 }
 
 fn system_prompt_question(name: &str, sessions: usize) -> String {
@@ -271,11 +284,20 @@ mod tests {
                  This cannot be undone.",
             ),
             (
-                global_preset_question(instruct, "Mine", None),
+                global_preset_question(instruct, "Mine", Origin::Authored, None),
                 "Delete the instruct preset \"Mine\"? This cannot be undone.",
             ),
             (
-                global_preset_question(instruct, "Mine", Some("ChatML")),
+                global_preset_question(instruct, "Alpaca", Origin::BuiltIn, None),
+                "Delete the instruct preset \"Alpaca\"? You can restore it later.",
+            ),
+            (
+                global_preset_question(instruct, "Alpaca", Origin::EditedBuiltIn, None),
+                "Delete the instruct preset \"Alpaca\"? You can restore the original later, but \
+                 your changes to it are lost.",
+            ),
+            (
+                global_preset_question(instruct, "Mine", Origin::Authored, Some("ChatML")),
                 "Delete the instruct preset \"Mine\"? It is the default in Settings; the default \
                  becomes \"ChatML\". This cannot be undone.",
             ),

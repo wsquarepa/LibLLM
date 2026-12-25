@@ -79,6 +79,13 @@ const EDIT_COPY_IN_LIBRARY: &str = "Edit a copy in the Library";
 const LOCKED_PRESET: &str = "A locked preset cannot be edited";
 const NO_PERSONA_TO_EDIT: &str = "Choose a persona to edit it";
 
+/// How far above the top of its title a row with only a title starts the box of its control, so
+/// that both are centred on one line. Such a row keeps room for a reason under the title, which
+/// would otherwise be centred along with it.
+fn control_lift() -> Pixels {
+    (CONTROL_HEIGHT - BASE_LINE_HEIGHT) / 2.
+}
+
 /// Whether a row is divided from the one below it.
 #[derive(Clone, Copy)]
 pub(super) enum Divider {
@@ -142,11 +149,17 @@ fn line(
 ) -> gpui::Div {
     let title = title.into();
     let selected = title.clone();
+    let title_only = description.as_ref().is_some_and(|text| text.is_empty());
+    let lift = control_lift();
     h_flex()
         .w_full()
         .flex_wrap()
         .gap_x(ROW_GAP)
         .gap_y(ROW_WRAP_GAP)
+        // The lift is given back between the lines, so that a wrapped control keeps its gap.
+        .when(title_only, |row| {
+            row.items_start().gap_y(ROW_WRAP_GAP + lift)
+        })
         .py(ROW_PADDING_Y)
         .border_b(ROW_DIVIDER)
         .border_color(match divider {
@@ -186,7 +199,15 @@ fn line(
                 }))
                 .children(note),
         )
-        .child(div().max_w_full().flex_shrink_0().child(control))
+        .child(
+            div()
+                .max_w_full()
+                .flex_shrink_0()
+                .when(title_only, |boxed| {
+                    boxed.flex().items_center().h(CONTROL_HEIGHT).mt(-lift)
+                })
+                .child(control),
+        )
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
@@ -696,7 +717,14 @@ impl SettingsModal {
             Row::Prompt(kind) => {
                 let setting = TextSetting::Prompt(kind);
                 let area = self.text_control(setting, relative(1.), title, disabled);
-                Some(div().w_full().child(area))
+                // Under a title alone, the gap between lines also gives back the lift.
+                let below_title = description.as_ref().is_some_and(|text| text.is_empty());
+                Some(
+                    div()
+                        .w_full()
+                        .when(below_title, |boxed| boxed.mt(-control_lift()))
+                        .child(area),
+                )
             }
             _ => None,
         };

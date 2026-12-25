@@ -25,17 +25,17 @@ use adamantine_gui::library::persona_editor::PersonaEditor;
 use adamantine_gui::library::reasoning_editor::ReasoningEditor;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,
-    ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
-    DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
-    RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR,
-    SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
-    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    chat_width_option_selector, default_persona_option_selector, number_selector,
-    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
-    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    section_selector, settings_row_selector, settings_status_details_selector,
-    settings_status_selector, theme_option_selector,
+    BACK_UP_NOW_SELECTOR, BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR,
+    CONDENSING_ENABLED_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
+    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
+    FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row,
+    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
+    Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR,
+    THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector, default_persona_option_selector,
+    number_selector, option_title_selector, preset_edit_selector, preset_option_selector,
+    preset_select_selector, preset_unresolved_selector, prompt_expand_selector,
+    prompt_reset_selector, prompt_selector, section_selector, settings_row_selector,
+    settings_status_details_selector, settings_status_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -458,6 +458,65 @@ async fn a_wrapped_control_stands_clear_of_its_text_and_a_result_starts_where_th
         button.top() - status.top(),
         description.size.height + px(8.)
     );
+}
+
+#[gpui::test]
+async fn a_control_of_a_row_with_only_a_title_is_level_with_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    let levels = |visual: &mut VisualTestContext, title: &str, control: &'static str| {
+        let title = bounds_of(visual, leak(format!("settings-title-{title}")));
+        let control = bounds_of(visual, control);
+        let apart = control.center().y - title.center().y;
+        assert!(apart.abs() <= px(0.5), "{title:?} {control:?}");
+    };
+
+    open_settings_at(&mut visual, Section::Connection);
+    levels(&mut visual, "Test connection", TEST_CONNECTION_SELECTOR);
+    choose_auth(&mut visual, AuthKind::Basic);
+    levels(&mut visual, "Username", Field::BasicUsername.selector());
+    click(&mut visual, section_selector(Section::DataSecurity));
+    levels(&mut visual, "Back up now", BACK_UP_NOW_SELECTOR);
+    click(&mut visual, section_selector(Section::Generation));
+    scroll_settings_to(&mut visual, per_file);
+    levels(&mut visual, "Per-file limit (KB)", per_file);
+
+    // Nothing moves for the reason that comes to stand under the title.
+    let row = leak(settings_row_selector(Row::Number(
+        NumberSetting::PerFileBytes,
+    )));
+    let before = (
+        bounds_of(&mut visual, row),
+        bounds_of(&mut visual, per_file),
+    );
+    type_into(&mut visual, per_file, "abc");
+    let status = settings_status_selector(Row::Number(NumberSetting::PerFileBytes));
+    assert!(rendered(&mut visual, leak(status)).is_some());
+    assert_eq!(
+        (
+            bounds_of(&mut visual, row),
+            bounds_of(&mut visual, per_file)
+        ),
+        before
+    );
+}
+
+#[gpui::test]
+async fn a_wrapped_control_under_a_title_stands_clear_of_the_room_for_a_reason(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    resize_to_minimum(&mut visual);
+    open_settings_at(&mut visual, Section::Generation);
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    scroll_settings_to(&mut visual, per_file);
+
+    let title = bounds_of(&mut visual, "settings-title-Per-file limit (KB)");
+    let input = bounds_of(&mut visual, per_file);
+    let room = px(2.) + px(18.);
+    assert_eq!(input.top() - (title.bottom() + room), px(8.));
 }
 
 #[gpui::test]

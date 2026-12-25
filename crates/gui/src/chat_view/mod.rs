@@ -80,10 +80,10 @@ pub use self::summary_row::{
 };
 pub use self::template_banner::TemplateBannerAction;
 pub(crate) use self::turn::MESSAGE_NOT_SENT;
-pub(crate) use self::unsaved::CloseRefusal;
+use self::unsaved::Progress;
+pub(crate) use self::unsaved::Unkept;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
-use self::unsaved::{Progress, Unsaved};
-use self::unsent::{AtRisk, Unsent};
+use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -855,8 +855,6 @@ struct Open {
     who_speaks_room: Pixels,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
-    /// What closing the window was refused for, each once.
-    refused_close: Vec<Unsaved>,
     editing: Option<Editing>,
     /// The rows of the list, the reply streaming in last, kept in step with the messages as the
     /// view renders.
@@ -939,8 +937,8 @@ pub struct ChatView {
     /// The session created from the start screen since that was last shown, which the message typed
     /// there goes along into.
     start_draft_for: Option<String>,
-    /// The unsent messages that a close of the window was last refused for.
-    close_refused_for: Vec<AtRisk>,
+    /// What the user agreed to lose with the window that is closing.
+    given_up: Unkept,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
@@ -1047,7 +1045,7 @@ impl ChatView {
             composer_edit: None,
             unsent: BTreeMap::new(),
             start_draft_for: None,
-            close_refused_for: Vec::new(),
+            given_up: Unkept::default(),
             composer,
             composer_rows: DOCKED_ROWS,
             send_with_enter: true,

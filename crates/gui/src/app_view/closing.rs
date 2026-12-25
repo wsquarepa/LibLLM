@@ -1,20 +1,22 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
+use std::rc::Rc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use adamantine_core::text::error_chain;
-use gpui::{App, Context, Div, ParentElement as _, SharedString, Styled as _, Window, div};
-use gpui_component::ActiveTheme as _;
+use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 
+use super::AppView;
+use super::feedback::{self, ReportAnswer};
 use super::work::EveryTime;
-use super::{AppView, feedback};
-use crate::chat_view::CloseRefusal;
+use crate::chat_view::Unkept;
+use crate::confirm;
 use crate::library::editing::Leave;
 
-const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the session. Closing the \
-    window again does not save it.";
+pub const CLOSE_WITHOUT_BACKUP_SELECTOR: &str = "close-without-backup";
 
 /// How far closing the window has got: the backup taken on the way out, or the writes a close
 /// without a backup waits for.
@@ -22,7 +24,7 @@ const HOW_TO_KEEP_UNSAVED: &str = "To keep it, choose Save or Send in the sessio
 pub(super) enum CloseProgress {
     NotStarted,
     BackingUp,
-    /// The backup was written or it failed; either way the next close request closes.
+    /// The backup was written, or the user goes without one; the next close request closes.
     BackupAttempted,
     /// No backup is taken and the close waits for the writes under way; the next close request
     /// closes at once.
@@ -50,9 +52,9 @@ impl CloseRequest {
 impl AppView {
     /// Whether the window may close now, which quits the app with it. Once a data
     /// directory has been unlocked, the first request takes the end-of-session backup instead and
-    /// closes when it is written. A backup that fails keeps the window open with a report, and
-    /// the next request closes without one. A request while the backup is still being written
-    /// closes at once, so a slow backup never holds the app open.
+    /// closes when it is written. A backup that fails keeps the window open with a report, which
+    /// offers to close without one. A request while the backup is still being written closes at
+    /// once, so a slow backup never holds the app open.
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
     /// for that one to end, with the window open, and a further request closes at once. No
@@ -67,7 +69,8 @@ impl AppView {
     /// taken, or, when none is, before the window closes, which then waits for the writes under
     /// way. A further request while it waits closes at once. An interactive request that finds an
     /// edit or a reply that is not stored on screen, or a message not sent anywhere, keeps the
-    /// window open once, so that it can be kept, and the next goes on without it.
+    /// window open and asks whether to discard it. Discarding makes the request again, which goes
+    /// on without what the question named and asks again about anything else.
     ///
     /// A changed Library draft comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
@@ -112,9 +115,9 @@ impl AppView {
         );
         if begins
             && !self.work.is_writing()
-            && let Some(refusal) = self.refused_for(request, cx)
+            && let Some(unkept) = self.unkept(request, cx)
         {
-            self.stay_open_for(refusal, window, cx);
+            self.stay_open_for(unkept, window, cx);
             return false;
         }
         match self.close_progress {
@@ -125,6 +128,12 @@ impl AppView {
             _ if self.input_blocked() => {
                 tracing::info!(request = ?request, result = "held", "app_view.close");
                 self.hold_close(request);
+                false
+            }
+            CloseProgress::BackingUp | CloseProgress::FinishingWrites
+                if let Some(unkept) = self.unkept(request, cx) =>
+            {
+                self.ask_to_discard(unkept, window, cx);
                 false
             }
             CloseProgress::BackingUp => {
@@ -184,46 +193,82 @@ impl AppView {
                     .is_some_and(|settings| settings.read(cx).holds_uncommitted_text()))
     }
 
-    /// Refuses `request` once for each edit or reply that is not stored, and once for the messages
-    /// not sent.
-    fn refused_for(
-        &mut self,
-        request: CloseRequest,
-        cx: &mut Context<Self>,
-    ) -> Option<CloseRefusal> {
-        (request == CloseRequest::Interactive)
-            .then(|| self.chat.update(cx, |chat, cx| chat.refuse_close(cx)))
-            .flatten()
+    /// What `request` would lose and has not asked about. A signal asks nothing.
+    fn unkept(&self, request: CloseRequest, cx: &App) -> Option<Unkept> {
+        match request {
+            CloseRequest::Interactive => self.chat.read(cx).unkept(self.work.is_writing(), cx),
+            CloseRequest::Signal => None,
+        }
     }
 
-    /// Says with `refusal` what the window stays open for. The next request starts over.
-    fn stay_open_for(
-        &mut self,
-        refusal: CloseRefusal,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Takes back a close that would lose `unkept`, and asks about it.
+    fn stay_open_for(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_open(cx);
+        self.ask_to_discard(unkept, window, cx);
+    }
+
+    /// Asks whether to close all the same, in place of what was asked about closing before.
+    fn ask_to_discard(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
-        self.close_progress = CloseProgress::NotStarted;
-        let (title, report) = match refusal {
-            CloseRefusal::Unsaved(unsaved) => (unsaved.title(), HOW_TO_KEEP_UNSAVED.to_owned()),
-            CloseRefusal::Unsent(sessions) => {
-                let places: Vec<String> = sessions
-                    .iter()
-                    .map(|session| self.place_of_message(session.as_deref(), cx))
-                    .collect();
-                let report = format!(
-                    "It was left {}. To keep it, send it there. Closing the window again \
-                     discards it.",
-                    places.join(" and ")
-                );
-                ("A message is not sent", report)
-            }
+        self.withdraw_close_dialog(window, cx);
+        let question = self.what_closing_discards(&unkept, cx);
+        let this = cx.weak_entity();
+        let discard = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |view, cx| {
+                view.chat.update(cx, |chat, _| chat.give_up(unkept.clone()));
+                view.close_window(window, cx);
+            })
+            .ok();
         };
-        self.stay_open(title, report.into(), window, cx);
+        let dialog = confirm::destructive_or_cancelled(
+            "Close the window",
+            question,
+            "Discard and close",
+            window,
+            cx,
+            discard,
+            |_, _| {},
+        );
+        self.close_dialog = Some(dialog);
     }
 
-    /// Where a report says that a message was left: in the session `id`, or on the start screen.
+    /// Closes the dialog a close request opened before, if it is still open, so that a further
+    /// request never puts a second one over it.
+    fn withdraw_close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.close_dialog.take() {
+            window.close_dialog_by_id(dialog, cx);
+        }
+    }
+
+    /// Names everything in `unkept` and where it was left.
+    fn what_closing_discards(&self, unkept: &Unkept, cx: &App) -> String {
+        let mut said: Vec<String> = unkept
+            .unsaved
+            .iter()
+            .map(|(session, unsaved)| {
+                let place = self.place_of_message(session.as_deref(), cx);
+                format!("The {} {place} is not saved.", unsaved.noun())
+            })
+            .collect();
+        let places: Vec<String> = unkept
+            .unsent_in()
+            .map(|session| self.place_of_message(session, cx))
+            .collect();
+        match places.as_slice() {
+            [] => {}
+            [place] => said.push(format!("The message {place} is not sent.")),
+            [places @ .., last] => said.push(format!(
+                "The messages {} and {last} are not sent.",
+                places.join(", ")
+            )),
+        }
+        let lost = unkept.unsaved.len() + places.len();
+        let them = if lost == 1 { "it" } else { "them" };
+        said.push(format!("Closing discards {them}."));
+        said.join(" ")
+    }
+
+    /// Where a message or an edit was left: in the session `id`, or on the start screen.
     pub(super) fn place_of_message(&self, id: Option<&str>, cx: &App) -> String {
         let Some(id) = id else {
             return "on the start screen".to_owned();
@@ -232,26 +277,55 @@ impl AppView {
         let listed = sidebar.sessions().iter().find(|session| session.id == id);
         listed.map_or_else(
             || "in a session that is not listed".to_owned(),
-            |session| format!("in \u{201c}{}\u{201d}", session.name),
+            |session| format!("in \"{}\"", session.name),
         )
     }
 
-    /// Takes back a close that cannot go through, and reports why. Call it with no data operation
-    /// held, since it reads the backup points again.
-    fn stay_open(
-        &mut self,
-        title: &'static str,
-        report: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Takes back a close that cannot go through, so that the next request starts over. Call it
+    /// with no data operation held, since it reads the backup points again.
+    fn stay_open(&mut self, cx: &mut Context<Self>) {
+        self.close_progress = CloseProgress::NotStarted;
         if let Some(availability) = &self.focus_availability {
             availability.resume();
         }
         // A Settings opened while the close waited left the point list unread.
         self.load_backup_points(cx);
-        feedback::show_report(title, report, window, cx);
         cx.notify();
+    }
+
+    /// Takes back a close whose backup failed for `error`, and offers to close without one, which
+    /// still loses nothing the user has not agreed to.
+    fn stay_open_without_backup(
+        &mut self,
+        error: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stay_open(cx);
+        self.withdraw_close_dialog(window, cx);
+        let given_up = self.chat.update(cx, |chat, _| chat.keep_all());
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |view, cx| {
+                view.chat
+                    .update(cx, |chat, _| chat.give_up(given_up.clone()));
+                view.close_progress = CloseProgress::BackupAttempted;
+                view.close_window(window, cx);
+            })
+            .ok();
+        };
+        let dialog = feedback::show_report_with_answer(
+            "The backup taken on closing failed",
+            format!("{error:#}").into(),
+            ReportAnswer {
+                label: "Close without a backup",
+                selector: CLOSE_WITHOUT_BACKUP_SELECTOR,
+                chosen: Rc::new(close),
+            },
+            window,
+            cx,
+        );
+        self.close_dialog = Some(dialog);
     }
 
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
@@ -376,8 +450,8 @@ impl AppView {
             cx.notify();
             return;
         }
-        match self.refused_for(request, cx) {
-            Some(refusal) => self.stay_open_for(refusal, window, cx),
+        match self.unkept(request, cx) {
+            Some(unkept) => self.stay_open_for(unkept, window, cx),
             None => window.remove_window(),
         }
     }
@@ -435,9 +509,9 @@ impl AppView {
             .held_close
             .take()
             .map_or(request, |held| request.joined(held));
-        if let Some(refusal) = self.refused_for(request, cx) {
+        if let Some(unkept) = self.unkept(request, cx) {
             drop(operation);
-            self.stay_open_for(refusal, window, cx);
+            self.stay_open_for(unkept, window, cx);
             return;
         }
         if self.backup_index_unavailable() {
@@ -506,13 +580,7 @@ impl AppView {
                     "app_view.close_backup"
                 );
                 if request == CloseRequest::Interactive {
-                    self.stay_open(
-                        "The backup taken on closing failed",
-                        format!("{error:#}\n\nClose the window again to quit without a backup.")
-                            .into(),
-                        window,
-                        cx,
-                    );
+                    self.stay_open_without_backup(&error, window, cx);
                     return;
                 }
             }

@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, message_selector,
+    ATTACH_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
+    message_selector,
 };
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::sidebar::{NEW_CHAT_SELECTOR, SidebarEvent, row_selector};
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
@@ -76,7 +78,7 @@ async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut T
 }
 
 #[gpui::test]
-async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_once(
+async fn closing_the_window_over_an_unsent_message_asks_until_the_user_discards_it(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -97,48 +99,99 @@ async fn closing_the_window_over_an_unsent_message_in_any_session_is_refused_onc
         visual.simulate_input("Renamed");
         press(&mut visual, "enter");
 
-        assert!(!visual.simulate_close());
-        wait_until(&mut visual, |visual| {
-            cx.update(|cx| cx.windows().is_empty())
-                || rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-        });
-
+        for _ in 0..2 {
+            assert!(!visual.simulate_close());
+            assert!(
+                !visual.simulate_close(),
+                "asking again asks the same question"
+            );
+            wait_until(&mut visual, |visual| {
+                rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
+            assert_eq!(
+                last_question(&feedback),
+                "The message in \"Renamed\" is not sent. Closing discards it."
+            );
+            click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+            assert!(!dialog_open(&mut visual), "{elsewhere}");
+        }
         assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{elsewhere}");
-        assert_report_text(
-            &feedback,
-            "A message is not sent",
-            &[
-                "\u{201c}Renamed\u{201d}",
-                "Closing the window again discards it.",
-            ],
-        );
-        assert!(!visual.simulate_close(), "the window waits for the backup");
+
+        assert!(!visual.simulate_close());
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     }
 }
 
 #[gpui::test]
-async fn a_close_refused_for_two_unsent_messages_goes_on_from_either_session(
+async fn the_closing_question_names_every_place_that_holds_an_unsent_message(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    let names: Vec<String> = stored_sessions()
+        .into_iter()
+        .map(|session| session.name)
+        .collect();
+    press_new_chat_button(&mut visual);
+    type_message(&mut visual, "Not sent");
     for id in &ids {
         click_row(&mut visual, id);
         type_message(&mut visual, "Not sent");
     }
+
     assert!(!visual.simulate_close());
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    press(&mut visual, "escape");
 
-    click_row(&mut visual, &ids[0]);
+    let asked = last_question(&feedback);
+    for name in names {
+        assert!(asked.contains(&format!("in \"{name}\"")), "{asked}");
+    }
+    assert!(asked.contains("on the start screen"), "{asked}");
+    assert!(
+        asked.ends_with("are not sent. Closing discards them."),
+        "{asked}"
+    );
+}
 
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+#[gpui::test]
+async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for asks_again in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        click_row(&mut visual, &ids[0]);
+        feedback.borrow_mut().clear();
+        let (release, holder) = hold_write_lock();
+        let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+        sidebar.update_in(&mut visual, |sidebar, window, cx| {
+            sidebar.begin_rename(&ids[0], window, cx);
+        });
+        visual.simulate_input("Renamed");
+        press_unsettled(&mut visual, "enter");
+        assert!(!visual.simulate_close(), "the window waits for the write");
+        click_unsettled(&mut visual, COMPOSER_SELECTOR);
+        type_text(&mut visual, "Not sent");
+        assert_eq!(last_question(&feedback), "");
+
+        if asks_again {
+            assert!(!visual.simulate_close(), "the window would lose a message");
+            assert!(!last_question(&feedback).is_empty());
+        }
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+        settle_stored_work(&mut visual);
+
+        wait_until(&mut visual, |_| !last_question(&feedback).is_empty());
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{asks_again}");
+        click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
 }
 
 #[gpui::test]
@@ -155,10 +208,7 @@ async fn the_unsent_message_of_a_deleted_session_goes_with_it(cx: &mut TestAppCo
         }
 
         ask_to_delete(&view, &mut visual, &ids[0]);
-        click(
-            &mut visual,
-            adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR,
-        );
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
         assert_eq!(open_id(&view, &visual).as_ref(), Some(&ids[1]));
         assert_eq!(composer_text(&view, &visual), "");
@@ -381,29 +431,4 @@ async fn a_first_send_that_fails_behind_another_session_says_where_the_message_i
         press_new_chat_button(&mut visual);
         assert_eq!(composer_text(&view, &visual), "Hello", "{turn:?}");
     }
-}
-
-#[gpui::test]
-async fn closing_the_window_names_the_start_screen_that_holds_an_unsent_message(
-    cx: &mut TestAppContext,
-) {
-    cx.executor().allow_parking();
-    let feedback = capture_feedback(cx);
-    let _data_dir = isolated_data_dir();
-    let (startup, ids) = two_chats();
-    let (_view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
-    press_new_chat_button(&mut visual);
-    type_message(&mut visual, "Not sent");
-    click_row(&mut visual, &ids[0]);
-
-    assert!(!visual.simulate_close());
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-
-    assert_report_text(
-        &feedback,
-        "A message is not sent",
-        &["It was left on the start screen. To keep it, send it there."],
-    );
 }

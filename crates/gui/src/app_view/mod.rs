@@ -73,6 +73,7 @@ use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
+pub use self::closing::CLOSE_WITHOUT_BACKUP_SELECTOR;
 use self::closing::{CloseProgress, CloseRequest};
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
@@ -270,6 +271,8 @@ pub struct AppView {
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
     close_progress: CloseProgress,
+    /// What the last close request asked or reported, which may be closed by now.
+    close_dialog: Option<DialogId>,
     /// A close requested while the database was lent, answered once it is back.
     held_close: Option<CloseRequest>,
     /// The reads and writes under way.
@@ -453,6 +456,7 @@ impl AppView {
             chat,
             pending_geometry_save: None,
             close_progress: CloseProgress::NotStarted,
+            close_dialog: None,
             held_close: None,
             work: Work::default(),
             data_operations: DataOperations::default(),

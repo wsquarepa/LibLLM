@@ -15,6 +15,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::DialogId;
 use gpui_component::notification::{Notification, NotificationType as Level};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex,
@@ -556,6 +557,14 @@ pub(super) fn theme_fallback(fallback: &Fallback, view: WeakEntity<AppView>) -> 
     ))
 }
 
+/// The button that a report offers beside Copy. It closes the report and then runs `chosen`.
+#[derive(Clone)]
+pub(super) struct ReportAnswer {
+    pub(super) label: &'static str,
+    pub(super) selector: &'static str,
+    pub(super) chosen: Click,
+}
+
 /// Shows `report` in a dialog under the heading `title`, with a button that copies it.
 pub(crate) fn show_report(
     title: &'static str,
@@ -563,7 +572,7 @@ pub(crate) fn show_report(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_report(title, report, None, window, cx);
+    open_report(title, report, None, None, window, cx);
 }
 
 /// [`show_report`] for a report whose columns line up only in the code font, such as the regex
@@ -575,22 +584,47 @@ pub(crate) fn show_code_report(
     cx: &mut App,
 ) {
     let code = cx.theme().mono_font_family.clone();
-    open_report(title, report, Some(code), window, cx);
+    open_report(title, report, Some(code), None, window, cx);
+}
+
+/// [`show_report`], with a button that goes on from what it reports.
+pub(super) fn show_report_with_answer(
+    title: &'static str,
+    report: SharedString,
+    answer: ReportAnswer,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    open_report(title, report, None, Some(answer), window, cx)
 }
 
 fn open_report(
     title: &'static str,
     report: SharedString,
     font: Option<SharedString>,
+    answer: Option<ReportAnswer>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> DialogId {
     observe(cx, || FeedbackText::Report {
         title,
         body: report.clone(),
     });
     let copy = cx.new(|_| CopyTextButton::new(FEEDBACK_REPORT_COPY_SELECTOR, report.clone()));
     window.open_dialog(cx, move |dialog, _, _| {
+        let answer = answer.clone().map(|answer| {
+            div()
+                .debug_selector(move || answer.selector.to_owned())
+                .child(
+                    Button::new(answer.selector)
+                        .primary()
+                        .label(answer.label)
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            (answer.chosen)(window, cx);
+                        }),
+                )
+        });
         dialog
             .title(title)
             .child(
@@ -599,8 +633,14 @@ fn open_report(
                     .when_some(font.clone(), |body, font| body.font_family(font))
                     .child(report.clone()),
             )
-            .footer(h_flex().justify_end().child(copy.clone()))
-    });
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(copy.clone())
+                    .children(answer),
+            )
+    })
 }
 
 pub(super) fn remembered_device_problem(message: String, view: WeakEntity<AppView>) -> Toast {

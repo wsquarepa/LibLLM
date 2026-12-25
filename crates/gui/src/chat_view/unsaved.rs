@@ -9,6 +9,7 @@ use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
 use super::row_edit::RowEdit;
+use super::unsent::AtRisk;
 use super::{ChatView, Failure, TurnState};
 use crate::app_view::feedback;
 
@@ -24,12 +25,24 @@ pub(super) enum Progress {
     Stored,
 }
 
-/// What the window stays open for.
-pub(crate) enum CloseRefusal {
-    Unsaved(Unsaved),
-    /// The messages not sent of these sessions, by id. `None` is the one typed with no session
-    /// open.
-    Unsent(Vec<Option<String>>),
+/// What closing the window would lose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Unkept {
+    /// The id of the session shown, with what is not stored of it.
+    pub(crate) unsaved: Vec<(Option<String>, Unsaved)>,
+    pub(super) unsent: Vec<AtRisk>,
+}
+
+impl Unkept {
+    fn is_within(&self, other: &Self) -> bool {
+        self.unsaved.iter().all(|lost| other.unsaved.contains(lost))
+            && self.unsent.iter().all(|lost| other.unsent.contains(lost))
+    }
+
+    /// The sessions a message was typed in and not sent, by id. `None` is the start screen.
+    pub(crate) fn unsent_in(&self) -> impl Iterator<Item = Option<&str>> {
+        self.unsent.iter().map(|(session, ..)| session.as_deref())
+    }
 }
 
 /// Something that is not stored.
@@ -45,6 +58,13 @@ impl Unsaved {
         match self {
             Self::Edit(_) => "The edit is not saved",
             Self::Reply(_) => "The reply is not saved",
+        }
+    }
+
+    pub(crate) fn noun(&self) -> &'static str {
+        match self {
+            Self::Edit(_) => "edit",
+            Self::Reply(_) => "reply",
         }
     }
 }
@@ -136,25 +156,31 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Refuses a close of the window once for each thing that is not stored, then once for all the
-    /// messages that are not sent, and again when one of them changes. Returns what it is refused
-    /// for now.
-    pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<CloseRefusal> {
-        let unsaved = self
-            .all_unsaved(cx)
-            .find(|unsaved| !self.open.refused_close.contains(unsaved));
-        if let Some(unsaved) = unsaved {
-            self.open.refused_close.push(unsaved.clone());
-            return Some(CloseRefusal::Unsaved(unsaved));
-        }
-        let unsent = self.messages_at_risk(cx);
-        let already_refused = |message| self.close_refused_for.contains(message);
-        if unsent.iter().all(already_refused) {
-            return None;
-        }
-        let sessions = unsent.iter().map(|(session, ..)| session.clone()).collect();
-        self.close_refused_for = unsent;
-        Some(CloseRefusal::Unsent(sessions))
+    /// Everything that closing the window would lose now, unless the user agreed to lose all of it.
+    /// While a write is under way (`writing`) what is not stored may be what it stores, so only the
+    /// messages count.
+    pub(crate) fn unkept(&self, writing: bool, cx: &App) -> Option<Unkept> {
+        let session = self.open_session_id();
+        let unsaved = (!writing).then(|| self.all_unsaved(cx));
+        let unkept = Unkept {
+            unsaved: unsaved
+                .into_iter()
+                .flatten()
+                .map(|unsaved| (session.clone(), unsaved))
+                .collect(),
+            unsent: self.messages_at_risk(cx),
+        };
+        (!unkept.is_within(&self.given_up)).then_some(unkept)
+    }
+
+    /// Takes in that the user agreed to lose `unkept`, and nothing else, with the window.
+    pub(crate) fn give_up(&mut self, unkept: Unkept) {
+        self.given_up = unkept;
+    }
+
+    /// Takes in that the window stays, and returns what the user had agreed to lose with it.
+    pub(crate) fn keep_all(&mut self) -> Unkept {
+        std::mem::take(&mut self.given_up)
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, edit_selector, message_selector, previous_selector, retry_row_selector,
@@ -398,7 +398,7 @@ async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_ent
 }
 
 #[gpui::test]
-async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext) {
+async fn closing_the_window_over_an_edit_asks_before_it_is_discarded(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for place in [Place::Row, Place::Composer] {
@@ -408,19 +408,15 @@ async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext
         let text = place.edit(&mut visual);
 
         assert!(!visual.simulate_close());
-        wait_until(&mut visual, |visual| {
-            cx.update(|cx| cx.windows().is_empty())
-                || rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-        });
 
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{place:?}");
         assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
-        assert_report_text(
-            &feedback,
-            "The edit is not saved",
-            &["Closing the window again does not save it."],
+        let asked = last_question(&feedback);
+        assert!(asked.starts_with("The edit in \""), "{asked}");
+        assert!(
+            asked.ends_with("\" is not saved. Closing discards it."),
+            "{asked}"
         );
-        assert!(!visual.simulate_close(), "the window waits for the backup");
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     }
 }

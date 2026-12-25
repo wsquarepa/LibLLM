@@ -751,20 +751,21 @@ async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_sav
 
     assert!(!visual.simulate_close(), "the window waits for the reply");
     wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
     assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
     assert!(shown_failure(&view, &visual).contains("injected reply failure"));
     assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
-    assert_report_text(
-        &feedback,
-        "The reply is not saved",
-        &["choose Save", "Closing the window again does not save it."],
+    let asked = last_question(&feedback);
+    assert!(asked.starts_with("The reply in \""), "{asked}");
+    assert!(
+        asked.ends_with("\" is not saved. Closing discards it."),
+        "{asked}"
     );
 
-    assert!(!visual.simulate_close(), "the window waits for the backup");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
@@ -989,7 +990,7 @@ async fn deleting_the_open_session_says_nothing_of_what_it_had_not_stored(cx: &m
 }
 
 #[gpui::test]
-async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_each(
+async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_names_both(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -1011,11 +1012,11 @@ async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_
     let note = chat_note(&view, &visual).expect("a note says why the edit is refused");
     assert!(note.contains("injected reply failure"), "{note}");
 
-    for title in ["The edit is not saved", "The reply is not saved"] {
-        assert!(!visual.simulate_close());
-        settle_stored_work(&mut visual);
-        assert_report_text(&feedback, title, &[]);
-    }
-    visual.simulate_close();
+    assert!(!visual.simulate_close());
+    let asked = last_question(&feedback);
+    assert!(asked.starts_with("The edit in \""), "{asked}");
+    assert!(asked.contains("The reply in \""), "{asked}");
+    assert!(asked.ends_with("Closing discards them."), "{asked}");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }

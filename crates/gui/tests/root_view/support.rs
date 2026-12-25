@@ -441,6 +441,14 @@ pub(crate) fn assert_toast_mentions(shown: &RefCell<Vec<FeedbackText>>, fragment
     }
 }
 
+/// The body of the question asked last, or an empty text when a report followed it.
+pub(crate) fn last_question(shown: &RefCell<Vec<FeedbackText>>) -> String {
+    match shown.borrow().last() {
+        Some(FeedbackText::Question { body, .. }) => body.to_string(),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn assert_report_text(
     shown: &RefCell<Vec<FeedbackText>>,
     title: &str,

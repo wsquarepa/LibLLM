@@ -9,8 +9,8 @@ use adamantine_app::settings::NumberSetting;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
-    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FeedbackText,
+    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, CLOSE_WITHOUT_BACKUP_SELECTOR,
+    FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
@@ -1029,7 +1029,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
 }
 
 #[gpui::test]
-async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_through(
+async fn a_backup_that_fails_on_closing_is_reported_with_a_way_to_close_without_one(
     cx: &mut TestAppContext,
 ) {
     let feedback = capture_feedback(cx);
@@ -1045,7 +1045,10 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     // A file where the backups directory belongs makes the snapshot fail.
     std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
 
+    type_message(&mut visual, "Not sent");
+
     assert!(!visual.simulate_close());
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
     });
@@ -1053,15 +1056,22 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     assert_report_text(
         &feedback,
         "The backup taken on closing failed",
-        &[
-            "backups",
-            "Close the window again to quit without a backup.",
-        ],
+        &["backups"],
     );
+    press(&mut visual, "escape");
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+
+    assert!(!visual.simulate_close());
     assert!(
-        visual.simulate_close(),
-        "asking again closes without a backup"
+        last_question(&feedback).contains("is not sent"),
+        "a window that stayed gives nothing up"
     );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+    });
+    click(&mut visual, CLOSE_WITHOUT_BACKUP_SELECTOR);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 /// Opens Data & security of a plaintext directory and takes a first backup point there.

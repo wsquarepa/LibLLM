@@ -22,7 +22,7 @@ use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, ed
 use super::grid::Layout;
 use super::request::{Draft, LibraryRequest};
 use super::world_book_draft::{
-    NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, never_activates_hint,
+    NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, entry_name, never_activates_hint,
 };
 use super::{CloseDetail, Kind, LibraryEvent, NewItem, PADDING};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
@@ -54,6 +54,14 @@ pub const ENTRY_HINT_SELECTOR: &str = "world-book-entry-hint";
 /// Names an entry's row so headless tests can find it. `index` counts from 0 in the full list.
 pub fn entry_row_selector(index: usize) -> String {
     format!("world-book-entry-{index}")
+}
+
+/// What the list says when the filter keeps none of the entries.
+pub const ENTRY_NO_MATCHES_SELECTOR: &str = "world-book-entry-no-matches";
+
+/// Names the button that removes an entry. `index` counts from 0 in the full list.
+pub fn entry_remove_selector(index: usize) -> String {
+    format!("world-book-entry-remove-{index}")
 }
 
 /// Names one of the selected entry's key chips so headless tests can find it.
@@ -344,13 +352,13 @@ impl WorldBookEditor {
     }
 
     /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
-    /// with the first entry holding a number that is not one selected, and the focus in that
-    /// number's field.
+    /// naming the first entry holding a number that is not one, which is then selected with the
+    /// focus in that number's field.
     fn draft(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<WorldBookDraft, DraftError> {
+    ) -> Result<WorldBookDraft, String> {
         self.commit_pending(window, cx);
         if let Some((index, error)) = self
             .entries
@@ -366,7 +374,9 @@ impl WorldBookEditor {
                 DraftError::Order => &self.form.order,
             };
             field.update(cx, |field, cx| field.focus(window, cx));
-            return Err(error);
+            let entry = &self.entries[index].data;
+            let name = entry_name(&entry.title, &entry.keys);
+            return Err(format!("{name}: {error}"));
         }
         Ok(WorldBookDraft {
             id: self.original.id,
@@ -417,13 +427,23 @@ impl WorldBookEditor {
         self.focus_title(window, cx);
     }
 
-    /// Removes the selected entry, without asking, and selects its nearest shown neighbour. When
-    /// the filter leaves nothing shown, nothing is selected and the filter takes the focus.
-    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected else {
+    /// Removes the entry at `index`, without asking. Another entry that is selected stays
+    /// selected, with its form as typed. In place of the selected one its nearest shown neighbour
+    /// is selected and takes the focus, and when the filter leaves nothing shown, nothing is
+    /// selected and the filter takes it.
+    fn delete_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.entries.len() {
             return;
-        };
+        }
+        let was_selected = self.selected == Some(index);
         self.entries.remove(index);
+        if !was_selected {
+            self.selected = self
+                .selected
+                .map(|selected| selected - usize::from(selected > index));
+            self.changed(cx);
+            return;
+        }
         let shown = self.shown(cx);
         self.selected = shown
             .iter()
@@ -438,7 +458,7 @@ impl WorldBookEditor {
                 .filter
                 .update(cx, |filter, cx| filter.focus(window, cx)),
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn title_changed(&mut self, cx: &mut Context<Self>) {
@@ -556,7 +576,7 @@ impl LibraryEditor for WorldBookEditor {
     ) -> Result<LibraryEvent, Refusal> {
         self.draft(window, cx)
             .map(|draft| LibraryRequest::save(editor, Draft::WorldBook(draft)).into())
-            .map_err(|error| Refusal::Form(error.to_string()))
+            .map_err(Refusal::Form)
     }
 
     fn continue_on(&mut self, stored: WorldBookDraft) {

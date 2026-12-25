@@ -42,9 +42,10 @@ use adamantine_gui::library::world_book_editor::{
     ENTRY_BACK_SELECTOR, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_KEYS_SELECTOR,
-    ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR, ENTRY_SECONDARY_KEYS_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart, NEW_ENTRY_SELECTOR,
-    WorldBookEditor, entry_row_selector, key_chip_selector,
+    ENTRY_NO_MATCHES_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
+    ENTRY_SECONDARY_KEYS_SELECTOR, ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorPart,
+    NEW_ENTRY_SELECTOR, WorldBookEditor, entry_remove_selector, entry_row_selector,
+    key_chip_selector,
 };
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind,
@@ -1135,7 +1136,7 @@ async fn an_entry_that_never_activates_is_marked_and_still_saves(cx: &mut TestAp
 
     assert_eq!(hint(&view, &visual), None);
     select_entry(&mut visual, 2);
-    assert!(hint(&view, &visual).is_some_and(|hint| hint.contains("no key")));
+    assert!(hint(&view, &visual).is_some_and(|hint| hint.contains("without a key")));
     assert!(rendered(&mut visual, ENTRY_HINT_SELECTOR).is_some());
 
     click(&mut visual, ENTRY_CONSTANT_SELECTOR);
@@ -1145,7 +1146,7 @@ async fn an_entry_that_never_activates_is_marked_and_still_saves(cx: &mut TestAp
 
     select_entry(&mut visual, 0);
     type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "0");
-    assert!(hint(&view, &visual).is_some_and(|hint| hint.contains("depth is 0")));
+    assert!(hint(&view, &visual).is_some_and(|hint| hint.contains("at depth 0")));
     assert_eq!(
         entry_labels(&view, &visual)[0],
         "Harbour, entry 1 of 3, never activates"
@@ -1175,14 +1176,14 @@ async fn a_number_that_is_not_one_refuses_the_save_and_keeps_the_last_valid_valu
     assert!(editor_open(&view, &visual));
     assert_eq!(
         editor_error(&view, &visual).as_deref(),
-        Some("Depth must be a whole number, 0 or more")
+        Some("Harbour: Depth must be a whole number, 0 or more")
     );
     assert_eq!(editor_entries(&view, &visual)[0].depth, 4);
     type_into(&mut visual, ENTRY_ORDER_SELECTOR, "ten");
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
         editor_error(&view, &visual).as_deref(),
-        Some("Depth must be a whole number, 0 or more"),
+        Some("Harbour: Depth must be a whole number, 0 or more"),
         "the depth is still not a number"
     );
     assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
@@ -1211,7 +1212,7 @@ async fn a_number_that_is_not_one_stays_with_its_entry_when_another_is_selected(
     assert!(editor_open(&view, &visual), "the save is refused");
     assert_eq!(
         editor_error(&view, &visual).as_deref(),
-        Some("Depth must be a whole number, 0 or more")
+        Some("Harbour: Depth must be a whole number, 0 or more")
     );
     assert_eq!(
         editor_value(&view, &visual, |editor, _| editor.selected_entry()),
@@ -3022,4 +3023,91 @@ async fn a_number_that_cannot_be_read_does_not_move_the_hint(cx: &mut TestAppCon
 
     assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
     assert_eq!(bounds_of(&mut visual, ENTRY_HINT_SELECTOR), hint);
+}
+
+#[gpui::test]
+async fn the_x_at_the_end_of_a_row_removes_that_entry_and_leaves_the_selected_one_as_typed(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    let selected = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        editor_value(view, visual, |editor, _| editor.selected_entry())
+    };
+    for index in 0..3 {
+        let row = bounds_of(&mut visual, leak(entry_row_selector(index)));
+        let remove = bounds_of(&mut visual, leak(entry_remove_selector(index)));
+        assert!(remove.left() >= row.right(), "{row:?} then {remove:?}");
+    }
+    select_entry(&mut visual, 1);
+    click(&mut visual, ENTRY_KEYS_SELECTOR);
+    type_into_focus(&mut visual, "pending");
+
+    click(&mut visual, leak(entry_remove_selector(0)));
+
+    assert_eq!(editor_entries(&view, &visual).len(), 2);
+    assert_eq!(selected(&view, &visual), Some(0), "the same entry");
+    assert_eq!(editor_part(&view, &mut visual), Some(EditorPart::Form));
+    assert!(!guard_open(&mut visual));
+
+    click(&mut visual, leak(entry_remove_selector(1)));
+    assert_eq!(selected(&view, &visual), Some(0));
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    let stored = stored_book(atlas);
+    assert_eq!(contents(&stored), ["LIGHTHOUSE-LORE"]);
+    assert_eq!(stored.entries[0].keys, ["lighthouse", "pending"]);
+
+    edit_book(&mut visual, atlas);
+    click(&mut visual, leak(entry_remove_selector(0)));
+    assert_eq!(form_placeholder(&view, &visual), Some("No entries."));
+}
+
+#[gpui::test]
+async fn deleting_an_entry_withdraws_the_refusal_of_its_number(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "x");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert!(editor_error(&view, &visual).is_some());
+
+    select_entry(&mut visual, 0);
+    press(&mut visual, "delete");
+
+    assert_eq!(editor_entries(&view, &visual).len(), 2);
+    assert_eq!(editor_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn filtering_keeps_the_rows_in_place_and_says_when_nothing_matches(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    let first = leak(entry_row_selector(0));
+    let row = bounds_of(&mut visual, first);
+
+    click(&mut visual, ENTRY_FILTER_SELECTOR);
+    type_into_focus(&mut visual, "harbour");
+
+    assert_eq!(bounds_of(&mut visual, first), row);
+    assert!(rendered(&mut visual, ENTRY_NO_MATCHES_SELECTOR).is_none());
+
+    type_into_focus(&mut visual, "zzz");
+
+    assert!(entry_labels(&view, &visual).is_empty());
+    assert!(rendered(&mut visual, ENTRY_NO_MATCHES_SELECTOR).is_some());
+    assert!(
+        rendered(&mut visual, ENTRY_TITLE_SELECTOR).is_some(),
+        "the form keeps its entry"
+    );
 }

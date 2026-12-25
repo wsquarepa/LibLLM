@@ -274,7 +274,6 @@ fn a_change_an_older_build_was_killed_in_settles_to_the_passkey_that_opens_the_d
     }
 }
 
-/// Re-keys the database of `dir` the way the app does, after `prepare_rekey`.
 /// The copy of the index is the only place with the keys under the old passkey here, and without a
 /// database nothing but the backups tells a typo from the right passkey.
 #[test]
@@ -300,6 +299,7 @@ fn a_mistyped_passkey_keeps_the_copy_of_the_index_while_the_database_is_lost() {
     }
 }
 
+/// Re-keys the database of `dir` the way the app does, after `prepare_rekey`.
 fn rekey_database(dir: &Path, old: &KeySet, new: &KeySet) {
     let conn = rusqlite::Connection::open(dir.join("data.db")).unwrap();
     conn.execute_batch(&old.db_key().key_pragma()).unwrap();

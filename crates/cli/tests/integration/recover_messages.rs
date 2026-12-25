@@ -332,6 +332,45 @@ fn a_database_import_over_a_lost_one_takes_only_a_passkey_that_opens_a_backup() 
     }
 }
 
+/// An index of an older format is updated as it is opened, which stops at a wrong passkey and at a
+/// backup file that is gone.
+#[test]
+fn a_backup_index_that_cannot_be_updated_names_the_rebuild() {
+    let copy = common::temp_dir();
+    let copy = copy.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+    for (passkey, file_is_gone) in [("typo", false), ("old", true)] {
+        let dir = directory_with_a_pending_passkey_change(false);
+        finish_the_passkey_change(dir.path(), "old");
+        Damage::Missing.inflict(dir.path());
+        let backups = dir.path().join("backups");
+        let mut index = load_index(&backups.join("index.json")).unwrap();
+        index.version = 1;
+        save_index(&backups.join("index.json"), &index).unwrap();
+        if file_is_gone {
+            let lost = &index.entries[0].filename;
+            // Another backup file has to stay, or the directory counts as one without backups.
+            std::fs::rename(
+                backups.join(lost),
+                backups.join("20200101T000000Z-base.bak"),
+            )
+            .unwrap();
+        }
+
+        for arguments in [
+            &["db", "import", "--yes", copy.to_str().unwrap()][..],
+            &["recover", "restore", "--yes", &index.entries[0].id],
+        ] {
+            let output = admc(dir.path(), Some(passkey), arguments);
+
+            assert_names(&output, dir.path(), "recover rebuild-index`");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("check the passkey"), "{stderr}");
+            assert!(!dir.path().join("data.db").exists());
+        }
+    }
+}
+
 #[test]
 fn a_database_import_after_a_damaged_full_backup_names_the_check() {
     let dir = common::temp_dir();

@@ -449,7 +449,9 @@ fn restore_failure(error: RestoreError, data_dir: &Path, id: &str) -> anyhow::Er
 
 /// `opened`, the index of `data_dir`, or a refusal that names `rebuild-index` when the index is
 /// missing, unreadable or empty while there are backup files it should list. When the index is empty
-/// because a rebuild could use none of the files, that is said on stderr instead.
+/// because a rebuild could use none of the files, that is said on stderr instead. An index of an
+/// older format that could not be updated is refused under a line that names `rebuild-index` too,
+/// which leaves out the files that stop the update.
 pub(crate) fn require_listed_backups(
     data_dir: &Path,
     opened: Result<BackupIndex, BackupError>,
@@ -457,6 +459,15 @@ pub(crate) fn require_listed_backups(
     let unusable = match &opened {
         Ok(index) if index.entries.is_empty() => index.unusable.as_slice(),
         Err(error) if error.is_unreadable_index() => &[],
+        Err(BackupError::Migration { .. }) => {
+            return opened.with_context(|| {
+                format!(
+                    "the backup index could not be updated; check the passkey, and if it is right, \
+                     run `{} recover rebuild-index`, then run this again",
+                    cli_command(data_dir)
+                )
+            });
+        }
         _ => return Ok(opened?),
     };
     let backups_dir = data_dir.join("backups");

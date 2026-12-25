@@ -138,7 +138,7 @@ No encrypted backup opens without the directory's `.salt` file, whatever the pas
 - When the index format is older than this build, both say that the backup index needs maintenance and exit non-zero.
 - When a passkey change is unfinished or still running, `verify` does the same. `list` shows the points and warns on stderr, because `restore` needs an id from it.
 
-The desktop app does the maintenance when it unlocks the directory. So do `restore`, `rebuild-index` and the interactive menu.
+The desktop app does the maintenance when it unlocks the directory. So do `restore`, `rebuild-index` and the interactive menu. When an index of an older format cannot be updated, `restore` and `db import` say to check the passkey and name `rebuild-index`, which leaves out the files that stop the update.
 
 When there are backup files but the index is missing, unreadable or empty, `list`, `verify` and `restore` name `rebuild-index` and exit non-zero. After a rebuild that could use none of the files and that you let replace the index, they treat the directory as one without backups. A warning on stderr then says when another rebuild can help: with another passkey, or after you put a good copy of a file back.
 

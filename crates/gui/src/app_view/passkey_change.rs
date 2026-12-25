@@ -186,7 +186,14 @@ impl AppView {
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "app_view.passkey_change");
                 if let Some(form) = self.passkey_dialog(cx).cloned() {
-                    form.update(cx, |form, cx| form.fail(error_chain(&error), window, cx));
+                    // A wrong current passkey says nothing against the new one.
+                    let keeps_new = matches!(error, PasskeyChangeError::WrongCurrentPasskey);
+                    form.update(cx, |form, cx| {
+                        if !keeps_new {
+                            form.clear_new_entries(window, cx);
+                        }
+                        form.fail(error_chain(&error), window, cx);
+                    });
                 }
                 return;
             }

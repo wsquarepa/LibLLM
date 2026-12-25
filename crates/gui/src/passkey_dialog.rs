@@ -120,17 +120,22 @@ impl PasskeyDialog {
         cx.notify();
     }
 
-    /// Hands over the current and the new passkey submitted, and clears the fields.
+    /// Hands over the current and the new passkey submitted. The current passkey's field is
+    /// cleared; the new one and its confirmation stay for another try, until
+    /// [`Self::clear_new_entries`] or the end of the form.
     pub fn take_entries(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Zeroizing<String>, Zeroizing<String>) {
+        let new = Zeroizing::new(self.new.read(cx).text().to_string());
+        (take_text(&self.current, window, cx), new)
+    }
+
+    /// Clears the new passkey and its confirmation.
+    pub fn clear_new_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        take_text(&self.new, window, cx);
         take_text(&self.confirmation, window, cx);
-        (
-            take_text(&self.current, window, cx),
-            take_text(&self.new, window, cx),
-        )
     }
 
     /// Leaves the busy state and shows why the change did not happen.

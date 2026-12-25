@@ -622,24 +622,13 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
     assert!(dialog_open(&mut visual), "the dialog stays open");
     assert!(rendered(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR).is_some());
 
+    // Only the current passkey was emptied, and it has the focus.
+    type_into_focus(&mut visual, PASSKEY);
     let form = passkey_form(&view, &visual);
-    for (handle, text) in [
-        (
-            form.read_with(&visual, |form, cx| form.current_focus(cx)),
-            PASSKEY,
-        ),
-        (
-            form.read_with(&visual, |form, cx| form.new_focus(cx)),
-            NEW_PASSKEY,
-        ),
-        (
-            form.read_with(&visual, |form, cx| form.confirmation_focus(cx)),
-            "different",
-        ),
-    ] {
-        visual.update(|window, cx| window.focus(&handle, cx));
-        type_into_focus(&mut visual, text);
-    }
+    let handle = form.read_with(&visual, |form, cx| form.confirmation_focus(cx));
+    visual.update(|window, cx| window.focus(&handle, cx));
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "different");
     assert_eq!(
         passkey_dialog_error(&view, &visual),
         None,
@@ -662,6 +651,37 @@ async fn a_wrong_current_passkey_or_mismatched_confirmation_is_refused_in_the_di
     assert!(
         adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(PASSKEY)).is_ok(),
         "the old passkey still unlocks"
+    );
+}
+
+#[gpui::test]
+async fn after_a_wrong_current_passkey_only_that_one_is_typed_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    fill_passkey_dialog(
+        &view,
+        &mut visual,
+        "not the passkey",
+        NEW_PASSKEY,
+        NEW_PASSKEY,
+    );
+    submit_passkey_dialog(&view, &mut visual);
+
+    type_into_focus(&mut visual, PASSKEY);
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(
+        view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()),
+        "the new passkey and its confirmation were kept"
+    );
+    drop(visual);
+    drop(view);
+    cx.update(|_| ());
+    assert!(
+        adamantine_app::data_dir::unlock(&adamantine_config::data_dir(), passkey(NEW_PASSKEY))
+            .is_ok(),
+        "the new passkey unlocks"
     );
 }
 

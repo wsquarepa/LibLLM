@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use adamantine_app::sessions_store;
 use adamantine_app::settings::SettingChange;
@@ -442,6 +443,7 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
     .expect("the malformed config is repaired on disk");
     open_settings(&mut visual);
     settle_stored_work(&mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, CLOSE_SELECTOR);
 
     assert_eq!(rendered(&mut visual, UNAVAILABLE_SELECTOR), None);

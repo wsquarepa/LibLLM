@@ -1918,17 +1918,21 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.composer.read(cx).value().is_empty() {
-            let content = mention_chip::with_chip(text, chip).unwrap_or_else(|error| {
-                tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
-                self.show_note(
-                    format!("The mention could not be restored: {}", error_chain(&error)),
-                    cx,
-                );
-                InputContent::new(text.to_owned())
-            });
+            let (content, unplaced) = match mention_chip::with_chip(text, chip) {
+                Ok(content) => (content, None),
+                Err(error) => (
+                    InputContent::new(text.to_owned()),
+                    Some(error_chain(&error)),
+                ),
+            };
             self.composer
                 .update(cx, |composer, cx| composer.set_value(content, window, cx));
             self.draft_changed(cx);
+            // Last, as a change of the draft takes the note away.
+            if let Some(error) = unplaced {
+                tracing::warn!(error = %error, "chat_view.mention_chip_restore");
+                self.show_note(format!("The mention could not be restored: {error}"), cx);
+            }
         }
         self.restore_attachments(attachments, cx);
         self.recount_prompt(cx);
@@ -2660,6 +2664,25 @@ mod tests {
 
             chat.show(None, window, cx);
             assert_eq!(chat.composer_text(cx), "");
+        });
+    }
+
+    #[gpui::test]
+    fn a_mention_that_cannot_be_put_back_is_said_until_the_draft_changes(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, window, cx| {
+            let speaker = CharacterId::generate();
+            chat.return_refused_send("Alice", Vec::new(), Some((&speaker, 3..9)), window, cx);
+
+            assert_eq!(chat.composer_text(cx), "Alice");
+            let said = chat.note().expect("the note shows");
+            assert!(
+                said.starts_with("The mention could not be restored: "),
+                "{said}"
+            );
+
+            chat.draft_changed(cx);
+            assert_eq!(chat.note(), None);
         });
     }
 

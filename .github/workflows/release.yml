@@ -35,7 +35,6 @@ jobs:
         run: cargo xtask ci
 
   build:
-    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -189,7 +188,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [linux, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

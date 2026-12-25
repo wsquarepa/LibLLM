@@ -84,7 +84,9 @@ use adamantine_gui::settings_modal::{
     SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, number_selector,
     section_selector, settings_row_selector, theme_option_selector,
 };
-use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_selector};
+use adamantine_gui::sidebar::{
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SidebarEvent, row_selector,
+};
 use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
 use adamantine_storage::db::Database;
 use gpui::{
@@ -2933,15 +2935,28 @@ pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
+/// Has the app store a session, for tests that hold that write back under a dialog, where nothing can
+/// be typed and sent. Nothing waits in the composer, so the chat says so once the session opens.
 pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     let chat = view.read_with(visual, |view, _| view.chat().clone());
     chat.update(visual, |_, cx| cx.emit(ChatViewEvent::StartSession));
     visual.run_until_parked();
 }
 
-/// Sets up a stored session for tests of its chips or settings, without a model request.
+/// Stores an empty session with the default persona and opens it as its row does, for tests that
+/// need a session without a model request.
 pub(crate) fn new_blank_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    ask_for_a_session(view, visual);
+    settle_stored_work(visual);
+    let persona = saved_config().default_persona;
+    let id = view.read_with(visual, |view, _| {
+        let db_key = view.keys().map(|keys| keys.db_key());
+        let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), db_key)
+            .expect("the database opens");
+        sessions_store::create_session_with(&mut db, persona.as_ref())
+            .expect("the session is stored")
+    });
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    sidebar.update(visual, |_, cx| cx.emit(SidebarEvent::Open(id)));
     settle_stored_work(visual);
 }
 

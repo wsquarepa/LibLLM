@@ -1569,8 +1569,7 @@ async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
 
-    ask_for_a_session(&view, &mut visual);
-    settle_stored_work(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     let second = open_id(&view, &visual).expect("a session is open");
     assert_ne!(second, first);

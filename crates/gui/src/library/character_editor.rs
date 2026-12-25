@@ -534,6 +534,7 @@ impl CharacterEditor {
             .map(|(index, row)| OrderedRow {
                 focus: row.focus.clone(),
                 label: greeting_label(index, total).into(),
+                name: format!("{GREETING_LABEL} {}", index + 1).into(),
                 selected: false,
                 content: self.greeting_row(index, cx),
             })

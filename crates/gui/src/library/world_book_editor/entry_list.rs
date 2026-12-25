@@ -150,6 +150,7 @@ impl WorldBookEditor {
                 OrderedRow {
                     focus: entry.focus.clone().tab_stop(stop == Some(index)),
                     label: entry_label(&entry.data, index, total).into(),
+                    name: entry_name(&entry.data.title, &entry.data.keys).into(),
                     selected: self.selected == Some(index),
                     content: h_flex()
                         .flex_1()

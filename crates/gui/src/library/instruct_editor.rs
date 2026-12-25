@@ -363,6 +363,7 @@ impl InstructEditor {
             OrderedRow {
                 focus: row.focus.clone(),
                 label: label.clone(),
+                name: label.clone(),
                 selected: false,
                 content: h_flex()
                     .flex_1()

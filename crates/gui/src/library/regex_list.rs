@@ -265,6 +265,7 @@ impl Library {
                 OrderedRow {
                     focus: listed.focus.clone().tab_stop(selected),
                     label: listed.label().into(),
+                    name: listed.stored.rule.name.clone().into(),
                     selected,
                     content: self.regex_row(listed, selected, layout, cx),
                 }

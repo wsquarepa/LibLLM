@@ -30,10 +30,12 @@ pub(crate) enum Filtering {
 }
 
 /// One row a host supplies: the focus handle that follows it through moves, the name the row is
-/// announced by when it has the focus, whether it is the host's selected row, and its content.
+/// announced by when it has the focus, the shorter name it is dragged under, whether it is the
+/// host's selected row, and its content.
 pub(crate) struct OrderedRow<E> {
     pub(crate) focus: FocusHandle,
     pub(crate) label: SharedString,
+    pub(crate) name: SharedString,
     pub(crate) selected: bool,
     pub(crate) content: E,
 }
@@ -50,10 +52,10 @@ pub fn handle_selector(position: usize) -> String {
     format!("ordered-list-handle-{position}")
 }
 
-/// Names what follows the pointer while the row announced as `label` is dragged, so headless
-/// tests can find it.
-pub fn drag_preview_selector(label: &str) -> String {
-    format!("ordered-list-drag-preview: {label}")
+/// Names what follows the pointer while the row called `name` is dragged, so headless tests can
+/// find it.
+pub fn drag_preview_selector(name: &str) -> String {
+    format!("ordered-list-drag-preview: {name}")
 }
 
 #[derive(Default)]
@@ -74,8 +76,8 @@ impl EventEmitter<RowMoved> for OrderedList {}
 
 /// The thickness of the line that shows where a dragged row lands.
 const DROP_LINE_WIDTH: Pixels = px(2.);
-/// The most a drag preview's label takes before it is cut.
-const PREVIEW_LABEL_WIDTH: Pixels = px(240.);
+/// The most a drag preview's name takes before it is cut.
+const PREVIEW_NAME_WIDTH: Pixels = px(240.);
 
 struct DraggedRow {
     list: EntityId,
@@ -84,14 +86,14 @@ struct DraggedRow {
     from: usize,
 }
 
-/// What follows the pointer during a drag: the grip and the label of the row it carries.
+/// What follows the pointer during a drag: the grip and the name of the row it carries.
 struct DragPreview {
-    label: SharedString,
+    name: SharedString,
 }
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selector = drag_preview_selector(&self.label);
+        let selector = drag_preview_selector(&self.name);
         h_flex()
             .debug_selector(move || selector)
             .pr_2()
@@ -104,9 +106,9 @@ impl Render for DragPreview {
             .child(grip())
             .child(
                 div()
-                    .max_w(PREVIEW_LABEL_WIDTH)
+                    .max_w(PREVIEW_NAME_WIDTH)
                     .truncate()
-                    .child(self.label.clone()),
+                    .child(self.name.clone()),
             )
     }
 }
@@ -162,6 +164,7 @@ impl OrderedList {
             let OrderedRow {
                 focus,
                 label,
+                name,
                 selected,
                 content,
             } = row;
@@ -194,8 +197,8 @@ impl OrderedList {
                                 from: index,
                             },
                             move |_, _, _, cx| {
-                                let label = label.clone();
-                                cx.new(|_| DragPreview { label })
+                                let name = name.clone();
+                                cx.new(|_| DragPreview { name })
                             },
                         );
                     let list = list.clone();
@@ -401,6 +404,7 @@ mod tests {
                 .map(|(focus, name)| OrderedRow {
                     focus: focus.clone(),
                     label: format!("{name} row").into(),
+                    name: (*name).into(),
                     selected: false,
                     content: div().debug_selector(|| name.to_string()).child(*name),
                 });
@@ -593,16 +597,16 @@ mod tests {
 
             assert_eq!(drop_lines(visual), Vec::from_iter(line), "{handle} {over}");
             assert_eq!(visual.debug_bounds("First"), Some(first), "nothing moves");
-            let label = match handle {
-                "ordered-list-handle-0" => "First row",
-                "ordered-list-handle-1" => "Second row",
-                _ => "Third row",
+            let name = match handle {
+                "ordered-list-handle-0" => "First",
+                "ordered-list-handle-1" => "Second",
+                _ => "Third",
             };
             assert!(
                 visual
-                    .debug_bounds(leak(drag_preview_selector(label)))
+                    .debug_bounds(leak(drag_preview_selector(name)))
                     .is_some(),
-                "the preview names {label}"
+                "the preview names {name}"
             );
 
             // Released on the handle it left, which moves nothing.

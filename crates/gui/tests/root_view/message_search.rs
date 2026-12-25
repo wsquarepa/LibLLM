@@ -18,7 +18,9 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::Section;
-use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine, snippet_colours};
+use adamantine_gui::sidebar::message_hits::{
+    HitRow, SnippetLine, hit_line_selector, hit_snippet_selector, snippet_colours,
+};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
     SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP_SELECTOR, UNOPENED_HIT_SELECTOR,
@@ -203,10 +205,8 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     let row = hit_row(&view, &visual, 0);
     assert_eq!(row.session, "Coast");
     assert_eq!(row.age, "now");
-    assert_eq!(
-        row.snippet.text,
-        "You: Line one [31m and *the* beacon glows over the bay"
-    );
+    assert_eq!(row.author, "You");
+    assert_eq!(row.snippet.text, "…*the* beacon glows over the bay");
     assert_eq!(bold_parts(&row.snippet), ["beacon"]);
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
 }
@@ -219,9 +219,12 @@ fn hit_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<HitRow> {
     })
 }
 
-/// The shown line of every hit row, sorted.
-fn sorted_lines(rows: &[HitRow]) -> Vec<&str> {
-    let mut lines: Vec<_> = rows.iter().map(|row| row.snippet.text.as_str()).collect();
+/// The author and snippet of every hit row, sorted.
+fn sorted_lines(rows: &[HitRow]) -> Vec<String> {
+    let mut lines: Vec<_> = rows
+        .iter()
+        .map(|row| format!("{}: {}", row.author, row.snippet.text))
+        .collect();
     lines.sort_unstable();
     lines
 }
@@ -272,11 +275,39 @@ async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut
             "Ada Lovelace: The beacon burns bright.",
             "Assistant: The beacon burns bright.",
             "Charles: Is the beacon lit?",
-            "Summary: They spoke of the beacon.",
+            "Summary: …the beacon.",
             "System: The beacon rules apply.",
             "You: Is the beacon lit?",
         ]
     );
+}
+
+#[gpui::test]
+async fn a_long_authors_name_leaves_a_hits_snippet_most_of_the_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_with(|db| {
+        let keeper = import_persona(db, "Aurelia Vanterpool of the Northern Light", "A keeper.");
+        let session = Session {
+            persona: Some(keeper),
+            ..Session::default()
+        };
+        let messages = [(Role::User, None, "The beacon glows over the bay")];
+        vec![("Coast", session_with(session, &messages))]
+    });
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    resize(&mut visual, NARROWEST);
+
+    search(&mut visual, "beacon");
+
+    let row = bounds_of(&mut visual, leak(hit_row_selector(0)));
+    let line = bounds_of(&mut visual, leak(hit_line_selector(0)));
+    let snippet = bounds_of(&mut visual, leak(hit_snippet_selector(0)));
+    assert!(
+        snippet.left() - line.left() <= line.size.width * 0.4 + px(0.5),
+        "{snippet:?} in {line:?}"
+    );
+    assert!(snippet.size.width > line.size.width / 2., "{snippet:?}");
+    assert!(snippet.right() <= row.right(), "{snippet:?} in {row:?}");
 }
 
 #[gpui::test]
@@ -311,14 +342,14 @@ async fn a_group_hit_names_the_member_who_spoke_once_and_its_label_reads_in_full
     assert_eq!(
         sorted_lines(&rows),
         [
-            format!("{ADA}: Not me, the lantern is yours."),
+            format!("{ADA}: …the lantern is yours."),
             format!("{BOB}: The lantern is mine."),
-            "Charles: Who keeps the lantern?".to_owned(),
+            "Charles: …the lantern?".to_owned(),
         ]
     );
     let bob_row = rows
         .iter()
-        .find(|row| row.snippet.text.starts_with(BOB))
+        .find(|row| row.author == BOB)
         .expect("Bob's reply is a hit");
     assert_eq!(bold_parts(&bob_row.snippet), ["lantern"]);
     assert_eq!(
@@ -467,8 +498,10 @@ async fn each_example_in_the_search_tooltip_finds_what_it_names_and_nothing_else
     ];
     for (example, dropped) in SEARCH_EXAMPLES.into_iter().zip(markers) {
         search(&mut visual, example);
-        let rows = hit_rows(&view, &visual);
-        let found = sorted_lines(&rows);
+        let found: Vec<_> = hit_rows(&view, &visual)
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
         for marker in markers.into_iter().chain(["kept"]) {
             assert_eq!(
                 found.iter().any(|line| line.contains(marker)),
@@ -573,9 +606,9 @@ async fn one_cursor_runs_from_the_field_through_sessions_then_messages_and_back(
 
     keys(&mut visual, filter_shortcut());
     keys(&mut visual, "down down down");
-    let expected = hit_row(&view, &visual, 1).snippet.text;
+    let expected = hit_row(&view, &visual, 1).label;
     keys(&mut visual, "down up");
-    let first = hit_row(&view, &visual, 0).snippet.text;
+    let first = hit_row(&view, &visual, 0).label;
     activate_focused(&mut visual);
 
     assert_eq!(open_id(&view, &visual).as_deref(), Some(ids[0].as_str()));
@@ -1179,7 +1212,7 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["You: Where is the beacon?"]
+        ["You: …the beacon?"]
     );
 }
 
@@ -1604,7 +1637,7 @@ fn harbour_crossroads() -> Session {
 fn enter_hit_holding(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str) {
     let index = hit_rows(view, visual)
         .iter()
-        .position(|row| row.snippet.text.contains(text))
+        .position(|row| row.label.contains(text))
         .unwrap_or_else(|| panic!("no hit holds {text}"));
     click(visual, SEARCH_FIELD_SELECTOR);
     for _ in 0..=index {

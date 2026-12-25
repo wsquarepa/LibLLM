@@ -13,10 +13,10 @@ use adamantine_app::message_header::AuthoredHit;
 use adamantine_app::sessions_store::age_label_since;
 use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled, StyledText, Task, TextOverflow, Window,
+    div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
@@ -41,6 +41,18 @@ const ICON_GAP: Pixels = px(10.);
 const ICON_SIZE: Pixels = px(16.);
 const TITLE_SNIPPET_GAP: Pixels = px(1.);
 const NAME_AGE_GAP: Pixels = px(6.);
+/// Stands between the author and the snippet, as part of the author's share of the line.
+const AUTHOR_SNIPPET_GAP: Pixels = px(4.);
+/// The share of a hit's second line its author may take.
+const AUTHOR_SHARE: f32 = 0.4;
+/// What ends an author cut short, keeping the colon that says who it names.
+const CUT_AUTHOR_END: &str = "…:";
+/// The most characters of a snippet kept before its first match. The line holds about 20
+/// characters at the sidebar's narrowest, so a wider sidebar loses context it would have room
+/// for.
+const LEAD_CHARS: usize = 8;
+/// What stands for the start of a snippet cut off.
+const CUT_START: &str = "…";
 /// How faint the hits of a query the field has left are drawn until the new answer.
 const STALE_OPACITY: f32 = 0.5;
 
@@ -163,7 +175,10 @@ pub struct HitRow {
     pub session: String,
     /// How long ago the message was sent, in the session rows' format.
     pub age: String,
-    /// The message's author, then its snippet, as a session row shows its last message.
+    /// Who wrote the message, as its header names them.
+    pub author: String,
+    /// The snippet of the stored text, its start cut off where the first match would stand late
+    /// in the line.
     pub snippet: SnippetLine,
     /// What a screen reader announces for the row: `"<author> in <session>, <age>: <snippet>"`.
     pub label: String,
@@ -220,16 +235,33 @@ fn plain_char(c: char) -> Shown {
     }
 }
 
-/// `line` after "`author`: ", the bold ranges moved with the text.
-fn said_by(author: &str, line: SnippetLine) -> SnippetLine {
-    let text = format!("{author}: {}", line.text);
-    let shift = text.len() - line.text.len();
+/// `line` from near its first match, so that a line cut off at its end still shows the match.
+/// With more than [`LEAD_CHARS`] characters before it, the text starts at the last word that
+/// begins within them, or at the match itself, after [`CUT_START`].
+fn from_first_match(line: SnippetLine) -> SnippetLine {
+    let Some(first) = line.bold.first().map(|range| range.start) else {
+        return line;
+    };
+    let before = &line.text[..first];
+    // Where the characters that may stay begin; none are cut unless something stands before them.
+    let Some((kept, _)) = before.char_indices().rev().nth(LEAD_CHARS - 1) else {
+        return line;
+    };
+    if kept == 0 {
+        return line;
+    }
+    let word = before
+        .trim_end()
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace())
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    let start = if word >= kept { word } else { first };
     SnippetLine {
-        text,
+        text: format!("{CUT_START}{}", &line.text[start..]),
         bold: line
             .bold
             .into_iter()
-            .map(|range| range.start + shift..range.end + shift)
+            .map(|range| range.start - start + CUT_START.len()..range.end - start + CUT_START.len())
             .collect(),
     }
 }
@@ -243,9 +275,44 @@ fn hit_row(authored: &AuthoredHit) -> HitRow {
     HitRow {
         session,
         age,
-        snippet: said_by(&authored.author, snippet),
+        author: authored.author.clone(),
+        snippet: from_first_match(snippet),
         label,
     }
+}
+
+/// The second line of hit row `index`: who wrote the message, then its snippet.
+pub fn hit_line_selector(index: usize) -> String {
+    format!("sidebar-message-hit-line-{index}")
+}
+
+/// The snippet on the second line of hit row `index`.
+pub fn hit_snippet_selector(index: usize) -> String {
+    format!("sidebar-message-hit-snippet-{index}")
+}
+
+/// A hit row's second line: its author, at most [`AUTHOR_SHARE`] of the line, then `snippet`.
+fn author_and_snippet(index: usize, author: &str, snippet: StyledText) -> Div {
+    h_flex()
+        .debug_selector(move || hit_line_selector(index))
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w(relative(AUTHOR_SHARE))
+                .pr(AUTHOR_SNIPPET_GAP)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_overflow(TextOverflow::Truncate(CUT_AUTHOR_END.into()))
+                .child(format!("{author}:")),
+        )
+        .child(
+            div()
+                .debug_selector(move || hit_snippet_selector(index))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(snippet),
+        )
 }
 
 impl Sidebar {
@@ -595,11 +662,9 @@ impl Sidebar {
                             ),
                     )
                     .child(
-                        div()
-                            .truncate()
+                        author_and_snippet(index, &row.author, snippet)
                             .text_size(SECONDARY_SIZE)
-                            .text_color(colours.text)
-                            .child(snippet),
+                            .text_color(colours.text),
                     ),
             )
             .into_any_element()
@@ -608,6 +673,9 @@ impl Sidebar {
 
 #[cfg(test)]
 mod tests {
+    use adamantine_core::session::Role;
+    use adamantine_storage::search::SearchHit;
+
     use super::*;
 
     fn segment(text: &str, matched: bool) -> HighlightSegment {
@@ -648,6 +716,36 @@ mod tests {
                 .width;
             assert!(width <= room, "{line:?} is {width} wide in {room}");
         }
+    }
+
+    #[test]
+    fn a_match_late_in_a_long_authors_snippet_starts_the_line_and_the_label_keeps_it_all() {
+        let author = "A".repeat(60);
+        let lead = "word ".repeat(8);
+        let authored = AuthoredHit {
+            hit: SearchHit {
+                session_id: "session".to_owned(),
+                session_name: "Coast".to_owned(),
+                message_id: 1,
+                role: Role::User,
+                speaker: None,
+                timestamp: SystemTime::now().into(),
+                snippet: vec![segment(&lead, false), segment("beacon", true)],
+                full_text: Vec::new(),
+                score: 0.,
+            },
+            author: author.clone(),
+        };
+
+        let row = hit_row(&authored);
+
+        let first = row.snippet.bold[0].clone();
+        assert!(
+            row.snippet.text[..first.start].chars().count() <= 9,
+            "{row:?}"
+        );
+        assert_eq!(&row.snippet.text[first], "beacon");
+        assert_eq!(row.label, format!("{author} in Coast, now: {lead}beacon"));
     }
 
     #[test]

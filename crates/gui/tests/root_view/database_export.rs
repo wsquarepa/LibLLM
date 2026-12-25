@@ -1,4 +1,4 @@
-//! Export database… in Settings › Data & security: the save dialog, the confirmation an
+//! Export database in Settings › Data & security: the save dialog, the confirmation an
 //! encrypted directory asks, the copy, Cancel, and where the outcome is shown.
 
 use std::cell::RefCell;

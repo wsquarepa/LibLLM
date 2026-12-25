@@ -1,5 +1,5 @@
 //! The Backups group of Data & security: Back up now with its progress or failure, Replace
-//! database from file…, and the backup point list with each point's actions.
+//! database, and the backup point list with each point's actions.
 //!
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the

@@ -1,4 +1,4 @@
-//! Export database… of Settings › Data & security (ADR-0020).
+//! Export database of Settings › Data & security (ADR-0020).
 //!
 //! The platform's save dialog chooses the destination, opening in the folder every export
 //! shares. A destination that is the live database or one of its files is refused before

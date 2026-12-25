@@ -1,4 +1,4 @@
-//! Replace database from file… of Settings › Data & security (ADR-0003, ADR-0024).
+//! Replace database of Settings › Data & security (ADR-0003, ADR-0024).
 //!
 //! The platform's open dialog chooses a plaintext copy, as Export database or `admc db dump`
 //! writes it, and its schema version is checked off the foreground: a copy of another version is

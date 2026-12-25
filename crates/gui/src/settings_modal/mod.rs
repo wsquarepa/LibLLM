@@ -377,14 +377,14 @@ pub enum SettingsEvent {
     ForgetThisDevice,
     /// The "Require OS sign-in to unlock" switch, turned to this gate.
     RequireOsSignIn(Gate),
-    /// Install polkit action… on the locked OS sign-in row.
+    /// Set up OS sign-in… on the locked OS sign-in row.
     InstallPolkitAction,
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
-    /// Replace database from file…, before its file is chosen.
+    /// Replace database's Replace…, before its file is chosen.
     ReplaceDatabase,
-    /// Export database…, before its destination is chosen.
+    /// Export database's Export…, before its destination is chosen.
     ExportDatabase,
     /// Restore… on this backup point.
     Restore(BackupPoint),
@@ -483,7 +483,7 @@ impl OsSignIn {
             .map_or(PolkitInstall::NotOffered, |lock| lock.install)
     }
 
-    /// Whether Install polkit action… can start: it is offered and nothing else runs, so two
+    /// Whether Set up OS sign-in… can start: it is offered and nothing else runs, so two
     /// installs never run at once.
     pub(crate) fn can_install(&self) -> bool {
         !self.busy() && self.install() == PolkitInstall::Offered
@@ -515,7 +515,7 @@ pub enum OsSignInActivity {
 pub enum PolkitInstall {
     /// Nothing to install, or this build has no way to install it.
     NotOffered,
-    /// The action is missing: the row offers Install polkit action….
+    /// The action is missing: the row offers Set up OS sign-in….
     Offered,
     /// There is no `pkexec` to install it, so the row links to the manual steps.
     ManualSteps,

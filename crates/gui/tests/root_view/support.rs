@@ -3812,7 +3812,7 @@ pub(crate) fn plaintext_copy_with_session(id: &str, name: &str) -> (TempDir, Pat
     (dir, path)
 }
 
-/// Clicks Replace database from file… and answers the file dialog with `path`.
+/// Clicks Replace database's button and answers the file dialog with `path`.
 pub(crate) fn choose_replacement_file(visual: &mut VisualTestContext, path: &Path) {
     click(visual, REPLACE_DATABASE_SELECTOR);
     assert!(visual.did_prompt_for_paths(), "the file dialog opens");

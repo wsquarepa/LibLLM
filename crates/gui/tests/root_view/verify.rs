@@ -15,11 +15,13 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
-use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
-    FULL_CHECK_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SETTINGS_SELECTOR, Section,
-    SettingsEvent, VERIFY_SELECTOR, backup_point_selector, check_with_passkey_selector,
-    number_selector, settings_status_details_selector, settings_status_selector,
+    CANCEL_OPERATION_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, settings_status_selector,
+};
+use adamantine_gui::settings_modal::{
+    FULL_CHECK_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
+    backup_point_selector, check_with_passkey_selector, number_selector,
+    settings_status_details_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
 #[cfg(unix)]

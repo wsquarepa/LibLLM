@@ -11,7 +11,9 @@ use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
-use adamantine_gui::chat_view::{COMPOSER_CARD_SELECTOR, START_CHARACTER_SELECTOR};
+use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::chat_view::START_CHARACTER_SELECTOR;
 use adamantine_gui::composer_chips::{
     PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, prompt_option_selector,
 };

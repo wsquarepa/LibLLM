@@ -16,7 +16,9 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, FeedbackText, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR,
 };
-use adamantine_gui::chat_view::{MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR};
+#[cfg(unix)]
+use adamantine_gui::chat_view::MESSAGE_LIST_SELECTOR;
+use adamantine_gui::chat_view::NO_SESSION_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
@@ -24,11 +26,12 @@ use adamantine_gui::library::LIBRARY_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::portrait::Thumbnail;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::sidebar::SESSION_LIST_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_ERROR_SELECTOR,
-    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SESSION_LIST_SELECTOR, SETTINGS_BUTTON_SELECTOR,
-    Sidebar, age_selector, member_portrait_selector, portrait_selector, preview_selector,
-    row_selector, title_selector,
+    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar, age_selector,
+    member_portrait_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{

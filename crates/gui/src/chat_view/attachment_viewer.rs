@@ -5,8 +5,9 @@
 //! scrolls without being laid out whole.
 //!
 //! Under the text is a room for the file's summary state (see [`super::viewer_summary`]), and the
-//! action that asks for a summary stands in the footer beside Copy. The room is there whether or
-//! not there is anything to say, so that nothing moves as the state arrives.
+//! action that asks for a summary stands in the footer beside Copy. Where a summary can come, the
+//! room is there whether or not there is anything to say, so that nothing moves as the state
+//! arrives. A viewer opened without a connection, or on a draft with no Session, has none.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,9 +16,10 @@ use adamantine_app::chat::ChatConnection;
 use adamantine_core::files::FileSummary;
 use adamantine_core::text::{error_chain, format_size};
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Editor, EditorState};
@@ -157,16 +159,19 @@ impl AttachmentViewer {
         self.summary.action()
     }
 
+    /// What a summary of the file is read and asked for with, or `None` where none can come:
+    /// without a connection, or for a file that no Session holds.
+    fn summary_source(&self) -> Option<(ChatConnection, SummaryTarget)> {
+        self.connection.clone().zip(self.target.clone())
+    }
+
     /// Reads the summary's state, and follows it while a summary is being made.
     fn follow_summary(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.connection.clone() else {
+        let Some((connection, target)) = self.summary_source() else {
             return;
         };
         let (states, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let following = tokio_bridge::spawn(
-            cx,
-            viewer_summary::follow(connection, self.target.clone(), states),
-        );
+        let following = tokio_bridge::spawn(cx, viewer_summary::follow(connection, target, states));
         self.following = Some(cx.spawn(async move |viewer, cx| {
             while let Some(state) = received.recv().await {
                 if viewer
@@ -189,8 +194,7 @@ impl AttachmentViewer {
 
     /// Asks for a summary of the file: Summarize now, or Regenerate over the one it has.
     fn summarize(&mut self, cx: &mut Context<Self>) {
-        let (Some(connection), Some(target)) = (self.connection.clone(), self.target.clone())
-        else {
+        let Some((connection, target)) = self.summary_source() else {
             return;
         };
         if self.summary_action().is_none() {
@@ -236,41 +240,45 @@ impl AttachmentViewer {
         }
     }
 
-    /// The summary's state as it reads, in its room. A failure reads in the error colour,
-    /// whether it is the file's state or why the last Regenerate kept the summary it had.
-    fn summary_room(&self, cx: &App) -> impl IntoElement {
+    /// The room for the summary, `None` where none can come.
+    fn summary_room(&self, cx: &App) -> Option<Div> {
+        self.summary_source()?;
         let room = div().h(SUMMARY_HEIGHT).flex_shrink_0();
-        let Some(text) = self.summary.text() else {
-            return room;
-        };
+        Some(match self.summary.text() {
+            Some(text) => room.child(self.summary_shown(text, cx)),
+            None => room,
+        })
+    }
+
+    /// `text`, the summary's state as it reads. A failure reads in the error colour, whether it
+    /// is the file's state or why the last Regenerate kept the summary it had.
+    fn summary_shown(&self, text: String, cx: &App) -> impl IntoElement + use<> {
         let danger = cx.theme().danger;
         let failed = matches!(
             self.summary,
             SummaryState::Failed(_) | SummaryState::Unreadable(_)
         );
-        room.child(
-            v_flex()
-                .id("attachment-viewer-summary-text")
-                .debug_selector(|| ATTACHMENT_VIEWER_SUMMARY_SELECTOR.to_owned())
-                .size_full()
-                .text_size(SECONDARY_SIZE)
-                .line_height(SUMMARY_LINE_HEIGHT)
-                .children(
-                    self.kept_summary_failure()
-                        .map(|failure| div().text_color(danger).child(failure)),
-                )
-                .children(self.regenerating.then(|| {
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(viewer_summary::REGENERATING)
-                }))
-                .child(
-                    div()
-                        .when(failed, |text| text.text_color(danger))
-                        .child(text),
-                )
-                .overflow_y_scrollbar(),
-        )
+        v_flex()
+            .id("attachment-viewer-summary-text")
+            .debug_selector(|| ATTACHMENT_VIEWER_SUMMARY_SELECTOR.to_owned())
+            .size_full()
+            .text_size(SECONDARY_SIZE)
+            .line_height(SUMMARY_LINE_HEIGHT)
+            .children(
+                self.kept_summary_failure()
+                    .map(|failure| div().text_color(danger).child(failure)),
+            )
+            .children(self.regenerating.then(|| {
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(viewer_summary::REGENERATING)
+            }))
+            .child(
+                div()
+                    .when(failed, |text| text.text_color(danger))
+                    .child(text),
+            )
+            .overflow_y_scrollbar()
     }
 
     fn token_detail(&self) -> String {
@@ -353,7 +361,7 @@ impl Render for AttachmentViewer {
                             .h_full(),
                     ),
             )
-            .child(self.summary_room(cx))
+            .children(self.summary_room(cx))
     }
 }
 

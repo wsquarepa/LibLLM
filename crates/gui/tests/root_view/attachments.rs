@@ -4,18 +4,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{build_snapshot_body, content_hash_hex};
-use adamantine_core::session::Role;
+use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
-    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_SUMMARY_SELECTOR, ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile,
-    COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR,
-    PASTE_ATTACH_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector,
-    author_selector, body_selector, thumbnail_selector,
+    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR,
+    MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR, RETRY_SELECTOR,
+    STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::copy_feedback::COPIED_SELECTOR;
@@ -23,9 +24,11 @@ use adamantine_gui::import_view::{
     ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, RowState,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::launch::{self, Target};
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
+use adamantine_gui::sidebar::row_selector;
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
     TestAppContext, VisualTestContext, point, px,
@@ -1360,6 +1363,74 @@ async fn with_condensing_off_the_viewer_has_no_summary_section(cx: &mut TestAppC
 
     assert_eq!(summary_shown(&view, &visual), (None, None));
     assert!(rendered(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR).is_none());
+}
+
+/// Whether the viewer on screen keeps nothing under the text.
+fn viewer_ends_at_its_text(visual: &mut VisualTestContext) -> bool {
+    let viewer = bounds_of(visual, ATTACHMENT_VIEWER_SELECTOR);
+    viewer.bottom() == bounds_of(visual, ATTACHMENT_VIEWER_TEXT_SELECTOR).bottom()
+}
+
+#[gpui::test]
+async fn the_viewer_keeps_no_summary_room_for_a_draft_with_no_session(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    cx.executor().allow_parking();
+    let config = Config {
+        api_url: Some(mock_backend_url(&server)),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    let (_files, paths) = files_on_disk(&[("notes.md", STORED_TEXT)]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
+
+    click(&mut visual, leak(thumbnail_selector(0)));
+    draw_again(&mut visual);
+
+    assert!(viewer_ends_at_its_text(&mut visual));
+}
+
+#[gpui::test]
+async fn the_viewer_keeps_no_summary_room_without_a_connection(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let mut session = Session::default();
+    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
+    let file = session
+        .tree
+        .push(None, Message::new(Role::System, snapshot));
+    session.tree.push(
+        Some(file),
+        Message::new(Role::User, "About notes".to_owned()),
+    );
+    let id = generate_session_id();
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
+    drop(db);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, leak(row_selector(&id)));
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| !chat.messages().is_empty())
+    });
+    draw_again(&mut visual);
+
+    open_stored_viewer(&view, &mut visual);
+    draw_again(&mut visual);
+
+    assert!(viewer_ends_at_its_text(&mut visual));
 }
 
 #[gpui::test]

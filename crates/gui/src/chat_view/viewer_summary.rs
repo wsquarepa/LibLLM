@@ -111,11 +111,10 @@ async fn summarizer(connection: ChatConnection) -> Result<Option<FileSummarizer>
         .map_err(|error| user_text(&error))
 }
 
-/// Sends the state of `target` to `states`, and again once a summary being made is over. A file
-/// of a draft with no Session, which has no `target`, has no summary.
+/// Sends the state of `target` to `states`, and again once a summary being made is over.
 pub(super) async fn follow(
     connection: ChatConnection,
-    target: Option<SummaryTarget>,
+    target: SummaryTarget,
     states: UnboundedSender<SummaryState>,
 ) {
     // A send fails only once the viewer is closed, and then nothing is left to show.
@@ -130,13 +129,9 @@ pub(super) async fn follow(
             return;
         }
     };
-    let Some(SummaryTarget {
+    let SummaryTarget {
         session_id, file, ..
-    }) = target
-    else {
-        states.send(SummaryState::NotYet).ok();
-        return;
-    };
+    } = target;
     loop {
         let state = match summarizer.progress(&session_id, &file.content_hash).await {
             Ok(SummaryProgress::UnderWay(attempt)) => {

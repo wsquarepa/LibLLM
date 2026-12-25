@@ -267,8 +267,24 @@ jobs:
             mv shortened.md notes.md
           fi
 
+      # Runs of one branch can finish out of order, and GitHub has refused to create a prerelease for a
+      # commit that was no longer the newest, after the step below had deleted the previous one.
+      - name: Check that this is still the newest commit
+        id: newest
+        shell: bash
+        run: |
+          PUBLISH=true
+          if [[ "$GITHUB_REF" == refs/heads/* ]]; then
+            NEWEST=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+            if [[ "$NEWEST" != "$GITHUB_SHA" ]]; then
+              PUBLISH=false
+              echo "::notice::Not published: $GITHUB_REF_NAME has moved on from $GITHUB_SHA to ${NEWEST:-a deleted branch}"
+            fi
+          fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
       - name: Delete existing prerelease
-        if: steps.params.outputs.prerelease == 'true'
+        if: steps.newest.outputs.publish == 'true' && steps.params.outputs.prerelease == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -278,6 +294,7 @@ jobs:
           fi
 
       - name: Create release
+        if: steps.newest.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

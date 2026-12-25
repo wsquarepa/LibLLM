@@ -18,26 +18,8 @@ concurrency:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
     name: linux
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install GPUI system libraries
-        run: packaging/linux/install-build-deps.sh
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: Swatinem/rust-cache@v2
-      - name: Run the full suite
-        run: cargo xtask ci
-      - name: Check the Linux tarball installer
-        run: packaging/linux/test-install.sh
+    uses: ./.github/workflows/suite.yml
 
   macos:
     runs-on: macos-latest

@@ -3,6 +3,10 @@
 //! Commands:
 //! - `cargo xtask ci` — the full verification suite (repository lint, fmt, clippy, test, doc),
 //!   teed to a single timestamped log under the temp dir.
+//! - `cargo xtask ci static` — the part of the suite that runs no test: repository lint, fmt,
+//!   clippy, doc.
+//! - `cargo xtask ci test-archive <file.tar.zst>` — the rest of the suite for a machine that only
+//!   builds the tests: runs the doctests and writes every other test to a nextest archive.
 //! - `cargo xtask lint` — only the repository rules in [`lint`].
 //! - `cargo xtask release X.Y.Z` — bump the workspace version in `Cargo.toml`.
 
@@ -22,11 +26,11 @@ mod lint;
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("ci") => ci(),
+        Some("ci") => Suite::parse(&args[1..]).and_then(ci),
         Some("lint") => lint::lint(&workspace_root()),
         Some("release") => release(args.get(1).map(String::as_str)),
         _ => {
-            eprintln!("usage: cargo xtask <ci|lint|release X.Y.Z>");
+            eprintln!("usage: cargo xtask <ci [static|test-archive FILE]|lint|release X.Y.Z>");
             return ExitCode::FAILURE;
         }
     };
@@ -52,28 +56,91 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Runs the full verification suite, teeing every step to the terminal and to a single
-/// timestamped log so a failed run can be inspected afterward. Stops at the first
-/// failing step.
-fn ci() -> Result<(), String> {
+/// What one `cargo xtask ci` run covers. `Static` and `TestArchive` split `Full` between machines:
+/// together with running the archive they check exactly what `Full` checks.
+#[derive(Debug, PartialEq, Eq)]
+enum Suite {
+    Full,
+    Static,
+    TestArchive(String),
+}
+
+impl Suite {
+    /// Reads the arguments after `ci`.
+    fn parse(args: &[String]) -> Result<Self, String> {
+        match args {
+            [] => Ok(Self::Full),
+            [part] if part == "static" => Ok(Self::Static),
+            [part, file] if part == "test-archive" => Ok(Self::TestArchive(file.clone())),
+            _ => Err(format!(
+                "ci takes no argument, `static` or `test-archive FILE`, got `{}`",
+                args.join(" ")
+            )),
+        }
+    }
+}
+
+/// Runs the checks of `suite`, teeing every step to the terminal and to a single timestamped
+/// log so a failed run can be inspected afterward. Stops at the first failing step.
+fn ci(suite: Suite) -> Result<(), String> {
     let log_path = ci_log_path();
     let file = create_ci_log(&log_path)?;
     let log = Arc::new(Mutex::new(file));
     println!("xtask ci: logging to {}", log_path.display());
 
+    match &suite {
+        Suite::Full => {
+            check_code(&log, &log_path)?;
+            run_step(
+                &log,
+                &log_path,
+                &["nextest", "run", "--workspace", "--no-fail-fast"],
+                &[],
+            )?;
+            check_doctests(&log, &log_path)?;
+            check_docs(&log, &log_path)?;
+        }
+        Suite::Static => {
+            check_code(&log, &log_path)?;
+            check_docs(&log, &log_path)?;
+        }
+        Suite::TestArchive(file) => {
+            run_step(
+                &log,
+                &log_path,
+                &["nextest", "archive", "--workspace", "--archive-file", file],
+                &[],
+            )?;
+            check_doctests(&log, &log_path)?;
+        }
+    }
+
+    let passed = match &suite {
+        Suite::Full => "all checks passed".to_owned(),
+        Suite::Static => "static checks passed".to_owned(),
+        Suite::TestArchive(file) => {
+            format!("doctests passed, tests not run but archived in {file}")
+        }
+    };
+    println!("xtask ci: {passed} (log: {})", log_path.display());
+    Ok(())
+}
+
+/// Checks the repository rules, formatting and clippy.
+fn check_code(log: &Arc<Mutex<File>>, log_path: &Path) -> Result<(), String> {
     let lint_result = lint::lint(&workspace_root());
     let lint_report = match &lint_result {
         Ok(()) => "\n===== xtask lint =====\nrepository rules hold\n".to_owned(),
         Err(findings) => format!("\n===== xtask lint =====\n{findings}\n"),
     };
     print!("{lint_report}");
-    write_log(&log, lint_report.as_bytes())?;
+    write_log(log, lint_report.as_bytes())?;
     lint_result.map_err(|_| format!("repository rules failed; see {}", log_path.display()))?;
 
-    run_step(&log, &log_path, &["fmt", "--all", "--check"], &[])?;
+    run_step(log, log_path, &["fmt", "--all", "--check"], &[])?;
     run_step(
-        &log,
-        &log_path,
+        log,
+        log_path,
         &[
             "clippy",
             "--workspace",
@@ -83,25 +150,22 @@ fn ci() -> Result<(), String> {
             "warnings",
         ],
         &[],
-    )?;
+    )
+}
+
+/// nextest does not run doctests, so they get their own step.
+fn check_doctests(log: &Arc<Mutex<File>>, log_path: &Path) -> Result<(), String> {
+    run_step(log, log_path, &["test", "--workspace", "--doc"], &[])
+}
+
+/// `cargo doc` takes no lint flags of its own; rustdoc reads them from `RUSTDOCFLAGS`.
+fn check_docs(log: &Arc<Mutex<File>>, log_path: &Path) -> Result<(), String> {
     run_step(
-        &log,
-        &log_path,
-        &["nextest", "run", "--workspace", "--no-fail-fast"],
-        &[],
-    )?;
-    // nextest does not run doctests, so they get their own step.
-    run_step(&log, &log_path, &["test", "--workspace", "--doc"], &[])?;
-    // `cargo doc` takes no lint flags of its own; rustdoc reads them from this variable.
-    run_step(
-        &log,
-        &log_path,
+        log,
+        log_path,
         &["doc", "--workspace", "--no-deps"],
         &[("RUSTDOCFLAGS", "-D warnings")],
-    )?;
-
-    println!("xtask ci: all checks passed (log: {})", log_path.display());
-    Ok(())
+    )
 }
 
 /// `<tempdir>/adamantine-ci-YYYYMMDD-HHMMSSmmm-<6 hex>.log`. The millisecond timestamp plus
@@ -310,8 +374,24 @@ fn replace_workspace_version(contents: &str, version: &str) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::{
-        cargo_command, ci_log_path, create_ci_log, replace_workspace_version, validate_version,
+        Suite, cargo_command, ci_log_path, create_ci_log, replace_workspace_version,
+        validate_version,
     };
+
+    #[test]
+    fn a_mistyped_part_of_the_suite_is_refused_instead_of_running_something_else() {
+        let parse =
+            |args: &[&str]| Suite::parse(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(parse(&[]), Ok(Suite::Full));
+        assert_eq!(parse(&["static"]), Ok(Suite::Static));
+        assert_eq!(
+            parse(&["test-archive", "tests.tar.zst"]),
+            Ok(Suite::TestArchive("tests.tar.zst".to_owned()))
+        );
+        for wrong in [&["statics"][..], &["test-archive"], &["static", "extra"]] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn nested_cargo_drops_xtask_metadata_and_inherits_build_settings() {

@@ -22,8 +22,8 @@ pub(super) struct ComposerRooms {
     /// What was last scrolled into view for having the focus, so that it is done once.
     revealed: Option<FocusHandle>,
     seen_refusals: usize,
-    /// Whether a refusal that is new is still to be kept in view.
-    new_refusal: bool,
+    /// Whether a refusal that came while files are read is to be shown again once they are.
+    refused_while_reading: bool,
 }
 
 impl ChatView {
@@ -36,14 +36,15 @@ impl ChatView {
         rooms
             .refusal_focus
             .resize_with(refused, || cx.focus_handle().tab_stop(true));
-        rooms.new_refusal |= refused > rooms.seen_refusals;
+        let grew = refused > rooms.seen_refusals;
         rooms.seen_refusals = refused;
-        if rooms.new_refusal {
+        // A file still being read changes its width, which can move the lines under it.
+        let is_reading = self.attachments.is_reading();
+        if grew || rooms.refused_while_reading && !is_reading {
             let room = if start { &rooms.said } else { &rooms.files };
             room.scroll_to_bottom();
-            // A file still being read changes its width, which can move the lines under it.
-            rooms.new_refusal = self.attachments.is_reading();
         }
+        rooms.refused_while_reading = is_reading && (grew || rooms.refused_while_reading);
     }
 
     /// Scrolls `scroll` to show the one of `handles` that takes the focus, once as it takes it,

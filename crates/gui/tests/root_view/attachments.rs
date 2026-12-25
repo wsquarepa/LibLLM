@@ -2386,3 +2386,46 @@ async fn many_files_scroll_inside_the_card_which_keeps_send_in_the_window(cx: &m
         );
     }
 }
+
+#[gpui::test]
+async fn the_files_room_shows_a_refusal_once_as_it_comes_and_once_as_reading_ends(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
+    resize(&mut visual, NARROWEST);
+    let counted = ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; 9] }));
+    let held_count = hold_tokenizer(&runtime, &server, "slow", counted);
+    let (files, mut paths) = files_on_disk(&[("slow.md", "slow words")]);
+    paths.extend((0..12).map(|number| files.path().join(format!("gone-{number}.md"))));
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| refusals(&view, visual).len() == 12);
+    draw_again(&mut visual);
+    let room = bounds_of(&mut visual, "composer-files");
+    let last_is_shown = |visual: &mut VisualTestContext| {
+        bounds_of(visual, "chat-attach-refusal-dismiss-11").bottom() <= room.bottom()
+    };
+    assert!(last_is_shown(&mut visual), "a new refusal is in view");
+
+    visual.simulate_event(gpui::ScrollEvent {
+        position: room.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1000.))),
+        ..gpui::ScrollEvent::default()
+    });
+    for _ in 0..2 {
+        view.read_with(&visual, |view, _| view.chat().clone())
+            .update(&mut visual, |_, cx| cx.notify());
+        draw_again(&mut visual);
+    }
+
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
+    let first = bounds_of(&mut visual, "chat-attachment-0");
+    assert!(first.top() >= room.top(), "the user scrolled up: {first:?}");
+    drop(held_count);
+    wait_until(&mut visual, |visual| {
+        !thumbnails(&view, visual)[0].contains("Reading")
+    });
+    draw_again(&mut visual);
+    assert!(last_is_shown(&mut visual), "reading ended");
+}

@@ -382,10 +382,13 @@ impl AppView {
         self._screen_subscription = Some(cx.subscribe_in(
             &screen,
             window,
-            |view, _, event: &ScreenEvent, window, cx| {
-                if *event == ScreenEvent::Retry {
-                    view.retry(window, cx);
-                }
+            |view, _, event: &ScreenEvent, window, cx| match event {
+                ScreenEvent::Retry => view.retry(window, cx),
+                ScreenEvent::Quit => view.close_window(window, cx),
+                ScreenEvent::Unlock
+                | ScreenEvent::TypePasskey
+                | ScreenEvent::SetPasskey
+                | ScreenEvent::UsePlaintext => {}
             },
         ));
         self.screen = Screen::Error(screen);
@@ -558,7 +561,10 @@ impl AppView {
                 screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
                 self.open_directory(Unlock::Plaintext(data_dir::set_up_plaintext), window, cx);
             }
-            ScreenEvent::Unlock | ScreenEvent::TypePasskey | ScreenEvent::Retry => {}
+            ScreenEvent::Unlock
+            | ScreenEvent::TypePasskey
+            | ScreenEvent::Retry
+            | ScreenEvent::Quit => {}
         }
     }
 

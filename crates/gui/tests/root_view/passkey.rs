@@ -17,13 +17,16 @@ use adamantine_backup::index::BackupType;
 use adamantine_core::config::{BackupConfig, Config};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText, Screen};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::passkey_dialog::{
     CANCEL_PASSKEY_SELECTOR, CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR,
     PASSKEY_DIALOG_SELECTOR,
 };
-use adamantine_gui::screens::{REMEMBER_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE};
+use adamantine_gui::screens::{
+    QUIT_SELECTOR, REMEMBER_SELECTOR, UNLOCK_SELECTOR, WRONG_PASSKEY_MESSAGE,
+};
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, CLOSE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SETTINGS_SELECTOR,
     Section,
@@ -207,11 +210,11 @@ impl CredentialStore for PanickingDeleteStore {
     }
 }
 
-#[gpui::test]
-async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_lock(
+/// Unlocks an encrypted directory, types "Not sent" in the composer and changes the passkey, whose
+/// worker panics, so that the database is not handed back and the error screen shows.
+fn lose_the_database_over_an_unsent_message(
     cx: &mut TestAppContext,
-) {
-    let data_dir = isolated_data_dir();
+) -> (Entity<AppView>, VisualTestContext) {
     let (window, view) = open_app_configured(
         cx,
         remembering_config(),
@@ -223,20 +226,44 @@ async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_l
     );
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    type_message(&mut visual, "Not sent");
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
     type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     click(&mut visual, CHANGE_PASSKEY_SELECTOR);
-
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
             matches!(view.screen(), Screen::Error(screen)
                 if screen.read(cx).message().contains("not handed back by the passkey change"))
         })
     });
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_lock(
+    cx: &mut TestAppContext,
+) {
+    let data_dir = isolated_data_dir();
+
+    let (view, mut visual) = lose_the_database_over_an_unsent_message(cx);
+
     assert!(!dialog_open(&mut visual));
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     WriterLock::acquire(data_dir.path()).expect("the failed worker released the writer lock");
+}
+
+#[gpui::test]
+async fn quit_on_the_error_screen_asks_about_an_unsent_message(cx: &mut TestAppContext) {
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = lose_the_database_over_an_unsent_message(cx);
+
+    click(&mut visual, QUIT_SELECTOR);
+
+    assert!(last_question(&feedback).contains("is not sent"));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 #[gpui::test]

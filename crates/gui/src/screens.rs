@@ -66,6 +66,8 @@ pub enum ScreenEvent {
     /// The unlock screen gave up waiting for a passkey source and let the user type.
     TypePasskey,
     Retry,
+    /// The error screen's Quit was pressed.
+    Quit,
 }
 
 /// Why two passkey entries cannot be accepted as a new passkey.
@@ -624,7 +626,7 @@ impl Render for ErrorScreen {
             Button::new("quit")
                 .debug_selector(|| QUIT_SELECTOR.to_owned())
                 .label("Quit")
-                .on_click(|_, _, cx| cx.quit()),
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::Quit))),
         );
         centred_form(ERROR_SELECTOR, cx).child(
             v_flex()

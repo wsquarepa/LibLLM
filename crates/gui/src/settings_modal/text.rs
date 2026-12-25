@@ -120,7 +120,7 @@ fn refused_title(refusal: &SettingRefusal) -> &'static str {
 }
 
 /// The title of the row of the setting called `name`, or `name` for one that has no row.
-fn setting_title(name: &'static str) -> &'static str {
+pub(crate) fn setting_title(name: &'static str) -> &'static str {
     let typed = TextSetting::all().map(|setting| (setting.name(), setting.row()));
     let chosen = chosen_settings().map(|(change, row)| (change.field(), row));
     let mut settings = typed.chain(chosen);
@@ -242,6 +242,8 @@ pub(super) struct TextEntry {
     pub(super) typed: bool,
     /// Why the text last committed was refused, until text is committed again.
     pub(super) refusal: Option<Refusal>,
+    /// Whether the text last committed could not be written at all, until text is committed again.
+    pub(super) unwritten: bool,
     _events: Subscription,
 }
 
@@ -284,6 +286,7 @@ impl TextEntry {
             expanded: false,
             typed: false,
             refusal: None,
+            unwritten: false,
             _events: events,
         }
     }
@@ -313,16 +316,17 @@ impl TextEntry {
         }
     }
 
-    /// Whether the input holds text of the user's own: typed and not committed yet, or refused.
-    /// Any other input shows what the settings say.
+    /// Whether the input holds text of the user's own: typed and not committed yet, refused, or
+    /// not written. Any other input shows what the settings say.
     pub(super) fn is_unsaved(&self) -> bool {
-        self.typed || self.refusal.is_some()
+        self.typed || self.refusal.is_some() || self.unwritten
     }
 
     /// Sets the input to `saved`, what the settings say.
     pub(super) fn show(&mut self, saved: String, window: &mut Window, cx: &mut App) {
         self.typed = false;
         self.refusal = None;
+        self.unwritten = false;
         // Setting the text moves the caret, so an input that holds it already is left alone.
         if self.text(cx) != saved {
             self.set_text(saved, window, cx);

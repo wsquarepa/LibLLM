@@ -5,6 +5,8 @@
 //! A message typed and not sent stays with its session, so only closing the window asks about it.
 
 use adamantine_app::chat::{self, UnsavedReply};
+use adamantine_app::settings::SettingChange;
+use adamantine_core::author_note::AuthorNote;
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
@@ -26,17 +28,59 @@ pub(super) enum Progress {
 }
 
 /// What closing the window would lose.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(crate) struct Unkept {
     /// The id of the session shown, with what is not stored of it.
     pub(crate) unsaved: Vec<(Option<String>, Unsaved)>,
     pub(super) unsent: Vec<AtRisk>,
+    /// What the close itself tried to store in vain, which the chat knows nothing of.
+    pub(crate) refused: Refused,
+}
+
+/// The author's notes and settings whose last write failed. It has no `Debug`, since a setting can
+/// be a password or token.
+#[derive(Clone, Default)]
+pub(crate) struct Refused {
+    /// Each with the id of its session.
+    pub(crate) notes: Vec<(String, AuthorNote)>,
+    pub(crate) settings: Vec<SettingChange>,
+}
+
+impl Refused {
+    /// The note of `session` was stored, or is about to be written again.
+    pub(crate) fn forget_note(&mut self, session: &str) {
+        self.notes.retain(|(refused, _)| refused != session);
+    }
+
+    pub(crate) fn add_note(&mut self, session: String, note: AuthorNote) {
+        self.forget_note(&session);
+        self.notes.push((session, note));
+    }
+
+    /// The setting called `field` was saved, or is about to be written again.
+    pub(crate) fn forget_setting(&mut self, field: &str) {
+        self.settings.retain(|refused| refused.field() != field);
+    }
+
+    pub(crate) fn add_setting(&mut self, change: SettingChange) {
+        self.forget_setting(change.field());
+        self.settings.push(change);
+    }
+
+    fn is_within(&self, other: &Self) -> bool {
+        self.notes.iter().all(|note| other.notes.contains(note))
+            && self
+                .settings
+                .iter()
+                .all(|change| other.settings.contains(change))
+    }
 }
 
 impl Unkept {
     pub(crate) fn is_within(&self, other: &Self) -> bool {
         self.unsaved.iter().all(|lost| other.unsaved.contains(lost))
             && self.unsent.iter().all(|lost| other.unsent.contains(lost))
+            && self.refused.is_within(&other.refused)
     }
 
     /// The sessions a message was typed in and not sent, by id. `None` is the start screen.
@@ -156,7 +200,7 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Everything that closing the window would lose now. An edit or a reply on its way to the
+    /// Everything of the chat that closing the window would lose now. An edit or a reply on its way to the
     /// database is left out, since a close waits for it.
     pub(crate) fn unkept(&self, cx: &App) -> Unkept {
         let session = self.open_session_id();
@@ -171,6 +215,7 @@ impl ChatView {
                 .map(|unsaved| (session.clone(), unsaved))
                 .collect(),
             unsent: self.messages_at_risk(cx),
+            refused: Refused::default(),
         }
     }
 

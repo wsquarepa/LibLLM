@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
+use adamantine_app::settings::SettingChange;
+use adamantine_core::author_note::AuthorNote;
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
 use gpui_component::ActiveTheme as _;
@@ -14,10 +16,11 @@ use super::AppView;
 use super::feedback::{self, ReportAnswer};
 use super::sessions::SessionWrite;
 use super::work::{EveryTime, Then};
-use crate::chat_view::Unkept;
+use crate::chat_view::{Refused, Unkept};
 use crate::confirm;
 use crate::library::editing::Leave;
 use crate::open_dialogs::{close_dialog, is_open};
+use crate::settings_modal::setting_title;
 
 pub const CLOSE_WITHOUT_BACKUP_SELECTOR: &str = "close-without-backup";
 
@@ -67,6 +70,8 @@ pub(super) struct Closing {
     held: bool,
     /// What the user agreed to lose with the window.
     given_up: Unkept,
+    /// What was to be stored since this attempt began and could not be.
+    refused: Refused,
     /// The last question or report that asked whether to close all the same. While it is open,
     /// which [`is_open`] says, only its answer or a signal begins another attempt.
     question: Option<DialogId>,
@@ -95,7 +100,8 @@ impl AppView {
     /// taken, or, when none is, before the window closes, which then waits for the writes under
     /// way. An interactive request, the first or a further one, that finds an edit or a reply on
     /// screen that is neither stored nor being stored, or a message not sent anywhere, keeps the
-    /// window open and asks whether to discard it. A message sent on the start screen is not asked
+    /// window open and asks whether to discard it. So does a note or a setting whose write failed
+    /// while the close waited for it, which comes before the backup. A message sent on the start screen is not asked
     /// about while its session is being stored and opened: every interactive request waits until
     /// the message is stored there. Discarding makes the request again, which goes
     /// on without what the question named and asks again about anything else.
@@ -243,8 +249,8 @@ impl AppView {
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
     /// called next waits for it. The reply under way is stopped, and what arrived of it is stored.
-    /// The note typed in the open Prompt menu is stored too, and so is what was typed in Settings,
-    /// which are otherwise stored on blur or when the menu or Settings closes: none of the ways out
+    /// The note typed in the open Prompt menu is stored too, or one that could not be stored before,
+    /// and so is what was typed in Settings, which are otherwise stored on blur or when the menu or Settings closes: none of the ways out
     /// of the app moves focus first. Without a database to write to, the note is left in the menu.
     fn hand_over_unstored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hand_over_note(cx);
@@ -262,7 +268,8 @@ impl AppView {
 
     /// Whether something came up since [`Self::hand_over_unstored`] was last called that it would
     /// store: a reply asked for, or text typed in Settings or the author's note. Each is found
-    /// once, so a value that is refused does not hold the window open.
+    /// once: a value that is refused is not written again and again, but asked about, as
+    /// [`Self::unkept`] finds it.
     fn holds_unstored(&self, cx: &Context<Self>) -> bool {
         if self.chat.read(cx).is_generating() {
             return true;
@@ -281,8 +288,48 @@ impl AppView {
         if self.closing.request == CloseRequest::Signal {
             return None;
         }
-        let unkept = self.chat.read(cx).unkept(cx);
+        let mut unkept = self.chat.read(cx).unkept(cx);
+        unkept.refused = self.closing.refused.clone();
         (!unkept.is_within(&self.closing.given_up)).then_some(unkept)
+    }
+
+    /// Takes in that the author's note of `session` was stored.
+    pub(super) fn note_stored(&mut self, session: &str) {
+        self.closing.refused.forget_note(session);
+    }
+
+    /// Has the close under way, if there is one, ask about `note`, which could not be stored for
+    /// `session`. A later write of that session's note answers for it instead.
+    pub(super) fn note_refused(&mut self, session: String, note: AuthorNote) {
+        let written_again = self.work.asked().any(
+            |asked| matches!(asked, SessionWrite::SetAuthorNote { session: later, .. } if *later == session),
+        );
+        if self.is_closing() && !written_again {
+            self.closing.refused.add_note(session, note);
+        }
+    }
+
+    /// Takes in that `changes` were written, except the `refused` ones, which the close under way,
+    /// if there is one, asks about. A later write of a setting answers for it instead.
+    pub(super) fn settings_answered(
+        &mut self,
+        changes: &[SettingChange],
+        refused: impl Fn(&SettingChange) -> bool,
+        cx: &App,
+    ) {
+        let is_closing = self.is_closing();
+        let settings = self.settings.read(cx);
+        for change in changes {
+            self.closing.refused.forget_setting(change.field());
+            if is_closing && refused(change) && !settings.is_asked(change.field()) {
+                self.closing.refused.add_setting(change.clone());
+            }
+        }
+    }
+
+    /// Whether a close is going through: it waits for a backup or for writes, or has only to end.
+    fn is_closing(&self) -> bool {
+        self.closing.progress != CloseProgress::NotStarted
     }
 
     /// Keeps the window open and asks whether to close all the same. A Library save the close
@@ -328,6 +375,20 @@ impl AppView {
                 format!("The {} {place} is not saved.", unsaved.noun())
             })
             .collect();
+        let Refused { notes, settings } = &unkept.refused;
+        said.extend(notes.iter().map(|(session, _)| {
+            let place = self.place_of_message(Some(session), cx);
+            format!("The author's note {place} is not saved.")
+        }));
+        let settings: Vec<String> = settings
+            .iter()
+            .map(|change| format!("\"{}\"", setting_title(change.field())))
+            .collect();
+        match settings.as_slice() {
+            [] => {}
+            [setting] => said.push(format!("The setting {setting} is not saved.")),
+            settings => said.push(format!("The settings {} are not saved.", listed(settings))),
+        }
         let places: Vec<String> = unkept
             .unsent_in()
             .map(|session| self.place_of_message(session, cx))
@@ -335,12 +396,9 @@ impl AppView {
         match places.as_slice() {
             [] => {}
             [place] => said.push(format!("The message {place} is not sent.")),
-            [places @ .., last] => said.push(format!(
-                "The messages {} and {last} are not sent.",
-                places.join(", ")
-            )),
+            places => said.push(format!("The messages {} are not sent.", listed(places))),
         }
-        let lost = unkept.unsaved.len() + places.len();
+        let lost = unkept.unsaved.len() + notes.len() + settings.len() + places.len();
         let them = if lost == 1 { "it" } else { "them" };
         said.push(format!("Closing discards {them}."));
         said.join(" ")
@@ -441,7 +499,7 @@ impl AppView {
         }
         let unstored = self
             .composer_chips(cx)
-            .update(cx, |chips, cx| chips.take_unstored_note(cx));
+            .update(cx, |chips, cx| chips.take_note_to_close(cx));
         if let Some((session_id, note)) = unstored {
             self.set_session_author_note(session_id, note, cx);
         }
@@ -686,6 +744,14 @@ impl AppView {
             }
             _ => self.finish_close(window, cx),
         }
+    }
+}
+
+/// `items` as a sentence lists them: "a, b and c".
+fn listed(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, before)) if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+        _ => items.concat(),
     }
 }
 

@@ -165,7 +165,7 @@ async fn a_value_typed_in_settings_is_saved_when_the_window_closes(cx: &mut Test
 }
 
 /// The closing backup has saved what was typed in Settings and waits for a write as more is typed.
-/// A refused value is asked for once, and does not hold the window open.
+/// A refused value is asked about once.
 #[gpui::test]
 async fn a_value_typed_in_settings_while_the_window_closes_is_saved_too(cx: &mut TestAppContext) {
     for (typed, saved) in [
@@ -185,6 +185,12 @@ async fn a_value_typed_in_settings_while_the_window_closes_is_saved_too(cx: &mut
         release.send(()).expect("the lock holder is waiting");
         holder.join().expect("the lock holder ends");
 
+        if saved.is_none() {
+            wait_until(&mut visual, |visual| {
+                rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
+            click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        }
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
         assert_eq!(saved_config().api_url.as_deref(), saved);
     }

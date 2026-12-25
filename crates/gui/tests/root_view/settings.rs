@@ -17,7 +17,8 @@ use adamantine_core::preset::{
 };
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
-    ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText, OPEN_SETTINGS_KEYS,
+    ATTACH_FILES_KEYS, AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FEEDBACK_DETAILS_SELECTOR,
+    FeedbackText, OPEN_SETTINGS_KEYS,
 };
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
@@ -2034,17 +2035,6 @@ async fn an_out_of_range_limit_is_refused_inline_and_not_saved(cx: &mut TestAppC
     }
 }
 
-/// What the input at `selector` shows.
-fn input_text(visual: &mut VisualTestContext, selector: &'static str) -> String {
-    click(visual, selector);
-    keys(visual, SELECT_ALL_KEYS);
-    keys(visual, COPY_KEYS);
-    visual
-        .read_from_clipboard()
-        .and_then(|item| item.text())
-        .expect("the input's text is copied")
-}
-
 #[gpui::test]
 async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50(
     cx: &mut TestAppContext,
@@ -3454,6 +3444,57 @@ async fn a_later_write_that_succeeds_withdraws_the_setting_not_saved_toast(
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn closing_over_a_setting_that_cannot_be_saved_asks_once_and_cancel_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let shown = capture_feedback(cx);
+    for (typed, damaged) in [("localhost 8080", false), ("http://typed.test/v1", true)] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        open_settings_at(&mut visual, Section::Connection);
+        type_without_leaving(&mut visual, Field::ApiUrl.selector(), typed);
+        if damaged {
+            std::fs::write(adamantine_config::config_path(), "[backup\n")
+                .expect("config is damaged");
+        }
+        let question = "The setting \"API URL\" is not saved. Closing discards it.";
+        let close_and_wait_for_the_question = |visual: &mut VisualTestContext| {
+            shown.borrow_mut().clear();
+            assert!(!visual.simulate_close(), "the window stays open");
+            wait_until(visual, |visual| {
+                visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
+            assert_eq!(last_question(&shown), question, "{typed}");
+        };
+
+        close_and_wait_for_the_question(&mut visual);
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        settle_stored_work(&mut visual);
+        assert_eq!(shown_field(&view, &visual, Field::ApiUrl), typed);
+
+        close_and_wait_for_the_question(&mut visual);
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        wait_until(&mut visual, |visual| {
+            visual.windows().is_empty()
+                || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+                || rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+        });
+        if damaged {
+            // The backup reads its settings from the damaged file.
+            click(&mut visual, CLOSE_WITHOUT_BACKUP_SELECTOR);
+            wait_until(&mut visual, |visual| {
+                visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
+        }
+        assert!(
+            visual.windows().is_empty(),
+            "{typed}: nothing is asked again"
+        );
+    }
 }
 
 #[gpui::test]

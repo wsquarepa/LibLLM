@@ -68,7 +68,7 @@ pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
-pub(crate) use self::text::{blocking_text, unsaved_report};
+pub(crate) use self::text::{blocking_text, setting_title, unsaved_report};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{DIALOG_BORDER, TRAIL_SEPARATOR, dialog_size, room, tab_stop_focus};
@@ -1205,6 +1205,7 @@ impl SettingsModal {
             if asked.contains(&name) {
                 let refusal = refusals.iter().find(|refusal| refusal.field() == name);
                 entry.typed = false;
+                entry.unwritten = false;
                 entry.refusal = refusal.map(Refusal::of);
             }
         }
@@ -1219,8 +1220,9 @@ impl SettingsModal {
     }
 
     /// Shows how the write of the settings called `asked` went: a refusal beside the text it is
-    /// about, or in the header once that is not on offer or not what the input holds. A setting
-    /// asked for again since is answered by that later write alone.
+    /// about, or in the header once that is not on offer or not what the input holds. A write that
+    /// failed as a whole is said in the header, and the inputs keep the texts it was to store. A
+    /// setting asked for again since is answered by that later write alone.
     pub(crate) fn settings_written(
         &mut self,
         asked: &[&'static str],
@@ -1229,18 +1231,24 @@ impl SettingsModal {
     ) {
         cx.notify();
         self.notice = None;
+        let auth_kind = self.auth_kind(cx);
+        let settings = self.settings.read(cx);
         let refusals: &[SettingRefusal] = match outcome {
             Ok(()) => &[],
             Err(error) => match error.downcast_ref() {
                 Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
                     self.notice = Some(write_failure_text(error).into());
+                    for entry in &mut self.texts {
+                        let name = entry.setting.name();
+                        if asked.contains(&name) && !settings.is_asked(name) {
+                            entry.unwritten = entry.text(cx) != entry.setting.saved(settings);
+                        }
+                    }
                     return;
                 }
             },
         };
-        let auth_kind = self.auth_kind(cx);
-        let settings = self.settings.read(cx);
         for name in asked.iter().filter(|name| !settings.is_asked(name)) {
             let refusal = refusals.iter().find(|refusal| refusal.field() == *name);
             let mut entries = self.texts.iter_mut();
@@ -1322,7 +1330,7 @@ impl SettingsModal {
     pub(crate) fn changes_to_ask_for(&self, cx: &App) -> Vec<SettingChange> {
         let settings = self.settings.read(cx);
         let left = self.texts.iter().filter(|entry| {
-            entry.typed || entry.refusal.is_some() && !settings.is_asked(entry.setting.name())
+            entry.typed || entry.is_unsaved() && !settings.is_asked(entry.setting.name())
         });
         left.map(|entry| entry.setting.change(entry.text(cx)))
             .collect()
@@ -1333,10 +1341,11 @@ impl SettingsModal {
         self.texts.iter().any(|entry| entry.typed)
     }
 
-    /// Asks to save what was typed into the input of `setting`, if anything was.
+    /// Asks to save what was typed into the input of `setting`, if anything was, or what could not
+    /// be written before.
     fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
         let entry = self.entry(setting);
-        if entry.typed {
+        if entry.typed || entry.unwritten {
             cx.emit(SettingsEvent::Change(setting.change(entry.text(cx))));
         }
     }

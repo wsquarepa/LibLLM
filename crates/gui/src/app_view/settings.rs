@@ -40,6 +40,25 @@ pub(super) fn show_chat_settings(chat: &mut ChatView, config: &Config, cx: &mut 
 /// What a write of settings hands back: its outcome and the file that resulted.
 type WrittenSettings = (Result<(), SettingsWriteError>, Config);
 
+/// The settings `changes` are of, by name.
+fn names(changes: &[SettingChange]) -> Vec<&'static str> {
+    changes.iter().map(SettingChange::field).collect()
+}
+
+/// Whether the write that ended with `outcome` left `change` unsaved: one it refused, or any when
+/// it failed as a whole.
+fn is_unsaved(change: &SettingChange, outcome: &anyhow::Result<()>) -> bool {
+    let Err(error) = outcome else {
+        return false;
+    };
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => refusals
+            .iter()
+            .any(|refusal| refusal.field() == change.field()),
+        Some(SettingsWriteError::Config(_)) | None => true,
+    }
+}
+
 impl AppView {
     /// The settings, every change asked for included.
     pub(super) fn saved<'a>(&self, cx: &'a App) -> &'a Config {
@@ -332,7 +351,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
+        let asked = names(&changes);
         let Some(write) = self.settings_write(changes.clone(), cx) else {
             let error = anyhow!(DATABASE_CLOSED);
             let report = unsaved_report(&asked, &error);
@@ -342,7 +361,7 @@ impl AppView {
         };
         let (previous, refusals) = self
             .settings
-            .update(cx, |settings, cx| settings.ask(changes, cx));
+            .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.settings_asked(&asked, &refusals, cx));
         }
@@ -350,7 +369,7 @@ impl AppView {
             EveryTime,
             write,
             move |view, written, window, cx| {
-                let written = view.settings_written(&asked, written, window, cx);
+                let written = view.settings_written(&changes, written, window, cx);
                 then(view, written, window, cx);
             },
             cx,
@@ -373,11 +392,11 @@ impl AppView {
         })
     }
 
-    /// Takes up what the write of the settings called `asked` left: its outcome and the file, or
-    /// why that cannot be read.
+    /// Takes up what the write of `changes` left: its outcome and the file, or why that cannot be
+    /// read.
     fn settings_written(
         &mut self,
-        asked: &[&'static str],
+        changes: &[SettingChange],
         written: anyhow::Result<WrittenSettings>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -392,8 +411,12 @@ impl AppView {
         let previous = self
             .settings
             .update(cx, |settings, cx| settings.written(file, cx));
+        self.settings_answered(changes, |change| is_unsaved(change, &outcome), cx);
+        let asked = names(changes);
         if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
+            modal.update(cx, |modal, cx| {
+                modal.settings_written(&asked, &outcome, cx);
+            });
         }
         self.show_changed_settings(&previous, window, cx);
         match &outcome {
@@ -401,7 +424,7 @@ impl AppView {
             Err(error) => {
                 tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
                 if self.settings_modal().is_none() {
-                    let report = unsaved_report(asked, error);
+                    let report = unsaved_report(&asked, error);
                     feedback::settings_failed(SETTING_NOT_SAVED, report).show(window, cx);
                 }
             }

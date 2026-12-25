@@ -28,6 +28,7 @@ use adamantine_gui::composer_chips::{
     WORLD_BOOKS_CHIP_SELECTOR, prompt_duplicate_selector, prompt_edit_selector,
     prompt_option_selector, sampling_option_selector,
 };
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
@@ -35,9 +36,9 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use gpui::{
     Decorations, Entity, Keystroke, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
-    Tiling, VisualTestContext, point, px, size,
+    Tiling, VisualTestContext, WindowHandle, point, px, size,
 };
-use gpui_component::window_paddings;
+use gpui_component::{Root, window_paddings};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -1881,20 +1882,73 @@ async fn a_note_typed_while_the_closing_backup_runs_is_stored_before_the_window_
     }
 }
 
-#[gpui::test]
-async fn a_note_refused_on_closing_does_not_hold_the_window_open(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
+/// An app with the Prompt menu open on a note that the database refuses.
+fn open_with_a_refused_note(
+    cx: &mut TestAppContext,
+) -> (WindowHandle<Root>, VisualTestContext, String) {
     let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
     stored_database()
         .execute_batch(REFUSE_NOTES)
         .expect("the trigger is created");
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
+    (window, visual, id)
+}
 
-    assert!(!visual.simulate_close(), "the window waits for the backup");
+#[gpui::test]
+async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shown = capture_feedback(cx);
+    for reopened in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (_window, mut visual, id) = open_with_a_refused_note(cx);
+        let close_and_wait_for_the_question = |visual: &mut VisualTestContext| {
+            shown.borrow_mut().clear();
+            assert!(!visual.simulate_close(), "the window stays open");
+            wait_until(visual, |visual| {
+                visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
+            assert_eq!(
+                last_question(&shown),
+                format!("The author's note in \"{CHAT_NAME}\" is not saved. Closing discards it.")
+            );
+        };
+
+        close_and_wait_for_the_question(&mut visual);
+        assert!(
+            !adamantine_config::data_dir().join("backups").exists(),
+            "the question comes before the backup"
+        );
+        click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        settle_stored_work(&mut visual);
+        if reopened {
+            click(&mut visual, PROMPT_CHIP_SELECTOR);
+            assert_eq!(input_text(&mut visual, PROMPT_NOTE_SELECTOR), NOTE_TEXT);
+        }
+
+        close_and_wait_for_the_question(&mut visual);
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+        wait_until(&mut visual, |visual| {
+            visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+        });
+
+        assert!(visual.windows().is_empty(), "nothing is asked again");
+        assert_eq!(stored_note(&id).text, "");
+    }
+}
+
+#[gpui::test]
+async fn a_quit_signal_asks_nothing_about_a_refused_note(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, mut visual, id) = open_with_a_refused_note(cx);
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, std::ops::ControlFlow::Continue(()));
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-
     assert_eq!(stored_note(&id).text, "");
 }
 

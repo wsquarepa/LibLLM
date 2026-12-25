@@ -164,6 +164,16 @@ impl ComposerChips {
         Some((session_id, note))
     }
 
+    /// [`Self::take_unstored_note`] for a window that closes, which also takes a note that could not
+    /// be stored once its menu is gone: no menu may open again to hand it over.
+    pub fn take_note_to_close(&mut self, cx: &App) -> Option<(String, AuthorNote)> {
+        self.take_unstored_note(cx).or_else(|| {
+            let pending = self.pending_note.as_mut()?;
+            std::mem::take(&mut pending.failed)
+                .then(|| (pending.session_id.clone(), pending.note.clone()))
+        })
+    }
+
     /// Whether the open menu's fields hold a note the owner was not handed yet. One it was handed
     /// and could not store does not count.
     pub fn holds_new_note(&self, cx: &App) -> bool {

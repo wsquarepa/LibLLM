@@ -89,8 +89,8 @@ pub use self::summary_row::{
 pub use self::template_banner::TemplateBannerAction;
 pub(crate) use self::turn::MESSAGE_NOT_SENT;
 use self::unsaved::Progress;
-pub(crate) use self::unsaved::Unkept;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
+pub(crate) use self::unsaved::{Refused, Unkept};
 use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;

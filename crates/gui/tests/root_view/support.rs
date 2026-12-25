@@ -4630,3 +4630,14 @@ pub(crate) fn operation_row_bounds(visual: &mut VisualTestContext) -> [Bounds<Pi
     ]
     .map(|row| bounds_of(visual, leak(settings_row_selector(row))))
 }
+
+/// What the input at `selector` shows.
+pub(crate) fn input_text(visual: &mut VisualTestContext, selector: &'static str) -> String {
+    click(visual, selector);
+    keys(visual, SELECT_ALL_KEYS);
+    keys(visual, COPY_KEYS);
+    visual
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("the input's text is copied")
+}

@@ -78,13 +78,15 @@ impl AppView {
 
     /// Stores the author's note of the session `session_id` off the foreground, then shows the
     /// chip what is stored. A note that cannot be stored is reported on the chips, and a menu
-    /// still editing it hands it over again on its next blur or close.
+    /// still editing it hands it over again on its next blur or close. Closing the window asks about
+    /// it.
     pub(super) fn set_session_author_note(
         &mut self,
         session_id: String,
         note: AuthorNote,
         cx: &mut Context<Self>,
     ) {
+        let stored = session_id.clone();
         let unstored = (session_id.clone(), note.clone());
         self.write_sessions(
             "set_author_note",
@@ -93,7 +95,8 @@ impl AppView {
                 note: note.clone(),
             },
             move |db| db.set_session_author_note(&session_id, &note),
-            |view, (), _, cx| {
+            move |view, (), _, cx| {
+                view.note_stored(&stored);
                 view.chip_change_stored(cx);
                 view.publish_prompt_chip(cx);
             },
@@ -101,6 +104,7 @@ impl AppView {
                 let (session_id, note) = unstored;
                 view.composer_chips(cx)
                     .update(cx, |chips, _| chips.note_not_stored(&session_id, &note));
+                view.note_refused(session_id, note);
                 view.report_chip_failure(format!("The author's note was not saved: {message}"), cx);
             },
             cx,

@@ -289,7 +289,7 @@ impl Row {
             Row::RebuildIndex => "Use this when backup points are missing from the list",
             Row::ReplaceDatabase => "Loads a copy made with Export database, after taking a backup",
             Row::ExportDatabase => "Saves a copy that is not encrypted",
-            Row::BackupsEnabled => "On closing, and every hour while the app runs",
+            Row::BackupsEnabled => "On closing and every hour, when something changed",
             Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
             }

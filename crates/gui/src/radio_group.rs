@@ -1,12 +1,15 @@
 //! A radio group that is one tab stop, the chosen option, inside which the arrow keys move the
 //! choice and the focus together (ADR-0011).
 
-use gpui::{App, Context, FocusHandle, Orientation, Pixels, Role, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, FocusHandle, Orientation, Pixels, Role, SharedString, Window, div, prelude::*, px,
+};
 use gpui_base::Radio;
 use gpui_component::ActiveTheme as _;
 
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, RADIO_CONTEXT, cursor_step};
 use crate::theme;
+use crate::tooltip::tooltipped;
 
 const RADIO_GAP: Pixels = px(12.);
 const RADIO_LABEL_GAP: Pixels = px(8.);
@@ -20,6 +23,8 @@ pub(crate) struct RadioOption {
     pub(crate) label: &'static str,
     /// Names the option's button so headless tests can click it.
     pub(crate) selector: &'static str,
+    /// What the option does, where its label does not say.
+    pub(crate) tooltip: Option<&'static str>,
 }
 
 /// A horizontal radio group of `options`, labelled `label` for assistive technology, with the
@@ -50,7 +55,7 @@ pub(crate) fn radio_group<V: 'static>(
             let previous = neighbour(position, CursorDirection::Previous);
             let next = neighbour(position, CursorDirection::Next);
             let this = cx.entity().downgrade();
-            Radio::new(option.id)
+            let radio = Radio::new(option.id)
                 .track_focus(handle)
                 // Only the chosen option is a tab stop; the arrows reach the others.
                 .tab_stop(checked)
@@ -75,7 +80,9 @@ pub(crate) fn radio_group<V: 'static>(
                 .map(|radio| theme::focus_ring(radio, false, cx))
                 .focus_visible(|style| theme::focus_ring(style, true, cx))
                 .child(radio_indicator(checked, cx))
-                .child(option.label)
+                .child(option.label);
+            let tooltip = option.tooltip.map(SharedString::from);
+            tooltipped(format!("{selector}-hint"), tooltip, radio)
         })
         .collect::<Vec<_>>();
     // Not the toolkit's `RadioGroup`, which takes over its radios' tab stop and arrow keys: it

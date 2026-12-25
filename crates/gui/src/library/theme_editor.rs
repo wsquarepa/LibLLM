@@ -351,6 +351,7 @@ impl ThemeEditor {
             id: mode.as_str(),
             label: mode_label(mode),
             selector: theme_mode_selector(mode),
+            tooltip: None,
         });
         let chosen = MODES
             .iter()

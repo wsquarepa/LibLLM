@@ -8,7 +8,8 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::group_settings::{
-    GroupSettings, SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
+    GroupSettings, SCENARIO_SELECTOR, TALKATIVENESS_OFF_SELECTOR, speaker_mode_selector,
+    talkativeness_name_selector, talkativeness_slider_selector,
 };
 use adamantine_gui::keyboard::EXPAND_FIELD_KEYS;
 use adamantine_gui::launch::{self, Target};
@@ -17,6 +18,8 @@ use adamantine_gui::new_chat::{
     WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
     new_chat_card_selector,
 };
+use std::time::Duration;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 use uuid::Uuid;
 
@@ -301,6 +304,38 @@ fn click_slider_end(visual: &mut VisualTestContext, position: usize) {
         Modifiers::none(),
     );
     visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_group_settings_explain_their_modes_names_and_idle_sliders(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_cast_app(cx);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME, BOB_NAME]);
+    let name = bounds_of(&mut visual, leak(talkativeness_name_selector(0)));
+    let slider = bounds_of(&mut visual, leak(talkativeness_slider_selector(0)));
+    assert!(name.size.width > px(120.), "the row has room: {name:?}");
+    assert!(slider.size.width >= px(160.), "{slider:?}");
+    assert_eq!(rendered(&mut visual, TALKATIVENESS_OFF_SELECTOR), None);
+
+    hover(&mut visual, leak(talkativeness_name_selector(0)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, ADA_NAME).is_some());
+
+    hover(&mut visual, speaker_mode_selector(ChatMode::Directed));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "You choose who speaks next.").is_some());
+
+    click(&mut visual, speaker_mode_selector(ChatMode::Directed));
+
+    assert!(rendered(&mut visual, TALKATIVENESS_OFF_SELECTOR).is_some());
+    assert_eq!(
+        bounds_of(&mut visual, leak(talkativeness_slider_selector(0))),
+        slider,
+        "saying why moves nothing"
+    );
 }
 
 #[gpui::test]

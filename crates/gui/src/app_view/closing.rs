@@ -330,7 +330,7 @@ impl AppView {
     }
 
     /// Whether a close is going through: it waits for a backup or for writes, or has only to end.
-    fn is_closing(&self) -> bool {
+    pub(super) fn is_closing(&self) -> bool {
         self.closing.progress != CloseProgress::NotStarted
     }
 

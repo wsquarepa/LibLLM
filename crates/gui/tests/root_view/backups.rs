@@ -562,6 +562,49 @@ async fn a_failed_hourly_backup_is_a_failure_toast_with_details(cx: &mut TestApp
     assert_report_text(&feedback, "The hourly backup failed", &["backups"]);
 }
 
+/// The closing backup is over, and the close waits for a write asked for since.
+#[gpui::test]
+async fn no_hourly_backup_begins_while_the_window_closes(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    turn_backups_off_in_the_config_file();
+    advance_clock(&mut visual, Duration::from_secs(59 * 60));
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_for_the_closing_backup_to_begin(&view, &mut visual);
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
+
+    visual.executor().advance_clock(Duration::from_secs(2 * 60));
+    visual.run_until_parked();
+
+    assert_eq!(
+        view.read_with(&visual, |view, _| view.data_operations().running()),
+        None
+    );
+    drop(held);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn a_window_that_stays_open_gets_its_hourly_backup_at_the_next_tick(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+    // A file where the backups directory belongs makes the closing backup fail.
+    std::fs::write(&backups, "").expect("file is written");
+    advance_clock(&mut visual, Duration::from_secs(59 * 60));
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+    });
+    std::fs::remove_file(&backups).expect("file is removed");
+    press(&mut visual, "escape");
+
+    advance_clock(&mut visual, Duration::from_secs(2 * 60));
+
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
 /// Opens the app on a plaintext directory whose only full backup is damaged, with a change to back
 /// up.
 fn open_with_a_damaged_full_backup(

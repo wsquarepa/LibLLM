@@ -5,10 +5,13 @@ use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, PROMPT_GROUP_SELECTOR, body_selector, message_selector,
-    prompt_tick_selector,
+    ACTIVE_TICK_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, PROMPT_GROUP_SELECTOR,
+    body_selector, message_selector, prompt_tick_selector,
 };
-use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px};
+use gpui::{
+    Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, px,
+};
 use gpui_base::TextSelection;
 use tokio::runtime::Runtime;
 
@@ -195,4 +198,44 @@ async fn a_message_says_its_place_among_all_of_them(cx: &mut TestAppContext) {
         .map(|index| (Some(index + 1), Some(MESSAGES)))
         .collect();
     assert_eq!(places, expected);
+}
+
+/// The rows of a chat of `count` that are in view, and where each starts.
+fn rows_in_view(visual: &mut VisualTestContext, count: usize) -> Vec<(usize, Pixels)> {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    (0..count)
+        .filter_map(|index| Some((index, row(visual, index)?)))
+        .filter(|(_, row)| row.bottom() > list.top() && row.top() < list.bottom())
+        .map(|(index, row)| (index, row.top()))
+        .collect()
+}
+
+#[gpui::test]
+async fn the_rail_marks_where_a_scroll_came_to_rest_without_another_event(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_messages(cx, NO_SERVER, 40);
+    resize(&mut visual, (1600., 800.));
+    draw_next_frame(&mut visual);
+    let marked = |visual: &mut VisualTestContext| {
+        let line = bounds_of(visual, ACTIVE_TICK_SELECTOR).center().y;
+        (0..40).find(|&prompt| {
+            rendered(visual, leak(prompt_tick_selector(prompt)))
+                .is_some_and(|tick| tick.top() < line && line < tick.bottom())
+        })
+    };
+    assert_eq!(marked(&mut visual), Some(38), "at the end");
+
+    // Beside the messages, as one that comes under the pointer asks for another frame too.
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let position = gpui::point(list.left() + px(10.), list.center().y);
+    let delta = ScrollDelta::Pixels(gpui::point(px(0.), px(2000.)));
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta,
+        ..ScrollEvent::default()
+    });
+
+    let (first, _) = rows_in_view(&mut visual, 40)[0];
+    assert!(first < 30, "{first}");
+    assert_eq!(marked(&mut visual), Some(first / 2 * 2));
 }

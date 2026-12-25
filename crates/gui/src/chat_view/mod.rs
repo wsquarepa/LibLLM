@@ -74,7 +74,8 @@ pub(crate) use self::pending_write::{PendingWrite, WriteDone};
 pub use self::portrait_viewer::{PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR};
 use self::prompt_rail::RailLayout;
 pub use self::prompt_rail::{
-    PROMPT_GROUP_SELECTOR, PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector,
+    ACTIVE_TICK_SELECTOR, PROMPT_GROUP_SELECTOR, PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR,
+    prompt_tick_selector,
 };
 use self::row_edit::Editing;
 pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};

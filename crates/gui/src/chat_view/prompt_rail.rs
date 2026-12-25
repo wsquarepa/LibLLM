@@ -25,6 +25,8 @@ use super::message_row::one_line;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const PROMPT_RAIL_SELECTOR: &str = "chat-prompt-rail";
+/// Names the line of the tick that marks the prompt the list is at.
+pub const ACTIVE_TICK_SELECTOR: &str = "chat-prompt-tick-active";
 pub const PROMPT_PREVIEW_SELECTOR: &str = "chat-prompt-preview";
 /// Names the line of the preview that says how many prompts a tick stands for.
 pub const PROMPT_GROUP_SELECTOR: &str = "chat-prompt-group";
@@ -118,6 +120,19 @@ fn place(prompts: &[usize], messages: usize, height: Pixels, at: usize) -> Optio
     })
 }
 
+/// The row the list is at when `in_view` are in view: the last to have reached its top edge, as the
+/// first in view may have or not (`at_top`). At the end of the chat the last prompt may be too close
+/// to it to get there, so then it is the last row in view.
+fn row_read(in_view: Range<usize>, at_top: bool, at_end: bool) -> usize {
+    if at_end {
+        in_view.end - 1
+    } else if at_top {
+        in_view.start
+    } else {
+        in_view.start.saturating_sub(1)
+    }
+}
+
 /// The first words of `text`, for the label of a tick.
 fn first_words(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().take(LABEL_WORDS + 1).collect();
@@ -163,15 +178,11 @@ impl ChatView {
         if view.right() - row.right() < RAIL_WIDTH + RAIL_MARGIN {
             return None;
         }
-        // At the end of the chat the last prompt may be too close to it to reach the top, so there
-        // the prompt is the last one that has started on screen.
-        let at = if self.is_at_bottom() {
-            self.last_row_in_view()?
-        } else if row.top() <= view.top() + TOP_TOLERANCE {
-            first
-        } else {
-            first.saturating_sub(1)
-        };
+        let at = row_read(
+            first..self.last_row_in_view()? + 1,
+            row.top() <= view.top() + TOP_TOLERANCE,
+            self.is_at_bottom(),
+        );
         place(
             &self.open.prompts,
             self.messages().len(),
@@ -234,6 +245,9 @@ impl ChatView {
                 TICK_WIDTH
             })
             .rounded_full()
+            .when(active, |line| {
+                line.debug_selector(|| ACTIVE_TICK_SELECTOR.to_owned())
+            })
             .bg(if active || hovered {
                 colors.foreground
             } else {
@@ -364,6 +378,15 @@ mod tests {
         }
         // No hit area reaches into the next one.
         assert!((layout.hit_height - TICK_PITCH).abs() < px(0.01));
+    }
+
+    #[test]
+    fn the_list_is_at_the_last_row_to_reach_its_top_or_at_its_end_the_last_in_view() {
+        assert_eq!(row_read(4..8, true, false), 4);
+        assert_eq!(row_read(4..8, false, false), 3);
+        assert_eq!(row_read(0..8, false, false), 0);
+        assert_eq!(row_read(4..8, false, true), 7);
+        assert_eq!(row_read(4..8, true, true), 7);
     }
 
     #[test]

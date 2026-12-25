@@ -297,6 +297,26 @@ async fn down_brings_a_long_message_not_yet_read_to_the_top(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_message_at_the_top_edge_stays_there_under_a_sliver_of_the_one_above(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let text = "word ".repeat(150);
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &[(Role::Assistant, text.as_str()); 40]);
+    resize(&mut visual, WIDE);
+    wheel(&mut visual, 1500.);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let (index, top) = rows_in_view(&mut visual, 40)[1];
+    wheel(&mut visual, (list.top() + px(2.2) - top).as_f32());
+
+    resize(&mut visual, NARROWEST);
+
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let top = bounds_of(&mut visual, leak(message_selector(index))).top();
+    assert!((top - list.top()).abs() < px(3.), "{top:?} {list:?}");
+}
+
+#[gpui::test]
 async fn long_summaries_scroll_into_view_as_high_as_they_are(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let summary = "They met at the harbour. ".repeat(60);

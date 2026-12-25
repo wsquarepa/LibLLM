@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use gpui::{App, Bounds, Context, ListOffset, Pixels, Window, px};
 
+use super::message_list::EDGE_TOLERANCE;
 use super::{ChatView, composer};
 
 /// At least this much of the row the user changed stays in view: about its header.
@@ -32,7 +33,7 @@ pub(super) struct Hold {
     /// How high the list was when the row was first held.
     list_height: Pixels,
     /// Where the last frame scrolled the list for it.
-    pub(super) offset: Option<ListOffset>,
+    pub(super) offset: ListOffset,
     /// Whether the end of the messages stays in view too, which it does once the dock has grown
     /// over it since, until that would keep the caret over the list.
     follows_end: bool,
@@ -104,7 +105,7 @@ impl ChatView {
                 row,
                 top,
                 list_height: list.size.height,
-                offset: Some(self.list.state.logical_scroll_top()),
+                offset: self.list.state.logical_scroll_top(),
                 follows_end: false,
             });
             self.open.reveal = None;
@@ -134,7 +135,7 @@ impl ChatView {
     /// Re-reads where the list is after a scroll event over it, which scrolls something in it, or
     /// nothing, when the list stays where the hold put it.
     pub(super) fn list_scrolled(&mut self) {
-        let at = Some(self.list.state.logical_scroll_top());
+        let at = self.list.state.logical_scroll_top();
         if matches!(&self.open.place, Place::Held(hold) if hold.offset == at) {
             return;
         }
@@ -213,7 +214,7 @@ impl ChatView {
             _ if self.is_following() => return None,
             _ => self
                 .first_row_in_view()
-                .filter(|row| self.row_top(*row) <= Some(px(0.)))?,
+                .filter(|row| self.row_top(*row) <= Some(self.list.ring + EDGE_TOLERANCE))?,
         };
         Some(HeldRow {
             row,
@@ -472,7 +473,8 @@ impl Rows<'_, '_> {
             // The same part of its text stays at the edge.
             held.top * (height / held.height)
         } else {
-            held.top.min((self.list.size.height - height).max(px(0.)))
+            let lowest = self.list.size.height - height;
+            held.top.min(lowest.max(self.view.list.ring))
         };
         self.offset_with_row_at(held.row, top)
     }

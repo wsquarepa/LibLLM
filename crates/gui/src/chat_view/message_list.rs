@@ -36,7 +36,7 @@ const OVERDRAW: Pixels = px(1500.);
 const USUAL_ROW_HEIGHT: Pixels = px(300.);
 /// A row painted out of view goes right under the last one in view, give or take what adding up
 /// fractional heights loses.
-const EDGE_TOLERANCE: Pixels = px(0.5);
+pub(super) const EDGE_TOLERANCE: Pixels = px(0.5);
 
 /// What tells the message of a row from those of the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -540,7 +540,7 @@ impl ChatView {
             self.sync_follow();
         }
         if let Place::Held(hold) = &mut self.open.place {
-            hold.offset = Some(self.list.state.logical_scroll_top());
+            hold.offset = self.list.state.logical_scroll_top();
         }
         self.list.give_hints();
         self.end_selection_out_of_view(window, cx);

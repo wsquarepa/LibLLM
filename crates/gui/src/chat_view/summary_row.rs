@@ -1,6 +1,7 @@
-//! The Summary row, which stands in for the condensed messages above it, and the divider over
-//! those messages, which are no longer sent to the model.
+//! The Summary row, which stands in for the condensed messages above it, and the line over the
+//! last one, which says those messages are no longer sent to the model.
 
+use adamantine_app::message_header::role_name;
 use adamantine_core::context::condensed_count;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
@@ -11,22 +12,18 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex};
 
-use super::{ChatMessage, ChatView, body_selector};
+use super::{ChatView, body_selector};
 use crate::cut_text::watch_cut;
 use crate::theme::type_scale::{MESSAGE_BODY_SIZE, MESSAGE_LINE_HEIGHT, SECONDARY_SIZE};
 
 pub const NOT_SENT_DIVIDER_SELECTOR: &str = "chat-not-sent-divider";
-const NOT_SENT_LABEL: &str = "Not sent to the model";
+const NOT_SENT_LABEL: &str = "Messages above are not sent to the model";
 /// The lines a Summary shows until it is expanded.
 const COLLAPSED_LINES: usize = 2;
 /// How faint the messages above the last Summary are drawn.
 pub(super) const UNSENT_OPACITY: f32 = 0.55;
 const DIVIDER_GAP: Pixels = px(8.);
 const DIVIDER_PADDING_Y: Pixels = px(8.);
-
-fn summary_label_selector(index: usize) -> String {
-    format!("chat-summary-label-{index}")
-}
 
 pub fn summary_toggle_selector(index: usize) -> String {
     format!("chat-summary-toggle-{index}")
@@ -47,39 +44,17 @@ impl ChatView {
         condensed_count(self.messages().iter().map(|message| message.role))
     }
 
-    /// Whether the "not sent" divider is drawn, as the first child of the message list.
+    /// Whether the line between the last Summary and the messages above it is drawn, as the
+    /// child of the message list before that Summary.
     pub(super) fn shows_not_sent_divider(&self) -> bool {
         self.unsent_count() > 0
     }
 
     /// Where row `row`, a message or the reply streaming in, is among the children of the
-    /// message list, which the divider shifts down by one.
+    /// message list, where the line over the last Summary shifts it and every row after it down
+    /// by one.
     pub(super) fn list_child_index(&self, row: usize) -> usize {
-        row + usize::from(self.shows_not_sent_divider())
-    }
-
-    /// What the header of the Summary at row `index` reads, "Summary · condensed N messages",
-    /// where N counts the stored messages between it and the Summary before it, file snapshots
-    /// included. `None` for any other row.
-    pub fn summary_label(&self, index: usize) -> Option<String> {
-        let messages = self.messages();
-        if messages.get(index)?.role != Role::Summary {
-            return None;
-        }
-        let since = messages[..index]
-            .iter()
-            .rposition(|message| message.role == Role::Summary)
-            .map_or(0, |previous| previous + 1);
-        let condensed: usize = messages[since..index]
-            .iter()
-            .map(ChatMessage::stored_count)
-            .sum();
-        let noun = if condensed == 1 {
-            "message"
-        } else {
-            "messages"
-        };
-        Some(format!("Summary \u{b7} condensed {condensed} {noun}"))
+        row + usize::from(self.shows_not_sent_divider() && row >= self.unsent_count())
     }
 
     /// Whether the Summary at row `index` shows all of its text.
@@ -96,7 +71,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The divider over the messages above the last Summary.
+    /// The line between the last Summary and the messages above it.
     pub(super) fn not_sent_divider(cx: &App) -> Div {
         let rule = || div().flex_1().h(px(1.)).bg(cx.theme().border);
         h_flex()
@@ -108,16 +83,15 @@ impl ChatView {
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
             .child(rule())
-            .child(NOT_SENT_LABEL)
+            .child(div().min_w_0().text_center().child(NOT_SENT_LABEL))
             .child(rule())
     }
 
-    pub(super) fn summary_heading(&self, index: usize, cx: &Context<Self>) -> Div {
+    pub(super) fn summary_heading(cx: &Context<Self>) -> Div {
         div()
-            .debug_selector(|| summary_label_selector(index))
             .text_size(cx.theme().font_size)
             .font_semibold()
-            .child(self.summary_label(index).unwrap_or_default())
+            .child(role_name(Role::Summary))
     }
 
     pub(super) fn summary_failure_part(

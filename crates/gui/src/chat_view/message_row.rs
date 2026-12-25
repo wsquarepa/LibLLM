@@ -378,7 +378,7 @@ impl ChatView {
         let chips = (!files.is_empty()).then(|| self.file_chips(index, files, cx));
         let portrait = header.clone();
         let heading = match role {
-            Role::Summary => Some(self.summary_heading(index, cx)),
+            Role::Summary => Some(Self::summary_heading(cx)),
             _ if file_row => Some(Self::file_row_heading(cx)),
             _ => None,
         };

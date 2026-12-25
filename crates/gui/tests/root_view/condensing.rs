@@ -91,13 +91,19 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
         2,
         "the messages above the summary are not sent"
     );
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
-        Some("Summary \u{b7} condensed 2 messages".to_owned())
+    assert_line_stands_between(&mut visual, 1, 2);
+}
+
+/// The line that says the messages above it are not sent stands between the rows `above` and
+/// `summary`.
+fn assert_line_stands_between(visual: &mut VisualTestContext, above: usize, summary: usize) {
+    let line = bounds_of(visual, NOT_SENT_DIVIDER_SELECTOR);
+    let above = bounds_of(visual, leak(message_selector(above)));
+    let summary = bounds_of(visual, leak(message_selector(summary)));
+    assert!(
+        above.bottom() <= line.top() && line.bottom() <= summary.top(),
+        "{above:?} {line:?} {summary:?}"
     );
-    let divider = rendered(&mut visual, NOT_SENT_DIVIDER_SELECTOR).expect("the divider renders");
-    let first = rendered(&mut visual, leak(message_selector(0))).expect("the first row renders");
-    assert!(divider.origin.y < first.origin.y);
 }
 
 /// Runs one task at a time until a Summary is shown, and checks after each that the last row reads
@@ -203,8 +209,7 @@ async fn a_summary_put_in_as_the_list_changes_size_scrolls_it_nowhere(cx: &mut T
         chat_value(&view, visual, |chat, _| chat.unavailable().is_some())
     });
 
-    // The line over the messages that are no longer sent is the first thing in the list now.
-    let now_first = bounds_of(&mut visual, NOT_SENT_DIVIDER_SELECTOR).top();
+    let now_first = bounds_of(&mut visual, leak(message_selector(0))).top();
     assert_eq!(now_first, first);
 }
 
@@ -1180,33 +1185,25 @@ async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_summary_counts_the_file_snapshots_it_condensed(cx: &mut TestAppContext) {
+async fn the_line_over_what_is_not_sent_stands_above_the_last_summary_only(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (a, b, c) = (
-        build_snapshot_body("a.md", "A"),
-        build_snapshot_body("b.md", "B"),
-        build_snapshot_body("c.md", "C"),
-    );
-    let (view, visual, _) = open_chat(
+    let (_view, mut visual, _) = open_chat(
         cx,
         "http://127.0.0.1:9/v1",
         &[
-            (Role::System, &a),
-            (Role::User, "About a"),
-            (Role::Assistant, "Noted."),
-            (Role::System, &b),
-            (Role::System, &c),
-            (Role::Assistant, "More."),
-            (Role::Summary, "They read three files."),
-            (Role::User, "Go on"),
+            (Role::User, "One"),
+            (Role::Assistant, "Two"),
+            (Role::Summary, "They counted."),
+            (Role::User, "Three"),
+            (Role::Assistant, "Four"),
+            (Role::Summary, "They counted on."),
+            (Role::User, "Five"),
         ],
     );
 
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(4)),
-        Some("Summary \u{b7} condensed 6 messages".to_owned()),
-        "a user message with its file and a File row of two count as the messages they stand for"
-    );
+    assert_line_stands_between(&mut visual, 4, 5);
 }
 
 #[gpui::test]
@@ -1231,11 +1228,7 @@ async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppC
 
     assert_eq!(label(&visual, 2).as_deref(), Some("Summary"));
     assert_eq!(label(&visual, 4).as_deref(), Some("System message"));
-    assert_eq!(label(&visual, 3).as_deref(), Some("User message by User"));
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
-        Some("Summary \u{b7} condensed 2 messages".to_owned())
-    );
+    assert_eq!(label(&visual, 3).as_deref(), Some("User message by You"));
     assert_eq!(chat_value(&view, &visual, |chat, _| chat.unsent_count()), 2);
     let collapsed = rendered(&mut visual, leak(body_selector(2))).expect("the summary renders");
 

@@ -24,7 +24,7 @@ use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// What a "File" row is called, in its label line and to a screen reader.
-pub(super) const FILE_ROW_LABEL: &str = "File";
+pub(super) const FILE_ROW_LABEL: &str = "Attachments";
 /// What separates the parts of a file's description on its thumbnail, its chip and the viewer.
 pub(super) const SEPARATOR: &str = "\u{b7}";
 const CHIP_HEIGHT: Pixels = px(22.);
@@ -128,13 +128,6 @@ impl ChatMessage {
     /// Whether this is the "File" row of a run of file snapshots with no user message after it.
     pub fn is_file_row(&self) -> bool {
         self.role == Role::System && !self.attachments.is_empty()
-    }
-
-    /// How many stored messages this row stands for: its file snapshots, and the message itself
-    /// unless it is a "File" row, which is only its snapshots.
-    pub(super) fn stored_count(&self) -> usize {
-        let message = usize::from(!self.is_file_row());
-        self.attachments.len() + message
     }
 }
 

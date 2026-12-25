@@ -563,8 +563,17 @@ impl Thought {
 
 pub(crate) fn thought_label(seconds: Option<u32>) -> String {
     match seconds {
-        Some(seconds) => format!("Thought for {seconds}s"),
+        Some(seconds) => format!("Thought for {}", duration_label(u64::from(seconds))),
         None => "Thought".to_owned(),
+    }
+}
+
+/// How long something has taken, as "59s", and from a minute on as "2m 5s", with no unit above
+/// the minute.
+fn duration_label(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {}s", seconds % 60),
     }
 }
 
@@ -2426,9 +2435,6 @@ impl Render for ChatView {
         self.sync_rows(cx);
         self.sync_markdown(cx);
         let held = self.held_row(window, cx);
-        let divider = self
-            .shows_not_sent_divider()
-            .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
         let rows = self.messages().iter().enumerate().map(|(index, message)| {
             let row = self.stored_row(index, message, window, cx);
             message_row::in_column(row, self.chat_width)
@@ -2436,17 +2442,20 @@ impl Render for ChatView {
         let draft = self
             .streaming_row(window, cx)
             .map(|row| message_row::in_column(row, self.chat_width));
-        let rows: Vec<_> = divider
-            .into_iter()
-            .chain(rows)
+        let mut children: Vec<_> = rows
             .chain(draft)
+            .map(IntoElement::into_any_element)
+            .collect();
+        if self.shows_not_sent_divider() {
+            let line = message_row::in_column(Self::not_sent_divider(cx), self.chat_width);
+            children.insert(self.unsent_count(), line.into_any_element());
+        }
+        let children: Vec<_> = children
+            .into_iter()
             .enumerate()
-            .map(|(child, row)| {
-                let row = row.into_any_element();
-                match &held {
-                    Some(held) if held.child == child => held.track(row),
-                    _ => row,
-                }
+            .map(|(child, row)| match &held {
+                Some(held) if held.child == child => held.track(row),
+                _ => row,
             })
             .collect();
         let list = v_flex()
@@ -2475,7 +2484,7 @@ impl Render for ChatView {
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.sync_follow());
             }))
-            .children(rows)
+            .children(children)
             // A child, because the list is never less high than its padding.
             .child(
                 div()
@@ -2560,6 +2569,19 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+
+    #[test]
+    fn a_duration_from_a_minute_on_is_in_minutes_and_seconds() {
+        for (seconds, shown) in [
+            (0, "0s"),
+            (59, "59s"),
+            (60, "1m 0s"),
+            (125, "2m 5s"),
+            (3600, "60m 0s"),
+        ] {
+            assert_eq!(duration_label(seconds), shown);
+        }
+    }
 
     /// A chat window showing a stored session of `messages`.
     fn chat_showing(

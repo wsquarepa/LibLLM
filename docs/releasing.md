@@ -13,7 +13,7 @@ A tag older than the highest existing one, as for a backport, does not become th
 
 ## Release assets
 
-Every target builds both binaries on a runner of its own architecture, never cross-compiled.
+Every target builds both binaries. Linux and Windows targets build on a runner of their own architecture: a Linux build links system libraries of its target, and cross-compiling the app for Windows on ARM is untested. Both macOS targets build on Apple silicon, because one Xcode SDK serves both architectures. The Intel `admc` is started there under Rosetta; when the runner image no longer has Rosetta, that step fails and has to go.
 
 | Target | Assets |
 | --- | --- |
@@ -50,7 +50,7 @@ The icon sources are in `packaging/icons/`. The 256 and 512 pixel PNGs are commi
 
 ## Manual smoke checklist
 
-Nothing the workflow produces is launched in CI beyond compiling. Before announcing a stable release, check each item on a real machine.
+Of everything the workflow produces, CI starts only the macOS `admc`, to print its version. Before announcing a stable release, check each item on a real machine.
 
 ### Linux (both an X11 and a Wayland session)
 

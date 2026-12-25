@@ -118,6 +118,13 @@ pub(super) struct Offered {
     pub(super) runs: Runs,
 }
 
+/// A row's action pill.
+pub(super) struct Pill {
+    pub(super) element: Div,
+    /// Whether it is to be seen. One that is not is still laid out, transparent.
+    pub(super) shown: bool,
+}
+
 /// What a row is, as far as its actions care.
 #[derive(Clone, Copy)]
 enum RowKind<'a> {
@@ -351,7 +358,7 @@ impl ChatView {
     }
 
     /// Whether row `index` is open in the row editor.
-    pub(super) fn is_editing_row(&self, index: usize) -> bool {
+    fn is_editing_row(&self, index: usize) -> bool {
         self.message_node(index).is_some_and(|node_id| {
             self.open
                 .editing
@@ -390,17 +397,19 @@ impl ChatView {
         index: usize,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Pill> {
         let actions = self.message_actions(index);
         if actions.is_empty() {
             return None;
         }
         if self.is_editing_row(index) {
-            return Some(
-                Self::pill_frame(index, true, cx)
-                    .child(self.edit_save_button(index, cx))
-                    .child(self.edit_cancel_button(index, cx)),
-            );
+            let element = Self::pill_frame(index, true, cx)
+                .child(self.edit_save_button(index, cx))
+                .child(self.edit_cancel_button(index, cx));
+            return Some(Pill {
+                element,
+                shown: true,
+            });
         }
         let shown = self.shows_actions(index, window, cx);
         let branch_label = self
@@ -421,7 +430,10 @@ impl ChatView {
             }
             pill = pill.child(self.action_button(index, offered, cx));
         }
-        Some(pill)
+        Some(Pill {
+            element: pill,
+            shown,
+        })
     }
 
     /// Saves the edit of row `index`. While it cannot, its tooltip says why.

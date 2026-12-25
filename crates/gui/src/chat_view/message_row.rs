@@ -21,6 +21,7 @@ use gpui_kit_assets::IconName;
 
 use super::MESSAGE_COLUMN_SELECTOR;
 use super::file_rows::FILE_ROW_LABEL;
+use super::message_actions::Pill;
 use super::summary_row::UNSENT_OPACITY;
 use super::{
     ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
@@ -217,7 +218,6 @@ fn header_line(
     badge: Option<gpui::Stateful<Div>>,
     chips: Option<Div>,
     covered: Covered,
-    places: HeaderPlaces,
     cx: &App,
 ) -> Div {
     let MessageHeader {
@@ -230,11 +230,6 @@ fn header_line(
     let mirrored = |line: Div| line.when(users, |line| line.flex_row_reverse());
     let indent = if users { users_indent() } else { px(0.) };
     h_flex()
-        .on_children_prepainted(move |bounds, _, _| {
-            if let [name, time, ..] = bounds[..] {
-                places.set(Some([name, time]));
-            }
-        })
         .flex_wrap()
         .items_baseline()
         .gap_x(HEADER_GAP)
@@ -452,8 +447,7 @@ impl ChatView {
         role: Role,
         selector: String,
         parts: Vec<AnyElement>,
-        pill: Option<Div>,
-        window: &Window,
+        pill: Option<Pill>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let label = self.row_label(index, cx);
@@ -475,31 +469,37 @@ impl ChatView {
         };
         let mirrored = role == Role::User;
         let measured = self.open.rows[index].covered;
-        let pill_shown = self.is_editing_row(index) || self.shows_actions(index, window, cx);
+        let pill_shown = pill.as_ref().is_some_and(|pill| pill.shown);
         let places = HeaderPlaces::default();
         // Only a header can be half covered, and only by a pill.
         let watched = (header.is_some() && pill.is_some()).then(|| places.clone());
         let head = match header {
-            Some(header) => Some(header_line(
-                index,
-                role,
-                header,
-                self.display_rules_badge(index, cx),
-                chips,
-                if pill_shown {
-                    measured
-                } else {
-                    Covered::default()
-                },
-                places,
-                cx,
-            )),
+            Some(header) => {
+                let line = header_line(
+                    index,
+                    role,
+                    header,
+                    self.display_rules_badge(index, cx),
+                    chips,
+                    if pill_shown {
+                        measured
+                    } else {
+                        Covered::default()
+                    },
+                    cx,
+                );
+                Some(line.on_children_prepainted(move |bounds, _, _| {
+                    if let [name, time, ..] = bounds[..] {
+                        places.set(Some([name, time]));
+                    }
+                }))
+            }
             None => heading,
         };
         let node = message.and_then(|message| message.node_id);
         let edited = node.is_some() && node == self.edited_node();
         let pill = pill.map(|pill| {
-            let pill = pill.absolute().top_0();
+            let pill = pill.element.absolute().top_0();
             if mirrored {
                 pill.left_0()
             } else {
@@ -698,7 +698,6 @@ impl ChatView {
             message_selector(index),
             parts,
             self.action_pill(index, window, cx),
-            window,
             cx,
         );
         self.with_message_keys(row, index, window, cx)
@@ -800,7 +799,6 @@ impl ChatView {
             DRAFT_SELECTOR.to_owned(),
             parts,
             self.action_pill(index, window, cx),
-            window,
             cx,
         );
         Some(self.with_message_keys(row, index, window, cx))

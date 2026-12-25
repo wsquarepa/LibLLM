@@ -1511,7 +1511,7 @@ impl ChatView {
 
     /// Shows `message` over the composer, as the failure of something the user did that never
     /// reached the model. Over a reply that is not stored it is a note, so that the reason and the
-    /// Retry of that reply stay.
+    /// Save of that reply stay.
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_draft_unsaved() {
             self.show_note(message, cx);

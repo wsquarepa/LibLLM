@@ -753,7 +753,15 @@ impl SettingsModal {
         cx.notify();
     }
 
+    /// Clears what is typed into the passkey form, if it is shown.
+    pub(crate) fn clear_passkey_entries(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.passkey_form() {
+            form.update(cx, |form, cx| form.clear_entries(window, cx));
+        }
+    }
+
     pub(crate) fn close_passkey_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_passkey_entries(window, cx);
         if self.passkey_form.take().is_some() {
             window.focus(&self.passkey_button_focus, cx);
             cx.notify();

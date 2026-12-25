@@ -29,6 +29,8 @@ use adamantine_gui::settings_modal::{
     Section,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui_component::WindowExt as _;
+use gpui_component::input::{AnyInputState, InputState};
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
@@ -888,4 +890,79 @@ async fn changing_the_passkey_backs_up_with_the_retention_number_still_being_typ
         indexed_point_types_newest_first(),
         [BackupType::Base, BackupType::Base]
     );
+}
+
+/// The three inputs of the open form, taken from the window as each gets the focus. The window
+/// holds the last one focused, so it can outlive the form. The focus is left on the first.
+fn passkey_inputs(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) -> [Entity<InputState>; 3] {
+    let form = passkey_form(view, visual);
+    let [current, new, confirmation] = form.read_with(visual, |form, cx| {
+        [
+            form.current_focus(cx),
+            form.new_focus(cx),
+            form.confirmation_focus(cx),
+        ]
+    });
+    let inputs = [confirmation, new, current].map(|handle| {
+        visual.update(|window, cx| window.focus(&handle, cx));
+        visual.run_until_parked();
+        match visual.update(|window, cx| window.focused_input(cx)) {
+            Some(AnyInputState::Input(input)) => input,
+            _ => panic!("a passkey field has the focus"),
+        }
+    });
+    let [confirmation, new, current] = inputs;
+    [current, new, confirmation]
+}
+
+fn typed(inputs: &[Entity<InputState>; 3], visual: &VisualTestContext) -> [String; 3] {
+    inputs
+        .each_ref()
+        .map(|input| input.read_with(visual, |input, _| input.text().to_string()))
+}
+
+const EMPTIED: [&str; 3] = ["", "", ""];
+
+#[gpui::test]
+async fn a_changed_passkey_is_left_in_no_input(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+    let inputs = passkey_inputs(&view, &mut visual);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+
+    submit_passkey_dialog(&view, &mut visual);
+
+    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
+    assert_eq!(typed(&inputs, &visual), EMPTIED);
+}
+
+#[gpui::test]
+async fn a_cancelled_passkey_change_leaves_nothing_typed_in_an_input(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+    let inputs = passkey_inputs(&view, &mut visual);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+    assert_eq!(typed(&inputs, &visual), [PASSKEY, NEW_PASSKEY, NEW_PASSKEY]);
+
+    click(&mut visual, CANCEL_PASSKEY_SELECTOR);
+
+    assert_eq!(typed(&inputs, &visual), EMPTIED);
+}
+
+#[gpui::test]
+async fn closing_settings_over_the_passkey_form_leaves_nothing_typed_in_an_input(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_passkey_form_in_settings(cx);
+    let inputs = passkey_inputs(&view, &mut visual);
+    type_passkey_entries(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
+
+    click(&mut visual, CLOSE_SELECTOR);
+
+    assert!(!dialog_open(&mut visual));
+    assert_eq!(typed(&inputs, &visual), EMPTIED);
 }

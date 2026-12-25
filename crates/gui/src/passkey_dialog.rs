@@ -122,7 +122,7 @@ impl PasskeyDialog {
 
     /// Hands over the current and the new passkey submitted. The current passkey's field is
     /// cleared; the new one and its confirmation stay for another try, until
-    /// [`Self::clear_new_entries`] or the end of the form.
+    /// [`Self::clear_new_entries`] or [`Self::clear_entries`].
     pub fn take_entries(
         &mut self,
         window: &mut Window,
@@ -130,6 +130,13 @@ impl PasskeyDialog {
     ) -> (Zeroizing<String>, Zeroizing<String>) {
         let new = Zeroizing::new(self.new.read(cx).text().to_string());
         (take_text(&self.current, window, cx), new)
+    }
+
+    /// Clears all three fields, for the end of the form. The window holds on to the input last
+    /// focused, so dropping the form does not drop what is typed in it.
+    pub fn clear_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        take_text(&self.current, window, cx);
+        self.clear_new_entries(window, cx);
     }
 
     /// Clears the new passkey and its confirmation.

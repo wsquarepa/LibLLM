@@ -1102,7 +1102,7 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
 
     let names: Vec<String> = thumbnails(&view, &visual)
         .iter()
-        .map(|label| label.split(' ').next().unwrap_or_default().to_owned())
+        .map(|label| label.split(", ").next().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(
         names,

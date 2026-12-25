@@ -62,7 +62,7 @@ pub use self::drawer_view::{
 };
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
-pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+pub use self::file_rows::{AttachedFile, attachment_chip_selector, attachment_chip_size_selector};
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
 use self::pending_attachments::PendingAttachments;

@@ -8,7 +8,7 @@ use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
 use gpui::{FocusHandle, SharedString, Task};
 
-use super::file_rows::{AttachedFile, SEPARATOR, sized, token_count};
+use super::file_rows::{AttachedFile, sized, token_count};
 
 const READING: &str = "Reading\u{2026}";
 /// What a thumbnail says in place of the count of a kept file that could not be counted.
@@ -70,7 +70,7 @@ impl PendingEntry {
                 sized(attachment.byte_size(), &tokens)
             }
         };
-        format!("{} {SEPARATOR} {state}", self.name())
+        format!("{}, {state}", self.name())
     }
 }
 

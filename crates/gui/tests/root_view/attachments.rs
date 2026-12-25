@@ -53,7 +53,7 @@ async fn the_attach_button_opens_the_multi_select_dialog_and_a_chosen_file_becom
         Some(paths.clone())
     });
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(composer_text(&view, &visual), "");
 }
@@ -170,10 +170,7 @@ async fn a_file_read_after_attachments_are_turned_off_is_refused(cx: &mut TestAp
     open_settings(&mut visual);
     visual.simulate_path_prompt_response(|_| Some(paths));
     visual.run_until_parked();
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["slow.md \u{b7} Reading\u{2026}"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
 
     click(&mut visual, SHOW_THINKING_SELECTOR);
     keys(&mut visual, "escape");
@@ -205,10 +202,7 @@ async fn a_refused_file_never_becomes_a_thumbnail_and_the_draft_is_untouched(
     wait_until(&mut visual, |visual| refusals(&view, visual).len() == 2);
 
     wait_until(&mut visual, |visual| thumbnails(&view, visual).len() == 1);
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 5 B \u{b7} 8 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 5 B, 8 tokens"]);
     let mut shown = refusals(&view, &visual);
     shown.sort();
     assert_eq!(
@@ -235,7 +229,7 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
 
     attach(&mut visual, &paths[..1]);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
+        thumbnails(&view, visual) == ["one.md, 6 B, 7 tokens"]
     });
     attach(&mut visual, &paths[1..]);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
@@ -244,10 +238,7 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
         refusals(&view, &visual),
         ["Attachments would total 11 B; the limit per message is 10 B"]
     );
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["one.md, 6 B, 7 tokens"]);
 }
 
 #[gpui::test]
@@ -277,7 +268,7 @@ async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut
 
     assert_eq!(
         thumbnails(&view, &visual),
-        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        ["first.md, 6 B, 7 tokens"],
         "the file attached first is kept though it was read last"
     );
     assert_eq!(
@@ -300,10 +291,7 @@ async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut Te
     attach(&mut visual, &paths);
     visual.run_until_parked();
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["slow.md \u{b7} Reading\u{2026}"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
     assert_refused(
         &view,
         &mut visual,
@@ -311,7 +299,7 @@ async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut Te
     );
     drop(held_count);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["slow.md \u{b7} 10 B \u{b7} 40 tokens"]
+        thumbnails(&view, visual) == ["slow.md, 10 B, 40 tokens"]
     });
     assert_eq!(send_unavailable(&view, &visual), None);
     // The server counts 40 tokens in whatever holds the file's text, the whole prompt here.
@@ -355,10 +343,7 @@ async fn thumbnails_follow_the_draft_in_tab_order_and_delete_or_backspace_remove
     assert!(thumbnail_focused(&view, &mut visual, 1));
     press(&mut visual, "backspace");
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["two.md \u{b7} 1 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["two.md, 1 B, 7 tokens"]);
     assert!(
         thumbnail_focused(&view, &mut visual, 0),
         "the file before takes the focus"
@@ -543,7 +528,7 @@ async fn a_sent_message_shows_its_files_as_header_chips_and_no_file_snapshot_row
             (
                 Role::User,
                 "What do you make of it?".to_owned(),
-                vec!["notes.md \u{b7} 10 B".to_owned()]
+                vec!["notes.md, 10 B".to_owned()]
             ),
             (Role::Assistant, "Read it.".to_owned(), Vec::new()),
         ]
@@ -584,13 +569,13 @@ async fn a_file_snapshot_run_with_no_user_message_after_it_is_a_file_row(cx: &mu
             (
                 Role::User,
                 "About a".to_owned(),
-                vec!["a.md \u{b7} 4 B".to_owned()]
+                vec!["a.md, 4 B".to_owned()]
             ),
             (Role::Assistant, "Noted.".to_owned(), Vec::new()),
             (
                 Role::System,
                 String::new(),
-                vec!["a.md \u{b7} 4 B".to_owned(), "b.md \u{b7} 2 B".to_owned()]
+                vec!["a.md, 4 B".to_owned(), "b.md, 2 B".to_owned()]
             ),
         ]
     );
@@ -668,10 +653,7 @@ async fn a_send_that_is_refused_puts_the_text_and_the_files_back(cx: &mut TestAp
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     assert_eq!(composer_text(&view, &visual), "Summarise it");
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 10 B, 7 tokens"]);
     assert_eq!(stored_messages(&id), Vec::new());
 }
 
@@ -743,10 +725,7 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
         "a send whose prompt cannot be built stores neither the file nor the text"
     );
     assert_eq!(composer_text(&view, &visual), "Summarise it");
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 10 B, 7 tokens"]);
 }
 
 #[gpui::test]
@@ -767,10 +746,7 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     assert!(!chat_value(&view, &visual, |chat, _| chat.thumbnail_read(0)));
     assert_eq!(
         thumbnails(&view, &visual),
-        [
-            "slow.md \u{b7} Reading\u{2026}",
-            "fast.md \u{b7} Reading\u{2026}"
-        ]
+        ["slow.md, Reading\u{2026}", "fast.md, Reading\u{2026}"]
     );
 
     focus_composer(&mut visual);
@@ -778,10 +754,7 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     assert!(thumbnail_focused(&view, &mut visual, 0));
     press(&mut visual, "delete");
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["fast.md \u{b7} 4 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["fast.md, 4 B, 7 tokens"]);
     assert_eq!(send_unavailable(&view, &visual), None);
 }
 
@@ -842,7 +815,7 @@ async fn enter_on_a_focused_thumbnail_opens_the_viewer_and_escape_returns_the_fo
 
     let shown = viewed(&view, &visual).expect("Enter opens the viewer");
     assert_eq!(shown.name, "notes.md");
-    assert_eq!(shown.details, "17 B \u{b7} 9 tokens");
+    assert_eq!(shown.details, "17 B, 9 tokens");
     assert_eq!(
         shown.text, "# zebra\n**zebra**",
         "the text is shown as extracted, not rendered"
@@ -924,7 +897,7 @@ async fn a_stored_chip_opens_the_viewer_with_a_token_count_and_gives_the_focus_b
     });
     let shown = viewed(&view, &visual).expect("the viewer is open");
     assert_eq!(shown.name, "notes.md");
-    assert_eq!(shown.details, "11 B \u{b7} 9 tokens");
+    assert_eq!(shown.details, "11 B, 9 tokens");
     assert_eq!(shown.text, "zebra zebra");
     press(&mut visual, "escape");
     assert!(
@@ -1000,7 +973,7 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
         viewed(&view, &visual)
             .map(|viewed| viewed.details)
             .as_deref(),
-        Some("11 B \u{b7} Counting tokens\u{2026}")
+        Some("11 B, Counting tokens\u{2026}")
     );
     drop(held_failure);
     wait_until(&mut visual, |visual| {
@@ -1008,7 +981,7 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
     });
     let details = viewed(&view, &visual).expect("the viewer is open").details;
     assert!(
-        details.starts_with("11 B \u{b7} Tokens not counted: ") && details.contains("500"),
+        details.starts_with("11 B, Tokens not counted: ") && details.contains("500"),
         "{details}"
     );
 }
@@ -1445,7 +1418,7 @@ async fn files_dragged_over_the_composer_tint_it_and_a_drop_attaches_them(cx: &m
 
     drop_files(&mut visual, composer, &paths);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(rendered(&mut visual, DROP_TO_ATTACH_SELECTOR), None);
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
@@ -1472,7 +1445,7 @@ async fn files_no_importer_reads_attach_wherever_they_are_dropped_and_any_other_
     assert_eq!(overlays(&mut visual), [true, false], "a table alone");
     drop_files(&mut visual, messages, &paths[..1]);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["ledger.csv \u{b7} 5 B \u{b7} 8 tokens"]
+        thumbnails(&view, visual) == ["ledger.csv, 5 B, 8 tokens"]
     });
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     assert_eq!(overlays(&mut visual), [false, false], "nothing is dragged");
@@ -1623,7 +1596,7 @@ async fn attach_on_the_confirm_takes_exactly_the_pasted_text_out_and_attaches_th
     click(&mut visual, PASTE_ATTACH_SELECTOR);
 
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(composer_text(&view, &visual), "See ");
     assert_eq!(paste_confirm(&view, &visual), None);
@@ -1966,7 +1939,7 @@ async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
 
     assert_eq!(
         thumbnails(&view, &visual),
-        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        ["first.md, 6 B, 7 tokens"],
         "the file dropped first is kept though it was read last"
     );
     assert_eq!(
@@ -2064,10 +2037,7 @@ async fn a_per_message_limit_changed_in_settings_holds_the_next_files_attached(
         refusals(&view, &visual),
         ["Attachments would total 1.2 KB; the limit per message is 1.0 KB"]
     );
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["one.md, 6 B, 7 tokens"]);
 }
 
 #[gpui::test]

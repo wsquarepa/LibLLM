@@ -565,6 +565,32 @@ async fn a_name_that_takes_the_focus_is_scrolled_into_view(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_name_longer_than_the_banner_stays_inside_it(cx: &mut TestAppContext) {
+    const LONG_NAME: &str =
+        "Bartholomew Ansel-Whittington the Younger, Keeper of the Lighthouse at Farthest Reach";
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let setup = GroupSetup {
+        others: &[LONG_NAME],
+        ..directed()
+    };
+    let (view, mut visual, _) =
+        open_group_with(cx, Config::default(), &replies.api_url, setup, &[], None);
+    resize(&mut visual, NARROWEST);
+    send(&mut visual, "Hello all");
+    wait_for_idle_chat(&view, &mut visual);
+    draw_again(&mut visual);
+
+    let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    let button = bounds_of(&mut visual, leak(speaker_choice_selector(2)));
+    assert!(
+        button.left() >= banner.left() && button.right() <= banner.right(),
+        "{button:?} {banner:?}"
+    );
+}
+
+#[gpui::test]
 async fn next_in_a_group_reruns_the_chain_from_the_head(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);

@@ -278,7 +278,8 @@ pub(super) fn floating_banner(banner: Div, cx: &App) -> Div {
         .border_color(tint(BANNER_BORDER_ALPHA))
 }
 
-/// An action button of a banner, labelled `label` and found by `selector`.
+/// An action button of a banner, labelled `label`, which is cut short where the banner is too
+/// narrow for it, and found by `selector`.
 pub(super) fn banner_button(
     selector: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -287,11 +288,14 @@ pub(super) fn banner_button(
     Button::new(ElementId::Name(selector.clone()))
         .debug_selector(move || selector.to_string())
         .h(BUTTON_HEIGHT)
+        .max_w_full()
         .px(BUTTON_PADDING_X)
         .rounded(BUTTON_RADIUS)
         .accessibility_label(label.clone())
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_size(SECONDARY_SIZE)
                 .line_height(TEXT_LINE_HEIGHT)
                 .font_weight(FontWeight::MEDIUM)

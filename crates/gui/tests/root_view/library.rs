@@ -1517,18 +1517,19 @@ async fn a_card_shows_no_initials_while_its_picture_is_read(cx: &mut TestAppCont
 
 #[gpui::test]
 async fn a_card_whose_picture_cannot_be_read_ends_in_its_initials(cx: &mut TestAppContext) {
-    let data_dir = isolated_data_dir();
+    let _data_dir = isolated_data_dir();
     let (_window, view, mut visual) = open_library(cx, pictured_persona_startup(), WIDE_WINDOW);
     let grace = leak(library_card(Kind::Persona, "Grace"));
     let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
     click_unsettled(&mut visual, leak(rail_selector(Kind::Persona)));
-    let database = data_dir.path().join("data.db");
-    let elsewhere = data_dir.path().join("data.db.elsewhere");
 
-    std::fs::rename(&database, &elsewhere).expect("the database is moved away");
+    // The read opens the database anew, and refuses one that a newer version wrote.
+    rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
+        .expect("the database opens")
+        .execute_batch("INSERT INTO schema_version (version) VALUES (999)")
+        .expect("the version is raised");
     drop(held);
     settle_stored_work(&mut visual);
-    std::fs::rename(&elsewhere, &database).expect("the database is moved back");
 
     assert!(card_shows_initials(&mut visual, grace));
 }

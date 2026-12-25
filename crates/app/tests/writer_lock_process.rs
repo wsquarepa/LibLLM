@@ -1,11 +1,4 @@
 //! Releasing the writer lock, by dropping the guard and by exiting the process.
-//!
-//! Lives in its own test binary on purpose. Spawning a child forks the whole process, and until
-//! the child execs it holds a copy of every open file description, including the flocks that
-//! other tests hold at that moment. A test that drops its guard and re-acquires could then be
-//! refused by a child that is not even using its directory. This binary runs a single test, which
-//! owns the only child, so no lock is held while it spawns and the child is gone before it
-//! re-acquires.
 
 use std::fs;
 use std::path::Path;

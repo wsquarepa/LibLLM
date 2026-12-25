@@ -1,8 +1,7 @@
-//! The entry column: the Name field, the filter, "+ New entry" and the ordered list of entries.
+//! The entry column: the Name field, the filter, New entry and the ordered list of entries.
 
 use gpui::{Div, ElementId, SharedString, Window, div, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
@@ -10,7 +9,7 @@ use super::{
     ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, Half, NEW_ENTRY_SELECTOR, WorldBookEditor,
     entry_row_selector,
 };
-use crate::dialog_controls::{labelled_button, scroll_to_drawn};
+use crate::dialog_controls::{add_button, labelled_button, scroll_to_drawn, search_field};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -21,7 +20,7 @@ use crate::library::{DeleteItem, OpenCard, PADDING};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow};
 use crate::theme;
 
-/// Filter and "+ New entry" come after the form in the Tab order: Tab goes Name, entry list,
+/// Filter and New entry come after the form in the Tab order: Tab goes Name, entry list,
 /// form, and Ctrl/Cmd+F and Ctrl/Cmd+N reach these two.
 const AFTER_FORM: isize = 1;
 
@@ -95,11 +94,11 @@ impl WorldBookEditor {
                     .truncate()
                     .child(entry_name(&entry.title, &entry.keys)),
             )
-            .when(!entry.enabled, |row| row.child(marker("disabled", muted)))
+            .when(!entry.enabled, |row| row.child(marker("Disabled", muted)))
             .when(entry.never_activates(), |row| {
                 row.child(marker("Never activates", muted))
             })
-            .child(marker(entry.order.to_string(), muted))
+            .child(marker(format!("Order {}", entry.order), muted))
     }
 
     /// The Name field, the filter beside the button that adds an entry, and the entries, which
@@ -171,18 +170,16 @@ impl WorldBookEditor {
                     .child(
                         marked(
                             ENTRY_FILTER_SELECTOR,
-                            Input::new(&self.filter).aria_label("Filter entries"),
+                            search_field(&self.filter, "Filter entries", cx),
                         )
                         .flex_1()
                         .min_w_0(),
                     )
                     .child(marked(
                         NEW_ENTRY_SELECTOR,
-                        Button::new(NEW_ENTRY_SELECTOR)
-                            .label("+ New entry")
-                            .on_click(
-                                cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
-                            ),
+                        add_button(NEW_ENTRY_SELECTOR, "New entry").on_click(
+                            cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
+                        ),
                     )),
             )
             // Every row is built on each draw: a book of a few hundred entries is the ceiling the
@@ -220,7 +217,7 @@ impl WorldBookEditor {
     }
 }
 
-/// Small text at the end of an entry's row: a marker, or the entry's Order.
+/// Small text at the end of an entry's row: what is unusual about it, or its Order.
 fn marker(text: impl Into<SharedString>, color: gpui::Hsla) -> impl IntoElement {
     div()
         .flex_shrink_0()

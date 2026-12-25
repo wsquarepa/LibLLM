@@ -188,6 +188,11 @@ impl DraftHead {
     /// The Name field under its label, with why the name was refused beside that.
     pub(super) fn name_field(&self) -> Div {
         let error = self.name_error.clone().map(|(wrong, reason)| {
+            // That a name is missing is all there is to say of it, so nothing is behind Details.
+            let reason = match wrong {
+                BadName::Missing => wrong.summary().into(),
+                BadName::Taken | BadName::Spaced => reason,
+            };
             summed_up_line(
                 EDITOR_NAME_ERROR_SELECTOR,
                 "Name",

@@ -571,6 +571,35 @@ async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
 }
 
 #[gpui::test]
+async fn a_read_under_way_when_a_restore_begins_shows_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    store_macro("greet", "Hello {{1}}!");
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    paste_into_composer(&mut visual, "/macro greet Ada");
+    stored_database()
+        .delete_macro("greet")
+        .expect("the macro is deleted");
+    let hold = view.update(&mut visual, |view, _| view.hold_macro_lookups());
+    press_enter(&mut visual);
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    drop(hold);
+    wait_for_restore(&view, &mut visual);
+
+    let note = chat_value(&view, &visual, |chat, _| chat.note().map(str::to_owned));
+    assert_eq!(
+        note, None,
+        "the lookup found no macro, which is no longer so"
+    );
+}
+
+#[gpui::test]
 async fn the_drawer_lists_the_macros_of_the_restored_database(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let startup = startup_after(prepare_database);

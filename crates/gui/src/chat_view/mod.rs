@@ -277,6 +277,12 @@ pub fn uncovered_time_selector(index: usize) -> String {
     format!("chat-message-{index}-uncovered-time")
 }
 
+/// Names the display rules icon of message row `index` while the action pill leaves it to be
+/// seen.
+pub fn uncovered_badge_selector(index: usize) -> String {
+    format!("chat-message-{index}-uncovered-badge")
+}
+
 /// Names the shortened name that stands in for an author's while the action pill of row `index`
 /// reaches it.
 pub fn covered_name_selector(index: usize) -> String {

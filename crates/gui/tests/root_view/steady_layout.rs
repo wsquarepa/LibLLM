@@ -11,13 +11,14 @@ use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS, TOGGLE_SIDEBAR_KEYS}
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, CHAT_ERROR_SELECTOR,
     COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
-    NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR,
-    STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
-    attachment_chip_size_selector, author_selector, body_selector, covered_name_selector,
-    display_rules_badge_selector, drawer_name_selector, drawer_row_selector, edit_selector,
-    header_portrait_selector, message_selector, shown_actions_selector, thumbnail_selector,
-    timestamp_selector, uncovered_time_selector,
+    CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR,
+    MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
+    START_CHARACTER_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR,
+    attachment_chip_selector, attachment_chip_size_selector, author_selector, body_selector,
+    covered_name_selector, display_rules_badge_selector, drawer_name_selector, drawer_row_selector,
+    edit_selector, header_portrait_selector, message_selector, raw_selector,
+    shown_actions_selector, thumbnail_selector, timestamp_selector, uncovered_badge_selector,
+    uncovered_time_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -163,7 +164,7 @@ async fn a_name_takes_at_most_two_lines_and_as_much_of_its_row_as_it_needs(
 }
 
 #[gpui::test]
-async fn the_action_pill_lies_over_no_chip_and_no_badge(cx: &mut TestAppContext) {
+async fn the_action_pill_lies_over_no_chip_and_draws_no_badge_under_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let rules = [
         display_rule("Words", "words", RuleTarget::User),
@@ -185,13 +186,87 @@ async fn the_action_pill_lies_over_no_chip_and_no_badge(cx: &mut TestAppContext)
             focus_message(&mut visual, index);
             let pill = bounds_of(&mut visual, leak(shown_actions_selector(index)));
             let badge = bounds_of(&mut visual, leak(display_rules_badge_selector(index)));
-            assert!(!pill.intersects(&badge), "{window:?} {pill:?} {badge:?}");
+            let drawn = rendered(&mut visual, leak(uncovered_badge_selector(index))).is_some();
+            assert_eq!(
+                drawn,
+                !pill.intersects(&badge),
+                "{window:?} {pill:?} {badge:?}"
+            );
         }
         focus_message(&mut visual, 0);
         let pill = bounds_of(&mut visual, leak(shown_actions_selector(0)));
         let chip = bounds_of(&mut visual, leak(attachment_chip_selector(0, 0)));
         assert!(!pill.intersects(&chip), "{window:?} {pill:?} {chip:?}");
     }
+}
+
+#[gpui::test]
+async fn a_rule_that_first_matches_while_the_reply_streams_moves_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Wo"]), phase(&["rds"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let rules = [display_rule("Words", "words", RuleTarget::Assistant)];
+    let (view, mut visual) = open_tree(cx, &stream.api_url, &["Ada"], &rules, |tree| {
+        tree.push(None, Message::new(Role::User, "Hi".to_owned()));
+    });
+    resize(&mut visual, NARROWEST);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Wo");
+    let row = |visual: &mut VisualTestContext| {
+        [
+            DRAFT_SELECTOR.to_owned(),
+            author_selector(2),
+            DRAFT_BODY_SELECTOR.to_owned(),
+        ]
+        .map(|selector| bounds_of(visual, leak(selector)))
+    };
+    hover(&mut visual, COMPOSER_SELECTOR);
+    let before = row(&mut visual);
+    let badge = leak(display_rules_badge_selector(2));
+    assert_eq!(rendered(&mut visual, badge), None);
+
+    stream.release();
+    wait_until(&mut visual, |visual| rendered(visual, badge).is_some());
+    draw_again(&mut visual);
+
+    assert_eq!(row(&mut visual), before);
+    hover(&mut visual, DRAFT_SELECTOR);
+    draw_again(&mut visual);
+    assert_eq!(row(&mut visual), before, "under the pill");
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn tab_passes_over_an_icon_that_the_pill_covers(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let rules = [display_rule("Words", "words", RuleTarget::Assistant)];
+    let (_view, mut visual) = open_tree(cx, "http://127.0.0.1:9/v1", &["Ada"], &rules, |tree| {
+        let asked = tree.push(None, Message::new(Role::User, "Hi".to_owned()));
+        // Two branches, whose arrows make the pill long enough to reach the icon.
+        for _ in 0..2 {
+            tree.push(
+                Some(asked),
+                Message::new(Role::Assistant, "Words".to_owned()),
+            );
+        }
+    });
+    resize(&mut visual, NARROWEST);
+    focus_message(&mut visual, 1);
+    draw_again(&mut visual);
+    assert_eq!(
+        rendered(&mut visual, leak(uncovered_badge_selector(1))),
+        None
+    );
+
+    // The first control after the row. The icon would show the stored text.
+    keys(&mut visual, "tab");
+    activate_focused(&mut visual);
+    draw_again(&mut visual);
+
+    assert_eq!(rendered(&mut visual, leak(raw_selector(1))), None);
 }
 
 #[gpui::test]
@@ -248,7 +323,7 @@ async fn the_display_rules_icon_sits_on_the_names_line_and_makes_the_header_no_h
             Message::new(Role::Assistant, "Words".to_owned()),
         );
     });
-    for window in [(700., 500.), WIDE] {
+    for window in [NARROWEST, (700., 500.), WIDE] {
         resize(&mut visual, window);
         let [with_icon, without] = [0, 1].map(|index| {
             let name = bounds_of(&mut visual, leak(author_selector(index)));

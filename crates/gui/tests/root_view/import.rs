@@ -234,7 +234,10 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
     assert!(!library_closed(&view, &visual), "Back returns to the list");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 }
 

@@ -291,7 +291,7 @@ pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
         .accessibility_label("Close")
 }
 
-/// A search field with its icon, named `label` for a screen reader. The input's state holds the
+/// A search field with its icon and a button that clears it, named `label` for a screen reader. The input's state holds the
 /// placeholder.
 pub(crate) fn search_field<L: Into<SharedString>>(
     state: &Entity<InputState>,
@@ -302,6 +302,7 @@ pub(crate) fn search_field<L: Into<SharedString>>(
         .py_0()
         .text_base()
         .aria_label(label)
+        .cleanable(true)
         .prefix(
             Icon::new(IconName::Search)
                 .with_size(CONTROL_ICON_SIZE)

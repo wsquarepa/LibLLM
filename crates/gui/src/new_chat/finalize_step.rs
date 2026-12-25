@@ -25,7 +25,7 @@ use crate::group_settings::GroupSettings;
 use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_choice};
 
 const PRESET_LABEL: &str = "Sampling preset";
-const NEW_PRESET_LABEL: &str = "+ New preset";
+const NEW_PRESET_LABEL: &str = "New preset\u{2026}";
 const PADDING: Pixels = px(20.);
 const LABEL_GAP: Pixels = px(8.);
 /// Between the preset and a group's settings.

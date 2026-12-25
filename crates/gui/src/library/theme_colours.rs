@@ -277,7 +277,7 @@ impl Render for ThemeColours {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No matching colours"),
+                        .child("No matches"),
                 )
             })
     }

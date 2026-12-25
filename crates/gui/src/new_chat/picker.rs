@@ -50,7 +50,7 @@ pub(crate) type CardId = Option<PortraitId>;
 pub(super) struct PickerWords {
     pub(super) kind: CardKind,
     /// The filter's name and placeholder.
-    pub(super) search: &'static str,
+    pub(super) filter: &'static str,
     /// Opens the sentence about a card that cannot be read, as in "This card".
     pub(super) this_card: &'static str,
 }
@@ -89,7 +89,7 @@ impl CardPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(words.search));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(words.filter));
         let filtering = cx.subscribe(&filter, |picker, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 picker.refilter(cx);
@@ -462,7 +462,7 @@ impl Render for CardPicker {
                             .capture_action(cx.listener(|picker, _: &MoveDown, window, cx| {
                                 picker.leave_filter(window, cx);
                             }))
-                            .child(search_field(&self.filter, self.words.search, cx)),
+                            .child(search_field(&self.filter, self.words.filter, cx)),
                     )
                     .child(
                         v_flex()

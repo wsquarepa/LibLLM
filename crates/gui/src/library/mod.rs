@@ -313,15 +313,8 @@ pub(crate) fn usage_label(count: usize) -> String {
     }
 }
 
-fn chat_count_label(count: u32) -> String {
-    match count {
-        1 => "In 1 session".to_owned(),
-        count => format!("In {count} sessions"),
-    }
-}
-
 pub(crate) fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
-    format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
+    format!("{}, {}", entry.name, usage_label(entry.chat_count as usize))
 }
 
 /// A picture of a grid's card, with its stored content key.

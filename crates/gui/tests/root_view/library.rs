@@ -109,7 +109,10 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -196,7 +199,10 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     keys(&mut visual, "down down");
     assert_eq!(row_labels(&view, &visual), ["Default"]);
     keys(&mut visual, "down down up up up up up up");
-    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Card 000, Used by no sessions"]
+    );
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
 
@@ -611,7 +617,10 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
@@ -631,7 +640,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 session"]);
+    assert_eq!(card_labels(&view, &visual), ["Charles, Used by 1 session"]);
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("An inventor of engines.".to_owned())
@@ -729,6 +738,21 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
         "the cursor stays in view"
     );
     assert!(rendered(&mut visual, character_card("Card 000")).is_none());
+}
+
+#[gpui::test]
+async fn the_library_filter_has_a_button_that_clears_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    type_text(&mut visual, "bob");
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_none());
+
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+    let clear = point(filter.right() - px(20.), filter.center().y);
+    click_at(&mut visual, clear, 1);
+
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_some());
 }
 
 #[gpui::test]
@@ -878,7 +902,10 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, "tab right");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Ada Lovelace, Used by 2 sessions"]
+    );
 
     click(&mut visual, character_card(ADA_NAME));
     press_enter(&mut visual);
@@ -971,7 +998,10 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
     click(&mut visual, leak(rail_selector(Kind::Character)));
     click(&mut visual, LIBRARY_FILTER_SELECTOR);
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
 }
 
 #[gpui::test]

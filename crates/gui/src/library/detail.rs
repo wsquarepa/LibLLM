@@ -12,7 +12,7 @@ use gpui_kit_assets::IconName;
 
 use super::{
     CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library, PICTURE_ERROR_SELECTOR,
-    chat_count_label,
+    usage_label,
 };
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -164,7 +164,7 @@ impl Library {
         let chats = div()
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
-            .child(chat_count_label(entry.chat_count));
+            .child(usage_label(entry.chat_count as usize));
         let change_picture = labelled_button(
             CHANGE_PICTURE_SELECTOR,
             Some(IconName::Image),

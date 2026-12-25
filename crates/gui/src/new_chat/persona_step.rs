@@ -12,7 +12,7 @@ use crate::portrait::PortraitId;
 
 const WORDS: PickerWords = PickerWords {
     kind: CardKind::Persona,
-    search: "Search personas",
+    filter: "Filter personas",
     this_card: "This persona",
 };
 pub(super) const WITHOUT_LABEL: &str = "No persona";

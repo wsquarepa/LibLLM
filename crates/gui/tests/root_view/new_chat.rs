@@ -162,7 +162,10 @@ async fn the_new_session_button_opens_the_wizard_on_its_filter_and_escape_return
     assert_eq!(announced(&view, &visual), "Step 1 of 3");
     assert_eq!(composer_text(&view, &visual), "");
     type_text(&mut visual, "bUiL");
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     for key in ["tab", "shift-tab"] {
         for press in 0..8 {
             keys(&mut visual, key);
@@ -492,7 +495,10 @@ async fn the_wizard_opens_describing_the_first_character_with_the_filter_focused
 
     type_text(&mut visual, "bob");
 
-    assert_eq!(wizard_cards(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        wizard_cards(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     assert_eq!(
         wizard_about(&view, &visual).as_deref(),
         Some("No About text"),
@@ -961,7 +967,7 @@ async fn advancing_needs_a_character_and_back_keeps_the_choices(cx: &mut TestApp
     type_text(&mut visual, "ada");
     assert_eq!(
         wizard_cards(&view, &visual),
-        ["Ada Lovelace, In 0 sessions"]
+        ["Ada Lovelace, Used by no sessions"]
     );
     keys(&mut visual, primary_enter());
     assert_eq!(
@@ -1000,7 +1006,7 @@ async fn the_wizard_goes_back_by_keyboard(cx: &mut TestAppContext) {
     type_text(&mut visual, "ada");
     assert_eq!(
         wizard_cards(&view, &visual),
-        ["Ada Lovelace, In 0 sessions"],
+        ["Ada Lovelace, Used by no sessions"],
         "the step starts on its filter again"
     );
 }
@@ -1412,7 +1418,7 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
 
     assert_eq!(
         listed_cards(&view, &mut visual),
-        ["Grace Hopper, In 0 sessions"]
+        ["Grace Hopper, Used by no sessions"]
     );
 }
 
@@ -1496,7 +1502,10 @@ async fn characters_changed_over_a_later_step_are_the_ones_back_leads_to(cx: &mu
 
     assert_eq!(
         wizard_cards(&view, &visual),
-        ["Bob Builder, In 0 sessions", "Grace, In 0 sessions"]
+        [
+            "Bob Builder, Used by no sessions",
+            "Grace, Used by no sessions"
+        ]
     );
     assert_eq!(chosen_character(&view, &visual), None);
 }
@@ -1790,7 +1799,10 @@ async fn characters_imported_from_the_empty_wizard_are_listed_in_it(cx: &mut Tes
     commit_import(&view, &mut visual);
     keys(&mut visual, "escape");
 
-    assert_eq!(listed_cards(&view, &mut visual), ["Grace, In 0 sessions"]);
+    assert_eq!(
+        listed_cards(&view, &mut visual),
+        ["Grace, Used by no sessions"]
+    );
 }
 
 #[gpui::test]
@@ -1826,7 +1838,10 @@ async fn an_import_that_ends_after_the_library_closed_still_lists_its_characters
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
 
-    assert_eq!(listed_cards(&view, &mut visual), ["Grace, In 0 sessions"]);
+    assert_eq!(
+        listed_cards(&view, &mut visual),
+        ["Grace, Used by no sessions"]
+    );
 }
 
 #[gpui::test]

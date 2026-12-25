@@ -22,7 +22,7 @@ use crate::portrait::PortraitId;
 
 const WORDS: PickerWords = PickerWords {
     kind: CardKind::Character,
-    search: "Search characters",
+    filter: "Filter characters",
     this_card: "This card",
 };
 /// The column of the ways on from a Library without characters, and between them.

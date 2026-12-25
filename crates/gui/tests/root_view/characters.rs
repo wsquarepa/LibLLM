@@ -184,7 +184,10 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
     assert_eq!(stored.first_mes, "Good day. Shall we *compute*?");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada King, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada King, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 }
 
@@ -715,9 +718,9 @@ async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppC
     assert_eq!(
         card_labels(&view, &visual),
         [
-            "Ada Lovelace, In 2 sessions",
-            "Bob Builder, In 0 sessions",
-            "Grace Hopper, In 0 sessions"
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions",
+            "Grace Hopper, Used by no sessions"
         ]
     );
     assert_eq!(
@@ -769,7 +772,10 @@ async fn new_in_an_empty_characters_list_opens_an_unsaved_draft(cx: &mut TestApp
 
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_names(), ["Grace Hopper"]);
-    assert_eq!(card_labels(&view, &visual), ["Grace Hopper, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Grace Hopper, Used by no sessions"]
+    );
 }
 
 #[gpui::test]
@@ -935,7 +941,10 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     assert_eq!(stored_card(&ada).name, ADA_NAME);
     assert_eq!(stored_card(&ada).description, "");
     assert_eq!(stored_picture(&ada), None);
@@ -966,7 +975,10 @@ async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptie
     settle_stored_work(&mut visual);
 
     assert_eq!(rendered(&mut visual, DETAIL_SELECTOR), None);
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     press_enter(&mut visual);
     visual.run_until_parked();
     assert!(

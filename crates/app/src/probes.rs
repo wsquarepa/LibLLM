@@ -67,7 +67,7 @@ pub enum ConnectionProblem {
     TimedOut,
     /// No connection was made. Holds what stopped it, such as "connection refused".
     NotConnected(String),
-    /// Anything else, as the innermost error says it.
+    /// Anything else: that the answer is not one to this request, or what the innermost error says.
     Other(String),
 }
 
@@ -101,6 +101,10 @@ fn connection_problem(error: &ApiError) -> ConnectionProblem {
         ApiError::Request(request) if request.is_timeout() => ConnectionProblem::TimedOut,
         ApiError::Request(request) if request.is_connect() => {
             ConnectionProblem::NotConnected(innermost(error))
+        }
+        // The parser's own words tell nothing about the server.
+        ApiError::Request(request) if request.is_decode() => {
+            ConnectionProblem::Other("its answer is not a list of models".to_owned())
         }
         _ => ConnectionProblem::Other(innermost(error)),
     }
@@ -228,6 +232,29 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_web_page_in_place_of_the_models_is_said_to_be_no_list_of_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<!doctype html>"))
+            .mount(&server)
+            .await;
+
+        let report = test_connection(&client(&server, Auth::None)).await;
+
+        assert!(
+            matches!(
+                &report,
+                ConnectionReport::Failed {
+                    problem: ConnectionProblem::Other(cause),
+                    ..
+                } if cause == "its answer is not a list of models"
+            ),
+            "{report:?}"
+        );
+    }
+
     #[test]
     fn a_refusal_gives_the_string_a_server_puts_its_reason_in_and_quotes_no_other_json() {
         for (body, said) in [
@@ -235,7 +262,11 @@ mod tests {
             (r#"{"error":"Not found"}"#, "Not found"),
             (r#"{"message":"Not found"}"#, "Not found"),
             (r#"{"detail":"Not found"}"#, "Not found"),
-            (r#"{"detail":[{"msg":"field required"}]}"#, ""),
+            (
+                r#"{"detail":[{"msg":"field required"},{"msg":"not a number"}]}"#,
+                "field required; not a number",
+            ),
+            (r#"{"detail":[]}"#, ""),
             (r#"{"status":"down"}"#, ""),
             ("Not found", "Not found"),
         ] {

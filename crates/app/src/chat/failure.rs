@@ -124,8 +124,8 @@ pub(crate) fn refusal_words(body: &str) -> String {
 }
 
 /// The reason in the body of a refusal: in JSON, the first string among `error.message`, `error`,
-/// `message` and `detail`, and empty for any other JSON. A body that is not JSON is the reason
-/// itself, unless it is a web page.
+/// `message` and `detail`, else each `msg` of a `detail` list, and empty for any other JSON. A body
+/// that is not JSON is the reason itself, unless it is a web page.
 fn refusal_reason(body: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(json) => [
@@ -136,11 +136,22 @@ fn refusal_reason(body: &str) -> String {
         ]
         .into_iter()
         .find_map(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned(),
+        .map_or_else(|| validation_messages(&json["detail"]), str::to_owned),
         Err(_) if body.trim_start().starts_with('<') => String::new(),
         Err(_) => body.to_owned(),
     }
+}
+
+/// The messages of a `detail` that lists what is wrong with each field of a request, as FastAPI
+/// sends it with status 422. Empty for any other `detail`.
+fn validation_messages(detail: &serde_json::Value) -> String {
+    let messages: Vec<&str> = detail
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|problem| problem["msg"].as_str())
+        .collect();
+    messages.join("; ")
 }
 
 /// `text` on one line, cut to [`MAX_QUOTED_BYTES`].

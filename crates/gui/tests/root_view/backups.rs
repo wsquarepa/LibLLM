@@ -1,6 +1,8 @@
 //! Backup points in Settings, Back up now, the hourly and closing backups, the backup settings
 //! and an unavailable backup index.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
@@ -477,11 +479,19 @@ async fn the_hourly_backup_takes_a_point_only_when_the_database_changed(cx: &mut
     advance_clock(&mut visual, Duration::from_secs(2 * 60));
     assert_eq!(indexed_points_newest_first().len(), 1);
 
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _watching =
+        visual.update(|_, cx| cx.observe(&view, move |_, _| counted.set(counted.get() + 1)));
     advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
     assert_eq!(
         indexed_points_newest_first().len(),
         1,
         "an unchanged database gets no new point"
+    );
+    assert!(
+        redraws.get() > 0,
+        "what waited for the backup is drawn again"
     );
 
     change_the_database(&view, &visual);

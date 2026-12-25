@@ -1117,9 +1117,11 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     let (window, view) = open_app_with(cx, Config::default(), startup);
     cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
     let chat_pictures =
         [(Kind::Character, ADA_NAME), (Kind::Persona, CHARLES_NAME)].map(|(kind, slug)| {
+            wait_until(&mut visual, |visual| {
+                chat_picture(&view, visual, kind, slug).is_some()
+            });
             let shown =
                 chat_picture(&view, &visual, kind, slug).expect("the open session has the picture");
             (kind, slug, shown)

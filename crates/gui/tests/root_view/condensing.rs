@@ -280,6 +280,7 @@ async fn a_send_that_waited_for_condensing_counts_its_own_message_before_it_goes
         &held.api_url,
         &[(Role::User, &one), (Role::Assistant, &two)],
     );
+    wait_for_backend_probe(&view, &mut visual);
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         stored_messages(&id).len() == 4 && status(&view, visual).is_none()
@@ -487,6 +488,7 @@ async fn a_stop_while_it_is_counted_whether_condensing_is_due_ends_the_waiting_s
         &counts.api_url,
         &[(Role::User, &texts[0]), (Role::Assistant, &texts[1])],
     );
+    wait_for_backend_probe(&view, &mut visual);
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         stored_messages(&id).len() == 4 && status(&view, visual).is_none()
@@ -753,15 +755,18 @@ async fn a_prompt_that_cannot_be_counted_after_a_reply_shows_no_condensing_failu
     );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing(),
         &mock_backend_url(&server),
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
+    wait_for_backend_probe(&view, &mut visual);
 
     send(&mut visual, "Tell me a story");
-    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+    wait_until(&mut visual, |visual| {
+        stored_messages(&id).len() == 4 && status(&view, visual).is_none()
+    });
     // A send waits for the condensing that the reply started, so once it has gone out that
     // condensing has ended.
     send(&mut visual, "Another");
@@ -1041,6 +1046,7 @@ async fn a_send_whose_files_alone_cross_the_trigger_condenses_first(cx: &mut Tes
             (Role::Assistant, "Well"),
         ],
     );
+    wait_for_strip_reading(&view, &mut visual, "0 / 2,048 tokens");
     // The tokenizer counts only the file's words, 700 of a 614-token trigger.
     let words = format!("{COUNTED_WORD} ").repeat(700);
     let (_files, paths) = files_on_disk(&[("zebras.txt", &words)]);
@@ -1075,6 +1081,7 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     let mut config = Config::default();
     config.files.per_message_bytes = words.len() + 5;
     let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("zebras.txt", &words), ("notes.md", "NOTES TEXT")]);
     attach(&mut visual, &paths[..1]);
     wait_until(&mut visual, |visual| {

@@ -29,6 +29,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          # The action's own key leaves out the root manifest. Without this, a change to the build
+          # profiles restores the old cache as current and never saves one that fits. The other
+          # jobs here do the same.
+          key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ env.SAVE_CACHE }}
       - name: Run every check that is not a test
         run: cargo xtask ci static
@@ -45,6 +49,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ env.SAVE_CACHE }}
       - name: Lint the code that only Windows compiles
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -62,6 +67,7 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ hashFiles('Cargo.toml') }}
           save-if: ${{ env.SAVE_CACHE }}
       - name: Build the test archive and run the doctests
         run: cargo xtask ci test-archive "$RUNNER_TEMP/tests.tar.zst"

@@ -3177,6 +3177,12 @@ async fn a_save_under_the_file_notice_says_to_keep_editing_until_that_is_pressed
             [THEME_FILE_NOTICE_SELECTOR, EDITOR_SAVE_SELECTOR].map(|part| bounds_of(visual, part))
         };
         let before = places(&mut visual);
+        let announced = ["Alert", "Status"]
+            .into_iter()
+            .flat_map(|role| spoken(&mut visual, role))
+            .filter(|(name, text)| format!("{name} {text}").contains("changed on disk"))
+            .collect::<Vec<_>>();
+        assert_eq!(announced.len(), 1, "{window:?}: {announced:?}");
 
         save_draft(&mut visual);
 

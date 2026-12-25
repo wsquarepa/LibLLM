@@ -445,11 +445,11 @@ impl ThemeEditor {
             .on_click(cx.listener(|editor, _, _, cx| editor.keep_editing(cx)));
         let notice = v_flex()
             .id(THEME_FILE_NOTICE_SELECTOR)
-            .debug_selector(|| THEME_FILE_NOTICE_SELECTOR.to_owned())
-            .role(Role::Alert)
-            .aria_label(label);
+            .debug_selector(|| THEME_FILE_NOTICE_SELECTOR.to_owned());
         let notice = match layout {
             Layout::Wide => notice
+                .role(Role::Alert)
+                .aria_label(label)
                 .gap_2()
                 .p_2()
                 .rounded_md()
@@ -478,6 +478,7 @@ impl ThemeEditor {
                         report,
                         Tone::Warning,
                     )
+                    .spoken(Some(label.into()))
                     .action(Some(ways_out.into_any_element())),
                 )
             }

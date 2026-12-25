@@ -215,6 +215,22 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
 }
 
+#[gpui::test]
+async fn a_hits_line_goes_on_after_the_found_word_where_the_message_does(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let message = "every evening the keeper walks along the shore, counts the boats and then \
+                   lights the beacon before the fog comes";
+    let (startup, _) = seeded(&[("Coast", &[(Role::User, message)])]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    search(&mut visual, "beacon");
+
+    let row = hit_row(&view, &visual, 0);
+    assert_eq!(row.snippet.text, message);
+    assert_eq!(bold_parts(&row.snippet), ["beacon"]);
+    assert!(row.label.contains("beacon"), "{}", row.label);
+}
+
 /// Every hit row shown, best first.
 fn hit_rows(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<HitRow> {
     view.read_with(visual, |view, cx| {

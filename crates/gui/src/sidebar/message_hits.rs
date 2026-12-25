@@ -52,6 +52,10 @@ const LEAD_SHARE: f32 = 0.25;
 /// How much more readily than the match the text before it gives up its width. Large enough that
 /// the match's part is lost in rounding, because losing a fraction of a pixel can cut it.
 const LEAD_SHRINK: f32 = 1e9;
+/// The most characters of a message laid out before its first match, and from the match on. Text
+/// that long is wider than the widest sidebar, so where a message is cut here, the line cuts it
+/// again and marks the cut.
+const LAID_OUT_CHARS: usize = 256;
 /// What stands for the text cut off before the first match.
 const CUT_START: &str = "…";
 /// How faint the hits of a query the field has left are drawn until the new answer.
@@ -178,9 +182,10 @@ pub struct HitRow {
     pub age: String,
     /// Who wrote the message, as its header names them.
     pub author: String,
-    /// The snippet of the stored text.
+    /// The stored text around its first match.
     pub snippet: SnippetLine,
-    /// What a screen reader announces for the row: `"<author> in <session>, <age>: <snippet>"`.
+    /// What a screen reader announces for the row: `"<author> in <session>, <age>: <text>"`, the
+    /// text being the few words around the best match.
     pub label: String,
 }
 
@@ -235,17 +240,55 @@ fn plain_char(c: char) -> Shown {
     }
 }
 
+/// The part of a message to lay out: [`LAID_OUT_CHARS`] characters before its first match and as
+/// many from there on, or from its start where nothing matched.
+fn around_first_match(message: &[HighlightSegment]) -> Vec<HighlightSegment> {
+    let first = message
+        .iter()
+        .position(|segment| segment.matched)
+        .unwrap_or(0);
+    let (before, rest) = message.split_at(first);
+    let mut part: Vec<_> = before
+        .last()
+        .map(|HighlightSegment { text, matched }| {
+            let start = text
+                .char_indices()
+                .rev()
+                .nth(LAID_OUT_CHARS - 1)
+                .map_or(0, |(at, _)| at);
+            HighlightSegment {
+                text: text[start..].to_owned(),
+                matched: *matched,
+            }
+        })
+        .into_iter()
+        .collect();
+    let mut room = LAID_OUT_CHARS;
+    for segment in rest {
+        if room == 0 {
+            break;
+        }
+        let text: String = segment.text.chars().take(room).collect();
+        room -= text.chars().count();
+        part.push(HighlightSegment {
+            text,
+            matched: segment.matched,
+        });
+    }
+    part
+}
+
 fn hit_row(authored: &AuthoredHit) -> HitRow {
     let hit = &authored.hit;
     let session = hit.session_name.clone();
     let age = age_label_since(SystemTime::from(hit.timestamp));
-    let snippet = snippet_line(&hit.snippet);
-    let label = format!("{} in {session}, {age}: {}", authored.author, snippet.text);
+    let summary = snippet_line(&hit.snippet).text;
+    let label = format!("{} in {session}, {age}: {summary}", authored.author);
     HitRow {
         session,
         age,
         author: authored.author.clone(),
-        snippet,
+        snippet: snippet_line(&around_first_match(&hit.full_text)),
         label,
     }
 }
@@ -765,6 +808,28 @@ mod tests {
                 "{drawn:?} of {word:?}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_text_near_the_first_match_of_a_long_message_is_laid_out() {
+        let far = "\u{e9} ".repeat(5000);
+        let part = around_first_match(&[
+            segment(&far, false),
+            segment("beacon", true),
+            segment(" and ", false),
+            segment("beacon", true),
+            segment(&far, false),
+        ]);
+
+        let shown: Vec<_> = part
+            .iter()
+            .map(|segment| (segment.text.chars().count(), segment.matched))
+            .collect();
+        assert_eq!(
+            shown,
+            [(256, false), (6, true), (5, false), (6, true), (239, false)]
+        );
+        assert!(far.ends_with(&part[0].text));
     }
 
     #[test]

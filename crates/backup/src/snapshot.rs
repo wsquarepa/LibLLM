@@ -241,7 +241,8 @@ pub fn rebuild_index(
     let ControlFlow::Continue(rebuilt) = rebuild_index_stepwise(backups_dir, keys, |_, _| {
         ControlFlow::<std::convert::Infallible>::Continue(())
     })?;
-    Ok((rebuilt.index, rebuilt.warnings))
+    let warnings = rebuilt.warnings.iter().map(ToString::to_string).collect();
+    Ok((rebuilt.index, warnings))
 }
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, without saving it.
@@ -348,10 +349,33 @@ pub fn rebuild_index_stepwise<B>(
 #[derive(Debug)]
 pub struct RebuiltFiles {
     pub index: BackupIndex,
-    /// One line for every file it left out of the index.
-    pub warnings: Vec<String>,
+    /// Every file it left out of the index.
+    pub warnings: Vec<SkippedFile>,
     /// Whether a file was left out because it is encrypted and the `.salt` is missing.
     pub salt_missing: bool,
+}
+
+/// A file a rebuild left out of the index, and why. `Display` is the line `admc` prints,
+/// "skipping <name>: <reason>". Names and system errors are not trusted, so neither that line nor
+/// [`Self::listed`] holds a terminal control sequence.
+#[derive(Clone, Debug)]
+pub struct SkippedFile {
+    name: String,
+    reason: String,
+}
+
+impl SkippedFile {
+    /// "<name>: <reason>", for a list whose heading says that the files are skipped.
+    pub fn listed(&self) -> String {
+        strip_terminal_controls(&format!("{}: {}", self.name, self.reason))
+    }
+}
+
+impl std::fmt::Display for SkippedFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let line = format!("skipping {}: {}", self.name, self.reason);
+        formatter.write_str(&strip_terminal_controls(&line))
+    }
 }
 
 /// Why a rebuild leaves a file out of the index.
@@ -362,15 +386,17 @@ enum Skipped {
 }
 
 impl Skipped {
-    /// Logs the skipped file `name` and returns the line that tells the user. Names and system
-    /// errors are not trusted, so it holds no terminal control sequence.
-    fn warning(self, name: &str) -> String {
+    /// Logs the skipped file `name` and returns it with why, for the user.
+    fn warning(self, name: &str) -> SkippedFile {
         let reason = match self {
             Self::Unusable(reason) => reason,
             Self::SaltMissing(error) => format!("it is encrypted: {}", error_chain(&error)),
         };
         tracing::warn!(result = "error", filename = %name, reason = %reason, "backup.rebuild_index.file_skipped");
-        strip_terminal_controls(&format!("skipping {name}: {reason}"))
+        SkippedFile {
+            name: name.to_owned(),
+            reason,
+        }
     }
 }
 
@@ -399,7 +425,7 @@ impl BackupFile {
 
 /// The backup files in `backups_dir`, oldest first. One whose name does not say when it was taken
 /// is left out with a line in `warnings`.
-fn backup_files(backups_dir: &Path, warnings: &mut Vec<String>) -> Result<Vec<BackupFile>> {
+fn backup_files(backups_dir: &Path, warnings: &mut Vec<SkippedFile>) -> Result<Vec<BackupFile>> {
     let mut files = Vec::new();
     for dir_entry in std::fs::read_dir(backups_dir).map_err(BackupError::io(
         "failed to read backups directory",

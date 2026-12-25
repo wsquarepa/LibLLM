@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use adamantine_app::backup_rebuild::{
-    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex,
+    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex, SkippedFile,
 };
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
@@ -208,7 +208,7 @@ impl AppView {
                 }
             }
             Err(error) => RowReport::Failed {
-                title: "Rebuild index failed",
+                title: "Could not rebuild the backup index",
                 reason: format!("{error:#}"),
             },
         };
@@ -220,7 +220,7 @@ fn toast_title(end: &RebuildEnd) -> &'static str {
     match end {
         RebuildEnd::Saved { .. } => "The backup index was rebuilt",
         RebuildEnd::KeptOld { .. } => "The old backup index was kept",
-        RebuildEnd::Cancelled => "Rebuild index was cancelled",
+        RebuildEnd::Cancelled => "The index rebuild was cancelled",
     }
 }
 
@@ -245,12 +245,13 @@ fn replace_question(rebuilt: &RebuiltIndex) -> String {
              one, so that new backup points can be taken.{unreadable}"
         )
     };
-    if rebuilt.warnings().is_empty() {
+    let skipped: Vec<String> = rebuilt.warnings().iter().map(SkippedFile::listed).collect();
+    if skipped.is_empty() {
         consequence
     } else {
         format!(
             "{consequence}\n\nThese files stay in the backups folder:\n{}",
-            rebuilt.warnings().join("\n")
+            skipped.join("\n")
         )
     }
 }

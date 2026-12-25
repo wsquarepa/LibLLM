@@ -126,7 +126,7 @@ async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
     click(&mut visual, BACK_UP_NOW_SELECTOR);
 
     let note = backup_note(&view, &visual).expect("the failure is shown");
-    assert!(note.starts_with("Back up now failed: "), "{note}");
+    assert!(note.starts_with("Could not back up: "), "{note}");
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -264,7 +264,7 @@ fn back_up_now_succeeds_then_fails_and_moves_no_row(
     start_back_up_now(view, visual);
     visual.run_until_parked();
     let failure = backup_note(view, visual).expect("the failure is shown");
-    assert!(failure.starts_with("Back up now failed: "), "{failure}");
+    assert!(failure.starts_with("Could not back up: "), "{failure}");
     assert_eq!(reporting_rows(visual), idle);
     std::fs::remove_file(adamantine_config::config_path()).expect("config is repaired");
 }

@@ -258,7 +258,7 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
 
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        "Rebuild index was cancelled. The index was not changed."
+        "The index rebuild was cancelled. The index was not changed."
     );
     assert_eq!(backup_index_bytes(), old);
     assert!(
@@ -342,7 +342,7 @@ async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_back
     );
     assert!(
         shown.borrow().contains(&FeedbackText::Toast(
-            "Rebuild index was cancelled. The index was not changed.".into()
+            "The index rebuild was cancelled. The index was not changed.".into()
         )),
         "{:?}",
         shown.borrow()
@@ -414,8 +414,8 @@ async fn a_rebuild_that_can_use_no_file_asks_with_the_reasons_and_then_starts_an
         body.starts_with(
             "The rebuild found no backup file it can use. Replacing the index starts an empty \
              one, so that new backup points can be taken. The old index, which cannot be read, \
-             stays copied aside.\n\nThese files stay in the backups folder:\nskipping "
-        ) && body.contains(&*name),
+             stays copied aside.\n\nThese files stay in the backups folder:\n"
+        ) && body.contains(&format!("\n{name}: ")),
         "{body}"
     );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);

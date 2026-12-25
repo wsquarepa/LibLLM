@@ -27,7 +27,7 @@ use crate::settings_modal::Row;
 const EXPORT_PROGRESS: &str = "Exporting";
 const CONFIRM_TITLE: &str = "Export database";
 const CONFIRM_VERB: &str = "Export unencrypted copy";
-const FAILURE_TITLE: &str = "Export database failed";
+const FAILURE_TITLE: &str = "Could not export the database";
 const CANCELLED: &str = "The export was cancelled. No file was written.";
 
 /// What the confirmation of an encrypted directory says about exporting to `destination`.

@@ -390,7 +390,7 @@ async fn the_live_database_is_refused_as_the_destination_with_the_reason_in_the_
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("Export database failed: ")
+        result.starts_with("Could not export the database: ")
             && result.contains("is the database being exported"),
         "{result}"
     );
@@ -415,7 +415,7 @@ async fn an_encrypted_directory_refuses_the_live_database_before_asking_to_confi
 
     let result = wait_for_export_result(&view, &mut visual);
     assert!(
-        result.starts_with("Export database failed: ")
+        result.starts_with("Could not export the database: ")
             && result.contains("is the database being exported"),
         "{result}"
     );
@@ -446,13 +446,13 @@ async fn a_failure_after_settings_closed_is_a_sticky_toast_with_details(cx: &mut
     answer_save_dialog(&mut visual, &destination);
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
-    assert_toast_text(&shown, "Export database failed");
+    assert_toast_text(&shown, "Could not export the database");
     // Settings leaves over its exit transition, which runs on the test clock.
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(
         &shown,
-        "Export database failed",
+        "Could not export the database",
         &[&temp_file_of(&destination).display().to_string()],
     );
     assert_eq!(entries(out.path()), Vec::<PathBuf>::new());

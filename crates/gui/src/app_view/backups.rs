@@ -185,7 +185,7 @@ impl AppView {
             Err(error) => {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.back_up_now");
                 RowReport::Failed {
-                    title: "Back up now failed",
+                    title: "Could not back up",
                     reason: format!("{error:#}"),
                 }
             }

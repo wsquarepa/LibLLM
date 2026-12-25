@@ -515,18 +515,18 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
     ] {
         let _data_dir = isolated_data_dir();
         let (startup, _) = library_startup();
-        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
         visual.simulate_resize(window);
-        allow_library_reads(&visual);
+        settle_stored_work(&mut visual);
         let (_files, paths) = files_to_import(&[
             ("grace.json", DROPPED_CARD),
             ("broken.json", "{not json"),
             ("ada.json", DROPPED_ADA),
             ("lore.json", DROPPED_BOOK),
         ]);
-        let position = somewhere_in_the_window(&mut visual);
+        let position = in_the_library(&mut visual);
         drag_files_over(&mut visual, position, &paths);
-        visual.simulate_event(FileDropEvent::Submit { position });
+        drop_without_running_tasks(&mut visual, position);
         let rows = |visual: &mut VisualTestContext| -> Vec<_> {
             (0..paths.len())
                 .map(|file| {
@@ -535,6 +535,15 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
                 })
                 .collect()
         };
+        assert!(
+            import_view(&view, &visual)
+                .expect("the Import view is open")
+                .read_with(&visual, |import, _| import
+                    .rows()
+                    .iter()
+                    .all(|row| matches!(row.state, RowState::Reading))),
+            "{window:?}: no file is shown as read yet"
+        );
         let reading = rows(&mut visual);
         let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
         for [row, kind] in &reading {

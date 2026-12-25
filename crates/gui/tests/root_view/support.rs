@@ -1506,6 +1506,10 @@ pub(crate) fn relaunch_with_inputs(
     policy_installer: Option<Arc<dyn PolicyInstaller>>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    assert!(
+        matches!(startup, Startup::Ready(_)),
+        "the app closed before still holds the data directory"
+    );
     let store: Arc<dyn CredentialStore> = store.clone();
     let inputs = TestInputs {
         askpass,
@@ -1536,6 +1540,13 @@ pub(crate) fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTest
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| showing_layout(view, visual));
+    wait_until_remembered(visual);
+}
+
+/// Waits until the device is remembered or the app says why not, which can be after the layout
+/// shows. An app closed before then holds the writer lock until the setting is saved, and a
+/// launch meanwhile hands over to it.
+pub(crate) fn wait_until_remembered(visual: &mut VisualTestContext) {
     wait_until(visual, |visual| {
         adamantine_config::load().is_ok_and(|config| config.unlock.remember_device)
             || toast_count(visual) > 0
@@ -3595,6 +3606,18 @@ pub(crate) fn drag_files_over(
         paths: ExternalPaths(paths.iter().cloned().collect()),
     });
     visual.simulate_event(FileDropEvent::Pending { position });
+}
+
+/// Drops the files dragged over `position`, runs none of the tasks the drop starts and draws the
+/// frame it led to, so that nothing read from the files is shown yet.
+pub(crate) fn drop_without_running_tasks(
+    visual: &mut VisualTestContext,
+    position: gpui::Point<Pixels>,
+) {
+    visual.update(|window, cx| {
+        window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+    });
+    visual.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 /// Drags `paths` over `position` and drops them there.

@@ -497,6 +497,7 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_after_remembering_again
     wait_until(&mut visual, |visual| is_idle(&view, visual));
 
     unlock_remembering(&view, &mut visual);
+    wait_until(&mut visual, |visual| toast_count(visual) == 1);
     advance_feedback_clock(&visual, Duration::from_secs(60));
 
     assert_eq!(stored_gate(&store), Some(Gate::Gated));
@@ -555,6 +556,7 @@ async fn an_unavailable_os_sign_in_still_shows_its_toast_when_remembering_again_
     wait_until(&mut visual, |visual| is_idle(&view, visual));
 
     unlock_remembering(&view, &mut visual);
+    wait_until(&mut visual, |visual| toast_count(visual) == 2);
     advance_feedback_clock(&visual, Duration::from_secs(60));
 
     let shown = feedback.borrow();

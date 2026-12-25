@@ -464,15 +464,14 @@ async fn nothing_is_asked_for_until_the_branch_switched_to_is_on_screen(cx: &mut
     send_message(&view, &mut visual, "Opening question");
     click(&mut visual, leak(retry_row_selector(1)));
     wait_for_idle_chat(&view, &mut visual);
-    let (release, holder) = hold_write_lock();
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
     click_unsettled(&mut visual, leak(previous_selector(1)));
     for typed in ["Next question", "/retry", "/continue"] {
         type_message_unsettled(&mut visual, typed);
         assert_refused(&view, &mut visual, MOVING_BRANCH);
     }
 
-    release.send(()).expect("the lock holder is waiting");
-    holder.join().expect("the lock holder ends");
+    drop(held);
     let on_screen = |visual: &VisualTestContext| shown_texts(&view, visual)[1].clone();
     let mut steps = 0;
     while on_screen(&visual) == "beta" {

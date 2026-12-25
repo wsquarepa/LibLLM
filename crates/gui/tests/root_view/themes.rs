@@ -2131,11 +2131,7 @@ async fn what_changes_in_a_theme_while_it_is_saved_is_an_unsaved_change_of_its_n
         view, mut visual, ..
     } = open_with_theme_files(cx, dark_mode(), &[]);
     press_library_button(&mut visual);
-    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
-    press(&mut visual, "down");
-    // The theme is stored after the write asked for before it, which waits for the lock.
-    let held = hold_write_lock();
-    press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
     click_unsettled(&mut visual, leak(rail_selector(Kind::Theme)));
     click_unsettled(&mut visual, NEW_SELECTOR);
     type_into_focus(&mut visual, "Fresh");
@@ -2144,7 +2140,8 @@ async fn what_changes_in_a_theme_while_it_is_saved_is_an_unsaved_change_of_its_n
     type_into_focus(&mut visual, "er");
     click_unsettled(&mut visual, colour_field("background"));
     type_into_focus(&mut visual, "#123456");
-    store_what_waits(held, &mut visual);
+    drop(held);
+    settle_stored_work(&mut visual);
 
     assert_eq!(
         stored_theme("fresh.json"),

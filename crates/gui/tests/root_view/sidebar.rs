@@ -1196,8 +1196,7 @@ async fn a_session_opened_after_another_stays_open_when_the_first_reading_finish
     assert_eq!(open_id(&view, &visual), Some(ids[2].clone()));
 
     for id in [&ids[0], &ids[1]] {
-        let row = rendered(&mut visual, leak(row_selector(id))).expect("the row renders");
-        visual.simulate_click(row.center(), Modifiers::none());
+        click_without_running_tasks(&mut visual, leak(row_selector(id)));
     }
     settle_stored_work(&mut visual);
     // A reading of Alpha that was not dropped would still be running on the runtime.

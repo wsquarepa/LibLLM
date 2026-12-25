@@ -991,6 +991,7 @@ async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
     )]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
     let (release, holder) = hold_write_lock();
     click_unsettled(&mut visual, IMPORT_COMMIT_SELECTOR);
     press_unsettled(&mut visual, "escape");
@@ -1038,6 +1039,7 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
     assert_eq!(ready_count(&view, &visual), 3);
     store_grace_behind_the_import_view();
     // Another connection holds the write lock, so the commit waits on its first row.
@@ -1236,9 +1238,7 @@ async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
     holder
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
-    });
+    wait_for_commit_end(&committing, &mut visual);
     assert_eq!(
         import_status(&view, &visual).as_deref(),
         Some("Imported 1 of 1")
@@ -2424,6 +2424,7 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
     holder
         .execute_batch("BEGIN IMMEDIATE")
         .expect("the write lock is taken");
+    let import = import_view(&view, &visual).expect("the Import view is open");
     click(&mut visual, IMPORT_COMMIT_SELECTOR);
     keys(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
@@ -2432,10 +2433,7 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
     holder
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
-    });
-    settle_stored_work(&mut visual);
+    wait_for_commit_end(&import, &mut visual);
 
     let db = stored_database();
     let sampling = db

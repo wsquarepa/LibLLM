@@ -11,7 +11,8 @@
       "radius.lg": 8,
       "colors": {
         "danger.foreground": "#6c1212",
-        "button.danger.foreground": "#fa9292"
+        "button.danger.foreground": "#fa9292",
+        "table.head.foreground": "neutral-400"
       }
     }
   ]

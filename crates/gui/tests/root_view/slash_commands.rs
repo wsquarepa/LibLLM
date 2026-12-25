@@ -16,19 +16,22 @@ use tokio::runtime::Runtime;
 use crate::support::*;
 
 #[gpui::test]
-async fn slash_clear_opens_a_new_blank_chat_and_clears_the_composer(cx: &mut TestAppContext) {
+async fn slash_clear_returns_to_the_start_screen_and_clears_the_composer(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
-    submit(&mut visual, "/clear");
+    type_message(&mut visual, "/clear");
+    assert_eq!(send_hint(&view, &visual), "Enter to open the start screen");
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
 
     let stored = stored_sessions();
-    assert_eq!(stored.len(), 2);
-    let created = stored.iter().find(|s| s.id != id).expect("a new session");
-    assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, id);
+    assert_eq!(open_id(&view, &visual), None);
     assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(chat_note(&view, &visual), None);
     assert!(completion_prompts(&runtime, &server).is_empty());
@@ -360,7 +363,8 @@ async fn with_send_with_enter_off_shift_enter_runs_the_highlighted_command(
 
     press_shift_enter(&mut visual);
     settle_stored_work(&mut visual);
-    assert_eq!(stored_sessions().len(), 2);
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(open_id(&view, &visual), None);
     assert_eq!(composer_text(&view, &visual), "");
 }
 
@@ -402,7 +406,8 @@ async fn one_enter_runs_the_highlighted_command_and_tab_only_completes_it(cx: &m
         press_enter(&mut visual);
         settle_stored_work(&mut visual);
 
-        assert_eq!(stored_sessions().len(), before + 1, "{typed}");
+        assert_eq!(stored_sessions().len(), before, "{typed}");
+        assert_eq!(open_id(&view, &visual), None);
         assert_eq!(composer_text(&view, &visual), "");
         assert!(drawer_commands(&view, &visual).is_empty());
     }
@@ -420,8 +425,5 @@ async fn escape_closes_the_suggestions_and_enter_then_submits_the_text(cx: &mut 
 
     press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /cl")
-    );
+    assert_said_by_the_hint(&view, &mut visual, "Unknown command /cl");
 }

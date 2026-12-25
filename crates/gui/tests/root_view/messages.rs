@@ -2,6 +2,7 @@
 //! message menu.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
@@ -9,9 +10,9 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
     EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR, RETRY_SELECTOR,
-    SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector,
-    edit_selector, fork_selector, header_portrait_selector, message_selector, raw_toggle_selector,
+    PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR, SAVE_UNSAVED_SELECTOR,
+    STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector,
+    fork_selector, header_portrait_selector, message_selector, raw_toggle_selector,
     reasoning_body_selector, retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{ChipKind, SAMPLING_CHIP_SELECTOR};
@@ -223,7 +224,7 @@ async fn a_messages_action_pill_and_menu_both_fork_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry(
+async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_until_a_retry(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -255,7 +256,7 @@ async fn a_reply_that_cannot_be_stored_stays_on_screen_marked_unsaved_with_retry
 
     db.execute_batch("DROP TRIGGER refuse_replies;")
         .expect("the trigger is dropped");
-    click(&mut visual, RETRY_SELECTOR);
+    submit(&mut visual, "/retry");
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(draft(&view, &visual), None);
@@ -864,12 +865,62 @@ async fn each_speaker_of_a_group_chat_is_named_over_their_messages_and_an_unsign
     assert_eq!(
         names,
         [
-            "User",
+            "You",
             "Bob Builder",
             "Ada Lovelace",
             "Ada Lovelace",
             "System"
         ]
+    );
+}
+
+#[gpui::test]
+async fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so(cx: &mut TestAppContext) {
+    a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(cx, NARROWEST);
+}
+
+fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    resize(&mut visual, window);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    let buttons = [
+        retry_row_selector,
+        copy_selector,
+        edit_selector,
+        fork_selector,
+        raw_toggle_selector,
+    ]
+    .map(|selector| leak(selector(1)));
+    hover(&mut visual, DRAFT_SELECTOR);
+    let streaming = buttons.map(|button| bounds_of(&mut visual, button));
+
+    hover(&mut visual, leak(raw_toggle_selector(1)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "Wait for the reply, or press Esc to stop it.").is_some());
+
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    hover(&mut visual, leak(message_selector(1)));
+    assert_eq!(
+        buttons.map(|button| bounds_of(&mut visual, button)),
+        streaming
     );
 }
 
@@ -892,7 +943,7 @@ async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
     wait_for_draft(&view, &mut visual, "Partial");
     visual.run_until_parked();
 
-    assert_eq!(header_of(&view, &visual, 0).name, "User");
+    assert_eq!(header_of(&view, &visual, 0).name, "You");
     let draft = header_of(&view, &visual, 1);
     assert_eq!((draft.name.as_str(), draft.sent_at), ("Ada Lovelace", None));
     assert!(rendered(&mut visual, leak(header_portrait_selector(1))).is_some());
@@ -1004,14 +1055,6 @@ async fn the_streaming_row_shows_its_action_on_hover_and_focus_and_keeps_the_foc
     assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
     click(&mut visual, leak(copy_selector(1)));
     assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Partial"));
-    for action in [
-        retry_row_selector(1),
-        edit_selector(1),
-        fork_selector(1),
-        raw_toggle_selector(1),
-    ] {
-        assert_eq!(rendered(&mut visual, leak(action)), None);
-    }
     hover(&mut visual, COMPOSER_SELECTOR);
 
     focus_message(&mut visual, 1);
@@ -1140,6 +1183,30 @@ async fn a_message_menu_offers_the_branches_it_can_move_to(cx: &mut TestAppConte
         ["Hello", "second answer"],
         "on the first branch the disabled Previous branch is passed over"
     );
+}
+
+#[gpui::test]
+async fn a_menu_opened_by_key_sits_at_its_row_under_the_not_sent_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let messages = [
+        (Role::User, "Before"),
+        (Role::Summary, "Earlier."),
+        (Role::User, "After"),
+    ];
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+
+    for index in [1, 2] {
+        focus_message(&mut visual, index);
+        draw_again(&mut visual);
+        keys(&mut visual, "shift-f10");
+        let row = rendered(&mut visual, leak(message_selector(index))).expect("the row is drawn");
+        let menu = rendered(&mut visual, ROW_MENU_SELECTOR).expect("the menu is open");
+        assert!(
+            (menu.top() - row.top()).abs() < px(2.) && (menu.left() - row.left()).abs() < px(2.),
+            "row {index}: menu {menu:?}, row {row:?}"
+        );
+        keys(&mut visual, "escape");
+    }
 }
 
 #[gpui::test]

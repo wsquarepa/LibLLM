@@ -14,7 +14,7 @@ use adamantine_core::persona::PersonaId;
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_core::session::Role;
 use adamantine_core::system_prompt::{ASSISTANT_SYSTEM_PROMPT_ID, ROLEPLAY_SYSTEM_PROMPT_ID};
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     CHOOSE_CHARACTER_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, DOCKED_BANNER_SELECTOR,
     MESSAGE_LIST_SELECTOR, REVIEW_SESSION_ROLES_SELECTOR, SEND_SELECTOR,
@@ -22,13 +22,13 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::composer_chips::{
     CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ChipKind, PROMPT_CARD_LINE_SELECTOR,
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR,
-    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
-    PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
-    PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
+    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_EACH_SPEAKER_NOTE,
+    PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
     PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector, sampling_option_selector,
+    WORLD_BOOKS_CHIP_SELECTOR, prompt_duplicate_selector, prompt_edit_selector,
+    prompt_option_selector, sampling_option_selector,
 };
-use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::panes::CHAT_SELECTOR;
@@ -120,7 +120,7 @@ async fn the_characters_are_listed_only_while_a_deleted_one_can_be_replaced(
     };
     assert_eq!(listed(&visual), [BOB_NAME]);
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     assert_eq!(listed(&visual), [""; 0]);
 
     click_row(&mut visual, &id);
@@ -232,17 +232,22 @@ async fn a_new_chat_with_a_character_starts_from_its_greeting_and_is_listed_unde
 }
 
 #[gpui::test]
-async fn slash_clear_starts_a_blank_session_without_the_wizard(cx: &mut TestAppContext) {
+async fn sending_from_the_start_screen_links_the_assistant_prompt(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
 
-    new_blank_chat(&mut visual);
+    submit(&mut visual, "/clear");
+    assert_eq!(open_id(&view, &visual), None);
+    submit(&mut visual, "Hello");
+    wait_for_idle_chat(&view, &mut visual);
 
-    let created = open_id(&view, &visual).expect("the new chat is open");
+    let created = open_id(&view, &visual).expect("the new session is open");
     assert_ne!(created, first);
-    assert_eq!(shown_messages(&view, &visual), Vec::new());
     assert_eq!(stored_roles(&created), (None, None));
+    assert_eq!(linked_prompt(&created).id, ASSISTANT_SYSTEM_PROMPT_ID);
 }
 
 fn roles_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -261,7 +266,7 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
     save_chat_config(&server, Some(&persona_id(CHARLES_NAME)));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     let blank = open_id(&view, &visual).expect("the new chat is open");
     assert_ne!(blank, first);
@@ -304,15 +309,17 @@ async fn a_default_persona_that_is_not_stored_refuses_new_chats_and_says_so(
     save_chat_config(&server, Some(&PersonaId::generate()));
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    new_blank_chat(&mut visual);
-    let plain = sidebar_error(&view, &visual).expect("the refusal is shown");
+    submit(&mut visual, "/clear");
+    submit(&mut visual, "Hello");
+    let plain = chat_error(&view, &visual).expect("the refusal is shown");
 
     assert!(
         plain.contains("Default persona in Settings › General"),
         "{plain}"
     );
     assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), Some(first));
+    assert_eq!(stored_sessions()[0].id, first);
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -382,7 +389,7 @@ async fn when_the_characters_cannot_be_listed_the_open_session_explains_its_role
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
@@ -419,7 +426,7 @@ async fn review_roles_opens_the_library_and_no_chip_menu(cx: &mut TestAppContext
     let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
 
@@ -580,7 +587,7 @@ async fn the_sampling_chip_shows_each_sessions_own_preset(cx: &mut TestAppContex
         sampling_option_selector(creative),
     );
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chip_label(&view, &visual, ChipKind::Sampling), "Default");
@@ -600,7 +607,7 @@ async fn the_sampling_chip_never_shows_the_last_sessions_preset_for_the_next(
         SAMPLING_CHIP_SELECTOR,
         sampling_option_selector(creative),
     );
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     let labels = Rc::new(RefCell::new(Vec::new()));
     let seen = labels.clone();
@@ -910,8 +917,6 @@ async fn the_prompt_chip_names_the_linked_prompt_and_checks_it_in_its_menu(
     let assistant = rendered(&mut visual, leak(prompt_option(ASSISTANT_SYSTEM_PROMPT_ID)))
         .expect("the row renders");
     assert!(assistant.contains(&checked.center()));
-    assert!(rendered(&mut visual, PROMPT_FOOTER_SELECTOR).is_some());
-    assert!(rendered(&mut visual, "Changes apply from the next turn.").is_some());
     assert!(rendered(&mut visual, PROMPT_CARD_LINE_SELECTOR).is_none());
 
     click(&mut visual, leak(prompt_option(muse)));
@@ -1005,18 +1010,17 @@ async fn new_from_the_chip_links_the_saved_prompt_and_returns_to_the_chat(cx: &m
 }
 
 #[gpui::test]
-async fn duplicate_from_the_chip_links_a_copy_of_the_linked_prompt(cx: &mut TestAppContext) {
+async fn duplicate_from_the_chip_copies_the_row_without_picking_it_first(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    click(&mut visual, PROMPT_DUPLICATE_SELECTOR);
+    click(&mut visual, leak(prompt_duplicate_selector(muse)));
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()
     });
+    assert_eq!(linked_prompt(&id).id, ASSISTANT_SYSTEM_PROMPT_ID);
     keys(&mut visual, SAVE_DRAFT_KEYS);
     saved_and_back_in_the_chat(&view, &mut visual);
 
@@ -1047,15 +1051,13 @@ async fn cancelling_an_editor_opened_from_the_chip_links_nothing(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn edit_from_the_chip_opens_the_linked_prompt_and_keeps_the_link(cx: &mut TestAppContext) {
+async fn edit_from_the_chip_opens_an_unlinked_prompt_and_keeps_the_link(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    click(&mut visual, PROMPT_EDIT_SELECTOR);
+    click(&mut visual, leak(prompt_edit_selector(muse)));
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()
     });
@@ -1072,8 +1074,9 @@ async fn edit_from_the_chip_opens_the_linked_prompt_and_keeps_the_link(cx: &mut 
     keys(&mut visual, SAVE_DRAFT_KEYS);
     saved_and_back_in_the_chat(&view, &mut visual);
 
-    assert_eq!(linked_prompt(&id).id, muse);
-    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Muse revised");
+    assert_eq!(stored_prompt_named("Muse revised").id, muse);
+    assert_eq!(linked_prompt(&id).id, ASSISTANT_SYSTEM_PROMPT_ID);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Assistant");
 }
 
 #[gpui::test]
@@ -1221,7 +1224,7 @@ async fn the_prompt_chip_shows_each_sessions_own_prompt(cx: &mut TestAppContext)
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     assert_ne!(open_id(&view, &visual), Some(first.clone()));
     assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Assistant");
@@ -1286,7 +1289,7 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
         PROMPT_NOTE_SELECTOR,
         PROMPT_NOTE_EXPAND_SELECTOR,
         PROMPT_DEPTH_SELECTOR,
-        PROMPT_FOOTER_SELECTOR,
+        PROMPT_NEW_SELECTOR,
     ] {
         let part = rendered(&mut visual, selector).expect("the part renders");
         assert!(
@@ -1303,7 +1306,7 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
     assert_eq!(stored.depth, adamantine_core::author_note::DEFAULT_DEPTH);
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Prompt),
-        "Roleplay \u{b7} note at depth 4"
+        "Roleplay, note at depth 4"
     );
     send_message(&view, &mut visual, "Hello");
     let prompts = completion_prompts(&runtime, &server);
@@ -1345,6 +1348,38 @@ async fn the_note_is_stored_when_its_field_loses_focus_and_a_change_of_text_is_s
 }
 
 #[gpui::test]
+async fn row_shortcuts_do_nothing_while_the_note_or_its_depth_is_edited(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    press(&mut visual, "down");
+
+    for field in [PROMPT_NOTE_SELECTOR, PROMPT_DEPTH_SELECTOR] {
+        for keys in ["f2", DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS] {
+            click(&mut visual, field);
+            press(&mut visual, keys);
+            assert_eq!(
+                open_menu(&view, &visual),
+                Some(ChipKind::Prompt),
+                "{keys} in {field}"
+            );
+            assert!(library_closed(&view, &visual), "{keys} in {field}");
+        }
+    }
+    let prompt = chip_label(&view, &visual, ChipKind::Prompt);
+    click(&mut visual, PROMPT_DEPTH_SELECTOR);
+    press(&mut visual, "enter");
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), prompt);
+
+    click(&mut visual, PROMPT_NOTE_EXPAND_SELECTOR);
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    press(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
+}
+
+#[gpui::test]
 async fn whitespace_only_text_clears_the_note_and_the_chip_names_only_the_prompt(
     cx: &mut TestAppContext,
 ) {
@@ -1356,7 +1391,7 @@ async fn whitespace_only_text_clears_the_note_and_the_chip_names_only_the_prompt
     press(&mut visual, "escape");
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Prompt),
-        "Assistant \u{b7} note at depth 4"
+        "Assistant, note at depth 4"
     );
     for width in [MIN_WINDOW_WIDTH, 1200.] {
         visual.simulate_resize(size(px(width), px(800.)));
@@ -1384,7 +1419,10 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_none());
-    let below = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
+    let depth = bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR);
+    let menu = bounds_of(&mut visual, CHIP_MENU_SELECTOR);
+    assert!(rendered(&mut visual, "0 = top").is_some());
+    visual.simulate_accessibility_activation();
 
     for invalid in ["1000", "-1", "2.5", "many", ""] {
         click(&mut visual, PROMPT_DEPTH_SELECTOR);
@@ -1398,9 +1436,25 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
             rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_some(),
             "{invalid:?}"
         );
+        assert!(rendered(&mut visual, "0 to 999").is_some(), "{invalid:?}");
+        assert!(rendered(&mut visual, "0 = top").is_none(), "{invalid:?}");
+        assert!(rendered(&mut visual, "prompt-note-depth-error-details").is_none());
+        let tree = visual
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is built");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("the tree is JSON");
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "Alert"
+                && node["aria"]["label"] == "Enter a whole number from 0 to 999"
+        }));
         assert_eq!(
-            bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR),
-            below,
+            bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR),
+            depth,
+            "{invalid:?}"
+        );
+        assert_eq!(
+            bounds_of(&mut visual, CHIP_MENU_SELECTOR),
+            menu,
             "{invalid:?}"
         );
         assert_eq!(stored_note(&id).depth, 4, "{invalid:?}");
@@ -1447,13 +1501,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
     click(&mut visual, PROMPT_CHIP_SELECTOR);
 
     assert!(rendered(&mut visual, PROMPT_CARD_NOTE_SELECTOR).is_some());
-    assert!(
-        rendered(
-            &mut visual,
-            leak("Character's note \u{b7} depth 3".to_owned())
-        )
-        .is_some()
-    );
+    assert!(rendered(&mut visual, "Character's note at depth 3").is_some());
     assert!(rendered(&mut visual, "Cora never lies.").is_some());
     assert!(rendered(&mut visual, PROMPT_EACH_SPEAKER_NOTE).is_none());
     assert!(rendered(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR).is_none());
@@ -1547,10 +1595,7 @@ async fn a_note_open_when_another_session_opens_is_stored_for_its_own_session(
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, NOTE_TEXT);
 
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| view.open_new_session(window, cx));
-    });
-    settle_stored_work(&mut visual);
+    new_blank_chat(&view, &mut visual);
 
     let second = open_id(&view, &visual).expect("a session is open");
     assert_ne!(second, first);
@@ -1612,7 +1657,7 @@ async fn the_prompt_chip_names_no_prompt_while_another_sessions_prompts_load(
     let (startup, first, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let chips = composer_chips(&view, &visual);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let record = seen.clone();
@@ -1684,7 +1729,7 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
     db.set_session_system_prompt(&id, chosen)
         .expect("the session links the prompt");
     drop(db);
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     // The frame the app draws itself, with its shadow inside the window.
     let window = visual.update(|window, _| window.window_handle());
     visual.simulate_window_decorations_change(
@@ -1703,12 +1748,12 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
     assert!(shadow > px(0.) && menu.top() >= shadow, "{menu:?}");
     assert!(menu.bottom() <= chip.top(), "{menu:?} over {chip:?}");
     let row = bounds_of(&mut visual, leak(prompt_option(chosen)));
-    let edit = bounds_of(&mut visual, PROMPT_EDIT_SELECTOR);
+    let new = bounds_of(&mut visual, PROMPT_NEW_SELECTOR);
     assert!(
-        row.top() > menu.top() && row.bottom() <= menu.bottom().min(edit.top()),
-        "the chosen prompt at {row:?} is on show in {menu:?} above {edit:?}"
+        row.top() > menu.top() && row.bottom() <= menu.bottom().min(new.top()),
+        "the chosen prompt at {row:?} is on show in {menu:?} above {new:?}"
     );
-    let heading = bounds_of(&mut visual, "PROMPT");
+    let heading = bounds_of(&mut visual, "Prompt");
     for (key, prompt) in [("down", ASSISTANT_SYSTEM_PROMPT_ID), ("up", chosen)] {
         press(&mut visual, key);
         let row = bounds_of(&mut visual, leak(prompt_option(prompt)));
@@ -1722,8 +1767,13 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
         ..ScrollEvent::default()
     });
     visual.run_until_parked();
-    let end = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
-    assert!(end.bottom() <= menu.bottom(), "{end:?} in {menu:?}");
+    let new = bounds_of(&mut visual, PROMPT_NEW_SELECTOR);
+    let note = bounds_of(&mut visual, PROMPT_NOTE_SELECTOR);
+    let depth = bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR);
+    assert!(new.bottom() <= note.top(), "{new:?} above {note:?}");
+    assert!(note.top() >= heading.bottom() && depth.bottom() <= menu.bottom());
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    assert!(note_has_focus(&view, &mut visual));
 
     visual.simulate_accessibility_activation();
     draw_again(&mut visual);
@@ -1783,15 +1833,6 @@ async fn a_note_typed_while_the_closing_backup_runs_is_stored_before_the_window_
     }
 }
 
-/// Lets the app run until the closing backup holds its data operation, and not until it is taken.
-fn wait_for_the_closing_backup_to_begin(view: &Entity<AppView>, visual: &mut VisualTestContext) {
-    while view.read_with(visual, |view, _| view.data_operations().running())
-        != Some(DataOperation::Backup)
-    {
-        assert!(visual.executor().tick(), "the backup begins");
-    }
-}
-
 #[gpui::test]
 async fn a_note_refused_on_closing_does_not_hold_the_window_open(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -1829,57 +1870,56 @@ async fn a_note_typed_when_a_quit_signal_arrives_is_stored_before_the_window_goe
 }
 
 #[gpui::test]
-async fn a_note_typed_after_the_close_backup_failed_is_stored_by_the_next_close(
-    cx: &mut TestAppContext,
-) {
-    let _data_dir = isolated_data_dir();
-    let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    // A file where the backups directory belongs makes the close backup fail.
-    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    press(&mut visual, "escape");
-    assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_none());
-
-    click(&mut visual, PROMPT_CHIP_SELECTOR);
-    write_note(&mut visual, NOTE_TEXT);
-    assert_eq!(stored_note(&id).text, "");
-
-    assert!(
-        !visual.simulate_close(),
-        "the window waits for the note to be stored"
-    );
-    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
-
-    assert_eq!(stored_note(&id).text, NOTE_TEXT);
-}
-
-#[gpui::test]
 async fn a_close_asked_for_again_while_the_note_is_stored_closes_at_once(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    // A file where the backups directory belongs makes the close backup fail.
-    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
-    assert!(!visual.simulate_close(), "the window waits for the backup");
-    wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-    });
-    press(&mut visual, "escape");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    turn_backups_off_in_the_config_file();
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    write_note(&mut visual, NOTE_TEXT);
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    assert!(!visual.simulate_close(), "the window waits for the backup");
+    wait_for_the_closing_backup_to_begin(&view, &mut visual);
+    let (release, holder) = hold_write_lock();
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("!").expect("the key parses"), cx);
+    });
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
 
-    assert!(
-        !visual.simulate_close(),
-        "the window waits for the note to be stored"
-    );
     assert!(visual.simulate_close(), "asking again closes at once");
 
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
     settle_stored_work(&mut visual);
-    assert_eq!(stored_note(&id).text, NOTE_TEXT);
+    assert_eq!(stored_note(&id).text, "!");
+}
+
+#[gpui::test]
+async fn a_note_is_stored_however_the_window_goes_while_another_operation_runs(
+    cx: &mut TestAppContext,
+) {
+    for by_the_platform in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, id, _) = startup_with_prompts();
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let _rebuilding = view
+            .read_with(&visual, |view, _| {
+                view.data_operations().begin(DataOperation::RebuildIndex)
+            })
+            .expect("nothing else runs");
+        click(&mut visual, PROMPT_CHIP_SELECTOR);
+        write_note(&mut visual, NOTE_TEXT);
+
+        if by_the_platform {
+            cx.quit();
+        } else {
+            assert!(!visual.simulate_close(), "the close waits for the backup");
+            visual.run_until_parked();
+            assert!(visual.simulate_close(), "asking again closes at once");
+            settle_stored_work(&mut visual);
+        }
+
+        assert_eq!(stored_note(&id).text, NOTE_TEXT, "{by_the_platform}");
+    }
 }
 
 #[gpui::test]

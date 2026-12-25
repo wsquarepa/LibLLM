@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::config::{Config, ServerTemplateMatch};
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, builtin_instruct_presets};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, ModelStatus};
 use adamantine_gui::chat_view::{
-    DOCKED_BANNER_SELECTOR, TEMPLATE_COMPARE_SELECTOR, TEMPLATE_DISMISS_SELECTOR,
-    TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MESSAGE_LIST_SELECTOR,
+    TEMPLATE_COMPARE_SELECTOR, TEMPLATE_DISMISS_SELECTOR, TEMPLATE_OPEN_PRESETS_SELECTOR,
+    TEMPLATE_SWITCH_SELECTOR, UNANSWERED_SELECTOR, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
+    speaker_choice_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::instruct_editor::InstructEditor;
@@ -24,7 +27,8 @@ use adamantine_gui::settings_modal::{
     preset_option_selector, preset_select_selector, server_template_match_option_selector,
     settings_row_selector,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::{Background, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use gpui_component::ActiveTheme as _;
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -623,7 +627,7 @@ async fn with_no_session_open_the_banner_waits_for_the_next_one(cx: &mut TestApp
     assert_eq!(open_id(&view, &visual), None);
     assert!(rendered(&mut visual, TEMPLATE_SWITCH_SELECTOR).is_none());
 
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Hello");
     wait_until(&mut visual, |visual| open_id(&view, visual).is_some());
 
@@ -840,4 +844,166 @@ async fn choosing_always_switches_to_the_match_on_screen(cx: &mut TestAppContext
     wait_until(&mut visual, |_| instruct_default().is_some());
     assert_eq!(instruct_default(), Some(chatml().to_string()));
     wait_until(&mut visual, |visual| banner_text(&view, visual).is_none());
+}
+
+/// Where the question's card is drawn, checked to lie on top of whatever it reaches over: nothing
+/// that is painted after it touches it, except what is in it.
+fn question_on_top(visual: &mut VisualTestContext) -> Bounds<Pixels> {
+    let question = bounds_of(visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    visual.update(|window, cx| {
+        let theme = cx.theme();
+        let fill = Background::from(theme.background.blend(theme.foreground.alpha(0.08)));
+        let scale = window.scale_factor();
+        let area = question.scale(scale);
+        let quads = window.painted_quads();
+        let card = quads
+            .iter()
+            .position(|quad| quad.background == fill && area.union(&quad.bounds) == area)
+            .expect("the question has an opaque card");
+        // They are listed as they are painted: those that overlap can share one `order`.
+        let (card, after) = (quads[card].bounds, &quads[card + 1..]);
+        for quad in after {
+            let seen = quad.bounds.intersect(&quad.content_mask.bounds);
+            assert!(
+                !seen.intersects(&card) || card.union(&seen) == card,
+                "{seen:?} is painted over {card:?}"
+            );
+        }
+    });
+    question
+}
+
+/// The question floats over what is left of the message list. In a low window with a banner and
+/// files under it there is no room for all of it there, and it covers the banner instead of the
+/// title bar.
+#[gpui::test]
+async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let server = template_server(&runtime, CHATML_TEMPLATE);
+    // Files are only attached once their tokens are counted.
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "tokens": [1] })))
+            .mount(&server),
+    );
+    let directed = GroupSetup {
+        mode: ChatMode::Directed,
+        ..GroupSetup::default()
+    };
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        matching(ServerTemplateMatch::Ask),
+        &mock_backend_url(&server),
+        directed,
+        &[],
+        None,
+    );
+    wait_for_banner(&view, &mut visual);
+    send_message(&view, &mut visual, "Hello both");
+    let (_files, paths) = files_on_disk(&[("notes.md", "x"), ("one.bin", ""), ("two.bin", "")]);
+    for path in &paths[1..] {
+        std::fs::write(path, [0xff, 0xfe, 0x00]).expect("binary file is written");
+    }
+
+    for with_files in [false, true] {
+        if with_files {
+            attach(&mut visual, &paths);
+            wait_until(&mut visual, |visual| {
+                thumbnails(&view, visual).len() == 1
+                    && chat_value(&view, visual, |chat, _| chat.attach_refusals()).len() == 2
+            });
+            settle_stored_work(&mut visual);
+        }
+        for window in [WIDE, NARROWEST] {
+            // Drawn as often as the app does by itself, as a user who changes nothing more sees it.
+            visual.simulate_resize(size(px(window.0), px(window.1)));
+            visual.run_until_parked();
+            let places = [
+                MESSAGE_LIST_SELECTOR,
+                WHO_SPEAKS_NEXT_STATUS_SELECTOR,
+                COMPOSER_CARD_SELECTOR,
+            ]
+            .map(|selector| bounds_of(&mut visual, selector));
+            let [list, _, card] = places;
+            let question = question_on_top(&mut visual);
+            assert!(question.top() >= list.top(), "{question:?} {list:?}");
+            for name in [0, 1] {
+                let name = bounds_of(&mut visual, leak(speaker_choice_selector(name)));
+                assert!(
+                    name.top() >= question.top() && name.bottom() <= question.bottom(),
+                    "{window:?} {name:?} {question:?}"
+                );
+            }
+            // What showed of the banner around the question would read as part of it.
+            let docked = rendered(&mut visual, DOCKED_BANNER_SELECTOR);
+            if window == WIDE {
+                let docked = docked.expect("there is room for the banner");
+                assert!(question.bottom() <= docked.top(), "{question:?} {docked:?}");
+            } else {
+                assert_eq!(docked, None);
+                assert!(question.bottom() <= card.top(), "{question:?} {card:?}");
+                assert!(list.bottom() < question.bottom(), "{question:?} {list:?}");
+            }
+
+            press_enter(&mut visual);
+            draw_again(&mut visual);
+
+            let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
+            assert!(
+                note.top() >= list.top() && note.bottom() <= question.top(),
+                "{window:?} {note:?} {question:?} {list:?}"
+            );
+            assert_eq!(question_on_top(&mut visual), question, "{window:?}");
+            let with_note = [
+                MESSAGE_LIST_SELECTOR,
+                WHO_SPEAKS_NEXT_STATUS_SELECTOR,
+                COMPOSER_CARD_SELECTOR,
+            ]
+            .map(|selector| bounds_of(&mut visual, selector));
+            assert_eq!(with_note, places, "{window:?}");
+            // Typing a space drops the note and keeps the question.
+            type_message(&mut visual, " ");
+            assert_eq!(rendered(&mut visual, COMMAND_NOTE_SELECTOR), None);
+        }
+    }
+
+    click(&mut visual, leak(speaker_choice_selector(1)));
+    assert_eq!(
+        chat_value(&view, &visual, |chat, _| chat.who_speaks_next()),
+        None
+    );
+}
+
+/// A line over the composer goes down over the docked banner no further than the list is too low
+/// for the line itself: room for a note is not its concern, and a note moves it nowhere.
+#[gpui::test]
+async fn a_line_reaches_over_the_banner_no_further_than_it_must(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Ask),
+    );
+    wait_for_banner(&view, &mut visual);
+    type_message(&mut visual, &"line\n".repeat(6));
+    for height in [MIN_WINDOW_HEIGHT, MIN_WINDOW_HEIGHT + 40.] {
+        visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(height)));
+        visual.run_until_parked();
+
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let line = bounds_of(&mut visual, UNANSWERED_SELECTOR);
+
+        assert!(list.size.height < line.size.height + px(42.), "{list:?}");
+        assert!(line.top() >= list.top(), "{line:?} {list:?}");
+        assert!(
+            line.top() == list.top() || line.bottom() <= list.bottom(),
+            "{height}: {line:?} {list:?}"
+        );
+    }
 }

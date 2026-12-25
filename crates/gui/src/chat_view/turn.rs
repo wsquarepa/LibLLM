@@ -4,7 +4,7 @@
 
 use adamantine_app::attachments::Attachment;
 use adamantine_app::chat::UnsavedReply;
-use adamantine_app::chat::failure::ReplyFailure;
+use adamantine_app::chat::failure::{FrontEnd, ReplyFailure};
 use adamantine_app::chat::turn::{Ask, TurnEnd, TurnEvent};
 use adamantine_app::condensing::Wanted;
 use adamantine_app::message_header::sent_label;
@@ -21,7 +21,7 @@ use super::{
 use crate::app_view::feedback;
 
 const EMPTY_REPLY: &str = "The model returned an empty reply";
-const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
+const REPLY_REMOVED_BY_RULES: &str = "Your regex rules removed the whole reply";
 
 const REPLY_NOT_SAVED: &str = "A reply is not saved";
 
@@ -32,8 +32,13 @@ pub(crate) const MESSAGE_NOT_SENT: &str = "A message was not sent";
 /// that arrived, or the message that `ask` posts.
 pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, cx: &mut App) {
     match event {
-        TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. }) => {
-            let report = format!("{message}\n\n{}", reply.text());
+        TurnEvent::Ended(TurnEnd::StorageFailed {
+            error,
+            request,
+            reply,
+        }) => {
+            let why = error.described(request.as_deref(), FrontEnd::DesktopApp);
+            let report = format!("{why}\n\n{}", reply.text());
             feedback::failure(REPLY_NOT_SAVED, report, window, cx);
         }
         TurnEvent::Ended(TurnEnd::Refused(error)) => {
@@ -163,6 +168,7 @@ impl ChatView {
         if let Some(shown) = self.open.session.as_mut() {
             shown.authors.add_speaker(speaker.clone(), name);
         }
+        self.restart_speaker_clock(cx);
         if let Some(draft) = self.open.turn.streaming_draft() {
             // A continued reply streams after its stored text.
             *draft = Draft {
@@ -172,6 +178,16 @@ impl ChatView {
             };
         }
         cx.notify();
+    }
+
+    /// In a group, counts the line over the composer from now: each speaker, and the choosing of
+    /// the next one, has its own wait.
+    fn restart_speaker_clock(&mut self, cx: &App) {
+        if self.answerer() == Answerer::Cast
+            && let Some(running) = self.open.turn.running_mut()
+        {
+            running.started_at = cx.background_executor().now();
+        }
     }
 
     /// The member the reply on screen is by, in a group.
@@ -189,6 +205,7 @@ impl ChatView {
         let Some(draft) = running.draft.take() else {
             return;
         };
+        self.restart_speaker_clock(cx);
         self.look_mut(node_id).reasoning_open = draft.reasoning_open;
         let reply = draft.show(self.open.session.as_ref(), &self.display);
         let thought_seconds = match draft.thought {
@@ -242,8 +259,13 @@ impl ChatView {
                 let message = format!("The session could not be read: {}", error_chain(&error));
                 self.generation_failed(message, cx);
             }
-            TurnEnd::StorageFailed { message, reply, .. } => {
-                self.reply_not_saved(&message, reply, cx);
+            TurnEnd::StorageFailed {
+                error,
+                request,
+                reply,
+            } => {
+                let why = error.described(request.as_deref(), FrontEnd::DesktopApp);
+                self.reply_not_saved(&why, reply, cx);
             }
         }
     }
@@ -264,18 +286,21 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         self.open.failure = Some(Failure {
-            reason: failure.to_string().into(),
-            report: format!("{failure}\n\n{}", failure.details).into(),
+            reason: failure.words(FrontEnd::DesktopApp).into(),
+            report: whole_report(failure).into(),
             retry: self.ask_again(partial),
         });
         self.finish_generation(cx);
     }
 
     /// Storage failed with `message`. The `reply` that arrived stays on screen, marked unsaved,
-    /// with a Save that stores it, until a request that waits for the reload takes its place.
+    /// with a Save under the reason that stores it, until a request that waits for the reload takes its place.
     fn reply_not_saved(&mut self, message: &str, reply: Box<UnsavedReply>, cx: &mut Context<Self>) {
         let message = format!("The reply could not be saved: {message}");
-        self.open.failure = Some(Failure::plain(message, self.ask_again(None)));
+        // Nothing is stored, so a wait for the last reply becomes one for this. No new reply is
+        // offered for it while it is on screen: see the failure line's Save.
+        self.ask_again(None);
+        self.open.failure = Some(Failure::plain(message, None));
         let Some(running) = self.open.turn.running_mut() else {
             return;
         };
@@ -319,4 +344,13 @@ impl ChatView {
         }
         Some(again)
     }
+}
+
+/// All there is to say of a request that failed, for Details.
+pub(super) fn whole_report(failure: &ReplyFailure) -> String {
+    format!(
+        "{}\n\n{}",
+        failure.described(FrontEnd::DesktopApp),
+        failure.details
+    )
 }

@@ -1,5 +1,4 @@
-//! The sampling parameters as a preset editor shows them: their order, names, slider ranges,
-//! and how typed text becomes a value.
+//! Sampling parameter labels, concise preset summaries, and parsing for the editor.
 
 use adamantine_core::sampling::SamplingParams;
 use thiserror::Error;
@@ -223,6 +222,59 @@ pub fn parameters_changed(original: &SamplingParams, texts: &[String; Parameter:
     parse_all(original, texts).map_or(true, |parsed| parsed != *original)
 }
 
+/// How many of the parameters that filter tokens a summary has room for beside the temperature.
+const SUMMARY_FILTERS: usize = 2;
+
+/// Min P lets every token through at this value.
+const MIN_P_OFF: f64 = 0.;
+/// Top P lets every token through at this value.
+const TOP_P_OFF: f64 = 1.;
+
+/// One line naming the temperature and up to two enabled filters in Min P, Top P, Top K order. A
+/// filter is off at the value that lets every token through.
+///
+/// Values show two decimals. A filter that is on but would show its off value in two decimals
+/// (Min P 0.004 as `0.00`, Top P 0.996 as `1.00`) shows three, and one that would still show
+/// its off value in three shows the nearest three-decimal value on its side of off (Min P 0.0001
+/// as `0.001`), so a filter that is on never reads as off.
+pub fn summary(params: &SamplingParams) -> String {
+    let filters = [
+        (params.min_p > MIN_P_OFF).then(|| {
+            format!(
+                "{} {}",
+                Parameter::MinP.label(),
+                filter_value(params.min_p, MIN_P_OFF)
+            )
+        }),
+        (params.top_p < TOP_P_OFF).then(|| {
+            format!(
+                "{} {}",
+                Parameter::TopP.label(),
+                filter_value(params.top_p, TOP_P_OFF)
+            )
+        }),
+        (params.top_k > 0).then(|| format!("{} {}", Parameter::TopK.label(), params.top_k)),
+    ];
+    std::iter::once(format!("Temp {:.2}", params.temperature))
+        .chain(filters.into_iter().flatten().take(SUMMARY_FILTERS))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `value`, a filter that is on, in the decimals [`summary`] gives it so it never reads as `off`.
+fn filter_value(value: f64, off: f64) -> String {
+    let two = format!("{value:.2}");
+    if two != format!("{off:.2}") {
+        return two;
+    }
+    let three = format!("{value:.3}");
+    if three != format!("{off:.3}") {
+        return three;
+    }
+    let step = if value > off { 0.001 } else { -0.001 };
+    format!("{:.3}", off + step)
+}
+
 #[cfg(test)]
 mod tests {
     use adamantine_core::sampling::SamplingParams;
@@ -339,5 +391,50 @@ mod tests {
         assert_eq!(Parameter::TopP.slider_text(0.07_f32), "0.07");
         assert_eq!(Parameter::TopK.slider_text(41.0_f32), "41");
         assert_eq!(Parameter::MaxTokens.slider_text(-1.0_f32), "-1");
+    }
+
+    fn params(temperature: f64, min_p: f64, top_p: f64, top_k: i64) -> SamplingParams {
+        SamplingParams {
+            temperature,
+            min_p,
+            top_p,
+            top_k,
+            ..SamplingParams::default()
+        }
+    }
+
+    #[test]
+    fn the_summary_names_temperature_and_up_to_two_filters_that_are_on() {
+        for (params, expected) in [
+            (
+                params(1.1, 0.05, 1.0, 40),
+                "Temp 1.10, Min P 0.05, Top K 40",
+            ),
+            (
+                SamplingParams::default(),
+                "Temp 0.80, Min P 0.05, Top P 0.95",
+            ),
+            (params(0.3, 0.0, 0.9, 0), "Temp 0.30, Top P 0.90"),
+            (params(1.4, 0.1, 1.0, -1), "Temp 1.40, Min P 0.10"),
+            (params(0.0, 0.0, 1.0, 0), "Temp 0.00"),
+        ] {
+            assert_eq!(summary(&params), expected);
+        }
+    }
+
+    #[test]
+    fn a_filter_that_is_on_never_shows_its_off_value() {
+        for (params, expected) in [
+            (params(0.8, 0.004, 1.0, 0), "Temp 0.80, Min P 0.004"),
+            (params(0.8, 0.0001, 1.0, 0), "Temp 0.80, Min P 0.001"),
+            (params(0.8, 0.0, 0.996, 0), "Temp 0.80, Top P 0.996"),
+            (params(0.8, 0.0, 0.9999, 0), "Temp 0.80, Top P 0.999"),
+            (
+                params(0.8, 0.006, 0.994, 0),
+                "Temp 0.80, Min P 0.01, Top P 0.99",
+            ),
+        ] {
+            assert_eq!(summary(&params), expected);
+        }
     }
 }

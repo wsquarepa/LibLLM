@@ -149,7 +149,7 @@ impl ChatView {
         }
         self.relist_drawer(cx);
         if self.drawer.is_none() || !text.starts_with(DRAWER_TRIGGER) {
-            self.drawer = commands_over_draft(self.answerer());
+            self.drawer = commands_over_draft(self.speaker_mode());
             self.drawer_scroll.scroll_to_item(0);
             cx.notify();
         }
@@ -184,7 +184,7 @@ impl ChatView {
         self.drawer = drawer_for(
             &composer.value(),
             composer.cursor(),
-            self.answerer(),
+            self.speaker_mode(),
             &self.macros,
             &self.offered_mentions(cx),
         )

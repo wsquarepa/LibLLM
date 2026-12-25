@@ -1,7 +1,7 @@
-//! Verify and "Check with its passkey…" of Settings › Data & security.
+//! "Check backups" and "Check with its passkey…" of Settings › Data & security.
 //!
 //! Both run as the Verify data operation through [`AppView::run_row_operation`], showing their
-//! progress in the Verify row. "Check with its passkey…" first asks for the chain's passkey and
+//! progress in the "Check backups" row. "Check with its passkey…" first asks for the chain's passkey and
 //! checks it (see [`AppView::check_passkey`]), so a wrong passkey is reported in the question. The
 //! derived keys travel with the check and are dropped, zeroized, when it ends.
 
@@ -13,8 +13,7 @@ use gpui::{Context, Window};
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 
@@ -26,7 +25,7 @@ const CHAIN_QUESTION: &str = "This backup was made under an earlier passkey. The
 
 impl AppView {
     /// Checks every backup point as `scope` asks, off the foreground. Nothing starts while
-    /// another data operation runs; the Verify row already says what it waits for.
+    /// another data operation runs; the "Check backups" row already says what it waits for.
     pub(super) fn verify_backups(
         &mut self,
         scope: VerifyScope,
@@ -106,7 +105,7 @@ impl AppView {
             point_id.clone(),
             operation,
             move |view, operation, archived, window, cx| {
-                if view.close_progress == CloseProgress::BackingUp {
+                if view.is_backing_up_to_close() {
                     // A closing backup that fails keeps the window open, with the question usable
                     // again.
                     question.refuse(CLOSING_NOTE, window, cx);
@@ -161,14 +160,23 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match &outcome {
-            Ok(report) => tracing::info!(
-                checked = report.checked,
-                total = report.total,
-                error_count = report.errors.len(),
-                not_replayed = report.not_replayed.len(),
-                cancelled = report.cancelled,
-                "app_view.verify"
-            ),
+            Ok(report) => {
+                tracing::info!(
+                    checked = report.checked,
+                    total = report.total,
+                    error_count = report.errors.len(),
+                    not_replayed = report.not_replayed.len(),
+                    cancelled = report.cancelled,
+                    "app_view.verify"
+                );
+                // The report on screen can leave out the hashes and causes, so the log keeps them.
+                for finding in &report.errors {
+                    tracing::warn!(
+                        error = %error_chain(&finding.problem),
+                        "app_view.verify_problem"
+                    );
+                }
+            }
             Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
         let report = match outcome {
@@ -195,6 +203,6 @@ impl AppView {
                 reason: format!("{error:#}"),
             },
         };
-        self.finish_row_operation(Place::Row(Row::Verify), report, window, cx);
+        self.finish_row_operation(Row::Verify, report, window, cx);
     }
 }

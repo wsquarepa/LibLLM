@@ -1,6 +1,8 @@
 //! Backup points in Settings, Back up now, the hourly and closing backups, the backup settings
 //! and an unavailable backup index.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
@@ -9,20 +11,21 @@ use adamantine_app::settings::NumberSetting;
 use adamantine_backup::index::BackupType;
 use adamantine_core::config::BackupConfig;
 use adamantine_gui::app_view::{
-    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR,
-    FeedbackText,
+    AppView, BACKUP_INDEX_SETTINGS_SELECTOR, CLOSE_WITHOUT_BACKUP_SELECTOR,
+    FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR, FeedbackText,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CLOSE_SELECTOR,
-    EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
-    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
-    backup_point_selector, number_selector, restore_selector, section_selector,
-    settings_row_selector,
+    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUP_POINTS_NOTICE_SELECTOR,
+    BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field,
+    INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
+    Row, SEARCH_SELECTOR, Section, VERIFY_SELECTOR, backup_point_date_selector,
+    backup_point_selector, backup_point_status_selector, number_selector, restore_selector,
+    section_selector, settings_row_selector, settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, Size, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::WindowExt as _;
 use tokio::runtime::Runtime;
 
@@ -59,7 +62,7 @@ async fn the_point_list_has_a_heading_a_labelled_restore_and_buttons_of_one_widt
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = data_and_security_with_one_point(cx);
 
-    let heading = bounds_of(&mut visual, "settings-title-Backup points");
+    let heading = bounds_of(&mut visual, "settings-heading-Backup points");
     let [point] = &indexed_points_newest_first()[..] else {
         panic!("one point is taken");
     };
@@ -125,7 +128,7 @@ async fn a_failed_back_up_now_is_reported_in_its_row(cx: &mut TestAppContext) {
     click(&mut visual, BACK_UP_NOW_SELECTOR);
 
     let note = backup_note(&view, &visual).expect("the failure is shown");
-    assert!(note.starts_with("Back up now failed: "), "{note}");
+    assert!(note.starts_with("Could not back up: "), "{note}");
     assert_eq!(
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
@@ -263,7 +266,7 @@ fn back_up_now_succeeds_then_fails_and_moves_no_row(
     start_back_up_now(view, visual);
     visual.run_until_parked();
     let failure = backup_note(view, visual).expect("the failure is shown");
-    assert!(failure.starts_with("Back up now failed: "), "{failure}");
+    assert!(failure.starts_with("Could not back up: "), "{failure}");
     assert_eq!(reporting_rows(visual), idle);
     std::fs::remove_file(adamantine_config::config_path()).expect("config is repaired");
 }
@@ -282,20 +285,21 @@ async fn what_back_up_now_says_in_its_row_moves_no_row_at_the_smallest_window(
     back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
 }
 
-#[gpui::test]
-async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut TestAppContext) {
+/// Takes a point, fails to, and restores, in a window of `window`, and checks that what is said of
+/// each moves no row: the restore's result stands beside the backup points' heading.
+fn what_back_up_now_and_a_restore_say_moves_no_row(cx: &mut TestAppContext, window: Size<Pixels>) {
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     take_points(1);
     let point = indexed_points_newest_first().remove(0);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    visual.simulate_resize(size(px(1200.), px(800.)));
+    visual.simulate_resize(window);
     open_settings_at(&mut visual, Section::DataSecurity);
     back_up_now_succeeds_then_fails_and_moves_no_row(&view, &mut visual);
     show_listed_points(&view, &mut visual, 2);
     let before = reporting_rows(&mut visual);
+    let heading = bounds_of(&mut visual, "settings-heading-Backup points");
     let breadcrumb = bounds_of(&mut visual, BREADCRUMB_SELECTOR);
-    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
 
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -305,13 +309,68 @@ async fn what_back_up_now_and_a_restore_say_in_their_rows_moves_no_row(cx: &mut 
         restore_result(&view, &visual).as_deref(),
         Some("The backup point is restored. The replaced data is kept as a safety copy.")
     );
-    assert!(
-        rendered(&mut visual, NOTICE_SELECTOR).is_some(),
-        "the header says it, wherever the page is scrolled to"
-    );
     wait_for_listed_points(&view, &mut visual, 2);
+    draw_next_frame(&mut visual);
+    let said = bounds_of(
+        &mut visual,
+        leak(settings_status_selector(Row::BackupPoints)),
+    );
+    assert!(
+        said.left() >= heading.right() && said.right() <= window.width,
+        "beside the heading: {said:?} {heading:?}"
+    );
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
     assert_eq!(reporting_rows(&mut visual), before);
+    assert_eq!(
+        bounds_of(&mut visual, "settings-heading-Backup points"),
+        heading
+    );
     assert_eq!(bounds_of(&mut visual, BREADCRUMB_SELECTOR), breadcrumb);
+}
+
+#[gpui::test]
+async fn what_back_up_now_and_a_restore_say_moves_no_row_at_a_normal_window(
+    cx: &mut TestAppContext,
+) {
+    what_back_up_now_and_a_restore_say_moves_no_row(cx, size(px(1200.), px(800.)));
+}
+
+#[gpui::test]
+async fn what_back_up_now_and_a_restore_say_moves_no_row_at_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let window = size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+    what_back_up_now_and_a_restore_say_moves_no_row(cx, window);
+}
+
+#[gpui::test]
+async fn a_restore_result_stays_when_the_backup_index_then_cannot_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+    let (point, _) = listed_points(&view, &visual).remove(0);
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    let said = leak(settings_status_selector(Row::BackupPoints));
+    scroll_settings_to(&mut visual, "settings-heading-Backup points");
+    assert!(rendered(&mut visual, said).is_some());
+
+    strand_a_passkey_change();
+    scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some()
+    });
+
+    assert!(rendered(&mut visual, said).is_some());
+    assert_eq!(rendered(&mut visual, BACKUP_POINTS_NOTICE_SELECTOR), None);
+    let why_none = leak(settings_status_selector(Row::BackUpNow));
+    assert!(
+        rendered(&mut visual, why_none).is_some(),
+        "the row the index now locks keeps why no backup was taken"
+    );
 }
 
 #[gpui::test]
@@ -420,11 +479,19 @@ async fn the_hourly_backup_takes_a_point_only_when_the_database_changed(cx: &mut
     advance_clock(&mut visual, Duration::from_secs(2 * 60));
     assert_eq!(indexed_points_newest_first().len(), 1);
 
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _watching =
+        visual.update(|_, cx| cx.observe(&view, move |_, _| counted.set(counted.get() + 1)));
     advance_clock(&mut visual, AN_HOUR_AND_A_TICK);
     assert_eq!(
         indexed_points_newest_first().len(),
         1,
         "an unchanged database gets no new point"
+    );
+    assert!(
+        redraws.get() > 0,
+        "what waited for the backup is drawn again"
     );
 
     change_the_database(&view, &visual);
@@ -533,6 +600,12 @@ fn unlock_with_an_unresolvable_passkey_change(
     (view, visual)
 }
 
+fn backup_index_notice(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual)
+        .read_with(visual, |settings, _| settings.backup_index_notice())
+        .map(|notice| notice.to_string())
+}
+
 fn backup_actions_locked(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
@@ -571,11 +644,27 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
         backup_actions_locked(&view, &visual),
         vec![Some(INDEX_UNAVAILABLE_NOTE.to_owned()); BACKUP_ACTION_ROWS.len()]
     );
-    let steps = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.backup_points_status())
-        .expect("the steps are shown in place of the points");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     let delete = format!("1. Delete '{}'", rekey_journal_path().display());
     assert!(steps.contains(&delete), "{steps}");
+    let heading = bounds_of(&mut visual, "settings-heading-Backups");
+    let notice = bounds_of(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR);
+    assert!(heading.right() <= notice.left(), "{heading:?} {notice:?}");
+    assert!(
+        heading.contains(&point(heading.left(), notice.center().y)),
+        "one line, level with the heading: {heading:?} {notice:?}"
+    );
+    let status = bounds_of(&mut visual, leak(settings_status_selector(Row::Passkey)));
+    let passkey = bounds_of(&mut visual, leak(settings_row_selector(Row::Passkey)));
+    assert!(passkey.contains(&status.center()), "{passkey:?} {status:?}");
+    assert_eq!(
+        rendered(
+            &mut visual,
+            leak(format!("settings-note-{INDEX_UNAVAILABLE_NOTE}"))
+        ),
+        None,
+        "no row adds a line for it"
+    );
 
     // The toast covers part of Settings, so it goes before the actions are clicked. None of
     // them would leave a data operation running that refuses the ones after it.
@@ -628,9 +717,7 @@ async fn while_the_backup_index_cannot_open_change_passkey_is_locked_and_the_toa
         settings.locked_reason(Row::Passkey, cx)
     });
     assert_eq!(passkey_locked.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
-    let steps = settings_modal(&view, &visual)
-        .read_with(&visual, |settings, _| settings.backup_points_status())
-        .expect("the steps are shown in place of the points");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     assert!(
         steps.ends_with("Then close and reopen Settings."),
         "{steps}"
@@ -724,7 +811,7 @@ async fn a_settings_read_that_newly_finds_the_backup_index_unable_to_open_raises
 
     wait_until(&mut visual, |visual| toast_count(visual) == 1);
     assert_toast_text(&feedback, BACKUP_INDEX_UNAVAILABLE_TOAST);
-    let steps = backup_points_status(&view, &visual).expect("the steps are shown");
+    let steps = backup_index_notice(&view, &visual).expect("the steps are shown");
     assert!(
         steps.ends_with("Then close and reopen Settings."),
         "{steps}"
@@ -742,12 +829,55 @@ async fn a_backup_index_that_then_fails_for_another_reason_shows_that_failure_an
 
     open_settings_at(&mut visual, Section::DataSecurity);
     wait_until(&mut visual, |visual| {
-        backup_points_status(&view, visual)
-            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+        backup_points_status(&view, visual).is_some_and(|status| {
+            status.starts_with(
+                "The list of backup points is damaged. Use Rebuild index to repair it.\n",
+            )
+        })
     });
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     assert_eq!(toast_count(&mut visual), 0, "the toast is withdrawn");
+}
+
+#[gpui::test]
+async fn a_damaged_list_keeps_the_programs_reason_under_details_at_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    std::fs::create_dir_all(adamantine_config::data_dir().join("backups"))
+        .expect("the backups folder is made");
+    std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual).is_some()
+            && rendered(visual, "settings-backup-points-status-details").is_some()
+    });
+
+    click_in_settings(&mut visual, "settings-backup-points-status-details");
+
+    assert_report_text(
+        &shown,
+        "Backup points",
+        &["Use Rebuild index", "failed to parse index file"],
+    );
+}
+
+#[gpui::test]
+async fn a_list_that_fails_to_read_for_another_reason_keeps_the_reason(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    std::fs::create_dir_all(backup_index_path()).expect("a folder stands where the index belongs");
+
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    wait_until(&mut visual, |visual| {
+        backup_points_status(&view, visual)
+            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+    });
 }
 
 #[gpui::test]
@@ -768,7 +898,12 @@ async fn replacing_the_database_while_the_backup_index_cannot_open_says_so_and_r
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = settings_error(&view, &visual).expect("the failure is shown");
+    let error = replace_result(&view, &visual).expect("the failure is shown");
+    let said = leak(settings_status_selector(Row::ReplaceDatabase));
+    assert!(
+        rendered(&mut visual, said).is_some(),
+        "the row says it though it is disabled"
+    );
     assert_eq!(
         error,
         "The database was not replaced: the mandatory backup could not run: An interrupted \
@@ -886,7 +1021,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     let keys = view
         .read_with(&visual, |view, _| view.keys().cloned())
@@ -909,7 +1044,7 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
 }
 
 #[gpui::test]
-async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_through(
+async fn a_backup_that_fails_on_closing_is_reported_with_a_way_to_close_without_one(
     cx: &mut TestAppContext,
 ) {
     let feedback = capture_feedback(cx);
@@ -920,12 +1055,15 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     send_message(&view, &mut visual, "Keep this safe");
     // A file where the backups directory belongs makes the snapshot fail.
     std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("file is written");
 
+    type_message(&mut visual, "Not sent");
+
     assert!(!visual.simulate_close());
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
     });
@@ -933,15 +1071,46 @@ async fn a_backup_that_fails_on_closing_is_reported_and_the_next_close_goes_thro
     assert_report_text(
         &feedback,
         "The backup taken on closing failed",
-        &[
-            "backups",
-            "Close the window again to quit without a backup.",
-        ],
+        &["backups"],
     );
+    press(&mut visual, "escape");
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
+
+    assert!(!visual.simulate_close());
     assert!(
-        visual.simulate_close(),
-        "asking again closes without a backup"
+        last_question(&feedback).contains("is not sent"),
+        "a window that stayed gives nothing up"
     );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+    });
+    click(&mut visual, CLOSE_WITHOUT_BACKUP_SELECTOR);
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn a_window_kept_open_after_its_closing_backup_failed_stays_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+    // A file where the backups directory belongs makes the snapshot fail.
+    std::fs::write(&backups, "").expect("file is written");
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+    });
+    std::fs::remove_file(&backups).expect("file is removed");
+
+    assert!(!visual.simulate_close(), "the window waits for the answer");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
 /// Opens Data & security of a plaintext directory and takes a first backup point there.
@@ -972,9 +1141,39 @@ async fn back_up_now_uses_the_retention_number_still_being_typed(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_from_running(
+async fn a_backup_point_lines_up_with_the_rows_above_and_tells_how_it_is_stored_on_hover(
     cx: &mut TestAppContext,
 ) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    show_listed_points(&view, &mut visual, 1);
+    let point = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
+        let points = settings.backup_points().expect("the points are read");
+        points.as_ref().expect("they can be read")[0].clone()
+    });
+
+    let title = bounds_of(&mut visual, "settings-title-Back up now");
+    let button = bounds_of(&mut visual, BACK_UP_NOW_SELECTOR);
+    let date = bounds_of(&mut visual, leak(backup_point_date_selector(&point.id)));
+    let restore = bounds_of(&mut visual, leak(restore_selector(&point.id)));
+    assert_eq!(date.left(), title.left());
+    assert_eq!(restore.right(), button.right());
+    assert_eq!(
+        rendered(&mut visual, leak(backup_point_status_selector(&point.id))),
+        None,
+        "not encrypted is how every point of this directory is"
+    );
+
+    let stored = leak(point.storage_label());
+    assert_eq!(rendered(&mut visual, stored), None);
+    hover(&mut visual, leak(backup_point_date_selector(&point.id)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, stored).is_some(), "{stored}");
+}
+
+#[gpui::test]
+async fn back_up_now_runs_past_a_refused_text_it_does_not_read(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = data_and_security_with_one_point(cx);
     click(&mut visual, section_selector(Section::Connection));
@@ -984,20 +1183,42 @@ async fn back_up_now_names_the_refused_text_of_another_section_that_keeps_it_fro
     click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = settings_error(&view, &visual).expect("the header says why");
-    assert!(error.starts_with("Not started: API URL "), "{error}");
-    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+    assert_eq!(indexed_point_types_newest_first().len(), 2);
+    assert_eq!(settings_error(&view, &visual), None);
+}
 
+#[gpui::test]
+async fn back_up_now_says_in_its_row_which_retention_number_keeps_it_from_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    let keep_all = number_selector(NumberSetting::KeepAllDays);
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     draw_next_frame(&mut visual);
-    let line = bounds_of(&mut visual, NOTICE_SELECTOR);
-    let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
-    let close = bounds_of(&mut visual, CLOSE_SELECTOR);
+    scroll_settings_to(&mut visual, keep_all);
+    type_into(&mut visual, keep_all, "three");
+    let row = bounds_of(&mut visual, leak(settings_row_selector(Row::BackUpNow)));
+
+    click_in_settings(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let reason = backup_note(&view, &visual).expect("the row says why");
     assert!(
-        line.size.width >= px(190.) && details.right() <= line.right(),
-        "{line:?} has room for the reason beside {details:?}"
+        reason.starts_with("Not started: Keep all (days) must be "),
+        "{reason}"
     );
-    assert!(!details.intersects(&close), "{details:?} {close:?}");
+    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(indexed_point_types_newest_first(), [BackupType::Base]);
+    assert!(
+        rendered(&mut visual, leak(settings_status_selector(Row::BackUpNow))).is_some(),
+        "{reason}"
+    );
+    let after = bounds_of(&mut visual, leak(settings_row_selector(Row::BackUpNow)));
+    assert_eq!(after.size, row.size, "the line was reserved");
+
+    type_into(&mut visual, keep_all, "3");
+    assert_eq!(backup_note(&view, &visual), None, "the reason is gone");
 }
 
 #[gpui::test]
@@ -1067,4 +1288,101 @@ async fn the_backup_switch_keeps_a_retention_number_still_being_typed(cx: &mut T
 
     assert!(!saved_config().backup.enabled);
     assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}
+
+/// Where each heading and row of Data & security stands.
+fn data_and_security_places(
+    visual: &mut VisualTestContext,
+) -> Vec<(String, Option<Bounds<Pixels>>)> {
+    let rows = [
+        Row::Passkey,
+        Row::BackupsEnabled,
+        Row::BackUpNow,
+        Row::Verify,
+        Row::RebuildIndex,
+        Row::ReplaceDatabase,
+        Row::ExportDatabase,
+        Row::Number(NumberSetting::KeepAllDays),
+        Row::Number(NumberSetting::KeepDailyDays),
+        Row::Number(NumberSetting::KeepWeeklyDays),
+        Row::Number(NumberSetting::RebaseThresholdPercent),
+        Row::Number(NumberSetting::RebaseHardCeiling),
+        Row::BackupPoints,
+    ];
+    ["Backups", "Retention", "Backup points"]
+        .into_iter()
+        .map(|heading| format!("settings-heading-{heading}"))
+        .chain(rows.map(settings_row_selector))
+        .map(|selector| {
+            let place = rendered(visual, leak(selector.clone()));
+            (selector, place)
+        })
+        .collect()
+}
+
+/// Presses Back up now over a journal stranded since Settings opened, which finds the index
+/// unable to open, and checks that nothing on the page moved.
+fn back_up_now_on_a_stranded_journal_moves_nothing(cx: &mut TestAppContext, window: Size<Pixels>) {
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual).is_some_and(|count| count > 0)
+    });
+    visual.simulate_resize(window);
+    visual.run_until_parked();
+    let point = listed_points(&view, &visual)[0].0.clone();
+    strand_a_passkey_change();
+    scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
+    let before = data_and_security_places(&mut visual);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        backup_index_notice(&view, visual).is_some()
+            && view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+
+    assert_eq!(data_and_security_places(&mut visual), before);
+    assert!(rendered(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Passkey))).is_some());
+
+    // The point stays listed, with its actions not on offer and the reason at its heading. The
+    // toast would cover it.
+    assert!(rendered(&mut visual, BACKUP_POINTS_NOTICE_SELECTOR).is_some());
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    let row = leak(backup_point_selector(&point));
+    scroll_settings_to(&mut visual, row);
+    right_click(&mut visual, row);
+    assert!(!menu_is_open(&mut visual));
+}
+
+#[gpui::test]
+async fn an_index_found_unable_to_open_moves_no_row_in_a_large_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    back_up_now_on_a_stranded_journal_moves_nothing(cx, size(px(1200.), px(800.)));
+}
+
+#[gpui::test]
+async fn an_index_found_unable_to_open_moves_no_row_in_a_small_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    back_up_now_on_a_stranded_journal_moves_nothing(cx, size(px(520.), px(400.)));
+}
+
+#[gpui::test]
+async fn a_search_for_restore_finds_the_point_list_while_the_index_cannot_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    open_settings_at(&mut visual, Section::General);
+
+    click(&mut visual, SEARCH_SELECTOR);
+    type_text(&mut visual, "restore");
+
+    assert!(row_shown(&mut visual, Row::BackupPoints));
+    let status = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status());
+    assert_eq!(status.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
 }

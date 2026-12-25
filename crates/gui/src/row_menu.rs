@@ -8,9 +8,10 @@
 
 use adamantine_app::conversation_export::ExportFormat;
 use gpui::{
-    App, Context, DismissEvent, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, Window,
-    anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Anchor, App, Bounds, Context, DismissEvent, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Size,
+    Styled as _, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
@@ -22,17 +23,36 @@ const MENU_DRAW_PRIORITY: usize = 100;
 const WINDOW_MARGIN: Pixels = px(8.);
 
 const EXPORT_AS_LABEL: &str = "Export as";
+const EXPORT_UP_TO_HERE_AS_LABEL: &str = "Export up to here as";
 
-/// The "Export as" entry: a submenu of one entry per format, each calling `export` with its
-/// format. Without `export` there is nothing to export, and the entry is disabled and has no
-/// submenu.
+/// The "Export as" entry of a session: a submenu of one entry per format, each calling `export`
+/// with its format. Without `export` there is nothing to export, and the entry is disabled and
+/// has no submenu.
 pub(crate) fn export_as(
     export: Option<impl Fn(ExportFormat, &mut App) + Clone + 'static>,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenuItem {
+    export_entry(EXPORT_AS_LABEL, export, window, cx)
+}
+
+/// The "Export up to here as" entry of a message, which works as [`export_as`] does.
+pub(crate) fn export_up_to_here_as(
+    export: Option<impl Fn(ExportFormat, &mut App) + Clone + 'static>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenuItem {
+    export_entry(EXPORT_UP_TO_HERE_AS_LABEL, export, window, cx)
+}
+
+fn export_entry(
+    label: &'static str,
+    export: Option<impl Fn(ExportFormat, &mut App) + Clone + 'static>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenuItem {
     let Some(export) = export else {
-        return PopupMenuItem::new(EXPORT_AS_LABEL).disabled(true);
+        return PopupMenuItem::new(label).disabled(true);
     };
     let formats = PopupMenu::build(window, cx, move |menu, _, _| {
         ExportFormat::ALL.into_iter().fold(menu, |menu, format| {
@@ -42,7 +62,7 @@ pub(crate) fn export_as(
             )
         })
     });
-    PopupMenuItem::submenu(EXPORT_AS_LABEL, formats)
+    PopupMenuItem::submenu(label, formats)
 }
 
 /// Holds the menu that is open, if any. The view that owns the rows renders it once.
@@ -134,7 +154,11 @@ impl RowMenu {
 }
 
 impl Render for RowMenu {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // `anchored` tests only against the outer edge of the window's shadow whether a menu that
+        // fits on neither side of the pointer has to move, so a menu could end in the shadow. Room
+        // as wide as the shadow around the menu makes that the edge of the frame.
+        let shadow = window.client_inset().unwrap_or_default();
         // Out of the flow, so that it takes no room in the view that holds it.
         div()
             .absolute()
@@ -142,12 +166,18 @@ impl Render for RowMenu {
                 holder.child(
                     deferred(
                         anchored()
-                            .position(open.position)
-                            .snap_to_window_with_margin(WINDOW_MARGIN)
+                            .attach(
+                                Bounds::new(open.position, Size::default()),
+                                Anchor::BottomRight,
+                            )
+                            .offset(point(-shadow, -shadow))
+                            .snap_to_window_with_margin(WINDOW_MARGIN - shadow)
                             .child(
-                                div()
-                                    .debug_selector(|| ROW_MENU_SELECTOR.to_owned())
-                                    .child(open.menu.clone()),
+                                div().p(shadow).child(
+                                    div()
+                                        .debug_selector(|| ROW_MENU_SELECTOR.to_owned())
+                                        .child(open.menu.clone()),
+                                ),
                             ),
                     )
                     .with_priority(MENU_DRAW_PRIORITY),

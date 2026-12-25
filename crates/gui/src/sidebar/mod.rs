@@ -23,17 +23,15 @@ use adamantine_core::character::CharacterId;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Image,
     InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use self::footer::UpdateOffer;
 use self::message_hits::MessageSearch;
 use crate::confirm;
-use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::feedback_line::{FeedbackLine, Tone, feedback_line, kept_line, summed_up_line};
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
@@ -44,22 +42,28 @@ const SIDEBAR_PADDING: Pixels = px(16.);
 const SECTION_GAP: Pixels = px(8.);
 /// The space between two rows of the list, which a group's heading adds to up to [`SECTION_GAP`].
 const SESSION_ROW_GAP: Pixels = px(2.);
-const CONTROL_SIZE: Pixels = px(32.);
 
 const ERROR_SELECTOR: &str = "sidebar-error";
+const UNSAVED_SETTING: &str = "Setting not saved";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
-/// The search field's tooltip: the query syntax the message search takes.
-pub const SEARCH_TOOLTIP: &str = "role: before: after: session: · \"phrase\" · m: raw";
+pub const SEARCH_TOOLTIP_SELECTOR: &str = "sidebar-search-tooltip";
+/// The queries the search field's tooltip shows. A filter finds nothing without a word beside it.
+pub const SEARCH_EXAMPLES: [&str; 5] = [
+    "role:user redact",
+    "before:2026-01-31 redact",
+    "after:2026-01-01 redact",
+    "session:Ada redact",
+    "\"exact phrase\"",
+];
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
-/// The New session button that a list with no sessions offers.
-pub const EMPTY_NEW_CHAT_SELECTOR: &str = "empty-new-chat-button";
+pub const SESSION_LIST_SELECTOR: &str = "session-list";
 pub const CHATS_HEADING_SELECTOR: &str = "chats-heading";
 pub const MESSAGES_HEADING_SELECTOR: &str = "messages-heading";
 /// The muted line in place of the Messages group: the hint or why the query cannot be searched.
 pub const MESSAGES_NOTE_SELECTOR: &str = "messages-note";
 pub const NO_MATCHES_SELECTOR: &str = "no-matches";
-/// The line in the Messages group saying why the hit chosen did not open.
+/// The line in place of the Messages heading saying why the hit chosen did not open.
 pub const UNOPENED_HIT_SELECTOR: &str = "unopened-hit";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 /// The spinner beside the gear while a long data operation runs.
@@ -69,6 +73,8 @@ pub const UPDATE_POPOVER_SELECTOR: &str = "update-popover";
 pub const DISMISS_UPDATE_SELECTOR: &str = "dismiss-update";
 pub const OPEN_RELEASE_PAGE_SELECTOR: &str = "open-release-page";
 pub const RENAME_INPUT_SELECTOR: &str = "rename-input";
+/// The line in place of a row's preview saying why the name typed is not taken.
+pub const RENAME_ERROR_SELECTOR: &str = "rename-error";
 
 /// Names a session row's root element so headless tests can find where it was laid out.
 pub fn row_selector(id: &str) -> String {
@@ -84,11 +90,6 @@ pub fn portrait_selector(id: &str) -> String {
 /// find it.
 pub fn member_portrait_selector(id: &str, position: usize) -> String {
     format!("session-member-portrait-{id}-{position}")
-}
-
-/// Names the "+N" in a group's row so headless tests can find it.
-pub fn more_members_selector(id: &str) -> String {
-    format!("session-more-members-{id}")
 }
 
 /// Names the title in a session row so headless tests can find it.
@@ -118,7 +119,7 @@ fn matches_search(name: &str, query: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
-    /// Open the new-chat wizard.
+    /// Open the start screen.
     NewChat,
     OpenLibrary,
     Open(String),
@@ -150,7 +151,25 @@ pub enum SidebarEvent {
 struct Renaming {
     id: String,
     input: Entity<InputState>,
-    _commit_on_enter: Subscription,
+    /// Whether Enter was pressed on what the field holds, which is no name.
+    refused: bool,
+    _typed: Subscription,
+}
+
+/// What the line below the session list says, and which part of the app said it.
+struct Failure {
+    report: SharedString,
+    origin: Origin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A request made here or in the window, such as a rename.
+    Request,
+    /// Settings, after it was closed.
+    Settings,
+    /// A write of a setting, after Settings was closed.
+    UnsavedSetting,
 }
 
 pub struct Sidebar {
@@ -161,7 +180,7 @@ pub struct Sidebar {
     row_menu: Entity<RowMenu>,
     /// The session the row menu was last opened for.
     menu_row: Option<String>,
-    error: Option<SharedString>,
+    error: Option<Failure>,
     search: Entity<InputState>,
     /// What the search field holds. A session shows when its name has it, ignoring case.
     query: String,
@@ -174,6 +193,23 @@ pub struct Sidebar {
     working: bool,
     _search_changed: Subscription,
     _rows_changed: Subscription,
+}
+
+fn error_line(failure: &Failure) -> FeedbackLine {
+    let report = failure.report.clone();
+    match failure.origin {
+        Origin::Request | Origin::Settings => {
+            feedback_line(ERROR_SELECTOR, "Sessions", report, Tone::Failed)
+        }
+        // Short enough to show whole; the setting and the reason are under Details.
+        Origin::UnsavedSetting => summed_up_line(
+            ERROR_SELECTOR,
+            UNSAVED_SETTING,
+            UNSAVED_SETTING.into(),
+            report,
+            Tone::Failed,
+        ),
+    }
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -334,15 +370,6 @@ impl Sidebar {
         self.pictures.get(character)
     }
 
-    /// The "+N" after a group row's portraits, for a cast of more than the two shown.
-    pub fn more_members_label(&self, session_id: &str) -> Option<String> {
-        let summary = self
-            .sessions
-            .iter()
-            .find(|summary| summary.id == session_id)?;
-        row::more_label(summary.cast.as_ref()?)
-    }
-
     pub fn open_id(&self) -> Option<&str> {
         self.open.as_deref()
     }
@@ -359,7 +386,7 @@ impl Sidebar {
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_ref().map(|failure| failure.report.as_ref())
     }
 
     /// Replaces the listed sessions and which one is open. A rename of a session that is no
@@ -396,21 +423,56 @@ impl Sidebar {
 
     /// Shows why the last request failed.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.error = Some(message.into());
+        self.show_failure(message.into(), Origin::Request, cx);
+    }
+
+    /// Shows why something Settings did failed, once it has been closed.
+    pub(crate) fn fail_from_settings(&mut self, message: String, cx: &mut Context<Self>) {
+        self.show_failure(message.into(), Origin::Settings, cx);
+    }
+
+    /// Says that a setting was not saved, once Settings has been closed, with `report` naming
+    /// the setting and the reason.
+    pub(crate) fn fail_unsaved_setting(&mut self, report: String, cx: &mut Context<Self>) {
+        self.show_failure(report.into(), Origin::UnsavedSetting, cx);
+    }
+
+    /// Drops what Settings had the line say. What a request said stays.
+    pub(crate) fn clear_settings_error(&mut self, cx: &mut Context<Self>) {
+        if self
+            .error
+            .take_if(|failure| failure.origin != Origin::Request)
+            .is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    fn show_failure(&mut self, report: SharedString, origin: Origin, cx: &mut Context<Self>) {
+        self.error = Some(Failure { report, origin });
         cx.notify();
     }
 
-    /// Ends the rename of the session `id` to `name`, which was stored. A name typed since stays
-    /// as it is.
-    pub(crate) fn finish_rename(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        if self
+    /// Ends the rename of the session `id` to `name`, which was stored, and hands the keyboard from
+    /// the field to the row. A name typed since stays as it is.
+    pub(crate) fn finish_rename(
+        &mut self,
+        id: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(renaming) = self
             .renaming
             .take_if(|renaming| renaming.id == id && renaming.input.read(cx).value() == name)
-            .is_some()
-        {
-            self.error = None;
-            cx.notify();
+        else {
+            return;
+        };
+        self.error = None;
+        if renaming.input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.row_focus[id], cx);
         }
+        cx.notify();
     }
 
     /// The focus of every result the cursor runs through, sessions then message hits, each with
@@ -517,34 +579,42 @@ impl Sidebar {
             state.set_selected_range(all, cx);
             state.focus(window, cx);
         });
-        let commit_on_enter = cx.subscribe_in(
-            &input,
-            window,
-            |sidebar, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    sidebar.commit_rename(window, cx);
-                }
-            },
-        );
+        let typed = cx.subscribe(&input, |sidebar, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => sidebar.commit_rename(cx),
+            InputEvent::Change => sidebar.refuse_name(false, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        });
         self.error = None;
         self.renaming = Some(Renaming {
             id: id.to_owned(),
             input,
-            _commit_on_enter: commit_on_enter,
+            refused: false,
+            _typed: typed,
         });
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for the name typed, which the field keeps, with the keyboard, until it is stored.
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(renaming) = &self.renaming else {
             return;
         };
         let name = renaming.input.read(cx).text().to_string();
-        window.focus(&self.row_focus[&renaming.id], cx);
+        if name.trim().is_empty() {
+            self.refuse_name(true, cx);
+            return;
+        }
         cx.emit(SidebarEvent::Rename {
             id: renaming.id.clone(),
             name,
         });
+    }
+
+    fn refuse_name(&mut self, refused: bool, cx: &mut Context<Self>) {
+        if let Some(renaming) = &mut self.renaming {
+            renaming.refused = refused;
+            cx.notify();
+        }
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -561,7 +631,7 @@ impl Sidebar {
             return;
         };
         let consequence = format!(
-            "Delete the session \"{}\"? Its messages are removed for good. This cannot be undone.",
+            "Delete the session \"{}\" and its messages? This cannot be undone.",
             summary.name
         );
         // The dialog gives the focus back to what has it now, which for a menu's Delete would
@@ -584,8 +654,7 @@ impl Sidebar {
         );
     }
 
-    /// The search results, or the session rows with a New session button for an empty store:
-    /// under a query, the Sessions group with its heading, then the Messages group.
+    /// The session rows, followed by the message hits while searching.
     fn chat_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let heading = self.chats_heading().map(|heading| {
@@ -604,8 +673,9 @@ impl Sidebar {
             .map(|summary| self.render_row(summary, cx))
             .collect();
         let message_group = self.message_group(cx);
-        let list = v_flex()
-            .id("session-list")
+        v_flex()
+            .id(SESSION_LIST_SELECTOR)
+            .debug_selector(|| SESSION_LIST_SELECTOR.to_owned())
             .role(gpui::Role::List)
             .aria_label("Sessions")
             .flex_1()
@@ -615,27 +685,7 @@ impl Sidebar {
             .gap(SESSION_ROW_GAP)
             .children(heading)
             .children(rows)
-            .children(message_group);
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap(SECTION_GAP)
-            .when(self.sessions.is_empty(), |column| {
-                column.child(self.empty_new_chat(cx))
-            })
-            .child(list)
-    }
-
-    fn empty_new_chat(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .debug_selector(|| EMPTY_NEW_CHAT_SELECTOR.to_owned())
-            .child(
-                Button::new("empty-new-chat")
-                    .primary()
-                    .w_full()
-                    .label("New session")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat))),
-            )
+            .children(message_group)
     }
 }
 
@@ -672,9 +722,7 @@ impl Render for Sidebar {
                     .flex_1()
                     .min_h_0()
                     .child(self.chat_list(cx))
-                    .child(kept_line(self.error.clone().map(|message| {
-                        feedback_line(ERROR_SELECTOR, "Sessions", message, Tone::Failed)
-                    }))),
+                    .child(kept_line(self.error.as_ref().map(error_line))),
             )
             .child(self.footer(cx))
     }

@@ -26,7 +26,7 @@ use crate::attachments::{
 use crate::characters::{
     CharacterImportError, DeletedCast, deleted_cast, import_character, start_with_greetings,
 };
-use crate::chat::failure::ReplyFailure;
+use crate::chat::failure::{FrontEnd, ReplyFailure};
 use crate::chat::group_turn::cast_member;
 use crate::chat::turn::{Ask, Storing, Turn, TurnEnd, TurnEvent, run_turn};
 use crate::chat::{
@@ -76,7 +76,7 @@ pub enum OneShotError {
     EmptyMessage,
     #[error("The model returned an empty reply")]
     EmptyReply,
-    #[error("The prompt receive rules removed the whole reply")]
+    #[error("Your regex rules removed the whole reply")]
     ReplyRemovedByRules,
     /// The reply is already written out, but storing it with its question failed, such as when
     /// the chat was deleted while the reply arrived.
@@ -158,7 +158,7 @@ pub enum OneShotError {
     #[error("the reply could not be written")]
     Output(#[source] std::io::Error),
     /// A one-character chat's request did not complete, so none of the turn is stored.
-    #[error("{0}")]
+    #[error("{}", .0.described(FrontEnd::Admc))]
     Completion(ReplyFailure),
     /// `flag` would change a `setting` of a continued group, which is fixed at creation.
     #[error(
@@ -174,12 +174,14 @@ pub enum OneShotError {
     /// A group reply's request did not complete. What the chain stored before it stays stored,
     /// and so does what arrived of the reply, as node `stored`.
     #[error(
-        "a reply in session {id} failed{}: {failure}",
-        if stored.is_some() { ", and what arrived of it is stored" } else { "" }
+        "a reply in session {id} failed{}: {}",
+        if stored.is_some() { ", and what arrived of it is stored" } else { "" },
+        failure.described(FrontEnd::Admc)
     )]
     GroupReply {
         id: String,
-        failure: ReplyFailure,
+        /// Boxed to keep the error small.
+        failure: Box<ReplyFailure>,
         stored: Option<NodeId>,
     },
     /// A group reply could not be stored.
@@ -189,9 +191,9 @@ pub enum OneShotError {
     /// stays stored.
     #[error("the model returned an empty reply in session {id}, so nothing of it is stored")]
     GroupReplyEmpty { id: String },
-    /// The prompt receive rules removed the whole of a group reply. What the chain stored before
-    /// it stays stored.
-    #[error("the prompt receive rules removed the whole of a reply in session {id}")]
+    /// The rules for replies before saving removed the whole of a group reply. What the chain
+    /// stored before it stays stored.
+    #[error("your regex rules removed the whole of a reply in session {id}")]
     GroupReplyRemovedByRules { id: String },
     /// A group's session, or the turn of the member chosen to reply, could not be read.
     #[error("session {id} could not be read for its next reply")]
@@ -507,7 +509,7 @@ fn group_turn_ended(
         TurnEnd::Failed { failure, node_id } => {
             return Err(OneShotError::GroupReply {
                 id,
-                failure,
+                failure: Box::new(failure),
                 stored: node_id,
             });
         }
@@ -519,7 +521,8 @@ fn group_turn_ended(
         TurnEnd::Unreadable(source) => {
             return Err(OneShotError::GroupTurnUnreadable { id, source });
         }
-        TurnEnd::StorageFailed { message, .. } => {
+        TurnEnd::StorageFailed { error, request, .. } => {
+            let message = error.described(request.as_deref(), FrontEnd::Admc);
             return Err(OneShotError::GroupReplyNotStored { id, message });
         }
     };
@@ -542,7 +545,7 @@ fn report_condensed(
         Ok(Condensed::NotNeeded | Condensed::Cancelled) => Ok(()),
         Err(error) => writeln!(
             diagnostics,
-            "Warning: could not condense the conversation; sending with the oldest messages left out: {}",
+            "Warning: could not condense the session; sending with the oldest messages left out: {}",
             user_text(error)
         ),
     }

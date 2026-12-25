@@ -86,7 +86,8 @@ impl AppView {
         );
     }
 
-    /// Lists a new point in the open Settings, or shows a failure toast.
+    /// Lists a new point in the open Settings, or shows a failure toast. Whatever the outcome,
+    /// redraws what waited for the operation to end.
     fn finish_hourly_backup(
         &mut self,
         outcome: anyhow::Result<Snapshot>,
@@ -105,6 +106,7 @@ impl AppView {
                 feedback::failure("The hourly backup failed", format!("{error:#}"), window, cx);
             }
         }
+        cx.notify();
     }
 }
 

@@ -3,12 +3,10 @@
 //! adds the id, role and handlers that make it a control. No state changes a card's size or moves
 //! what it draws.
 
-use std::sync::Arc;
-
-use gpui::{App, Div, Image, Pixels, SharedString, div, prelude::*, px};
+use gpui::{App, Div, Pixels, SharedString, StyledText, TextLayout, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 
-use crate::portrait::{MonogramText, PORTRAIT_ASPECT, rounded_portrait};
+use crate::portrait::{Face, PORTRAIT_ASPECT, face_tile};
 use crate::theme::type_scale::{SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
 /// Names the badge on a picked card so headless tests can find it.
@@ -30,32 +28,46 @@ pub(crate) const SNUG_WIDTH: Pixels = px(2. * 10. + 72.);
 /// The height of a card: both insets, the picture, the gap and the name.
 pub(crate) const HEIGHT: Pixels = px(2. * 10. + 72. * PORTRAIT_ASPECT + 6. + 18.);
 
-/// What a card shows of itself besides its object. The two are drawn apart, the highlight as a
-/// heavier frame and the pick as a fill with a badge, so that a card shows either or both.
+/// What a card shows of itself besides its object. The cursor is a heavier frame and a choice a
+/// frame in the primary colour, so that a card shows either or both.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CardState {
     /// The keyboard cursor is on the card, which is the one Enter acts on.
     pub(crate) highlighted: bool,
-    /// The user chose the card.
-    pub(crate) picked: bool,
+    /// In a grid that picks cards apart from its cursor, whether this one is picked. `None`
+    /// makes the card at the cursor the chosen one.
+    pub(crate) mark: Option<bool>,
 }
 
-/// The tile for `name` at `width`. A missing picture draws the name's monogram.
+/// The tile for `name` at `width`, and the layout of the name under its picture, which tells
+/// whether it was cut off. A missing picture draws the name's monogram.
 pub(crate) fn portrait_card(
     name: &str,
-    picture: Option<Arc<Image>>,
+    face: Face,
     width: Pixels,
     state: CardState,
     cx: &App,
-) -> Div {
+) -> (Div, TextLayout) {
     let theme = cx.theme();
     let name = SharedString::from(name.to_owned());
-    let (border, border_color) = if state.highlighted {
-        (HIGHLIGHT_BORDER, theme.primary)
+    let shown = StyledText::new(name.clone());
+    let layout = shown.layout().clone();
+    let picked = state.mark == Some(true);
+    let border = if state.highlighted {
+        HIGHLIGHT_BORDER
     } else {
-        (BORDER, theme.border)
+        BORDER
     };
-    div()
+    // A cursor alone is drawn weaker than a choice, so that a card it only passes over does not
+    // look chosen.
+    let border_color = if state.mark.unwrap_or(state.highlighted) {
+        theme.primary
+    } else if state.highlighted {
+        theme.muted_foreground
+    } else {
+        theme.border
+    };
+    let card = div()
         .relative()
         .flex()
         .flex_col()
@@ -68,15 +80,9 @@ pub(crate) fn portrait_card(
         .p(INSET - border)
         .rounded(theme.radius_lg)
         .cursor_pointer()
-        .when(state.picked, |card| card.bg(theme.accent))
+        .when(picked, |card| card.bg(theme.accent))
         .hover(|card| card.bg(theme.accent))
-        .child(rounded_portrait(
-            &name,
-            picture,
-            PICTURE_WIDTH,
-            PICTURE_RADIUS,
-            MonogramText::scaled(PICTURE_WIDTH),
-        ))
+        .child(face_tile(&name, face, PICTURE_WIDTH, PICTURE_RADIUS, cx))
         .child(
             div()
                 .w_full()
@@ -85,11 +91,12 @@ pub(crate) fn portrait_card(
                 .line_height(SUPPORTING_LINE_HEIGHT)
                 .font_medium()
                 .truncate()
-                .child(name),
+                .child(shown),
         )
-        .when(state.picked, |card| {
+        .when(picked, |card| {
             card.child(picked_badge(BADGE_INSET - border, cx))
-        })
+        });
+    (card, layout)
 }
 
 /// The badge of a pick, `inset` from the inside of the card's top and right borders.

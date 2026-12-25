@@ -228,6 +228,7 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     type_message(&mut visual, "Will this work?");
 
@@ -235,15 +236,12 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     let error = chat_error(&view, &visual).expect("an error is shown");
-    assert!(
-        error.contains(&format!("{}/v1/completions", server.uri())),
-        "the request URL is named: {error}"
-    );
-    assert!(error.contains("500"), "the status is named: {error}");
-    assert!(
-        error.contains("model exploded"),
-        "the body is quoted: {error}"
-    );
+    assert_eq!(error, "The server failed: model exploded.");
+    click(&mut visual, CHAT_ERROR_DETAILS_SELECTOR);
+    let url = format!("{}/v1/completions", server.uri());
+    assert_report_text(&feedback, "What went wrong", &["HTTP status 500", &url]);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
     assert!(rendered(&mut visual, CHAT_ERROR_SELECTOR).is_some());
     let message = rendered(&mut visual, leak(message_selector(0))).expect("the message stays");
     let error_bounds = rendered(&mut visual, CHAT_ERROR_SELECTOR).expect("the error renders");
@@ -565,7 +563,7 @@ async fn a_reply_the_receive_rules_remove_says_so_and_keeps_only_the_user_messag
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
     assert_eq!(
         chat_error(&view, &visual).as_deref(),
-        Some("The prompt receive rules removed the whole reply")
+        Some("Your regex rules removed the whole reply")
     );
     assert_eq!(
         stored_messages(&id),
@@ -1101,7 +1099,7 @@ async fn a_session_with_history_is_counted_before_typing_and_again_when_another_
         .expect("the prompt is counted");
     assert!(with_history > 700, "{with_history}");
 
-    submit(&mut visual, "/clear");
+    new_blank_chat(&view, &mut visual);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, _| {
             view.open_session_id().is_some_and(|open| open != id)
@@ -1332,21 +1330,24 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("tab");
     activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert!(listed_names(&view, &visual).is_empty());
 
+    settle_stored_work(&mut visual);
     visual.simulate_keystrokes(OPEN_COMMAND_DRAWER_KEYS);
     visual.simulate_input("clear");
     activate_focused(&mut visual);
-    assert_eq!(listed_names(&view, &visual).len(), 1);
-    assert!(open_id(&view, &visual).is_some());
+    assert!(listed_names(&view, &visual).is_empty());
+    assert!(open_id(&view, &visual).is_none());
     assert!(shown_texts(&view, &visual).is_empty());
 
     visual.simulate_keystrokes(PANE_FOCUS_KEYS[2]);
     visual.simulate_input("Tell a story");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "A partial reply");
+    assert_eq!(listed_names(&view, &visual).len(), 1);
+    assert!(open_id(&view, &visual).is_some());
     assert!(rendered(&mut visual, STOP_SELECTOR).is_some());
     assert_eq!(shown_texts(&view, &visual), ["Tell a story"]);
 

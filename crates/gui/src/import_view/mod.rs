@@ -17,6 +17,7 @@ use adamantine_app::import::{
     self, Batch, BatchEntry, CollisionChoice, CommitRow, ImportError, ImportItem, ImportKind,
     ImportSurface, ParsedFile, ReadAs, Resolution, StoredNames,
 };
+use adamantine_core::character::CharacterError;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::text::error_chain;
 use adamantine_storage::ObjectKind;
@@ -38,6 +39,8 @@ pub const IMPORT_STATUS_SELECTOR: &str = "import-status";
 const NOT_RECOGNISED: &str = "Not a recognised file; choose its kind";
 /// What it says once the import has finished, when no kind can be chosen any more.
 const NOT_RECOGNISED_IN_TIME: &str = "Not a recognised file; import it again to choose its kind";
+const NO_CARD_IN_PICTURE: &str = "This picture has no character card in it";
+const DAMAGED_JSON: &str = "This file is damaged: it is not valid JSON";
 
 /// The choices a taken name offers, in the order its select lists them. Replace, last and in
 /// danger colour, is offered only when a stored item has the name.
@@ -248,12 +251,52 @@ impl Pending {
     }
 }
 
+/// Why a file, or an item of it, cannot be stored.
+struct Unreadable {
+    /// What its row says.
+    said: String,
+    /// The whole of why, which the row's Details shows.
+    report: String,
+    /// The file cannot be parsed, so no kind chosen for it would read it.
+    damaged: bool,
+}
+
+impl Unreadable {
+    /// A reason that the row says whole.
+    fn plain(said: String) -> Self {
+        Self {
+            report: said.clone(),
+            said,
+            damaged: false,
+        }
+    }
+
+    /// Why the file at `path` cannot be imported as it was read.
+    fn of(path: &Path, error: &ImportError) -> Self {
+        let (said, damaged) = match error {
+            ImportError::KindNotDetected { .. } => {
+                return Self::plain(NOT_RECOGNISED.to_owned());
+            }
+            ImportError::Card {
+                source: CharacterError::NoCharaChunk,
+                ..
+            } => (NO_CARD_IN_PICTURE, false),
+            ImportError::InvalidJson { .. } => (DAMAGED_JSON, true),
+            error => return Self::plain(without_path(path, &error_chain(error))),
+        };
+        Self {
+            said: said.to_owned(),
+            report: error_chain(error),
+            damaged,
+        }
+    }
+}
+
 /// Where a row stands.
 enum State {
     Reading,
-    /// The file, or this item of it, cannot be stored, for this reason. It takes no name and is
-    /// never committed.
-    Unreadable(String),
+    /// The file, or this item of it, cannot be stored. It takes no name and is never committed.
+    Unreadable(Unreadable),
     Item(Pending),
 }
 
@@ -261,7 +304,7 @@ impl State {
     fn row_state(&self) -> RowState {
         match self {
             Self::Reading => RowState::Reading,
-            Self::Unreadable(reason) => RowState::Unreadable(reason.clone()),
+            Self::Unreadable(unreadable) => RowState::Unreadable(unreadable.said.clone()),
             Self::Item(pending) => match &pending.outcome {
                 Some(Outcome::Importing) => RowState::Importing,
                 Some(Outcome::Imported) => RowState::Imported,
@@ -456,7 +499,8 @@ impl ImportView {
             .count()
     }
 
-    /// The line under the rows: why nothing can be stored yet, or how the commit stands.
+    /// The line under the rows: why nothing can be stored yet, which files will be left out, or
+    /// how the commit stands.
     pub fn status(&self) -> Option<String> {
         if let Some(refusal) = &self.refusal {
             return Some(refusal.to_string());
@@ -471,7 +515,11 @@ impl ImportView {
             ));
         }
         match self.phase {
-            Phase::Choosing => self.data_operations.running().map(DataOperation::wait_note),
+            Phase::Choosing => self
+                .data_operations
+                .running()
+                .map(DataOperation::wait_note)
+                .or_else(|| self.left_out()),
             Phase::Committing => {
                 let tally = self.tally();
                 let total = tally.total();
@@ -479,6 +527,18 @@ impl ImportView {
                 Some(format!("Importing {current} of {total}…"))
             }
             Phase::Finished => Some(self.result().unwrap_or_else(|failed| failed)),
+        }
+    }
+
+    /// What "Import N" will leave out, once every file is read.
+    fn left_out(&self) -> Option<String> {
+        if self.is_reading() {
+            return None;
+        }
+        let unreadable = |row: &&Row| matches!(row.state, State::Unreadable(_));
+        match self.rows.iter().filter(unreadable).count() {
+            0 => None,
+            count => Some(format!("{count} will not be imported")),
         }
     }
 
@@ -656,8 +716,8 @@ impl ImportView {
         };
         let path = file.path.clone();
         let read = match read {
-            Ok(read) => read.map_err(|error| unreadable_reason(&path, &error)),
-            Err(error) => Err(error_chain(&error)),
+            Ok(read) => read.map_err(|error| Unreadable::of(&path, &error)),
+            Err(error) => Err(Unreadable::plain(error_chain(&error))),
         };
         let mut master_export = false;
         let rows = match read {
@@ -682,15 +742,19 @@ impl ImportView {
                     })
                     .collect()
             }
-            Err(reason) => {
-                tracing::debug!(path = %path.display(), reason = %reason, "import_view.unreadable");
+            Err(unreadable) => {
+                tracing::debug!(
+                    path = %path.display(),
+                    reason = %unreadable.report,
+                    "import_view.unreadable"
+                );
                 vec![Row::of_file(
                     ItemId {
                         file: index,
                         item: 0,
                     },
                     &path,
-                    State::Unreadable(reason),
+                    State::Unreadable(unreadable),
                 )]
             }
         };
@@ -737,7 +801,7 @@ impl ImportView {
                 kind,
                 name,
                 preview,
-                state: State::Unreadable(reason),
+                state: State::Unreadable(Unreadable::plain(reason)),
             };
         }
         let (choice_select, subscription) = choice_select(
@@ -920,8 +984,8 @@ impl ImportView {
                     outcome: Some(outcome @ Outcome::Importing),
                     ..
                 }) => *outcome = Outcome::Failed(reason.clone()),
-                State::Unreadable(reason) if reason == NOT_RECOGNISED => {
-                    *reason = NOT_RECOGNISED_IN_TIME.to_owned();
+                State::Unreadable(unreadable) if unreadable.said == NOT_RECOGNISED => {
+                    *unreadable = Unreadable::plain(NOT_RECOGNISED_IN_TIME.to_owned());
                 }
                 _ => {}
             }
@@ -962,14 +1026,6 @@ fn file_name(path: &Path) -> String {
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
-}
-
-/// The reason a file's row shows when the file cannot be imported as it was read.
-fn unreadable_reason(path: &Path, error: &ImportError) -> String {
-    match error {
-        ImportError::KindNotDetected { .. } => NOT_RECOGNISED.to_owned(),
-        error => without_path(path, &error_chain(error)),
-    }
 }
 
 /// `reason` without the path it starts with, and with only the file's name where it has the path

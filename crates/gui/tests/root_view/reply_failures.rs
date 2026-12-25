@@ -11,10 +11,11 @@ use adamantine_gui::app_view::{
 };
 use adamantine_gui::chat_view::{
     CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, EDIT_IS_OPEN, MESSAGE_LIST_SELECTOR,
-    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, edit_selector, previous_selector,
-    retry_row_selector,
+    RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR, SEND_SELECTOR, UNSAVED_DRAFT_SELECTOR, edit_selector,
+    previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
+use adamantine_gui::copy_feedback::COPIED_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
@@ -28,8 +29,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::message_edits::{edit_row, two_chats};
 use crate::message_search::jump_to_first_hit;
 use crate::support::*;
-
-const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
 
 const SERVER_ERROR: &str =
     "data: {\"error\":{\"code\":500,\"message\":\"Model disconnected\"}}\n\n";
@@ -242,6 +241,12 @@ async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestA
     for said in ["injected reply failure", "Model disconnected"] {
         assert!(shown.contains(said), "{shown}");
     }
+    // The one Save is the error line's, under the reply that is marked, and the line asks for no
+    // new reply.
+    let marker = bounds_of(&mut visual, UNSAVED_DRAFT_SELECTOR);
+    let save = bounds_of(&mut visual, SAVE_UNSAVED_SELECTOR);
+    assert!(save.top() >= marker.bottom(), "{save:?} {marker:?}");
+    assert_eq!(rendered(&mut visual, RETRY_SELECTOR), None);
     stored_database()
         .execute_batch("DROP TRIGGER refuse_replies;")
         .expect("the trigger is dropped");
@@ -563,7 +568,13 @@ async fn details_scrolls_the_raw_error_under_the_words_and_copies_both(cx: &mut 
     visual.run_until_parked();
     let end = bounds_of(&mut visual, FEEDBACK_REPORT_SELECTOR).bottom();
     assert!(end <= copy.top(), "{end:?} over {copy:?}");
+    let copy = bounds_of(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR);
     click(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR);
+    assert!(
+        rendered(&mut visual, COPIED_SELECTOR).is_some(),
+        "Copy shows its check"
+    );
+    assert_eq!(bounds_of(&mut visual, FEEDBACK_REPORT_COPY_SELECTOR), copy);
     let copied = visual
         .read_from_clipboard()
         .and_then(|item| item.text())
@@ -738,20 +749,21 @@ async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_sav
 
     assert!(!visual.simulate_close(), "the window waits for the reply");
     wait_until(&mut visual, |visual| {
-        rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
     });
 
     assert_eq!(cx.update(|cx| cx.windows().len()), 1, "the window stays");
     assert_eq!(draft(&view, &visual).as_deref(), Some("Half a"));
     assert!(shown_failure(&view, &visual).contains("injected reply failure"));
     assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
-    assert_report_text(
-        &feedback,
-        "The reply is not saved",
-        &["choose Save", "Closing the window again does not save it."],
+    let asked = last_question(&feedback);
+    assert!(asked.starts_with("The reply in \""), "{asked}");
+    assert!(
+        asked.ends_with("\" is not saved. Closing discards it."),
+        "{asked}"
     );
 
-    assert!(!visual.simulate_close(), "the window waits for the backup");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
@@ -862,7 +874,7 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
     let server = streaming_backend(&runtime, "Half a");
     cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
-    for way in ["next message", "Retry", "branch switch", "hit"] {
+    for way in ["next message", "/retry", "branch switch", "hit"] {
         let _data_dir = isolated_data_dir();
         let (startup, _) = two_chats();
         let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -873,7 +885,7 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
 
         match way {
             "next message" => submit(&mut visual, "And then"),
-            "Retry" => click(&mut visual, RETRY_SELECTOR),
+            "/retry" => submit(&mut visual, "/retry"),
             "branch switch" => click(&mut visual, leak(previous_selector(1))),
             _ => jump_to_first_hit(&mut visual, "another"),
         }
@@ -976,7 +988,7 @@ async fn deleting_the_open_session_says_nothing_of_what_it_had_not_stored(cx: &m
 }
 
 #[gpui::test]
-async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_each(
+async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_names_both(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -994,15 +1006,15 @@ async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_asks_for_
     settle_stored_work(&mut visual);
 
     assert_eq!(shown_failure(&view, &visual), reason);
-    assert!(rendered(&mut visual, RETRY_SELECTOR).is_some());
+    assert!(rendered(&mut visual, SAVE_UNSAVED_SELECTOR).is_some());
     let note = chat_note(&view, &visual).expect("a note says why the edit is refused");
     assert!(note.contains("injected reply failure"), "{note}");
 
-    for title in ["The edit is not saved", "The reply is not saved"] {
-        assert!(!visual.simulate_close());
-        settle_stored_work(&mut visual);
-        assert_report_text(&feedback, title, &[]);
-    }
-    visual.simulate_close();
+    assert!(!visual.simulate_close());
+    let asked = last_question(&feedback);
+    assert!(asked.starts_with("The edit in \""), "{asked}");
+    assert!(asked.contains("The reply in \""), "{asked}");
+    assert!(asked.ends_with("Closing discards them."), "{asked}");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }

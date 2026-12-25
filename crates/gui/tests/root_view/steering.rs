@@ -5,9 +5,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, DRAWER_SELECTOR,
-    MESSAGE_LIST_SELECTOR, NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
-    drawer_row_selector, header_portrait_selector, speaker_choice_selector,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DRAWER_SELECTOR, MESSAGE_LIST_SELECTOR,
+    NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, drawer_row_selector,
+    header_portrait_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -17,8 +17,14 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
+const CAST_HEADING: &str = "Ask for a reply from";
+
 fn mentions_listed(view: &Entity<AppView>, visual: &VisualTestContext) -> Vec<String> {
-    drawer_rows(view, visual, "Characters")
+    listed_under(view, visual, CAST_HEADING)
+}
+
+fn listed_under(view: &Entity<AppView>, visual: &VisualTestContext, heading: &str) -> Vec<String> {
+    drawer_rows(view, visual, heading)
         .into_iter()
         .map(|(name, _)| name)
         .collect()
@@ -87,7 +93,7 @@ async fn in_directed_mode_the_banner_asks_who_speaks_and_a_member_button_forces_
 
     assert_eq!(replies.requests(), 0, "Directed never picks a speaker");
     assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
 
     click(&mut visual, leak(speaker_choice_selector(1)));
@@ -201,7 +207,7 @@ async fn with_everyone_muted_in_action_value_mode_the_banner_offers_no_next(
     assert_eq!(replies.requests(), 0);
     assert_eq!(stored_messages(&id).len(), 1);
     assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
 }
 
@@ -401,14 +407,14 @@ async fn in_a_one_character_chat_choosing_the_mention_inserts_the_plain_name(
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
 
     type_message(&mut visual, "Hi @");
-    assert_eq!(mentions_listed(&view, &visual), [ADA]);
+    assert_eq!(listed_under(&view, &visual, "Characters"), [ADA]);
     assert!(rendered(&mut visual, DRAWER_SELECTOR).is_some());
     press_enter(&mut visual);
     visual.run_until_parked();
 
     assert_eq!(composer_text(&view, &visual), "Hi Ada Lovelace ");
     assert_eq!(mention_chip(&view, &visual), None);
-    assert!(mentions_listed(&view, &visual).is_empty());
+    assert!(listed_under(&view, &visual, "Characters").is_empty());
 }
 
 #[gpui::test]
@@ -429,6 +435,24 @@ async fn next_is_listed_in_the_command_drawer_of_a_group(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn next_is_not_listed_in_the_command_drawer_of_a_directed_group(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        "http://127.0.0.1:9/v1",
+        directed(),
+        &[],
+        None,
+    );
+
+    type_message(&mut visual, "/");
+
+    assert!(!drawer_commands(&view, &visual).is_empty());
+    assert!(!drawer_commands(&view, &visual).contains(&"/next"));
+}
+
+#[gpui::test]
 async fn next_is_not_listed_in_the_command_drawer_of_a_one_character_chat(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
@@ -445,7 +469,7 @@ async fn a_note_floats_over_the_messages_without_moving_them(cx: &mut TestAppCon
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
 
-    submit(&mut visual, "/next");
+    press_enter(&mut visual);
 
     let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
@@ -482,6 +506,62 @@ async fn a_note_stacks_over_the_banner_without_moving_the_messages(cx: &mut Test
     let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
     assert!(note.bottom() <= banner.top(), "{note:?} {banner:?}");
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+}
+
+#[gpui::test]
+async fn a_name_that_takes_the_focus_is_scrolled_into_view(cx: &mut TestAppContext) {
+    const OTHERS: [&str; 24] = [
+        "Christopher",
+        "Dorothea",
+        "Emmanuelle",
+        "Ferdinand",
+        "Guinevere",
+        "Hildegard",
+        "Ignatius",
+        "Josephine",
+        "Katherine",
+        "Leopoldina",
+        "Maximilian",
+        "Nathaniel",
+        "Ophelia",
+        "Percival",
+        "Quentin",
+        "Rosalind",
+        "Sebastian",
+        "Theodora",
+        "Ursula",
+        "Valentine",
+        "Wilhelmina",
+        "Xanthippe",
+        "Yolanda",
+        "Zachariah",
+    ];
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let setup = GroupSetup {
+        others: &OTHERS,
+        ..directed()
+    };
+    let (view, mut visual, _) =
+        open_group_with(cx, Config::default(), &replies.api_url, setup, &[], None);
+    resize(&mut visual, NARROWEST);
+    send(&mut visual, "Hello all");
+    wait_for_idle_chat(&view, &mut visual);
+    draw_again(&mut visual);
+    let last = leak(speaker_choice_selector(OTHERS.len() + 1));
+    let question = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    let hidden = bounds_of(&mut visual, last);
+    assert!(hidden.top() >= question.bottom(), "{hidden:?} {question:?}");
+
+    visual.simulate_keystrokes("shift-tab");
+    draw_again(&mut visual);
+
+    let shown = bounds_of(&mut visual, last);
+    assert!(
+        shown.top() >= question.top() && shown.bottom() <= question.bottom(),
+        "{shown:?} {question:?}"
+    );
 }
 
 #[gpui::test]
@@ -524,8 +604,8 @@ async fn the_mention_drawer_announces_each_row_and_which_one_enter_takes(cx: &mu
 
     let options = |selected_ada: bool| {
         vec![
-            ("Ada Lovelace, Asks for a reply".to_owned(), selected_ada),
-            ("Bob Builder, Asks for a reply".to_owned(), !selected_ada),
+            (ADA.to_owned(), selected_ada),
+            (BOB.to_owned(), !selected_ada),
         ]
     };
     assert_eq!(drawer_options(&view, &visual), options(true));

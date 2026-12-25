@@ -3,17 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use adamantine_app::theme_store::APP_COLOUR_PREFIX;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
-    div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
 use super::toolkit_colour::resolved_colour;
+use crate::dialog_controls::search_field;
 use crate::theme::app_colours::{DefaultColour, app_colour_defaults};
 use crate::theme::toolkit_colour_keys;
 
@@ -23,6 +25,19 @@ const FILTER: &str = "Filter colours";
 const GENERAL: &str = "General";
 const APP_GROUP: &str = "App colours";
 const COLORS_KEY: &str = "colors";
+/// The toolkit's groups for widgets the app never draws. The form leaves their colours out; a
+/// theme file keeps the ones it sets.
+const UNDRAWN_GROUPS: [&str; 6] = [
+    "accordion",
+    "chart",
+    "description_list",
+    "group_box",
+    "skeleton",
+    "status_bar",
+];
+const MORE_GROUP: &str = "More colours";
+/// The room of a heading's arrow, which a filter leaves empty.
+const ARROW_SIZE: Pixels = px(14.);
 
 static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     #[expect(
@@ -41,7 +56,11 @@ static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
 /// Each app colour's key, label and default, in the order the theme editor lists them.
 static APP_LABELS: LazyLock<Vec<(&str, String, DefaultColour)>> = LazyLock::new(|| {
     app_colour_defaults()
-        .map(|(key, resolved)| (key, display_label(key), resolved))
+        .map(|(key, resolved)| {
+            // The group's heading already says these are the app's.
+            let name = key.strip_prefix(APP_COLOUR_PREFIX).unwrap_or(key);
+            (key, display_label(name), resolved)
+        })
         .collect()
 });
 
@@ -93,6 +112,9 @@ impl ThemeColours {
                 continue;
             }
             let group = key.split_once('.').map_or(GENERAL, |(prefix, _)| prefix);
+            if UNDRAWN_GROUPS.contains(&group) {
+                continue;
+            }
             groups
                 .entry(group)
                 .or_default()
@@ -182,10 +204,17 @@ impl ThemeColours {
         self.fields().all(|field| field.read(cx).is_valid(cx))
     }
 
-    pub(super) fn invalid_count(&self, cx: &mut App) -> usize {
+    pub(super) fn invalid_count(&self, cx: &App) -> usize {
         self.fields()
-            .filter(|field| !field.update(cx, |field, cx| field.check(cx)))
+            .filter(|field| !field.read(cx).is_valid(cx))
             .count()
+    }
+
+    /// Has each field say why it cannot be read, if it cannot.
+    pub(super) fn check(&self, cx: &mut App) {
+        for field in self.fields() {
+            field.update(cx, |field, cx| field.check(cx));
+        }
     }
 }
 
@@ -227,28 +256,41 @@ impl Render for ThemeColours {
                     || fields
                         .iter()
                         .any(|field| field.read(cx).is_focused(window, cx));
+                let selector = format!("theme-colour-group-{}", group.name);
+                let arrow = (!forced_open).then_some(if expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                });
+                let heading = group_heading(&selector, arrow, label.clone().into());
                 let mut panel = v_flex().gap_2();
                 if forced_open {
-                    panel = panel.child(div().text_sm().child(label));
-                } else {
-                    let selector = format!("theme-colour-group-{}", group.name);
+                    let name = format!("{selector}-heading");
                     panel = panel.child(
-                        Button::new(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .ghost()
-                            .small()
-                            .icon(if expanded {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .label(label)
-                            .aria_expanded(expanded)
-                            .on_click(cx.listener(move |colours, _, _, cx| {
-                                let group = &mut colours.groups[index];
-                                group.expanded = !group.expanded;
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .debug_selector(move || name)
+                            .h_6()
+                            .px_2()
+                            .child(heading),
+                    );
+                } else {
+                    let name = format!("{selector}-heading");
+                    panel = panel.child(
+                        div().debug_selector(move || name).child(
+                            Button::new(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector)
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .accessibility_label(label)
+                                .child(heading)
+                                .aria_expanded(expanded)
+                                .on_click(cx.listener(move |colours, _, _, cx| {
+                                    let group = &mut colours.groups[index];
+                                    group.expanded = !group.expanded;
+                                    cx.notify();
+                                })),
+                        ),
                     );
                 }
                 Some(panel.when(expanded, |panel| panel.children(fields)))
@@ -261,13 +303,13 @@ impl Render for ThemeColours {
             .child(
                 div()
                     .debug_selector(|| THEME_COLOUR_FILTER_SELECTOR.to_owned())
-                    .child(Input::new(&self.filter).cleanable(true).aria_label(FILTER)),
+                    .child(search_field(&self.filter, FILTER, cx)),
             )
             .when(!base.is_empty(), |form| {
                 form.child(section("Base colours").children(base))
             })
             .when(!groups.is_empty(), |form| {
-                form.child(section("All colours").children(groups))
+                form.child(section(MORE_GROUP).children(groups))
             })
             .when(!app.is_empty(), |form| {
                 form.child(section(APP_GROUP).children(app))
@@ -277,7 +319,7 @@ impl Render for ThemeColours {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("No matching colours"),
+                        .child("No matches"),
                 )
             })
     }
@@ -287,6 +329,23 @@ impl Render for ThemeColours {
 /// derived one.
 fn colour_entry(key: &str, value: String) -> (String, Option<String>) {
     (key.to_owned(), (!value.is_empty()).then_some(value))
+}
+
+/// The arrow, if it has one, and the name of the group `selector`, from the left of its row,
+/// which the name keeps without the arrow.
+fn group_heading(selector: &str, arrow: Option<IconName>, label: SharedString) -> gpui::Div {
+    let name = format!("{selector}-label");
+    h_flex()
+        .w_full()
+        .gap_2()
+        .text_sm()
+        .child(
+            div()
+                .size(ARROW_SIZE)
+                .flex_shrink_0()
+                .children(arrow.map(|arrow| Icon::new(arrow).with_size(ARROW_SIZE))),
+        )
+        .child(div().debug_selector(move || name).child(label))
 }
 
 fn section(label: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -309,4 +368,20 @@ fn display_label(key: &str) -> String {
 
 fn stored_colour<'a>(theme: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     theme.get(COLORS_KEY).and_then(|colors| colors.get(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_colour_is_labelled_without_the_apps_name() {
+        let labels: Vec<&str> = APP_LABELS
+            .iter()
+            .map(|(_, label, _)| label.as_str())
+            .collect();
+
+        assert!(labels.contains(&"Speaker 1"), "{labels:?}");
+        assert!(labels.contains(&"Search hit"), "{labels:?}");
+    }
 }

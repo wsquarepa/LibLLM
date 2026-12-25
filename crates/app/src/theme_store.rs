@@ -28,7 +28,7 @@ const MODE_KEY: &str = "mode";
 const COLORS_KEY: &str = "colors";
 /// The prefix of the colours the app reads from a theme's raw JSON, because the toolkit's colour
 /// struct drops keys it does not know.
-const APP_COLOUR_PREFIX: &str = "adamantine.";
+pub const APP_COLOUR_PREFIX: &str = "adamantine.";
 /// The group chat speaker palette: a reply's speaker name takes the colour of the member's
 /// position in the cast, the first member `adamantine.speaker.1`.
 pub const SPEAKER_COLOURS: [&str; 8] = [

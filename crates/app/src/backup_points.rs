@@ -44,22 +44,29 @@ pub struct BackupPoint {
 }
 
 impl BackupPoint {
-    /// When the point was taken, in local time, and how long ago: "2026-11-30 11:05 · 3h".
+    /// When the point was taken, in local time, to the minute: "2026-11-30 11:05".
     pub fn when_label(&self) -> String {
-        self.when_label_at(&Local::now())
+        self.when_label_at(&Local)
     }
 
-    /// [`Self::when_label`] at `now`, in the time zone of `now`.
-    fn when_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> String
+    /// [`Self::when_label`] in the time zone `tz`.
+    fn when_label_at<Tz: TimeZone>(&self, tz: &Tz) -> String
     where
         Tz::Offset: fmt::Display,
     {
-        let created = self.created_at.with_timezone(&now.timezone());
-        format!(
-            "{} · {}",
-            created.format("%Y-%m-%d %H:%M"),
-            age_between(&created, now)
-        )
+        let created = self.created_at.with_timezone(tz);
+        created.format("%Y-%m-%d %H:%M").to_string()
+    }
+
+    /// How long ago the point was taken: "now", "5m", "3h" or "2d". `None` once that is more than
+    /// a week, from when on the date alone says it.
+    pub fn age_label(&self) -> Option<String> {
+        self.age_label_at(&Local::now())
+    }
+
+    /// [`Self::age_label`] at `now`, counting days in the time zone of `now`.
+    fn age_label_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Option<String> {
+        age_between(&self.created_at.with_timezone(&now.timezone()), now)
     }
 
     /// "Full" for a point that holds the whole database, "Changes" for one that holds what
@@ -71,6 +78,35 @@ impl BackupPoint {
     /// The size of the point's file, as [`format_size`] writes it.
     pub fn size_label(&self) -> String {
         format_size(self.stored_size)
+    }
+
+    /// How the point is stored and how large its file is, then the fingerprint of an earlier
+    /// passkey when it is known: "Stored as changes, 12 KB. Earlier passkey (1a2b3c4d)".
+    pub fn storage_label(&self) -> String {
+        let how = if self.is_base {
+            "Stored in full"
+        } else {
+            "Stored as changes"
+        };
+        let stored = format!("{how}, {}", self.size_label());
+        match &self.key_status {
+            KeyStatus::Archived(_) => format!("{stored}. {}", self.key_status_label()),
+            KeyStatus::Current
+            | KeyStatus::ArchivedUnknown
+            | KeyStatus::Unencrypted
+            | KeyStatus::BaseMissing => stored,
+        }
+    }
+
+    /// The part of [`Self::key_status_label`] that sets the point apart in a directory that is
+    /// `encrypted` or not, or `None` when it is as the directory's points normally are.
+    pub fn exception_label(&self, encrypted: bool) -> Option<&'static str> {
+        match self.key_status {
+            KeyStatus::Current => None,
+            KeyStatus::Archived(_) | KeyStatus::ArchivedUnknown => Some("Earlier passkey"),
+            KeyStatus::Unencrypted => encrypted.then_some("Not encrypted"),
+            KeyStatus::BaseMissing => Some("Full backup missing"),
+        }
     }
 
     /// What opens the point: "Current passkey", "Earlier passkey (1a2b3c4d)" with the start of
@@ -89,6 +125,37 @@ impl BackupPoint {
             KeyStatus::Unencrypted => "Not encrypted".to_owned(),
             KeyStatus::BaseMissing => "Full backup missing".to_owned(),
         }
+    }
+}
+
+/// When the point at `position` of `points`, which are newest first as [`list_backup_points`]
+/// gives them, was taken, in local time: as [`BackupPoint::when_label`] says it, or with the
+/// seconds when another point was taken in the same minute, so that a list tells them apart.
+///
+/// Panics when `position` is past the end of `points`.
+pub fn listed_when_label(points: &[BackupPoint], position: usize) -> String {
+    listed_when_label_at(points, position, &Local)
+}
+
+/// [`listed_when_label`] in the time zone `tz`.
+fn listed_when_label_at<Tz: TimeZone>(points: &[BackupPoint], position: usize, tz: &Tz) -> String
+where
+    Tz::Offset: fmt::Display,
+{
+    let point = &points[position];
+    // Time zones are whole minutes apart from UTC, so the minute is the same in each.
+    let minute = |point: &BackupPoint| point.created_at.timestamp().div_euclid(60);
+    let neighbours = [position.checked_sub(1), position.checked_add(1)];
+    let shares_its_minute = neighbours
+        .into_iter()
+        .flatten()
+        .filter_map(|position| points.get(position))
+        .any(|other| minute(other) == minute(point));
+    if shares_its_minute {
+        let created = point.created_at.with_timezone(tz);
+        created.format("%Y-%m-%d %H:%M:%S").to_string()
+    } else {
+        point.when_label_at(tz)
     }
 }
 
@@ -168,9 +235,14 @@ pub fn list_backup_points(
     let kek = resolve_backup_key(keys);
     let index = open_index(&data_dir.join("backups").join("index.json"), keys)?;
     let current = kek.map(compute_kek_fingerprint);
-    let mut points = backup_points(&index, current.as_deref());
+    Ok(newest_first(&index, current.as_deref()))
+}
+
+/// [`backup_points`] of `index`, newest first, the order the desktop app lists them in.
+pub(crate) fn newest_first(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint> {
+    let mut points = backup_points(index, current);
     points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
-    Ok(points)
+    points
 }
 
 /// Takes a backup point of `data_dir` now, whatever `config.enabled` says, then thins the
@@ -226,6 +298,7 @@ mod tests {
 
     use super::{
         BackupPoint, IndexUnavailable, KeyStatus, back_up_now, backup_points, list_backup_points,
+        listed_when_label_at,
     };
     use crate::data_dir::{set_up_passkey, set_up_plaintext};
 
@@ -461,7 +534,43 @@ mod tests {
         let two_hours_east = FixedOffset::east_opt(2 * 60 * 60).expect("a real offset");
         let now = at("2026-11-30T12:10:00Z").with_timezone(&two_hours_east);
 
-        assert_eq!(point.when_label_at(&now), "2026-11-30 11:05 · 3h");
-        assert_eq!(point.size_label(), "1.5 KB");
+        assert_eq!(point.when_label_at(&now.timezone()), "2026-11-30 11:05");
+        assert_eq!(point.age_label_at(&now).as_deref(), Some("3h"));
+        let weeks_later = now + chrono::Duration::days(20);
+        assert_eq!(
+            point.age_label_at(&weeks_later),
+            None,
+            "the date is not said twice"
+        );
+        assert_eq!(point.storage_label(), "Stored in full, 1.5 KB");
+    }
+
+    #[test]
+    fn points_taken_in_the_same_minute_are_told_apart_by_their_seconds() {
+        let base = |id, taken| entry(id, BackupType::Base, None, taken, None);
+        let index = BackupIndex {
+            version: 3,
+            unusable: Vec::new(),
+            entries: vec![
+                base("second", "2026-11-30T09:05:42Z"),
+                base("first", "2026-11-30T09:05:07Z"),
+                base("alone", "2026-11-30T09:04:59Z"),
+            ],
+        };
+        let points = backup_points(&index, None);
+        let utc = FixedOffset::east_opt(0).expect("a real offset");
+
+        let labels: Vec<_> = (0..points.len())
+            .map(|position| listed_when_label_at(&points, position, &utc))
+            .collect();
+
+        assert_eq!(
+            labels,
+            [
+                "2026-11-30 09:05:42",
+                "2026-11-30 09:05:07",
+                "2026-11-30 09:04"
+            ]
+        );
     }
 }

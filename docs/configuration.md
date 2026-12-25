@@ -74,11 +74,11 @@ Instruct, context, reasoning and sampling presets live in the database. These se
 
 A setting that is absent, or that holds no stored preset's UUID, gives the default of its kind, and `admc` says so on stderr in the second case. `admc -t <NAME>` chooses an instruct preset for one run by its exact name.
 
-`server_template_match` decides what the desktop app does when the chat template the server reports for its loaded model matches an instruct preset other than `instruct_preset`:
+`server_template_match`, set in Settings › Generation as **When the server's template matches another preset**, decides what the desktop app does when the chat template the server reports for its loaded model matches an instruct preset other than `instruct_preset`:
 
-- `"ask"` (the default): a banner above the composer names the match and offers to switch.
-- `"always"`: a confident match becomes `instruct_preset` on its own, announced in a notification; a closest match or no match is offered as under `"ask"`.
-- `"never"`: the server is never asked for its chat template.
+- `"ask"` (the default, **Suggest it** in Settings): a banner above the composer names the match and offers to switch.
+- `"always"` (**Switch to it**): a confident match becomes `instruct_preset` on its own, announced in a notification; a closest match or no match is offered as under `"ask"`.
+- `"never"` (**Do nothing**): the server is never asked for its chat template.
 
 The template is compared at startup, after a Connection setting is saved, and when the server reports a different model. A dismissed suggestion is not offered again; `admc preset forget-dismissals` or Settings › Generation forgets every dismissal. `admc` itself never compares templates.
 
@@ -171,7 +171,7 @@ per_message_bytes = 4194304
 
 These are the **Attachments** group of Settings › Generation, which shows the limits in kilobytes of 1024 bytes, rounded up. They apply at once: turning attachments off removes the attach button and the shortcut, and files still being read are refused.
 
-`summary_prompt` is the instruction for the short summary that stands in for an attached file when the conversation is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable".
+`summary_prompt` is the instruction for the short summary that stands in for an attached file when the session is condensed. A file is summarized only when condensing first needs it, once per session for the same text, and a file whose summary fails, or that is too large to summarize, is condensed as "summary unavailable".
 
 ## Group Chats
 
@@ -250,7 +250,7 @@ height = 800.0
 sidebar_width = 260.0
 sidebar_collapsed = false
 # last_session = "..."   # the session reopened on launch
-# dismissed_release = "4.1.0"   # the release whose update notice you dismissed
+# dismissed_release = "4.1.0"   # the release you chose to skip
 ```
 
 ## Unlock
@@ -281,7 +281,7 @@ The app asks polkit for the action `dev.wsquarepa.Adamantine.unlock`, which requ
 The action must be installed as `/usr/share/polkit-1/actions/dev.wsquarepa.Adamantine.policy`:
 
 - The AUR package `adamantine-chat` installs it.
-- In a tarball or AppImage install, the locked row offers **Install polkit action…** while the action is missing. It copies the policy file built into the app with `pkexec /usr/bin/install`, so your desktop asks once for an administrator's password. If you cancel or the copy fails, the row shows `pkexec`'s exit status and error output and offers the install again. polkit can take a moment to load the new file; reopening Settings shortly after unlocks the row.
+- In a tarball or AppImage install, the locked row says that OS sign-in is not set up yet and offers **Set up OS sign-in…** while the action is missing. It copies the policy file built into the app with `pkexec /usr/bin/install`, so your desktop asks once for an administrator's password. If you cancel or the copy fails, the row shows `pkexec`'s exit status and error output and offers the install again. polkit can take a moment to load the new file, and the row then says that OS sign-in is set up but not active yet; reopening Settings shortly after unlocks the row.
 - By hand, take `dev.wsquarepa.Adamantine.policy` from the tarball, or `packaging/linux/dev.wsquarepa.Adamantine.policy` from the source of your version, and run:
 
 ```sh

@@ -187,7 +187,7 @@ async fn a_continued_session_over_the_trigger_is_condensed_before_the_send() {
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stdout, format!("{REPLY_TEXT}\n"));
     assert!(
-        run.stderr.contains("Condensing conversation\u{2026}"),
+        run.stderr.contains("Condensing the session\u{2026}"),
         "{}",
         run.stderr
     );
@@ -243,7 +243,7 @@ async fn the_file_attached_to_the_message_counts_toward_the_trigger_and_is_kept_
     assert_eq!(summary_position(&empty.stored_branch()), None);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(
-        run.stderr.contains("Condensing conversation\u{2026}"),
+        run.stderr.contains("Condensing the session\u{2026}"),
         "{}",
         run.stderr
     );
@@ -329,13 +329,13 @@ async fn a_failing_summary_request_warns_and_the_send_still_succeeds() {
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(run.stdout, format!("{REPLY_TEXT}\n"));
     assert!(
-        run.stderr.contains("Condensing conversation\u{2026}"),
+        run.stderr.contains("Condensing the session\u{2026}"),
         "{}",
         run.stderr
     );
     assert!(
         run.stderr
-            .contains("Warning: could not condense the conversation"),
+            .contains("Warning: could not condense the session"),
         "{}",
         run.stderr
     );

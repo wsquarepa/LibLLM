@@ -22,7 +22,7 @@ use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, ed
 use super::grid::Layout;
 use super::request::{Draft, LibraryRequest};
 use super::world_book_draft::{
-    NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, never_activates_hint,
+    NEW_BOOK_NAME, WorldBookDraft, entry_label, entry_matches, entry_name, never_activates_hint,
 };
 use super::{CloseDetail, Kind, LibraryEvent, NewItem, PADDING};
 use crate::chip_field::{ChipField, ChipSelectors, ChipsChanged};
@@ -56,6 +56,14 @@ pub fn entry_row_selector(index: usize) -> String {
     format!("world-book-entry-{index}")
 }
 
+/// What the list says when the filter keeps none of the entries.
+pub const ENTRY_NO_MATCHES_SELECTOR: &str = "world-book-entry-no-matches";
+
+/// Names the button that removes an entry. `index` counts from 0 in the full list.
+pub fn entry_remove_selector(index: usize) -> String {
+    format!("world-book-entry-remove-{index}")
+}
+
 /// Names one of the selected entry's key chips so headless tests can find it.
 pub fn key_chip_selector(index: usize) -> String {
     format!("world-book-entry-key-{index}")
@@ -85,7 +93,7 @@ enum Half {
 }
 
 /// Why a draft cannot be saved: a number the form holds is not one.
-#[derive(Clone, Copy, Debug, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub(super) enum DraftError {
     #[error("Depth must be a whole number, 0 or more")]
     Depth,
@@ -133,6 +141,9 @@ struct EntryForm {
     order: Entity<InputState>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The number whose error is to be scrolled into view as it is drawn, and with it its field,
+    /// which is just above.
+    reveal: Option<DraftError>,
 }
 
 pub struct WorldBookEditor {
@@ -145,8 +156,6 @@ pub struct WorldBookEditor {
     list_focus: FocusHandle,
     /// Scrolls the entry rows, which the ordered list draws.
     list_scroll: ScrollHandle,
-    /// Scrolls the whole column of entries where it is on show alone.
-    list_page: ScrollHandle,
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
@@ -239,7 +248,6 @@ impl WorldBookEditor {
             list,
             list_focus,
             list_scroll: ScrollHandle::new(),
-            list_page: ScrollHandle::new(),
             entries,
             selected,
             form,
@@ -275,16 +283,6 @@ impl WorldBookEditor {
     /// What the selected entry's key chips announce.
     pub fn key_labels(&self, cx: &App) -> Vec<String> {
         self.form.keys.read(cx).labels()
-    }
-
-    /// What the selected entry's secondary key chips announce.
-    pub fn secondary_key_labels(&self, cx: &App) -> Vec<String> {
-        self.form.secondary.read(cx).labels()
-    }
-
-    /// Whether the form shows Secondary keys, which only a selective entry has.
-    pub fn secondary_shown(&self) -> bool {
-        self.selected_data().is_some_and(|entry| entry.selective)
     }
 
     /// The non-blocking hint that the selected entry never activates.
@@ -353,35 +351,55 @@ impl WorldBookEditor {
             .collect()
     }
 
-    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
-    /// with the first entry holding a number that is not one selected, and the focus in that
-    /// number's field.
-    fn draft(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<WorldBookDraft, DraftError> {
-        self.commit_pending(window, cx);
-        if let Some((index, error)) = self
-            .entries
+    /// The first entry holding a number that is not one, and which number that is.
+    fn unparsed(&self) -> Option<(usize, DraftError)> {
+        self.entries
             .iter()
             .enumerate()
             .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
-        {
-            self.select(Some(index), window, cx);
-            self.collapse(window, cx);
-            self.half = Half::Form;
-            let field = match error {
-                DraftError::Depth => &self.form.depth,
-                DraftError::Order => &self.form.order,
-            };
-            field.update(cx, |field, cx| field.focus(window, cx));
-            return Err(error);
+    }
+
+    /// Selects the entry at `index` with the focus in the field of the number `error` is about.
+    fn show_unparsed(
+        &mut self,
+        index: usize,
+        error: DraftError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(Some(index), window, cx);
+        self.collapse(window, cx);
+        self.half = Half::Form;
+        let field = match error {
+            DraftError::Depth => &self.form.depth,
+            DraftError::Order => &self.form.order,
+        };
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.form.reveal = Some(error);
+    }
+
+    /// What the form spells, with the typed keys that are not chips yet, or why its numbers cannot
+    /// be saved, naming the entry of [`Self::unparsed`].
+    fn draft(&self, cx: &App) -> Result<WorldBookDraft, String> {
+        let mut entries = self.entries();
+        if let Some(entry) = self.selected.and_then(|index| entries.get_mut(index)) {
+            for (field, keys) in [
+                (&self.form.keys, &mut entry.keys),
+                (&self.form.secondary, &mut entry.secondary_keys),
+            ] {
+                let pending = field.read(cx).pending(cx);
+                keys.extend((!pending.is_empty()).then_some(pending));
+            }
+        }
+        if let Some((index, error)) = self.unparsed() {
+            let entry = &entries[index];
+            let name = entry_name(&entry.title, &entry.keys);
+            return Err(format!("{name}: {error}"));
         }
         Ok(WorldBookDraft {
             id: self.original.id,
             name: self.head.name(cx),
-            entries: self.entries(),
+            entries,
         })
     }
 
@@ -427,28 +445,47 @@ impl WorldBookEditor {
         self.focus_title(window, cx);
     }
 
-    /// Removes the selected entry, without asking, and selects its nearest shown neighbour. When
-    /// the filter leaves nothing shown, nothing is selected and the filter takes the focus.
-    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected else {
+    /// Removes the entry at `index`, without asking. Another entry that is selected stays
+    /// selected, with its form as typed. In place of the selected one its nearest shown neighbour
+    /// is selected and takes the focus, and when the filter leaves nothing shown, nothing is
+    /// selected and the filter takes it. The focus also goes there from the row of another entry
+    /// that is removed.
+    fn delete_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.entries.len() {
             return;
-        };
-        self.entries.remove(index);
+        }
+        let was_selected = self.selected == Some(index);
+        let had_focus = self.entries.remove(index).focus.is_focused(window);
         let shown = self.shown(cx);
-        self.selected = shown
+        let neighbour = shown
             .iter()
             .copied()
             .find(|&shown| shown >= index)
             .or_else(|| shown.last().copied());
-        self.load_form(window, cx);
-        match self.selected.and_then(|index| self.entries.get(index)) {
+        if was_selected {
+            self.selected = neighbour;
+            self.load_form(window, cx);
+        } else {
+            self.selected = self
+                .selected
+                .map(|selected| selected - usize::from(selected > index));
+        }
+        if was_selected || had_focus {
+            self.focus_entry(neighbour, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// Gives the focus to the row of the entry at `index`, or without one to the filter, which then
+    /// hides every entry, or to the Name field where the book has none.
+    fn focus_entry(&self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        match index.and_then(|index| self.entries.get(index)) {
             Some(entry) => window.focus(&entry.focus, cx),
             None if self.entries.is_empty() => window.focus(&self.head.focus_handle(cx), cx),
             None => self
                 .filter
                 .update(cx, |filter, cx| filter.focus(window, cx)),
         }
-        cx.notify();
     }
 
     fn title_changed(&mut self, cx: &mut Context<Self>) {
@@ -457,7 +494,8 @@ impl WorldBookEditor {
             && entry.title != text
         {
             entry.title = text;
-            cx.notify();
+            // A refusal names the entry it is about.
+            self.changed(cx);
         }
     }
 
@@ -502,9 +540,13 @@ impl WorldBookEditor {
     fn sync_keys(&mut self, cx: &mut Context<Self>) {
         let keys = self.form.keys.read(cx).texts();
         let secondary = self.form.secondary.read(cx).texts();
-        if let Some(entry) = self.selected_data_mut() {
+        if let Some(entry) = self.selected_data_mut()
+            && (&entry.keys, &entry.secondary_keys) != (&keys, &secondary)
+        {
             entry.keys = keys;
             entry.secondary_keys = secondary;
+            // A refusal names an entry without a title by its keys.
+            self.head.clear_error();
         }
         cx.notify();
     }
@@ -520,6 +562,10 @@ impl WorldBookEditor {
     fn set_flag(&mut self, flag: entry_form::Flag, on: bool, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected_data_mut() {
             flag.set(entry, on);
+            let selective = entry.selective;
+            self.form
+                .secondary
+                .update(cx, |secondary, cx| secondary.set_disabled(!selective, cx));
         }
         cx.notify();
     }
@@ -560,9 +606,17 @@ impl LibraryEditor for WorldBookEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        self.draft(window, cx)
+        self.commit_pending(window, cx);
+        if let Some((index, error)) = self.unparsed() {
+            self.show_unparsed(index, error, window, cx);
+        }
+        self.request(editor, cx)
+    }
+
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
+        self.draft(cx)
             .map(|draft| LibraryRequest::save(editor, Draft::WorldBook(draft)).into())
-            .map_err(|error| Refusal::Form(error.to_string()))
+            .map_err(Refusal::Form)
     }
 
     fn continue_on(&mut self, stored: WorldBookDraft) {
@@ -625,7 +679,8 @@ impl Render for WorldBookEditor {
                     .child(self.form_column(cx).min_w_0().h_full()),
                 Layout::Narrow => match self.narrow_half(window, cx) {
                     Half::List => {
-                        page("world-book-entries", &self.list_page, self.entry_column(cx))
+                        // Under the head's handle, which shows the Name field when it is refused.
+                        page("world-book-entries", &self.head.page, self.entry_column(cx))
                     }
                     Half::Form => {
                         to_list = Some(self.to_list_button(cx));

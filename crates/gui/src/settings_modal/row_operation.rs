@@ -4,8 +4,9 @@
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! Verify, Rebuild index and Export database use it. Back up now and Restore say how they
-//! ended in the same way.
+//! "Check backups", Rebuild index and Export database use it. Back up now, Restore and Replace
+//! database say how they ended in the same way; a restore says it beside the backup points'
+//! heading, whose list has no description to say it over.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +16,11 @@ use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
-use super::rows::RowStatus;
-use super::{Row, SettingsEvent, SettingsModal};
+use super::catalog::BACKUP_POINTS_HEADING;
+use super::rows::{RowStatus, status_line};
+use super::{Row, SettingsEvent, SettingsModal, settings_status_selector};
+use crate::dialog_controls::scrolled_into_view;
+use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
@@ -88,11 +92,15 @@ impl SettingsModal {
     /// An operation of `row` is about to start: how the last one ended is cleared.
     pub(crate) fn begin_row(&mut self, row: Row, cx: &mut Context<Self>) {
         self.results.retain(|(shown, _)| *shown != row);
+        if self.not_started(row).is_some() {
+            self.not_started = None;
+        }
         cx.notify();
     }
 
-    /// Shows how the operation of `row` ended, in place of the result before. Gives whether
-    /// the row is on screen, which a result that nobody sees needs a toast for.
+    /// Shows how the operation of `row` ended, in place of the result before, and scrolls it into
+    /// view. Gives whether the page shows the row, which a result that nobody sees needs a toast
+    /// for.
     pub(crate) fn show_result(
         &mut self,
         row: Row,
@@ -101,26 +109,66 @@ impl SettingsModal {
     ) -> bool {
         self.begin_row(row, cx);
         self.results.push((row, result));
-        self.visible_rows(cx)
-            .iter()
-            .any(|(_, rows)| rows.contains(&row))
+        let shown = self.passkey_form.is_none()
+            && self
+                .visible_rows(cx)
+                .iter()
+                .any(|(_, rows)| rows.contains(&row));
+        self.reveal = shown.then_some(row);
+        shown
     }
 
-    /// An operation that reports in the header is about to start: what it said before goes.
-    pub(crate) fn begin_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
-        cx.notify();
-    }
-
-    /// Says how an operation that has no row of its own ended, in the header.
-    pub(crate) fn say(&mut self, notice: RowStatus, cx: &mut Context<Self>) {
-        self.notice = Some(notice);
-        cx.notify();
+    /// `element`, which says how the operation of `row` ended, scrolled into view as it is drawn
+    /// if that has just been said.
+    pub(super) fn revealed(
+        &self,
+        row: Row,
+        element: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if self.reveal != Some(row) {
+            return element.into_any_element();
+        }
+        let view = cx.entity();
+        scrolled_into_view(element, &self.scroll, move |cx| {
+            view.update(cx, |view, cx| {
+                view.reveal = None;
+                cx.notify();
+            });
+        })
+        .into_any_element()
     }
 
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.
     pub fn result_text(&self, row: Row) -> Option<&str> {
         self.result(row).map(|result| result.status.text.as_str())
+    }
+
+    /// How the last restore ended, for beside `heading` when it is the backup points'.
+    pub(super) fn restore_line(&self, heading: &'static str) -> Option<FeedbackLine> {
+        if heading != BACKUP_POINTS_HEADING {
+            return None;
+        }
+        let status = self.result(Row::BackupPoints)?.status.clone();
+        if !self.backups.is_narrow() {
+            return Some(status_line(Row::BackupPoints, status));
+        }
+        // The heading leaves room for a word, where the sentence would be cut before it says how
+        // the restore ended.
+        let word = match status.tone {
+            Tone::Failed => "Failed",
+            Tone::Warning => "Restored",
+            Tone::Quiet => "Done",
+        };
+        let sentence = status.text.lines().next().unwrap_or_default().to_owned();
+        let line = summed_up_line(
+            settings_status_selector(Row::BackupPoints),
+            Row::BackupPoints.title(),
+            word.into(),
+            status.text.into(),
+            status.tone,
+        );
+        Some(line.spoken(Some(sentence.into())))
     }
 
     fn result(&self, row: Row) -> Option<&RowResult> {
@@ -154,10 +202,16 @@ impl SettingsModal {
     }
 
     /// What `row` says in place of its description, as an operation row: while an operation
-    /// runs, its progress or what it waits for, then how the last one ended.
+    /// runs, its progress or what it waits for, then why its own was not started or how it
+    /// ended.
     pub(super) fn operation_status(&self, row: Row) -> Option<RowStatus> {
         self.pending_status(row)
+            .or_else(|| self.not_started_status(row))
             .or_else(|| self.result(row).map(|result| result.status.clone()))
+    }
+
+    pub(super) fn not_started_status(&self, row: Row) -> Option<RowStatus> {
+        self.not_started(row).map(RowStatus::failed)
     }
 
     /// The file the last operation of `row` wrote, while the row says how it ended.

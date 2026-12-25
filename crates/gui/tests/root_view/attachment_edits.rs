@@ -51,7 +51,7 @@ async fn editing_a_message_opens_it_in_the_composer_with_its_files_and_cancel_br
     assert_eq!(composer_text(&view, &visual), "Summarise it");
     assert_eq!(
         thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"],
+        ["notes.md, 10 B, 7 tokens"],
         "the message's file, counted from its stored text"
     );
     assert!(rendered(&mut visual, COMPOSER_EDIT_SELECTOR).is_some());
@@ -409,7 +409,7 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
 }
 
 /// The thumbnail of the kept `notes.md` while it has no count.
-const UNCOUNTED_NOTES: &str = "notes.md \u{b7} 10 B \u{b7} tokens not counted";
+const UNCOUNTED_NOTES: &str = "notes.md, 10 B";
 
 #[gpui::test]
 async fn with_attachments_turned_off_an_edit_keeps_its_files_and_branches_under_them(
@@ -426,7 +426,7 @@ async fn with_attachments_turned_off_an_edit_keeps_its_files_and_branches_under_
 
     assert_eq!(
         thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"],
+        ["notes.md, 10 B, 7 tokens"],
         "a kept file is not attached anew, so turning attachments off never refuses it"
     );
     send_edit(&view, &mut visual, " briefly");

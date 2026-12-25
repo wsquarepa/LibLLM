@@ -148,7 +148,7 @@ fn read_sessions(
             let members = session
                 .cast
                 .iter()
-                .flat_map(|cast| &cast.first)
+                .flatten()
                 .filter_map(|member| Some((&member.id, member.picture_key.as_ref()?)));
             solo.into_iter().chain(members)
         })
@@ -191,7 +191,6 @@ enum FailedListing {
 /// A change to the stored sessions, with everything it stores.
 #[derive(PartialEq)]
 pub(super) enum SessionWrite {
-    Create,
     /// A session for the composer's draft.
     CreateForDraft,
     /// The chat this new-chat wizard asked for, which asks again only once it was told of a
@@ -421,7 +420,8 @@ impl AppView {
     }
 
     /// Reads the sessions off the foreground, then lists them and opens what `opening` asks
-    /// for. A reading that a later one overtakes is dropped.
+    /// for, or the session of a message being sent, which would otherwise be left empty. A reading
+    /// that a later one overtakes is dropped.
     pub(super) fn show_sessions(&mut self, opening: Opening, cx: &mut Context<Self>) {
         self.read_and_show_sessions(opening, FailedListing::KeepsShown, cx);
     }
@@ -435,6 +435,10 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
+        let opening = self
+            .session_for_draft
+            .clone()
+            .map_or(opening, Opening::Session);
         let display = Arc::clone(&self.display);
         self.sessions_opening = Some(opening.clone());
         self.publish_opening(cx);
@@ -445,6 +449,7 @@ impl AppView {
                 view.sessions_opening = None;
                 view.publish_opening(cx);
                 view.sessions_read(read, on_failure, window, cx);
+                view.close_after_first_send(window, cx);
             },
             cx,
         );
@@ -508,7 +513,10 @@ impl AppView {
                 None
             }
             None => {
-                self.edit_window(|window| window.last_session = None, cx);
+                // The start screen leaves the last stored session to reopen on launch.
+                if sessions.is_empty() {
+                    self.edit_window(|window| window.last_session = None, cx);
+                }
                 None
             }
         };
@@ -587,23 +595,9 @@ impl AppView {
             .update(cx, |sidebar, cx| sidebar.fail(message, cx));
     }
 
-    /// Opens a new, empty session with the `default_persona` of the saved config, both read and
-    /// stored off the foreground. A default persona that names no stored persona refuses the
-    /// chat and says why.
-    pub(super) fn create_session(&mut self, cx: &mut Context<Self>) {
-        let config_path = self.config_path(cx);
-        self.write_sessions(
-            "create",
-            SessionWrite::Create,
-            move |db| create_session_from_config(db, &config_path),
-            |view, id, _, cx| view.show_sessions(Opening::Session(id), cx),
-            |view, message, _, cx| view.fail_in_sidebar(message, cx),
-            cx,
-        );
-    }
-
-    /// Opens a new session as [`AppView::create_session`] does and sends the composer's draft in
-    /// it.
+    /// Stores a session with the saved default persona, then sends the draft once it opens. A
+    /// failure is said on the start screen, or in a toast when another session is shown or about
+    /// to be.
     pub(super) fn create_session_for_draft(&mut self, cx: &mut Context<Self>) {
         let config_path = self.config_path(cx);
         self.write_sessions(
@@ -612,14 +606,39 @@ impl AppView {
             move |db| create_session_from_config(db, &config_path),
             |view, id, _, cx| {
                 view.session_for_draft = Some(id.clone());
-                view.show_sessions(Opening::Session(id), cx);
+                view.show_session_from_start(id, cx);
             },
-            |view, message, _, cx| {
-                view.chat
-                    .update(cx, |chat, cx| chat.show_error(message, cx));
+            |view, message, window, cx| {
+                let jumps = view
+                    .work
+                    .asked()
+                    .any(|asked| matches!(asked, SessionWrite::JumpTo { .. }));
+                if view.current_opening() == Opening::Nothing && !jumps {
+                    view.chat
+                        .update(cx, |chat, cx| chat.show_error(message, cx));
+                } else {
+                    let place = view.place_of_message(None, cx);
+                    let report = format!("It was left {place}.\n\n{message}");
+                    feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
+                }
             },
             cx,
         );
+    }
+
+    /// Whether the session created for the message sent on the start screen is being read, after
+    /// which the message is sent there.
+    pub(super) fn is_opening_for_draft(&self) -> bool {
+        self.session_for_draft.is_some() && self.work.is_reading(&Read::Sessions)
+    }
+
+    /// Opens session `id`, just created from the start screen, with the message typed there. While
+    /// the session of a message being sent is about to open, that one opens with it instead.
+    pub(super) fn show_session_from_start(&mut self, id: String, cx: &mut Context<Self>) {
+        let id = self.session_for_draft.clone().unwrap_or(id);
+        self.chat
+            .update(cx, |chat, _| chat.send_start_draft_to(id.clone()));
+        self.show_sessions(Opening::Session(id), cx);
     }
 
     pub(super) fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -632,9 +651,9 @@ impl AppView {
                 name: name.clone(),
             },
             move |db| sessions_store::rename_session(db, &id, &name),
-            move |view, (), _, cx| {
+            move |view, (), window, cx| {
                 view.sidebar.update(cx, |sidebar, cx| {
-                    sidebar.finish_rename(&renamed, &typed, cx)
+                    sidebar.finish_rename(&renamed, &typed, window, cx)
                 });
                 view.relist_sessions(cx);
             },
@@ -702,9 +721,8 @@ impl AppView {
         });
         // The sidebar still lists the sessions that are gone, by name.
         for (session, message) in lost {
-            let session = self.call_session(Some(&session), cx);
-            let report =
-                format!("It was left in {session}, which is no longer there.\n\n{message}");
+            let place = self.place_of_message(Some(&session), cx);
+            let report = format!("It was left {place}, which is no longer there.\n\n{message}");
             feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
         }
         self.show_in_sidebar(sessions, pictures, cx);

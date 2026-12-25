@@ -33,6 +33,7 @@ gpui_kit_assets::icon_assets!(
         Trash,
         Upload,
         UserRound,
+        UserX,
         Users
     ]
 );
@@ -170,6 +171,7 @@ mod tests {
             IconName::StepForward,
             IconName::StickyNote,
             IconName::TextCursorInput,
+            IconName::UserX,
         ] {
             let path = icon.path();
             let loaded = AppAssets.load(&path).expect("the icon is bundled");

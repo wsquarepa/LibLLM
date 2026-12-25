@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use adamantine_app::preset_store::{self, Origin, PresetEntry};
+use adamantine_app::sampling_parameters::summary as sampling_summary;
 use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::worldbooks::WorldBookSummary;
 use adamantine_core::macros::{self, Macro, MacroError};
@@ -20,7 +21,6 @@ use super::request::{AnyPreset, ExportRequest, ItemId, LibraryRequest, RowItem};
 use super::system_prompt_editor::SystemPromptEditorStart;
 use super::theme_list::{ListedTheme, ThemeRequest, file_name, theme_selector};
 use super::{Kind, Library, LibraryEvent, object_selector};
-use crate::composer_chips::sampling_summary;
 
 pub(super) const ROW_HEIGHT: Pixels = px(52.);
 const SYSTEM_PROMPT_ROW_HEIGHT: Pixels = px(36.);
@@ -224,7 +224,6 @@ impl Item {
             }
             Self::SystemPrompt(entry) => {
                 let id = entry.prompt.id;
-                let new = Action::runs(Act::New, Library::new_system_prompt);
                 let duplicate = Action::opens(Act::Duplicate, move |library, window, cx| {
                     let start = SystemPromptEditorStart::Duplicate(id);
                     library
@@ -232,11 +231,10 @@ impl Item {
                         .ok();
                 });
                 if entry.prompt.builtin {
-                    return vec![Action::opens(Act::Edit, edit), new, duplicate];
+                    return vec![Action::opens(Act::Edit, edit), duplicate];
                 }
                 vec![
                     Action::opens(Act::Edit, edit),
-                    new,
                     duplicate,
                     Action::deletes(ItemId::SystemPrompt(id)),
                 ]
@@ -316,7 +314,7 @@ impl Library {
         let origin = match entry.origin {
             Origin::Authored => None,
             Origin::BuiltIn => Some("Built-in"),
-            Origin::EditedBuiltIn => Some("Built-in \u{b7} edited"),
+            Origin::EditedBuiltIn => Some("Edited built-in"),
         };
         let badges: Vec<_> = [
             is_default.then_some("Default"),
@@ -356,7 +354,7 @@ impl Library {
     pub(super) fn row_label(&self, item: &Item, cx: &App) -> String {
         match item {
             Item::RegexRule(listed) => listed.label(),
-            Item::Theme(theme) => theme.label(),
+            Item::Theme(theme) => theme.label(cx),
             Item::SamplingPreset(_) | Item::SystemPrompt(_) => item.name().to_owned(),
             Item::WorldBook(_) | Item::GlobalPreset(_) | Item::Macro(_) => {
                 let invalid = item.is_invalid_macro().then(|| "Invalid".to_owned());

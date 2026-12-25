@@ -4,8 +4,8 @@
 //! them, the "Active in last turn" section
 //! lists the open session's Active entries, each with Open, when the last turn had any.
 //!
-//! The chip's label is the number of books that apply to the open session, then how many
-//! entries are active.
+//! The chip shows how many books apply to the open session. Its tooltip also gives the active
+//! entry count.
 
 use adamantine_app::prompt::Activation;
 use adamantine_app::worldbooks::SessionBook;
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::menu::{
     Check, Footer, Menu, NewRow, ROW_CONTENT_GAP, ROW_PADDING_X, Row, RowAction, divider,
-    row_action, section_heading,
+    leave_for, row_action, section_heading,
 };
 use super::{ChipEvent, ComposerChips, row_text};
 use crate::library::world_book_draft::entry_name;
@@ -28,7 +28,7 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const WORLD_BOOK_NEW_SELECTOR: &str = "world-book-new";
 /// Names the "Active in last turn" section of the menu.
 pub const ACTIVE_ENTRIES_SELECTOR: &str = "world-book-active-entries";
-const ACTIVE_HEADING: &str = "ACTIVE IN LAST TURN";
+const ACTIVE_HEADING: &str = "Active in last turn";
 const ACTIVE_ROW_HEIGHT_PX: f32 = 44.;
 const ACTIVE_ROW_HEIGHT: Pixels = px(ACTIVE_ROW_HEIGHT_PX);
 /// The Active entries scroll past this many rows, so the books above them stay in view.
@@ -66,15 +66,15 @@ fn entry_count(book: &SessionBook) -> SharedString {
 /// the section of the `active` entries when there are any.
 pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
     Menu {
-        heading: "WORLD BOOKS IN THIS SESSION",
+        heading: "World books in this session",
         filter: (!books.is_empty()).then_some("Filter World books"),
         multi_select: true,
         rows: books.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: WORLD_BOOK_NEW_SELECTOR,
             label: "New World book\u{2026}",
             event: ChipEvent::NewWorldBook,
-        }),
+        },
         footer: if active.is_empty() {
             Footer::None
         } else {
@@ -123,19 +123,13 @@ pub(super) fn every_session_mark(book: Uuid, cx: &App) -> Div {
         .child("All sessions")
 }
 
-/// The chip's text: how many books apply, then how many entries are active when any are.
+/// The details appended to the World books chip's title in its tooltip and accessible name.
 pub(super) fn label(applying: usize, active: usize) -> String {
+    let count = format!("{applying} in this session");
     match active {
-        0 => applying.to_string(),
-        active => format!("{applying} \u{b7} {active} active"),
-    }
-}
-
-/// [`label`] in as little room as two counts take.
-pub(super) fn drawn_label(applying: usize, active: usize) -> String {
-    match active {
-        0 => applying.to_string(),
-        active => format!("{applying}\u{b7}{active}"),
+        0 => count,
+        1 => format!("{count}, 1 entry active in the last turn"),
+        active => format!("{count}, {active} entries active in the last turn"),
     }
 }
 
@@ -183,6 +177,13 @@ fn active_row(
     cx: &App,
 ) -> AnyElement {
     let name = entry_name(&active.title, &active.keys);
+    let event = ChipEvent::OpenActiveEntry {
+        book: active.book,
+        entry: active.entry,
+    };
+    let clicked = chips.clone();
+    let open = event.clone();
+    let theme = cx.theme();
     h_flex()
         .id(("world-book-active-row", position))
         .role(Role::ListItem)
@@ -192,6 +193,10 @@ fn active_row(
         .px(ROW_PADDING_X)
         .gap(ROW_CONTENT_GAP)
         .items_center()
+        .rounded(theme.radius)
+        .hover(|row| row.bg(theme.accent))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| leave_for(&clicked, open.clone(), window, cx))
         .child(row_text(
             name.clone().into(),
             Some(active.book_name.clone().into()),
@@ -202,10 +207,7 @@ fn active_row(
             "Open",
             ExtraIcon::ArrowRight,
             &name,
-            ChipEvent::OpenActiveEntry {
-                book: active.book,
-                entry: active.entry,
-            },
+            event,
             chips.clone(),
             cx,
         ))

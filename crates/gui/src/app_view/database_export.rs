@@ -1,4 +1,4 @@
-//! Export database… of Settings › Data & security (ADR-0020).
+//! Export database of Settings › Data & security (ADR-0020).
 //!
 //! The platform's save dialog chooses the destination, opening in the folder every export
 //! shares. A destination that is the live database or one of its files is refused before
@@ -18,7 +18,7 @@ use adamantine_storage::error::DbError;
 use gpui::{Context, Window};
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use super::work::{DATABASE_CLOSED, run_blocking};
 use crate::confirm;
 use crate::file_dialog::after_dialog;
@@ -27,7 +27,7 @@ use crate::settings_modal::Row;
 const EXPORT_PROGRESS: &str = "Exporting";
 const CONFIRM_TITLE: &str = "Export database";
 const CONFIRM_VERB: &str = "Export unencrypted copy";
-const FAILURE_TITLE: &str = "Export database failed";
+const FAILURE_TITLE: &str = "Could not export the database";
 const CANCELLED: &str = "The export was cancelled. No file was written.";
 
 /// What the confirmation of an encrypted directory says about exporting to `destination`.
@@ -133,7 +133,7 @@ impl AppView {
                     "app_view.export_database"
                 );
                 self.finish_row_operation(
-                    Place::Row(Row::ExportDatabase),
+                    Row::ExportDatabase,
                     RowReport::Failed {
                         title: FAILURE_TITLE,
                         reason: busy.to_string(),
@@ -183,12 +183,12 @@ impl AppView {
                     message,
                     path: destination,
                 };
-                self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
+                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
             }
             Err(error) if matches!(error.downcast_ref(), Some(DbError::ExportCancelled)) => {
                 tracing::info!(result = "cancelled", "app_view.export_database");
                 let report = RowReport::Said(CANCELLED.to_owned());
-                self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
+                self.finish_row_operation(Row::ExportDatabase, report, window, cx);
             }
             Err(error) => self.fail_database_export(format!("{error:#}"), window, cx),
         }
@@ -206,6 +206,6 @@ impl AppView {
             title: FAILURE_TITLE,
             reason,
         };
-        self.finish_row_operation(Place::Row(Row::ExportDatabase), report, window, cx);
+        self.finish_row_operation(Row::ExportDatabase, report, window, cx);
     }
 }

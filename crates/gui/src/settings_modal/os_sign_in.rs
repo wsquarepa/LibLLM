@@ -16,7 +16,7 @@ use crate::feedback_line::Tone;
 /// The manual install of the polkit action in the configuration docs.
 const MANUAL_STEPS_URL: &str = "https://github.com/wsquarepa/Adamantine/blob/master/docs/configuration.md#os-re-authentication";
 /// The progress of the install while it runs (ADR-0012, progress).
-const INSTALLING: &str = "Installing the polkit action…";
+const INSTALLING: &str = "Setting up OS sign-in…";
 
 impl SettingsModal {
     /// The install's progress or why the last change was not made (ADR-0012 channel 1), then why
@@ -38,15 +38,15 @@ impl SettingsModal {
         })
     }
 
-    /// Install polkit action… while the action is missing, or the link to the manual steps when
-    /// there is no `pkexec` to install it.
+    /// "Set up OS sign-in…" while the polkit action is missing, or the link to the manual steps
+    /// when there is no `pkexec` to install it.
     pub(super) fn polkit_install_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (selector, button) = match self.os_sign_in.install() {
             PolkitInstall::NotOffered => return None,
             PolkitInstall::Offered => (
                 OS_SIGN_IN_INSTALL_SELECTOR,
                 Button::new(OS_SIGN_IN_INSTALL_SELECTOR)
-                    .label("Install polkit action…")
+                    .label("Set up OS sign-in…")
                     .disabled(!self.os_sign_in.can_install())
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(SettingsEvent::InstallPolkitAction);

@@ -9,8 +9,8 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
-use crate::app_view::feedback::show_report;
-use crate::cut_text::watch_cut;
+use crate::app_view::feedback::{show_code_report, show_report};
+use crate::cut_text::kept_cut;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
 const DETAILS_GAP: Pixels = px(8.);
@@ -24,6 +24,8 @@ const CUT_LINE_DESCENT: Pixels = px(1.);
 pub(crate) enum Tone {
     /// Progress, or an outcome with nothing wrong.
     Quiet,
+    /// Something to set right that stops nothing from being saved.
+    Warning,
     Failed,
 }
 
@@ -61,6 +63,8 @@ pub(crate) fn summed_up_line(
         tone,
         two_lines: false,
         action: None,
+        spoken: None,
+        show: show_report,
     }
 }
 
@@ -84,12 +88,28 @@ pub(crate) struct FeedbackLine {
     tone: Tone,
     two_lines: bool,
     action: Option<AnyElement>,
+    spoken: Option<SharedString>,
+    /// Opens the whole report, for Details.
+    show: fn(&'static str, SharedString, &mut Window, &mut App),
 }
 
 impl FeedbackLine {
+    /// Reads out `spoken`, if any, in place of what the line shows, which leans on what stands
+    /// beside it.
+    pub(crate) fn spoken(mut self, spoken: Option<SharedString>) -> Self {
+        self.spoken = spoken;
+        self
+    }
+
     /// Puts `action` after the text.
     pub(crate) fn action(mut self, action: Option<AnyElement>) -> Self {
         self.action = action;
+        self
+    }
+
+    /// Has Details set the report in the code font, for one whose columns must line up.
+    pub(crate) fn code_report(mut self) -> Self {
+        self.show = show_code_report;
         self
     }
 
@@ -111,32 +131,29 @@ impl RenderOnce for FeedbackLine {
             tone,
             two_lines,
             action,
+            spoken,
+            show,
         } = self;
         let details = SharedString::from(details_selector(&selector));
-        let cut = window.use_keyed_state(details.clone(), cx, |_, _| false);
-        let is_cut = *cut.read(cx);
         let shown = StyledText::new(summary.clone());
-        let watch = watch_cut(
+        let (is_cut, watch) = kept_cut(
+            details.clone().into(),
             shown.layout().clone(),
             summary.clone(),
-            is_cut,
-            move |now_cut, cx| {
-                cut.update(cx, |cut, cx| {
-                    *cut = now_cut;
-                    cx.notify();
-                });
-            },
+            window,
+            cx,
         );
         let line = h_flex()
             .id(ElementId::Name(selector.clone()))
             .debug_selector(move || selector.to_string())
             // What the line shows and no more: it is read out as soon as it appears, and Details
             // holds the rest.
-            .aria_label(summary.clone())
+            .aria_label(spoken.unwrap_or_else(|| summary.clone()))
             .min_w_0()
             .gap(DETAILS_GAP)
             .map(|line| match tone {
                 Tone::Failed => line.role(Role::Alert).text_color(cx.theme().danger),
+                Tone::Warning => line.role(Role::Status).text_color(cx.theme().warning),
                 Tone::Quiet => line.text_color(cx.theme().muted_foreground),
             });
         let room = div().min_w_0();
@@ -159,7 +176,7 @@ impl RenderOnce for FeedbackLine {
         line.child(room.child(shown))
             .child(watch)
             .when(is_cut || report != summary, |line| {
-                line.child(details_button(details, title, report))
+                line.child(details_button(details, title, report, show))
             })
             .children(action)
     }
@@ -167,10 +184,11 @@ impl RenderOnce for FeedbackLine {
 
 /// The Details button beside text that does not show all of `report`. It opens the whole of it
 /// under the heading `title`.
-fn details_button(
+pub(crate) fn details_button(
     selector: SharedString,
     title: &'static str,
     report: SharedString,
+    show: fn(&'static str, SharedString, &mut Window, &mut App),
 ) -> impl IntoElement {
     let id = selector.clone();
     div()
@@ -182,7 +200,7 @@ fn details_button(
                 .xsmall()
                 .label("Details")
                 .accessibility_label(format!("Details of {title}"))
-                .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx)),
+                .on_click(move |_, window, cx| show(title, report.clone(), window, cx)),
         )
 }
 
@@ -193,6 +211,17 @@ pub(crate) fn kept_line(message: Option<impl IntoElement>) -> Div {
         .min_w_0()
         .h(SUPPORTING_LINE_HEIGHT)
         .flex_shrink_0()
+        .children(message)
+}
+
+/// [`kept_line`] for a message of two lines, see [`FeedbackLine::two_lines`].
+pub(crate) fn kept_two_lines(message: Option<impl IntoElement>) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .h(CUT_LINE_HEIGHT * 2. + CUT_LINE_DESCENT)
+        .flex_shrink_0()
+        .items_start()
         .children(message)
 }
 

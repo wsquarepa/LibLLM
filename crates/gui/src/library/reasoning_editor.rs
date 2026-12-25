@@ -4,12 +4,16 @@
 use adamantine_core::preset::{Diagnostic, NamedPreset as _, ReasoningPreset};
 use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*};
 use gpui_component::input::{Textarea, TextareaState};
-use gpui_component::v_flex;
+use gpui_component::{ActiveTheme as _, v_flex};
 
 use super::Kind;
-use super::editor::{EditorEvent, editor_diagnostics, editor_page};
-use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
+use super::editor::{EditorEvent, editor_page};
+use super::preset_form::{
+    GlobalDraft, PlacedDiagnostics, PresetEditor, PresetForm, placed_diagnostics, text_input,
+    value_label,
+};
 use super::request::Draft;
+use crate::dialog_controls::field_label;
 
 pub const REASONING_EDITOR_SELECTOR: &str = "reasoning-editor";
 pub const REASONING_EDITOR_PREFIX_SELECTOR: &str = "reasoning-editor-prefix";
@@ -65,11 +69,16 @@ impl ReasoningEditor {
         label: &'static str,
         selector: &'static str,
         input: &Entity<TextareaState>,
+        cx: &App,
     ) -> impl IntoElement + use<> {
-        v_flex().gap_1().child(div().child(label)).child(
-            div()
-                .debug_selector(move || selector.to_owned())
-                .child(Textarea::new(input).aria_label(label)),
+        let value = input.read(cx).value();
+        let label_line = value_label(field_label(label), selector, &value, cx);
+        v_flex().gap_1().child(label_line).child(
+            div().debug_selector(move || selector.to_owned()).child(
+                Textarea::new(input)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .aria_label(label),
+            ),
         )
     }
 }
@@ -98,25 +107,31 @@ impl PresetEditor for ReasoningEditor {
 
 impl Render for ReasoningEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let PlacedDiagnostics {
+            under_fields,
+            above_footer,
+        } = placed_diagnostics(&self.diagnostics(cx), window, cx);
         let fields = v_flex()
-            .child(self.form.head.name_field(div()))
+            .child(self.form.head.name_field())
             .child(Self::field(
                 "Prefix",
                 REASONING_EDITOR_PREFIX_SELECTOR,
                 &self.prefix,
+                cx,
             ))
             .child(Self::field(
                 "Suffix",
                 REASONING_EDITOR_SUFFIX_SELECTOR,
                 &self.suffix,
-            ));
+                cx,
+            ))
+            .children(under_fields);
         let body = self.form.page(fields, window, cx);
-        let notice = editor_diagnostics(&self.diagnostics(cx), cx);
         editor_page(
             REASONING_EDITOR_SELECTOR,
             &self.form.head,
             body,
-            notice,
+            above_footer,
             None,
             cx,
         )

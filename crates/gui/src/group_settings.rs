@@ -14,26 +14,27 @@ use adamantine_core::group_chat::{
     talkativeness_to_notch,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Pixels, Render, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, Pixels, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::cast::CastMember;
-use crate::detail_panel::section_label;
+use crate::detail_panel::{hint, section_label};
 use crate::dialog_controls::{columns, pointer_slider, room};
+use crate::feedback_line::beside;
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const SCENARIO_SELECTOR: &str = "group-scenario";
 pub const SCENARIO_EXPAND_SELECTOR: &str = "group-scenario-expand";
 const SCENARIO_SELECTORS: LongTextSelectors =
     LongTextSelectors::new(SCENARIO_SELECTOR, SCENARIO_EXPAND_SELECTOR);
 const SCENARIO_LABEL: &str = "Scenario";
-const TALKATIVENESS_HEADING: &str = "TALKATIVENESS";
-const MODE_HEADING: &str = "SPEAKER MODE";
+const TALKATIVENESS_HEADING: &str = "Talkativeness";
 const MODE_LABEL: &str = "Speaker mode";
 
 /// The speaker modes in the order offered.
@@ -46,15 +47,29 @@ const MODES: [ChatMode; 4] = [
 
 const SECTION_GAP: Pixels = px(8.);
 const ROW_GAP: Pixels = px(8.);
-const NAME_WIDTH: Pixels = px(120.);
-/// Fits "100% \u{b7} 100% share".
-const READING_WIDTH: Pixels = px(120.);
+const NAME_MIN_WIDTH: Pixels = px(120.);
+const NAME_MAX_WIDTH: Pixels = px(200.);
+/// Large beside the slider's factor of 1, so that the name gives way first.
+const NAME_SHRINK: f32 = 1000.;
+const SLIDER_MIN_WIDTH: Pixels = px(160.);
+/// Fits "100%".
+const VALUE_WIDTH: Pixels = px(40.);
+/// Fits "100% share".
+const SHARE_WIDTH: Pixels = px(72.);
 const DISABLED_OPACITY: f32 = 0.5;
 
 /// Names the slider of the member at `position` in the cast so headless tests can click it.
 pub fn talkativeness_slider_selector(position: usize) -> String {
     format!("group-talkativeness-{position}")
 }
+
+/// Names the talkativeness row's name of the member at `position` in the cast.
+pub fn talkativeness_name_selector(position: usize) -> String {
+    format!("group-talkativeness-{position}-name")
+}
+
+/// Names the line that says why the sliders are off.
+pub const TALKATIVENESS_OFF_SELECTOR: &str = "group-talkativeness-off";
 
 /// Names a speaker mode's radio button so headless tests can click it.
 pub fn speaker_mode_selector(mode: ChatMode) -> &'static str {
@@ -72,6 +87,16 @@ pub(crate) fn mode_label(mode: ChatMode) -> &'static str {
         ChatMode::WeightedRandom => "Weighted random",
         ChatMode::RoundRobin => "Round robin",
         ChatMode::Directed => "Directed",
+    }
+}
+
+/// How `mode` picks the next speaker.
+fn mode_tooltip(mode: ChatMode) -> &'static str {
+    match mode {
+        ChatMode::ActionValue => "Each waits their turn, and the more talkative wait less.",
+        ChatMode::WeightedRandom => "Drawn at random, the more talkative more often.",
+        ChatMode::RoundRobin => "Each replies in turn, in cast order.",
+        ChatMode::Directed => "You choose who speaks next.",
     }
 }
 
@@ -94,6 +119,11 @@ fn share_percentages(values: &[f32]) -> Vec<u32> {
         .collect()
 }
 
+/// A column of the figures beside the sliders, which holds its place when it is empty.
+fn reading_column(width: Pixels) -> Div {
+    h_flex().w(width).flex_shrink_0().justify_end()
+}
+
 /// A group's cast and settings as the user chose them, to be stored.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GroupChoices {
@@ -103,6 +133,23 @@ pub(crate) struct GroupChoices {
     pub(crate) talkativeness: HashMap<String, f32>,
     pub(crate) chat_mode: ChatMode,
     pub(crate) scenario: String,
+}
+
+/// What is read beside a member's slider.
+struct Reading {
+    /// The talkativeness.
+    value: String,
+    /// The share of the group's, in a mode that goes by it.
+    share: Option<String>,
+}
+
+impl Reading {
+    fn spoken(&self) -> String {
+        match &self.share {
+            Some(share) => format!("{}, {share}", self.value),
+            None => self.value.clone(),
+        }
+    }
 }
 
 struct Member {
@@ -218,6 +265,10 @@ impl GroupSettings {
     /// What is read beside each member's slider, in cast order: its talkativeness, and what share
     /// that is of the group's in a mode that goes by it.
     pub fn readings(&self) -> Vec<String> {
+        self.member_readings().iter().map(Reading::spoken).collect()
+    }
+
+    fn member_readings(&self) -> Vec<Reading> {
         let values: Vec<f32> = self
             .members
             .iter()
@@ -226,13 +277,12 @@ impl GroupSettings {
         values
             .iter()
             .zip(share_percentages(&values))
-            .map(|(value, share)| {
-                let value = percent(*value);
-                if self.mode.uses_talkativeness() {
-                    format!("{value}% \u{b7} {share}% share")
-                } else {
-                    format!("{value}%")
-                }
+            .map(|(value, share)| Reading {
+                value: format!("{}%", percent(*value)),
+                share: self
+                    .mode
+                    .uses_talkativeness()
+                    .then(|| format!("{share}% share")),
             })
             .collect()
     }
@@ -266,42 +316,48 @@ impl GroupSettings {
 
     fn sliders(&self) -> impl IntoElement + use<> {
         let disabled = !self.mode.uses_talkativeness();
-        let rows = self.members.iter().zip(self.readings()).enumerate().map(
-            |(position, (member, reading))| {
-                h_flex()
-                    .gap(ROW_GAP)
-                    .text_size(SUPPORTING_SIZE)
-                    .when(disabled, |row| row.opacity(DISABLED_OPACITY))
-                    .child(
-                        div()
-                            .w(NAME_WIDTH)
-                            .flex_shrink_0()
-                            .truncate()
-                            .child(member.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || talkativeness_slider_selector(position))
-                            .flex_1()
-                            .min_w_0()
-                            .child(pointer_slider(
-                                Slider::new(&member.slider)
-                                    .disabled(disabled)
-                                    .accessibility_label(format!(
-                                        "Talkativeness of {}, {reading}",
-                                        member.name
-                                    )),
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .w(READING_WIDTH)
-                            .flex_shrink_0()
-                            .justify_end()
-                            .child(reading),
-                    )
-            },
-        );
+        let readings = self.member_readings();
+        let rows =
+            self.members
+                .iter()
+                .zip(readings)
+                .enumerate()
+                .map(|(position, (member, reading))| {
+                    let spoken = reading.spoken();
+                    h_flex()
+                        .gap(ROW_GAP)
+                        .text_size(SUPPORTING_SIZE)
+                        .when(disabled, |row| row.opacity(DISABLED_OPACITY))
+                        .child(
+                            tooltipped(
+                                talkativeness_name_selector(position),
+                                Some(member.name.clone()),
+                                div().truncate().child(member.name.clone()),
+                            )
+                            // Every row has the same basis, so the sliders line up. A row short
+                            // of room takes it from the name first, down to its minimum.
+                            .flex_basis(NAME_MAX_WIDTH)
+                            .flex_shrink(NAME_SHRINK)
+                            .min_w(NAME_MIN_WIDTH),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || talkativeness_slider_selector(position))
+                                .flex_basis(SLIDER_MIN_WIDTH)
+                                .flex_grow(1.)
+                                .min_w_0()
+                                .child(pointer_slider(
+                                    Slider::new(&member.slider)
+                                        .disabled(disabled)
+                                        .accessibility_label(format!(
+                                            "Talkativeness of {}, {spoken}",
+                                            member.name
+                                        )),
+                                )),
+                        )
+                        .child(reading_column(VALUE_WIDTH).child(reading.value))
+                        .child(reading_column(SHARE_WIDTH).children(reading.share))
+                });
         v_flex().gap(SECTION_GAP).children(rows)
     }
 
@@ -310,6 +366,7 @@ impl GroupSettings {
             id: mode.as_str(),
             label: mode_label(mode),
             selector: speaker_mode_selector(mode),
+            tooltip: Some(mode_tooltip(mode)),
         });
         let chosen = MODES
             .iter()
@@ -336,13 +393,18 @@ impl Render for GroupSettings {
         if self.is_expanded(cx) {
             return room().child(self.scenario.clone());
         }
+        // Beside the heading, so that the rows stay where they are when it comes and goes.
+        let idle = (!self.mode.uses_talkativeness()).then(|| {
+            hint(format!("Not used by {}", mode_label(self.mode)), cx)
+                .debug_selector(|| TALKATIVENESS_OFF_SELECTOR.to_owned())
+        });
         let talkativeness = v_flex()
             .gap(SECTION_GAP)
-            .child(section_label(TALKATIVENESS_HEADING, cx))
+            .child(beside(section_label(TALKATIVENESS_HEADING, cx), idle))
             .child(self.sliders());
         let speaking = v_flex()
             .gap(SECTION_GAP)
-            .child(section_label(MODE_HEADING, cx))
+            .child(section_label(MODE_LABEL, cx))
             .child(self.modes(cx))
             .child(self.scenario.clone());
         columns([talkativeness, speaking])

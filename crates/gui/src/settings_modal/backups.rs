@@ -1,15 +1,20 @@
 //! The Backups group of Data & security: Back up now with its progress or failure, Replace
-//! database from file…, and the backup point list with each point's actions.
+//! database, and the backup point list with each point's actions.
 //!
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
 //! app's [`DataOperations`], so a Settings opened while a backup runs shows it too. While the
-//! backup index cannot open, the list shows the steps that fix it and every backup action is
-//! disabled with that reason.
+//! backup index cannot open, the actions are disabled and the Backups heading says so, with the
+//! reason and the steps that fix it under Details. That can be found while the page is in view,
+//! so nothing moves for it: the line beside the heading takes no room of its own, and points
+//! already listed stay.
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, ListBackupPointsError};
+use adamantine_app::backup_points::{
+    BackupPoint, IndexUnavailable, ListBackupPointsError, listed_when_label,
+};
+use adamantine_app::backup_restore::BackupError;
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -24,29 +29,39 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
+use super::rows::{RowStatus, narrow_below};
 use super::{SettingsEvent, SettingsModal};
+use crate::app_view::feedback::show_report;
+use crate::feedback_line::{FeedbackLine, Tone, details_button, details_selector, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
     SETTINGS_BACKUPS_CONTEXT, cursor_index,
 };
 use crate::row_menu::RowMenu;
 use crate::theme::{self, type_scale::SECONDARY_SIZE};
+use crate::tooltip::tooltipped;
 
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
+/// Names why the backup index cannot open and the steps that fix it.
+pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
+
+/// Names the same notice beside the backup points that are still listed.
+pub const BACKUP_POINTS_NOTICE_SELECTOR: &str = "settings-backup-points-notice";
 
 /// Why a backup action is disabled while the backup index cannot open.
 pub const INDEX_UNAVAILABLE_NOTE: &str =
-    "Unavailable while the backup index cannot open; Backup points has the steps to fix it.";
+    "Unavailable while the backup index cannot open; Backups has the steps to fix it.";
 
-/// Two lines of text, the first as tall as its buttons, and room between the rows.
-const POINT_ROW_HEIGHT: Pixels = px(48.);
-/// Three lines of text, a line of buttons, and room between the rows.
-const NARROW_POINT_ROW_HEIGHT: Pixels = px(88.);
-/// Below this width of Settings a point's facts take two lines and its buttons a line of their
-/// own.
-const NARROW_BELOW: Pixels = px(640.);
+/// One line, as tall as its buttons, and room between the rows.
+const POINT_ROW_HEIGHT: Pixels = px(40.);
+/// When the point was taken over a line with its buttons, and room between the rows.
+const NARROW_POINT_ROW_HEIGHT: Pixels = px(56.);
+/// Inside a point's row, on each side. The list reaches this far past the rows above it, so
+/// that its text and buttons line up with theirs.
+const POINT_ROW_PADDING: Pixels = px(4.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
 const COLUMN_GAP: Pixels = px(8.);
@@ -68,9 +83,9 @@ pub fn check_with_passkey_selector(id: &str) -> String {
     format!("settings-check-with-passkey-{id}")
 }
 
-/// Names what a backup point's row says of it under its date.
-pub fn backup_point_facts_selector(id: &str) -> String {
-    format!("settings-backup-point-facts-{id}")
+/// Names what a backup point's row says sets the point apart, such as "Earlier passkey".
+pub fn backup_point_status_selector(id: &str) -> String {
+    format!("settings-backup-point-status-{id}")
 }
 
 /// Names the date and time in a backup point's row.
@@ -110,13 +125,6 @@ impl PointAction {
             PointAction::CheckWithPasskey => point.key_status.is_archived(),
         }
     }
-
-    fn event(self, point: &BackupPoint) -> SettingsEvent {
-        match self {
-            PointAction::Restore => SettingsEvent::Restore(point.clone()),
-            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(point.id.clone()),
-        }
-    }
 }
 
 /// The actions `point` offers, in the order [`PointAction::ALL`] gives.
@@ -131,7 +139,7 @@ pub(super) struct Backups {
     /// Why the backup index cannot open, while it cannot.
     unavailable: Option<IndexUnavailable>,
     /// `None` until the backup points have been read.
-    points: Option<Result<Vec<BackupPoint>, String>>,
+    points: Option<Result<Vec<BackupPoint>, ListBackupPointsError>>,
     /// The selected row.
     cursor: Option<usize>,
     /// Set by [`Self::fit`].
@@ -155,13 +163,20 @@ impl Backups {
         }
     }
 
-    /// Gives each row the height that its text takes in Settings of this `width`.
+    /// Gives each row the height that its text takes in Settings of this `width`. A narrow
+    /// Settings, below [`narrow_below`], gives a point's buttons a line of their own.
     pub(super) fn fit(&mut self, width: Pixels) {
-        self.row_height = if width < NARROW_BELOW {
+        self.row_height = if width < narrow_below() {
             NARROW_POINT_ROW_HEIGHT
         } else {
             POINT_ROW_HEIGHT
         };
+    }
+
+    /// Whether Settings is so narrow that controls wrap below their text, as of the last
+    /// [`Self::fit`].
+    pub(super) fn is_narrow(&self) -> bool {
+        self.row_height == NARROW_POINT_ROW_HEIGHT
     }
 
     /// Whether the backup actions cannot run now: a data operation runs, which they have to
@@ -170,11 +185,22 @@ impl Backups {
         self.operations.running().is_some() || self.unavailable.is_some()
     }
 
-    /// Why every backup action is disabled, while the backup index cannot open.
+    /// What stands in place of what needs the index, while the backup index cannot open.
     pub(super) fn index_unavailable_note(&self) -> Option<String> {
         self.unavailable
             .as_ref()
             .map(|_| INDEX_UNAVAILABLE_NOTE.to_owned())
+    }
+
+    /// Why the backup index cannot open and the steps that fix it, while it cannot.
+    fn index_notice(&self) -> Option<SharedString> {
+        self.unavailable.as_ref().map(|unavailable| {
+            format!(
+                "{unavailable}\nTo fix it by hand:\n{}\nThen close and reopen Settings.",
+                unavailable.recovery_steps()
+            )
+            .into()
+        })
     }
 
     /// The data operation that runs, if any.
@@ -194,23 +220,35 @@ impl Backups {
         }
     }
 
-    fn status(&self) -> Option<SharedString> {
-        if let Some(unavailable) = &self.unavailable {
-            return Some(
-                format!(
-                    "{unavailable}\nTo fix it by hand:\n{}\nThen close and reopen Settings.",
-                    unavailable.recovery_steps()
-                )
-                .into(),
-            );
-        }
+    /// What stands in place of the points while there are none to list.
+    fn status(&self) -> Option<RowStatus> {
         match &self.points {
-            None => Some("Reading the backup points…".into()),
+            Some(Ok(points)) if !points.is_empty() => None,
+            _ if self.unavailable.is_some() => Some(RowStatus::quiet(INDEX_UNAVAILABLE_NOTE)),
+            // A data operation puts the read off, so that nothing is being read.
+            None => Some(RowStatus::quiet(
+                self.running()
+                    .filter(|&running| running != DataOperation::BackupIndexRead)
+                    .map_or_else(
+                        || "Reading the backup points…".to_owned(),
+                        DataOperation::wait_note,
+                    ),
+            )),
             Some(Err(error)) => {
-                Some(format!("The backup points could not be read: {error}").into())
+                // Only a file that was read and does not parse is known to be repaired by a
+                // rebuild.
+                let summary = match error {
+                    ListBackupPointsError::Index(BackupError::IndexParse { .. }) => {
+                        "The list of backup points is damaged. Use Rebuild index to repair it.\n"
+                    }
+                    _ => "The backup points could not be read: ",
+                };
+                Some(RowStatus::failed(format!(
+                    "{summary}{}",
+                    error_chain(error)
+                )))
             }
-            Some(Ok(points)) if points.is_empty() => Some("No backup points yet".into()),
-            Some(Ok(_)) => None,
+            Some(Ok(_)) => Some(RowStatus::quiet("No backup points yet")),
         }
     }
 }
@@ -218,14 +256,40 @@ impl Backups {
 impl SettingsModal {
     /// The backup points, newest first: `None` until they have been read, and why they could
     /// not be read if that failed.
-    pub fn backup_points(&self) -> Option<&Result<Vec<BackupPoint>, String>> {
+    pub fn backup_points(&self) -> Option<&Result<Vec<BackupPoint>, ListBackupPointsError>> {
         self.backups.points.as_ref()
     }
 
-    /// What the backup point list shows in place of its points: that they are being read, why
-    /// they could not be, that there are none, or the steps that let the backup index open.
+    /// What the backup point list shows in place of its points: that they are being read or what
+    /// the read waits for, why they could not be or that the backup index cannot open, or that
+    /// there are none.
     pub fn backup_points_status(&self) -> Option<SharedString> {
-        self.backups.status()
+        self.backups.status().map(|status| status.text.into())
+    }
+
+    /// Why the backup index cannot open and the steps that fix it, while it cannot.
+    pub fn backup_index_notice(&self) -> Option<SharedString> {
+        self.backups.index_notice()
+    }
+
+    /// [`Self::backup_index_notice`] as one line for beside `heading`, if the rows under it need
+    /// the index and do not say so themselves. Short enough for the smallest window.
+    pub(super) fn index_notice_line(&self, heading: &'static str) -> Option<FeedbackLine> {
+        let selector = match heading {
+            BACKUPS_HEADING => BACKUP_INDEX_NOTICE_SELECTOR,
+            BACKUP_POINTS_HEADING if self.backups.status().is_none() => {
+                BACKUP_POINTS_NOTICE_SELECTOR
+            }
+            _ => return None,
+        };
+        let notice = self.backup_index_notice()?;
+        Some(summed_up_line(
+            selector,
+            heading,
+            "Index cannot open".into(),
+            notice,
+            Tone::Failed,
+        ))
     }
 
     /// The focus of the backup point list, which the arrow keys move through.
@@ -249,7 +313,13 @@ impl SettingsModal {
         points: Result<Vec<BackupPoint>, ListBackupPointsError>,
         cx: &mut Context<Self>,
     ) {
-        self.backups.points = Some(points.map_err(|error| error_chain(&error)));
+        // Points read before the index stopped opening stay listed, their actions disabled, so
+        // that the page keeps its height.
+        let unopened = matches!(points, Err(ListBackupPointsError::IndexUnavailable(_)));
+        if unopened && !self.backups.listed().is_empty() {
+            return;
+        }
+        self.backups.points = Some(points);
         let count = self.backups.listed().len();
         self.backups.cursor = self
             .backups
@@ -270,6 +340,25 @@ impl SettingsModal {
         }
     }
 
+    /// The event that asks for `action` on `point`, which a question about it names as the list
+    /// does.
+    fn point_event(&self, action: PointAction, point: &BackupPoint) -> SettingsEvent {
+        match action {
+            PointAction::Restore => {
+                let listed = self.backups.listed();
+                let position = listed.iter().position(|other| other.id == point.id);
+                SettingsEvent::Restore {
+                    point: point.clone(),
+                    taken: position.map_or_else(
+                        || point.when_label(),
+                        |position| listed_when_label(listed, position),
+                    ),
+                }
+            }
+            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(point.id.clone()),
+        }
+    }
+
     /// Opens the context menu of the point at `position` in the list at `at`, in window
     /// coordinates, with the point's actions. A point with none opens no menu.
     fn open_point_menu(
@@ -279,6 +368,11 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its actions would fail on an index that cannot open, as their buttons say by being
+        // greyed.
+        if self.backups.unavailable.is_some() {
+            return;
+        }
         let Some(point) = self.backups.listed().get(position) else {
             return;
         };
@@ -289,7 +383,9 @@ impl SettingsModal {
                 let point = point.clone();
                 PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
                     // A Settings that is gone has no point left to act on.
-                    modal.update(cx, |_, cx| cx.emit(action.event(&point))).ok();
+                    modal
+                        .update(cx, |modal, cx| cx.emit(modal.point_event(action, &point)))
+                        .ok();
                 })
             })
             .collect();
@@ -330,7 +426,7 @@ impl SettingsModal {
             .track_focus(&self.backups.focus.clone().tab_stop(count > 0))
             .role(Role::ListBox)
             .aria_label("Backup points")
-            .w_full()
+            .mx(-(POINT_ROW_PADDING + theme::FOCUS_RING_WIDTH))
             .map(|list| theme::focus_ring(list, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|view, _: &PreviousItem, _, cx| {
@@ -344,21 +440,36 @@ impl SettingsModal {
                     view.open_point_menu(position, at, window, cx);
                 }
             }));
-        if let Some(status) = self.backups.status() {
-            let lines: Vec<String> = status.lines().map(str::to_owned).collect();
-            return list.child(
-                v_flex()
-                    .id(BACKUP_POINTS_STATUS_ID)
-                    .role(Role::Status)
-                    .py_2()
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(if self.backups.unavailable.is_some() {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .children(lines.into_iter().map(|line| div().child(line))),
-            );
+        if let Some(RowStatus { text, tone }) = self.backups.status() {
+            let said = v_flex()
+                .id(BACKUP_POINTS_STATUS_ID)
+                .debug_selector(|| BACKUP_POINTS_STATUS_ID.to_owned())
+                .role(Role::Status)
+                .px(POINT_ROW_PADDING)
+                .py_2()
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground);
+            return list.child(match tone {
+                // Wraps rather than being cut, so that what to do about it shows at any width.
+                // The list is the last group, so nothing is below it to move.
+                Tone::Failed => {
+                    let report = SharedString::from(text);
+                    let summary = report.lines().next().unwrap_or_default().to_owned();
+                    let details = (summary != report.as_ref()).then(|| {
+                        h_flex().child(details_button(
+                            details_selector(BACKUP_POINTS_STATUS_ID).into(),
+                            BACKUP_POINTS_HEADING,
+                            report,
+                            show_report,
+                        ))
+                    });
+                    said.role(Role::Alert)
+                        .text_color(cx.theme().danger)
+                        .child(summary)
+                        .children(details)
+                }
+                Tone::Quiet | Tone::Warning => said.child(text),
+            });
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);
@@ -385,19 +496,51 @@ impl SettingsModal {
         let point = self.backups.listed().get(position)?;
         let selected = self.backups.cursor == Some(position);
         let selector = backup_point_selector(&point.id);
-        let when = point.when_label();
-        let facts = [
-            point.kind_label(),
-            &point.size_label(),
-            &point.key_status_label(),
+        let when = listed_when_label(self.backups.listed(), position);
+        let age = point.age_label();
+        let said = [
+            Some(when.clone()),
+            age.clone(),
+            Some(point.kind_label().to_owned()),
+            Some(point.size_label()),
+            Some(point.key_status_label()),
         ];
-        let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
-        let shown_facts = facts.join(" \u{b7} ");
-        let buttons = Some(self.point_action_buttons(point, cx));
-        let (beside, below) = if self.backups.row_height == NARROW_POINT_ROW_HEIGHT {
-            (None, buttons)
+        let label = SharedString::from(said.into_iter().flatten().collect::<Vec<_>>().join(", "));
+        let taken = h_flex()
+            .gap(COLUMN_GAP)
+            .child(
+                div()
+                    .debug_selector({
+                        let date = backup_point_date_selector(&point.id);
+                        move || date
+                    })
+                    .child(when),
+            )
+            .children(age.map(|age| div().text_color(cx.theme().muted_foreground).child(age)));
+        let exception = point.exception_label(self.encrypted).map(|exception| {
+            let status = backup_point_status_selector(&point.id);
+            div()
+                .debug_selector(move || status)
+                .truncate()
+                .child(exception)
+        });
+        let exception = div().flex_1().min_w_0().children(exception);
+        // On the row's text and not its buttons, which have tooltips of their own.
+        let stored = Some(SharedString::from(point.storage_label()));
+        let storage = format!("{selector}-storage");
+        let buttons = self.point_action_buttons(point, cx);
+        let content = if self.backups.is_narrow() {
+            v_flex()
+                .child(tooltipped(storage, stored, taken))
+                .child(h_flex().gap(COLUMN_GAP).child(exception).child(buttons))
         } else {
-            (buttons, None)
+            let text = h_flex().gap(COLUMN_GAP).child(taken).child(exception);
+            v_flex().child(
+                h_flex()
+                    .gap(COLUMN_GAP)
+                    .child(tooltipped(storage, stored, text).flex_1().min_w_0())
+                    .child(buttons),
+            )
         };
         Some(
             v_flex()
@@ -408,36 +551,12 @@ impl SettingsModal {
                 .aria_selected(selected)
                 .w_full()
                 .h(self.backups.row_height)
-                .px_1()
+                .px(POINT_ROW_PADDING)
                 .justify_center()
                 .rounded(cx.theme().radius)
                 .text_size(SECONDARY_SIZE)
                 .when(selected, |row| row.bg(cx.theme().accent))
-                .child(
-                    h_flex()
-                        .gap(COLUMN_GAP)
-                        .child(
-                            div()
-                                .debug_selector({
-                                    let date = backup_point_date_selector(&point.id);
-                                    move || date
-                                })
-                                .flex_1()
-                                .truncate()
-                                .child(when),
-                        )
-                        .children(beside),
-                )
-                .child(
-                    div()
-                        .debug_selector({
-                            let facts = backup_point_facts_selector(&point.id);
-                            move || facts
-                        })
-                        .text_color(cx.theme().muted_foreground)
-                        .child(shown_facts),
-                )
-                .children(below)
+                .child(content)
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -456,7 +575,7 @@ impl SettingsModal {
         let blocked = self.backups.actions_blocked();
         let buttons = point_actions(point).map(|action| {
             let selector = action.selector(&point.id);
-            let event = action.event(point);
+            let point = point.clone();
             let button = Button::new(SharedString::from(selector.clone()));
             div()
                 .debug_selector({
@@ -475,7 +594,9 @@ impl SettingsModal {
                             .tooltip(action.label()),
                     }
                     .disabled(blocked)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.emit(view.point_event(action, &point));
+                    })),
                 )
         });
         h_flex().flex_shrink_0().gap(COLUMN_GAP).children(buttons)

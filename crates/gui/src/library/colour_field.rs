@@ -1,7 +1,7 @@
 //! One colour of the theme editor: a text input holding the colour exactly as typed, beside a
-//! swatch that opens the toolkit's colour picker. An empty input means the colour is derived:
-//! its placeholder shows the colour the window resolves for it, and a "derived" marker says so in
-//! text. The input is checked against the toolkit's grammar for its key as the installer checks a
+//! swatch that opens the toolkit's colour picker. An empty input means the colour is derived: its
+//! placeholder shows the colour the window resolves for it, and the swatch's name says "derived".
+//! The input is checked against the toolkit's grammar for its key as the installer checks a
 //! theme file, and says why it cannot be read once the user leaves it.
 
 use gpui::{
@@ -12,9 +12,10 @@ use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerSta
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Colorize as _, Theme, ThemeColor, h_flex, v_flex};
 
+use super::theme_list::swatch_edge;
+use crate::dialog_controls::field_label;
 use crate::feedback_line::{Tone, feedback_line};
 use crate::theme::check_colour;
-use crate::theme::type_scale::SUPPORTING_SIZE;
 
 const LABEL_WIDTH: Pixels = px(200.);
 const DERIVED: &str = "derived";
@@ -27,11 +28,6 @@ pub fn colour_field_selector(key: &str) -> String {
 /// Names the line saying why a colour's input cannot be read.
 pub fn colour_error_selector(key: &str) -> String {
     format!("theme-colour-{key}-error")
-}
-
-/// Names the marker saying a colour is derived.
-pub fn colour_derived_selector(key: &str) -> String {
-    format!("theme-colour-{key}-derived")
 }
 
 fn colour_swatch_selector(key: &str) -> String {
@@ -55,7 +51,7 @@ pub(super) struct ColourField {
     colour: ColourKey,
     input: Entity<InputState>,
     picker: Entity<ColorPickerState>,
-    /// Why the input cannot be read, shown once the user left it.
+    /// Why the input cannot be read, found once the user left it and shown while they are away.
     error: Option<SharedString>,
     _subscriptions: [Subscription; 3],
 }
@@ -86,8 +82,10 @@ impl ColourField {
                 InputEvent::Blur => {
                     field.check(cx);
                     cx.emit(ColourFieldEvent::Blurred);
+                    cx.notify();
                 }
-                InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                InputEvent::Focus => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
             },
         );
         let picked = cx.subscribe_in(
@@ -151,9 +149,8 @@ impl ColourField {
         value.is_empty() || check_colour(self.colour.key, &value).is_ok()
     }
 
-    /// Shows why the input cannot be read, or withdraws the reason once it can. Returns whether
-    /// it can.
-    pub(super) fn check(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Shows why the input cannot be read, or withdraws the reason once it can.
+    pub(super) fn check(&mut self, cx: &mut Context<Self>) {
         let value = self.value(cx);
         let error = if value.is_empty() {
             None
@@ -162,12 +159,10 @@ impl ColourField {
                 .err()
                 .map(|_| SharedString::from(format!("{value:?} is not a colour")))
         };
-        let valid = error.is_none();
         if self.error != error {
             self.error = error;
             cx.notify();
         }
-        valid
     }
 
     /// Follows a change to the input: the picker takes the colour typed, or the resolved one
@@ -221,29 +216,40 @@ fn plain_colour(value: &str) -> Option<Hsla> {
 }
 
 impl Render for ColourField {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.colour.key;
         let label = self.colour.label;
         let value = self.value(cx);
-        let derived = value.is_empty();
-        let shown = if derived {
+        let shown = if value.is_empty() {
             format!("{DERIVED}, {}", self.resolved(cx).to_hex())
         } else {
             value
         };
         let swatch = colour_swatch_selector(key);
         let input = colour_field_selector(key);
-        let marker = colour_derived_selector(key);
         let error = colour_error_selector(key);
+        let error_shown = self.error.clone().filter(|_| !self.is_focused(window, cx));
         v_flex().gap_1().child(
             h_flex()
                 .gap_3()
-                .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+                .child(field_label(label).w(LABEL_WIDTH).flex_shrink_0())
                 .child(
-                    div().debug_selector(move || swatch).child(
-                        ColorPicker::new(&self.picker)
-                            .accessibility_label(format!("{label} colour: {shown}")),
-                    ),
+                    div()
+                        .debug_selector(move || swatch)
+                        .relative()
+                        .child(
+                            ColorPicker::new(&self.picker)
+                                .accessibility_label(format!("{label} colour: {shown}")),
+                        )
+                        // Over the picker's own edge, which is its fill, darkened; with no listener it lets the press through.
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(swatch_edge(cx)),
+                        ),
                 )
                 .child(
                     div()
@@ -255,8 +261,8 @@ impl Render for ColourField {
                                 .debug_selector(move || input)
                                 .child(Input::new(&self.input).aria_label(label)),
                         )
-                        // Over the end of the input, which a colour is too short to reach.
-                        .children(self.error.clone().map(|message| {
+                        // Over the end of the input, so not while the user types there.
+                        .children(error_shown.map(|message| {
                             h_flex()
                                 .absolute()
                                 .top(ERROR_INSET)
@@ -266,17 +272,7 @@ impl Render for ColourField {
                                 .bg(cx.theme().background)
                                 .child(feedback_line(error, label, message, Tone::Failed))
                         })),
-                )
-                .when(derived, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(move || marker)
-                            .flex_shrink_0()
-                            .text_size(SUPPORTING_SIZE)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(DERIVED),
-                    )
-                }),
+                ),
         )
     }
 }

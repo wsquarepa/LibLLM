@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Image, Pixels, SharedString,
     Window, div, prelude::*, px,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
@@ -14,7 +15,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use crate::code_block_header::CodeBlockHeader;
 use crate::copy_feedback::{Confirmation, confirm};
 use crate::markdown::read_only_markdown;
-use crate::portrait::{MonogramText, rounded_portrait};
+use crate::portrait::{Face, MonogramText, face_tile, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
@@ -124,6 +125,23 @@ pub(crate) fn footer() -> Div {
         .pb(PADDING)
 }
 
+/// The look of a button on the panel. In the dark theme the panel is filled with the secondary
+/// button's own colour, so the button takes the window's background and a border, which stand
+/// apart from the panel in both.
+pub(crate) fn button_look(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    let fill = ButtonCustomVariant::new(cx)
+        .color(theme.background)
+        .foreground(theme.foreground)
+        .hover(theme.secondary_hover)
+        .active(theme.secondary_active);
+    button
+        .custom(fill)
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.input)
+}
+
 /// The panel's line when there is nothing to describe.
 pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -132,7 +150,7 @@ pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// A label heading a section. `text` is written as it is shown, in capitals.
+/// A label heading a section.
 pub(crate) fn section_label(text: &'static str, cx: &App) -> Div {
     div()
         .text_size(SECTION_LABEL_SIZE)
@@ -153,18 +171,19 @@ pub(crate) fn heading(name: &str) -> Div {
 pub(crate) fn identity(
     shape: IdentityShape,
     name: &str,
-    picture: Option<Arc<Image>>,
+    face: Face,
     remarks: Vec<AnyElement>,
+    cx: &App,
 ) -> Div {
     h_flex()
         .flex_shrink_0()
         .gap(shape.gap)
-        .child(rounded_portrait(
+        .child(face_tile(
             name,
-            picture,
+            face,
             shape.picture_width,
             shape.picture_radius,
-            MonogramText::scaled(shape.picture_width),
+            cx,
         ))
         .child(
             v_flex()
@@ -176,7 +195,7 @@ pub(crate) fn identity(
         )
 }
 
-/// The markdown in `text`, or `missing` without any.
+/// The markdown in `text`, or `missing` in the hint's muted look without any.
 pub(crate) fn body_text(
     text: Option<&Entity<TextViewState>>,
     missing: &'static str,
@@ -186,7 +205,7 @@ pub(crate) fn body_text(
 ) -> Div {
     match text {
         Some(text) => markdown_text(text, code_copy, window, cx),
-        None => div().text_size(SUPPORTING_SIZE).child(missing),
+        None => hint(missing, cx),
     }
 }
 

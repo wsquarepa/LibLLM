@@ -16,15 +16,15 @@ use adamantine_app::data_operation::{DataOperation, DataOperationBusy, DataOpera
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Role, Window, div, prelude::*, px};
-use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogEntrance;
 
 use super::unlock::{OpenedDatabase, fatal_failure};
 use super::work::in_window;
-use super::{AppView, OpenDirectory, feedback};
+use super::{AppView, OpenDirectory};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
 use crate::library::request::StoredList;
+use crate::open_dialogs::{close_dialog, open_dialog};
 use crate::tokio_bridge;
 
 pub const LOAN_PROGRESS_SELECTOR: &str = "database-loan-progress";
@@ -68,21 +68,6 @@ impl AppView {
                 .data_operations
                 .begin(operation)
                 .map_err(|busy| busy.to_string()),
-        }
-    }
-
-    /// Says why an operation that lends the database did not start or failed: in Settings
-    /// while it is open, else as a failure toast titled `title`.
-    pub(super) fn report_loan_problem(
-        &self,
-        title: &'static str,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.settings_modal() {
-            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
-            None => feedback::failure(title, message, window, cx),
         }
     }
 
@@ -224,7 +209,7 @@ impl AppView {
 
     /// Covers the window with a dialog that names `progress` and that nothing dismisses.
     fn block_input(&mut self, progress: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = window.open_dialog(cx, move |dialog, _, _| {
+        let shown = open_dialog(window, cx, move |dialog, _, _| {
             dialog
                 .w(BLOCKING_DIALOG_WIDTH)
                 .entrance(DialogEntrance::None)
@@ -247,7 +232,7 @@ impl AppView {
 
     fn unblock_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = self.loan_progress.take() {
-            window.close_dialog_by_id(shown, cx);
+            close_dialog(shown, window, cx);
         }
     }
 

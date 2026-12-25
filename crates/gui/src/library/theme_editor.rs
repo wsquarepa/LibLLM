@@ -12,16 +12,18 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::editor::{
     BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page,
 };
+use super::grid::Layout;
 use super::theme_colours::{ColourChanged, ThemeColours};
 use super::{Kind, LibraryEvent, ThemeDraftRequest};
 use crate::confirm;
-use crate::dialog_controls::labelled_button;
+use crate::dialog_controls::{field_label, labelled_button};
+use crate::feedback_line::{Tone, summed_up_line};
 use crate::radio_group::{RadioOption, radio_group};
 use crate::theme::mode_label;
 use crate::theme::type_scale::SUPPORTING_SIZE;
@@ -33,6 +35,8 @@ pub const THEME_EDITOR_RESET_COLOURS_SELECTOR: &str = "theme-editor-reset-colour
 pub const THEME_FILE_NOTICE_SELECTOR: &str = "theme-editor-file-notice";
 pub const THEME_FILE_RELOAD_SELECTOR: &str = "theme-editor-file-reload";
 pub const THEME_FILE_KEEP_EDITING_SELECTOR: &str = "theme-editor-file-keep-editing";
+/// The one row of the notice where the window is narrow.
+const THEME_FILE_LINE_SELECTOR: &str = "theme-editor-file-line";
 
 /// Names the Mode option for `mode`.
 pub fn theme_mode_selector(mode: Mode) -> &'static str {
@@ -47,6 +51,8 @@ const NEW_THEME_TITLE: &str = "New theme";
 const FILE_CHANGED: &str = "This theme's file changed on disk";
 const FILE_DELETED: &str = "The file was deleted. Save writes the draft to it again.";
 const SAVE_AGAIN: &str = "Save again to write the draft over it.";
+/// Why a save was refused while the notice offers Keep editing.
+const PRESS_KEEP_EDITING: &str = "Press Keep editing to save over the changed file.";
 const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
 const MODE_LABEL: &str = "Mode";
 
@@ -223,6 +229,10 @@ impl ThemeEditor {
         });
         let on_disk = (Some(&listed) != started.as_ref()).then_some(listed);
         if on_disk != self.on_disk {
+            // Keep editing is then no longer what lets a save through.
+            if matches!(on_disk, None | Some(ThemeFile::Deleted)) {
+                self.head.withdraw(PRESS_KEEP_EDITING);
+            }
             self.notice = on_disk.is_some();
             self.on_disk = on_disk;
             cx.notify();
@@ -238,18 +248,28 @@ impl ThemeEditor {
     fn keep_editing(&mut self, cx: &mut Context<Self>) {
         self.notice = false;
         self.accepted = self.on_disk.clone();
+        self.head.withdraw(PRESS_KEEP_EDITING);
         self.preview(cx);
     }
 
     /// Says that the save was refused because the file no longer held what the user last saw, with
     /// the notice about what it holds now.
     pub(super) fn file_changed_under_save(&mut self, cx: &mut Context<Self>) {
-        if self.on_disk.is_some() {
-            self.head.clear();
-            self.notice = true;
-        } else {
-            let reason = format!("{FILE_CHANGED}. {SAVE_AGAIN}");
-            self.head.refuse(Refusal::Form(reason));
+        match self.on_disk {
+            // The notice says Save writes the draft to the file again.
+            Some(ThemeFile::Deleted) => {
+                self.head.clear();
+                self.notice = true;
+            }
+            Some(_) => {
+                self.head
+                    .refuse(Refusal::Form(PRESS_KEEP_EDITING.to_owned()));
+                self.notice = true;
+            }
+            None => {
+                let reason = format!("{FILE_CHANGED}. {SAVE_AGAIN}");
+                self.head.refuse(Refusal::Form(reason));
+            }
         }
         cx.notify();
     }
@@ -351,31 +371,29 @@ impl ThemeEditor {
             id: mode.as_str(),
             label: mode_label(mode),
             selector: theme_mode_selector(mode),
+            tooltip: None,
         });
         let chosen = MODES
             .iter()
             .position(|mode| *mode == self.mode)
             .unwrap_or(0);
-        v_flex()
-            .gap_1()
-            .child(div().text_sm().child(MODE_LABEL))
-            .child(
-                div()
-                    .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
-                    .child(radio_group(
-                        THEME_EDITOR_MODE_SELECTOR,
-                        MODE_LABEL,
-                        &options,
-                        chosen,
-                        &self.mode_focus,
-                        |editor: &mut Self, position, cx| {
-                            if let Some(&mode) = MODES.get(position) {
-                                editor.set_mode(mode, cx);
-                            }
-                        },
-                        cx,
-                    )),
-            )
+        v_flex().gap_1().child(field_label(MODE_LABEL)).child(
+            div()
+                .debug_selector(|| THEME_EDITOR_MODE_SELECTOR.to_owned())
+                .child(radio_group(
+                    THEME_EDITOR_MODE_SELECTOR,
+                    MODE_LABEL,
+                    &options,
+                    chosen,
+                    &self.mode_focus,
+                    |editor: &mut Self, position, cx| {
+                        if let Some(&mode) = MODES.get(position) {
+                            editor.set_mode(mode, cx);
+                        }
+                    },
+                    cx,
+                )),
+        )
     }
 
     fn confirm_reset_colours(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,7 +407,7 @@ impl ThemeEditor {
         confirm::destructive(
             RESET_COLOURS,
             format!(
-                "Clear all colour overrides in {name:?}? The draft will show derived colours. The theme file changes when you save."
+                "Reset all colours in {name:?}? Every colour in this editor, the base colours included, goes back to its default for the theme's mode. The theme file changes when you save."
             ),
             RESET_COLOURS,
             window,
@@ -409,15 +427,27 @@ impl ThemeEditor {
     }
 
     /// The notice that the file changed on disk, with Reload, which only a valid theme in the file
-    /// enables, and Keep editing.
-    fn file_notice_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// enables, and Keep editing. A narrow window has one row for it, with why the file cannot be
+    /// loaded behind Details.
+    fn file_notice_view(&self, layout: Layout, cx: &Context<Self>) -> Option<AnyElement> {
         let label = self.file_notice()?;
         let on_disk = self.on_disk.as_ref()?;
+        let reason = file_change_reason(on_disk);
         let reloadable = matches!(on_disk, ThemeFile::Theme { .. });
-        Some(
-            v_flex()
-                .id(THEME_FILE_NOTICE_SELECTOR)
-                .debug_selector(|| THEME_FILE_NOTICE_SELECTOR.to_owned())
+        let reload = Button::new(THEME_FILE_RELOAD_SELECTOR)
+            .debug_selector(|| THEME_FILE_RELOAD_SELECTOR.to_owned())
+            .label("Reload")
+            .disabled(!reloadable)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Reload)));
+        let keep_editing = Button::new(THEME_FILE_KEEP_EDITING_SELECTOR)
+            .debug_selector(|| THEME_FILE_KEEP_EDITING_SELECTOR.to_owned())
+            .label("Keep editing")
+            .on_click(cx.listener(|editor, _, _, cx| editor.keep_editing(cx)));
+        let notice = v_flex()
+            .id(THEME_FILE_NOTICE_SELECTOR)
+            .debug_selector(|| THEME_FILE_NOTICE_SELECTOR.to_owned());
+        let notice = match layout {
+            Layout::Wide => notice
                 .role(Role::Alert)
                 .aria_label(label)
                 .gap_2()
@@ -426,28 +456,34 @@ impl ThemeEditor {
                 .border_1()
                 .border_color(cx.theme().warning)
                 .child(div().text_sm().child(FILE_CHANGED))
-                .when_some(file_change_reason(on_disk), |notice, reason| {
+                .when_some(reason, |notice, reason| {
                     notice.child(div().text_size(SUPPORTING_SIZE).child(reason))
                 })
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new(THEME_FILE_RELOAD_SELECTOR)
-                                .debug_selector(|| THEME_FILE_RELOAD_SELECTOR.to_owned())
-                                .label("Reload")
-                                .disabled(!reloadable)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Reload))),
-                        )
-                        .child(
-                            Button::new(THEME_FILE_KEEP_EDITING_SELECTOR)
-                                .debug_selector(|| THEME_FILE_KEEP_EDITING_SELECTOR.to_owned())
-                                .label("Keep editing")
-                                .on_click(cx.listener(|editor, _, _, cx| editor.keep_editing(cx))),
-                        ),
+                .child(h_flex().gap_2().child(reload).child(keep_editing)),
+            Layout::Narrow => {
+                let report = match reason {
+                    Some(reason) => format!("{FILE_CHANGED}\n{reason}").into(),
+                    None => FILE_CHANGED.into(),
+                };
+                let ways_out = h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(reload.small())
+                    .child(keep_editing.small());
+                notice.child(
+                    summed_up_line(
+                        THEME_FILE_LINE_SELECTOR,
+                        "Theme file",
+                        FILE_CHANGED.into(),
+                        report,
+                        Tone::Warning,
+                    )
+                    .spoken(Some(label.into()))
+                    .action(Some(ways_out.into_any_element())),
                 )
-                .into_any_element(),
-        )
+            }
+        };
+        Some(notice.into_any_element())
     }
 
     fn reset_button(&self, cx: &Context<Self>) -> Button {
@@ -505,9 +541,11 @@ impl LibraryEditor for ThemeEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         // The fields of the colours that cannot be read say so even when the name is refused.
-        let unreadable = self
-            .colours
-            .update(cx, |colours, cx| colours.invalid_count(cx));
+        self.colours.update(cx, |colours, cx| colours.check(cx));
+        self.request(editor, cx)
+    }
+
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         if self.typed_name(cx).is_empty() {
             return Err(Refusal::Name(
                 BadName::Missing,
@@ -517,7 +555,7 @@ impl LibraryEditor for ThemeEditor {
         if let Some(clash) = self.name_clash(cx) {
             return Err(Refusal::Name(BadName::Taken, clash));
         }
-        match unreadable {
+        match self.colours.read(cx).invalid_count(cx) {
             0 => {
                 let draft = ThemeDraft {
                     stored: self.stored_draft(),
@@ -561,16 +599,17 @@ impl LibraryEditor for ThemeEditor {
 }
 
 impl Render for ThemeEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .child(self.mode_field(cx))
             .child(self.colours.clone());
+        let notice = self.file_notice_view(Layout::of(window, cx), cx);
         editor_page(
             THEME_EDITOR_SELECTOR,
             &self.head,
             self.head.form(fields),
-            self.file_notice_view(cx),
+            notice,
             Some(self.reset_button(cx)),
             cx,
         )

@@ -18,6 +18,7 @@ use std::time::Duration;
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::chat::{Clock, system_clock};
 use adamantine_app::data_dir::{DEV_CHANNEL, read_salt, set_up_passkey, set_up_plaintext};
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
 use adamantine_app::import::CollisionChoice;
 use adamantine_app::os_reauth::policy_install::PolicyInstaller;
@@ -51,9 +52,9 @@ use adamantine_gui::app_view::{
     observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, DRAWER_SELECTOR, NEW_MACRO_LABEL,
-    ViewedAttachment, author_selector, body_selector, header_portrait_selector,
-    shown_actions_selector, timestamp_selector,
+    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, ChatViewEvent, DRAWER_SELECTOR, NEW_MACRO_LABEL,
+    START_CHARACTER_SELECTOR, ViewedAttachment, author_selector, body_selector,
+    header_portrait_selector, shown_actions_selector, timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, ComposerChips, character_option_selector, chip_chevron_selector,
@@ -84,17 +85,21 @@ use adamantine_gui::settings_modal::{
     SettingsModal, THEME_SELECTOR, auth_mode_selector, backup_point_selector, number_selector,
     section_selector, settings_row_selector, theme_option_selector,
 };
-use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, row_selector};
-use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
+use adamantine_gui::sidebar::{
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SidebarEvent, row_selector,
+};
+use adamantine_gui::startup::{
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
+};
 use adamantine_storage::db::Database;
 use gpui::{
     App, AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
     FileDropEvent, Focusable as _, Global, InputEvent as _, InteractiveElement as _, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    WindowHandle, div, point, px, size,
+    ParentElement as _, Pixels, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, WindowHandle, div, point, px, size,
 };
-use gpui_component::{Root, WindowExt as _};
+use gpui_component::{Root, Theme, WindowExt as _};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -111,6 +116,16 @@ pub(crate) fn isolated_data_dir() -> TempDir {
     let dir = tempfile::tempdir().expect("temp data dir");
     adamantine_config::set_data_dir(dir.path().to_path_buf()).expect("data dir override is set");
     dir
+}
+
+/// The smallest window the app allows, and one of a usual size: the two that a test of what stays
+/// put is run at.
+pub(crate) const NARROWEST: (f32, f32) = (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+pub(crate) const WIDE: (f32, f32) = (1200., 800.);
+
+pub(crate) fn resize(visual: &mut VisualTestContext, (width, height): (f32, f32)) {
+    visual.simulate_resize(size(px(width), px(height)));
+    draw_again(visual);
 }
 
 /// A start-up whose directory is plaintext, so the view goes straight to the layout.
@@ -261,6 +276,22 @@ pub(crate) fn open_app_authenticating(
     config: Config,
     startup: Startup,
     update_check: UpdateCheck,
+    inputs: TestInputs,
+) -> (WindowHandle<Root>, Entity<AppView>) {
+    let (window, view) = start_app(cx, config, startup, update_check, inputs);
+    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        wait_until(&mut visual, |visual| is_idle(&view, visual));
+    }
+    (window, view)
+}
+
+/// Opens the window before the foreground handles the result of opening the database.
+pub(crate) fn start_app(
+    cx: &mut TestAppContext,
+    config: Config,
+    startup: Startup,
+    update_check: UpdateCheck,
     TestInputs {
         askpass,
         environment,
@@ -313,10 +344,6 @@ pub(crate) fn open_app_authenticating(
                 .expect("root hosts the app view")
         })
         .expect("window is open");
-    if view.read_with(cx, |view, _| matches!(view.screen(), Screen::Opening)) {
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        wait_until(&mut visual, |visual| is_idle(&view, visual));
-    }
     (window, view)
 }
 
@@ -359,8 +386,8 @@ pub(crate) fn open_visual_app(
     config: Config,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let (window, view) = open_app(cx, config);
-    let visual = VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
     (window, view, visual)
 }
 
@@ -412,6 +439,14 @@ pub(crate) fn assert_toast_mentions(shown: &RefCell<Vec<FeedbackText>>, fragment
             text.contains(fragment),
             "{fragment:?} is missing from {text:?}"
         );
+    }
+}
+
+/// The body of the question asked last, or an empty text when a report followed it.
+pub(crate) fn last_question(shown: &RefCell<Vec<FeedbackText>>) -> String {
+    match shown.borrow().last() {
+        Some(FeedbackText::Question { body, .. }) => body.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -584,6 +619,12 @@ pub(crate) fn showing_layout(view: &Entity<AppView>, visual: &VisualTestContext)
     view.read_with(visual, |view, _| matches!(view.screen(), Screen::Main))
 }
 
+/// Waits for the layout and for the first listing, before which the chat pane is blank.
+pub(crate) fn wait_for_layout(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| showing_layout(view, visual));
+    settle_stored_work(visual);
+}
+
 pub(crate) fn unlock_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     unlock_screen(view, visual).read_with(visual, |screen, _| screen.error().map(str::to_owned))
 }
@@ -647,6 +688,21 @@ pub(crate) fn askpass_script(dir: &Path, body: &str) -> PathBuf {
         "askpass script is not written: {output:?}"
     );
     program
+}
+
+/// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.
+pub(crate) fn outlined(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw_again(visual);
+    let element = bounds_of(visual, selector);
+    visual.update(|window, cx| {
+        let ring = Theme::global(cx).ring;
+        let element = element.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == ring
+                && quad.border_widths.top > ScaledPixels(0.)
+                && quad.bounds == element
+        })
+    })
 }
 
 pub(crate) fn leak(text: String) -> &'static str {
@@ -809,6 +865,38 @@ pub(crate) fn submit_passkey_question(visual: &mut VisualTestContext) {
     click(visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(visual, |visual| {
         rendered(visual, CONFIRM_PROGRESS_SELECTOR).is_none()
+    });
+}
+
+/// Lets the app run until the closing backup holds its data operation, and not until it is taken.
+pub(crate) fn wait_for_the_closing_backup_to_begin(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    while view.read_with(visual, |view, _| view.data_operations().running())
+        != Some(DataOperation::Backup)
+    {
+        assert!(visual.executor().tick(), "the backup begins");
+    }
+}
+
+/// Makes the next closing backup end without a snapshot, which would wait for a held write lock.
+pub(crate) fn turn_backups_off_in_the_config_file() {
+    std::fs::write(
+        adamantine_config::config_path(),
+        "[backup]\nenabled = false\n",
+    )
+    .expect("the config is written");
+}
+
+/// Lets the app run until the closing backup is over, with the window kept open by a write.
+pub(crate) fn wait_for_the_closing_backup_to_end(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+) {
+    wait_until(visual, |visual| {
+        view.read_with(visual, |view, _| view.data_operations().running())
+            .is_none()
     });
 }
 
@@ -1571,7 +1659,7 @@ pub(crate) fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTest
     assert!(unlock_screen(view, visual).read_with(visual, |screen, _| screen.remember()));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(visual, |visual| showing_layout(view, visual));
+    wait_for_layout(view, visual);
     wait_until_remembered(visual);
 }
 
@@ -1699,6 +1787,13 @@ pub(crate) fn scroll_settings_to(visual: &mut VisualTestContext, selector: &'sta
     panic!("{selector} cannot be scrolled into Settings");
 }
 
+/// Whether all of what is named `selector` is drawn below Settings' header and inside the dialog.
+pub(crate) fn in_settings_view(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    let dialog = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
+    let drawn = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+    drawn.top() >= dialog.top() + SETTINGS_HEADER_HEIGHT && drawn.bottom() <= dialog.bottom()
+}
+
 /// Clicks the input named `selector` in Settings and replaces its text with `text`, leaving the
 /// field focused with the text not yet committed.
 ///
@@ -1757,14 +1852,14 @@ pub(crate) fn backup_points_status(
         .map(|status| status.to_string())
 }
 
-/// What the Verify row shows of its last result, once there is one.
+/// What the "Check backups" row shows of its last result, once there is one.
 pub(crate) fn verify_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| {
         settings.result_text(Row::Verify).map(str::to_owned)
     })
 }
 
-/// Waits for the check that runs to end and returns what the Verify row shows of it.
+/// Waits for the check that runs to end and returns what the "Check backups" row shows of it.
 pub(crate) fn wait_for_verify_result(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,
@@ -2899,6 +2994,29 @@ pub(crate) fn send_unavailable(
     })
 }
 
+/// The name and the description of every node of `role` that a screen reader finds now.
+pub(crate) fn spoken(visual: &mut VisualTestContext, role: &str) -> Vec<(String, String)> {
+    visual.simulate_accessibility_activation();
+    draw_again(visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    let tree: Value = serde_json::from_str(&tree).expect("the tree is JSON");
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    tree["nodes"]
+        .as_object()
+        .expect("the tree has nodes")
+        .values()
+        .filter(|node| node["aria"]["role"] == role)
+        .map(|node| {
+            (
+                text(&node["aria"]["label"]),
+                text(&node["aria"]["description"]),
+            )
+        })
+        .collect()
+}
+
 /// Types `text` into the focused composer after emptying it.
 pub(crate) fn type_anew(visual: &mut VisualTestContext, text: &str) {
     press_unsettled(visual, SELECT_ALL_KEYS);
@@ -2907,8 +3025,8 @@ pub(crate) fn type_anew(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
-/// Checks that with what the composer holds now Enter only says `reason`, and that Send and the
-/// hint say the same before the key is pressed.
+/// Checks that with what the composer holds now Enter only says `reason`, that Send and the hint
+/// say the same before the key is pressed, and that the hint is then announced, with no card.
 pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestContext, reason: &str) {
     let typed = composer_text(view, visual);
     assert_eq!(
@@ -2920,12 +3038,27 @@ pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestCont
     assert_eq!(chat_note(view, visual), None, "{typed:?}");
     press_enter(visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(view, visual).as_deref(),
-        Some(reason),
-        "{typed:?}"
-    );
+    assert_said_by_the_hint(view, visual, reason);
     assert_eq!(composer_text(view, visual), typed);
+}
+
+/// Names the Details button of the failure line.
+pub(crate) const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
+
+/// Checks that a refused Enter is told by the hint under the composer, which reads `reason` and is
+/// announced, with no card over the composer.
+pub(crate) fn assert_said_by_the_hint(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    reason: &str,
+) {
+    assert_eq!(chat_note(view, visual), None, "{reason}");
+    assert_eq!(send_hint(view, visual), reason);
+    let alerts = spoken(visual, "Alert");
+    assert!(
+        alerts.contains(&(reason.to_owned(), String::new())),
+        "{reason}: {alerts:?}"
+    );
 }
 
 pub(crate) fn highlighted_command(
@@ -2972,9 +3105,29 @@ pub(crate) fn paste_into_composer(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
-/// Opens a new, empty chat, as `/clear` does.
-pub(crate) fn new_blank_chat(visual: &mut VisualTestContext) {
-    submit(visual, "/clear");
+/// Has the app store a session, for tests that hold that write back under a dialog, where nothing can
+/// be typed and sent. Nothing waits in the composer, so the chat says so once the session opens.
+pub(crate) fn ask_for_a_session(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    chat.update(visual, |_, cx| cx.emit(ChatViewEvent::StartSession));
+    visual.run_until_parked();
+}
+
+/// Stores an empty session with the default persona and opens it as its row does, for tests that
+/// need a session without a model request.
+pub(crate) fn new_blank_chat(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    settle_stored_work(visual);
+    let persona = saved_config().default_persona;
+    let id = view.read_with(visual, |view, _| {
+        let db_key = view.keys().map(|keys| keys.db_key());
+        let mut db = Database::open(&adamantine_config::data_dir().join("data.db"), db_key)
+            .expect("the database opens");
+        sessions_store::create_session_with(&mut db, persona.as_ref())
+            .expect("the session is stored")
+    });
+    let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+    sidebar.update(visual, |_, cx| cx.emit(SidebarEvent::Open(id)));
+    settle_stored_work(visual);
 }
 
 pub(crate) const PASTE_KEYS: &str = if cfg!(target_os = "macos") {
@@ -3575,12 +3728,15 @@ pub(crate) fn wizard_value<T>(
     wizard(view, visual).read_with(visual, read)
 }
 
-/// Presses the sidebar's New session button and waits for the wizard.
+/// Opens the wizard from the start screen.
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
     allow_library_reads(visual);
-    press_new_chat_button(visual);
+    if open_id(view, visual).is_some() {
+        press_new_chat_button(visual);
+    }
+    click(visual, START_CHARACTER_SELECTOR);
     wait_until(visual, |visual| wizard_is_open(view, visual));
 }
 
@@ -3784,17 +3940,29 @@ pub(crate) fn refusal(
     settings_modal(view, visual).read_with(visual, |s, _| s.refusal(row).map(str::to_owned))
 }
 
-/// What the header says of the last restore or database replace that went through.
+/// What the backup points' heading says of the last restore.
 pub(crate) fn restore_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.notice())
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::BackupPoints).map(str::to_owned)
+    })
+}
+
+/// What the "Replace database" row says of the last replacement.
+pub(crate) fn replace_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings
+            .result_text(Row::ReplaceDatabase)
+            .map(str::to_owned)
+    })
 }
 
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| settings.error())
 }
 
-/// Room left under a row scrolled into view, clear of Settings' bottom padding.
-pub(crate) const SETTINGS_BOTTOM_MARGIN: f32 = 24.;
+/// Room left under a row scrolled into view. The page's end leaves no more than its bottom
+/// padding under the last one.
+const SETTINGS_BOTTOM_MARGIN: f32 = 4.;
 
 /// Waits until the open Settings lists `count` backup points, then scrolls Settings until the
 /// last of them is in view, so a click reaches every row.
@@ -3809,8 +3977,8 @@ pub(crate) fn show_listed_points(
     let last = settings_modal(view, visual).read_with(visual, |settings, _| {
         let points = settings
             .backup_points()
-            .cloned()
             .expect("read")
+            .as_ref()
             .expect("listed");
         points.last().expect("a point is listed").id.clone()
     });
@@ -3822,11 +3990,8 @@ pub(crate) fn show_listed_points(
         if overflow <= px(0.) {
             return;
         }
-        let over = rendered(visual, leak(settings_row_selector(Row::Verify)))
-            .unwrap_or(shown)
-            .center();
         visual.simulate_event(ScrollEvent {
-            position: over,
+            position: point(shown.right() - px(40.), shown.center().y),
             delta: ScrollDelta::Pixels(point(px(0.), -overflow)),
             ..ScrollEvent::default()
         });
@@ -3847,7 +4012,7 @@ pub(crate) fn plaintext_copy_with_session(id: &str, name: &str) -> (TempDir, Pat
     (dir, path)
 }
 
-/// Clicks Replace database from file… and answers the file dialog with `path`.
+/// Clicks Replace database's button and answers the file dialog with `path`.
 pub(crate) fn choose_replacement_file(visual: &mut VisualTestContext, path: &Path) {
     click(visual, REPLACE_DATABASE_SELECTOR);
     assert!(visual.did_prompt_for_paths(), "the file dialog opens");
@@ -4270,11 +4435,13 @@ pub(crate) fn capture_log_field(
 pub(crate) const ADA: &str = "Ada Lovelace";
 pub(crate) const BOB: &str = "Bob Builder";
 
-/// How a stored group of Ada Lovelace then Bob Builder is set up.
+/// How a stored group of Ada Lovelace, Bob Builder, then `others` is set up.
 pub(crate) struct GroupSetup {
     pub(crate) mode: ChatMode,
     /// Ada's then Bob's (talkativeness, action value).
     pub(crate) members: [(f32, f32); 2],
+    /// The names of the members after Bob.
+    pub(crate) others: &'static [&'static str],
 }
 
 impl Default for GroupSetup {
@@ -4283,6 +4450,7 @@ impl Default for GroupSetup {
         Self {
             mode: ChatMode::ActionValue,
             members: [(1.0, 0.0), (1.0, 0.5)],
+            others: &[],
         }
     }
 }
@@ -4312,8 +4480,15 @@ pub(crate) fn open_group_with(
             action_points,
             ..CharacterAttachment::new(id.clone())
         };
+    let others = setup.others.iter().map(|name| {
+        let card = json!({ "name": name, "first_mes": "" }).to_string();
+        member(&import_card(&db, &card), (1.0, 0.0))
+    });
     let mut session = Session {
-        characters: vec![member(&ada, ada_values), member(&bob, bob_values)],
+        characters: [member(&ada, ada_values), member(&bob, bob_values)]
+            .into_iter()
+            .chain(others)
+            .collect(),
         chat_mode: setup.mode,
         persona: Some(charles),
         ..Session::default()

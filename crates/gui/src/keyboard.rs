@@ -46,14 +46,15 @@ pub(crate) const NEW_CHAT_CONTEXT: &str = "NewChat";
 pub(crate) const RADIO_CONTEXT: &str = "RadioButton";
 
 /// Makes a new object in the focused list: a Library object, a chat, or, from a chip's menu, a
-/// sampling preset, a World book or a character.
+/// sampling preset, a system prompt, a World book or a character.
 pub const NEW_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
     "ctrl-n"
 };
 
-/// Duplicates the selected Library object, or the highlighted sampling preset of a chip's menu.
+/// Duplicates the selected Library object, or the highlighted sampling preset or system prompt of
+/// a chip's menu.
 pub const DUPLICATE_ITEM_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-d"
 } else {

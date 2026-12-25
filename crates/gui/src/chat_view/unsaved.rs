@@ -8,7 +8,8 @@ use adamantine_app::chat::{self, UnsavedReply};
 use adamantine_storage::db::Database;
 use gpui::{App, Context, Window};
 
-use super::row_edit::RowEdit;
+use super::row_edit::{Editing, RowEdit};
+use super::unsent::AtRisk;
 use super::{ChatView, Failure, TurnState};
 use crate::app_view::feedback;
 
@@ -24,12 +25,24 @@ pub(super) enum Progress {
     Stored,
 }
 
-/// What the window stays open for.
-pub(crate) enum CloseRefusal {
-    Unsaved(Unsaved),
-    /// The messages not sent of these sessions, by id. `None` is the one typed with no session
-    /// open.
-    Unsent(Vec<Option<String>>),
+/// What closing the window would lose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Unkept {
+    /// The id of the session shown, with what is not stored of it.
+    pub(crate) unsaved: Vec<(Option<String>, Unsaved)>,
+    pub(super) unsent: Vec<AtRisk>,
+}
+
+impl Unkept {
+    pub(crate) fn is_within(&self, other: &Self) -> bool {
+        self.unsaved.iter().all(|lost| other.unsaved.contains(lost))
+            && self.unsent.iter().all(|lost| other.unsent.contains(lost))
+    }
+
+    /// The sessions a message was typed in and not sent, by id. `None` is the start screen.
+    pub(crate) fn unsent_in(&self) -> impl Iterator<Item = Option<&str>> {
+        self.unsent.iter().map(|(session, ..)| session.as_deref())
+    }
 }
 
 /// Something that is not stored.
@@ -45,6 +58,13 @@ impl Unsaved {
         match self {
             Self::Edit(_) => "The edit is not saved",
             Self::Reply(_) => "The reply is not saved",
+        }
+    }
+
+    pub(crate) fn noun(&self) -> &'static str {
+        match self {
+            Self::Edit(_) => "edit",
+            Self::Reply(_) => "reply",
         }
     }
 }
@@ -82,12 +102,12 @@ impl ChatView {
                     reply, progress, ..
                 },
             ) if reply == saved_reply => {
-                let retry = self.open.failure.take().and_then(|failure| failure.retry);
+                self.open.failure = None;
                 *progress = match saved {
                     Ok(()) => Progress::Stored,
                     Err(reason) => {
                         let reason = format!("The reply could not be saved: {reason}");
-                        self.open.failure = Some(Failure::plain(reason, retry));
+                        self.open.failure = Some(Failure::plain(reason, None));
                         Progress::NotSaving
                     }
                 };
@@ -136,25 +156,22 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Refuses a close of the window once for each thing that is not stored, then once for all the
-    /// messages that are not sent, and again when one of them changes. Returns what it is refused
-    /// for now.
-    pub(crate) fn refuse_close(&mut self, cx: &App) -> Option<CloseRefusal> {
-        let unsaved = self
-            .all_unsaved(cx)
-            .find(|unsaved| !self.open.refused_close.contains(unsaved));
-        if let Some(unsaved) = unsaved {
-            self.open.refused_close.push(unsaved.clone());
-            return Some(CloseRefusal::Unsaved(unsaved));
+    /// Everything that closing the window would lose now. An edit or a reply on its way to the
+    /// database is left out, since a close waits for it.
+    pub(crate) fn unkept(&self, cx: &App) -> Unkept {
+        let session = self.open_session_id();
+        let is_saving = |unsaved: &Unsaved| match unsaved {
+            Unsaved::Edit(_) => self.open.editing.as_ref().is_some_and(Editing::is_saving),
+            Unsaved::Reply(_) => self.open.turn.is_saving_reply(),
+        };
+        Unkept {
+            unsaved: self
+                .all_unsaved(cx)
+                .filter(|unsaved| !is_saving(unsaved))
+                .map(|unsaved| (session.clone(), unsaved))
+                .collect(),
+            unsent: self.messages_at_risk(cx),
         }
-        let unsent = self.messages_at_risk(cx);
-        let already_refused = |message| self.close_refused_for.contains(message);
-        if unsent.iter().all(already_refused) {
-            return None;
-        }
-        let sessions = unsent.iter().map(|(session, ..)| session.clone()).collect();
-        self.close_refused_for = unsent;
-        Some(CloseRefusal::Unsent(sessions))
     }
 
     pub(crate) fn has_unsaved_edit(&self, cx: &App) -> bool {

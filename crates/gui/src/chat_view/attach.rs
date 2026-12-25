@@ -1,6 +1,7 @@
 //! Attaching files to the composer's draft: the Attach button and the native dialog it shares
 //! with Ctrl/Cmd+O, the read of each chosen file off the UI thread, and the
-//! attachment area that shows a thumbnail per file and the refusals (ADR-0012 channel 1).
+//! attachment area that shows a thumbnail per file and, except on the start screen, which shows them
+//! above its headline, the refusals (ADR-0012 channel 1).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,7 @@ use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement as _,
     ParentElement as _, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -41,10 +42,35 @@ const THUMBNAIL_PADDING_X: Pixels = px(8.);
 const THUMBNAIL_GAP: Pixels = px(6.);
 const THUMBNAIL_ICON_SIZE: Pixels = px(14.);
 const THUMBNAIL_MAX_WIDTH: Pixels = px(280.);
+const REMOVE_LABEL: &str = "Remove attachment";
+const DISMISS_LABEL: &str = "Dismiss";
 
 /// Names thumbnail `index` of the composer's attachment area.
 pub fn thumbnail_selector(index: usize) -> String {
     format!("chat-attachment-{index}")
+}
+
+/// The most the files and refusals of the docked card take before they scroll: three rows of
+/// thumbnails.
+pub(super) fn docked_files_height() -> Pixels {
+    THUMBNAIL_HEIGHT * 3. + AREA_GAP * 2.
+}
+
+/// Names the token count on thumbnail `index`.
+fn thumbnail_count_selector(index: usize) -> String {
+    format!("{}-count", thumbnail_selector(index))
+}
+
+/// The quiet X that takes a thumbnail or a refusal line out of the attachment area, called
+/// `name`.
+fn close_button(id: impl Into<ElementId>, name: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .flex_shrink_0()
+        .icon(IconName::Close)
+        .accessibility_label(name)
+        .tooltip(name)
 }
 
 /// The file's name as its thumbnail shows it before it is read.
@@ -350,12 +376,75 @@ impl ChatView {
         })
     }
 
-    /// The thumbnails of the files attached to the draft and the refusals since the last
-    /// attach, or nothing while there are neither.
-    pub(super) fn attachment_area(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let entries = self.attachments.entries();
+    /// The refusals since the last attach, a line each with its Dismiss, or nothing while there
+    /// are none.
+    pub(super) fn refusal_list(&self, cx: &Context<Self>) -> Option<Div> {
         let refusals = self.attachments.refusals();
-        if entries.is_empty() && refusals.is_empty() {
+        if refusals.is_empty() {
+            return None;
+        }
+        let danger = cx.theme().danger;
+        let scroll = if self.on_start_screen() {
+            self.rooms.said.clone()
+        } else {
+            self.rooms.files.clone()
+        };
+        let focus = self.rooms.refusal_focus.clone();
+        let lines = refusals
+            .iter()
+            .zip(&focus)
+            .enumerate()
+            .map(|(index, (refusal, focus))| {
+                let dismiss = close_button(("chat-attach-refusal-dismiss", index), DISMISS_LABEL)
+                    .track_focus(focus)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.dismiss_refusal(index, window, cx);
+                    }));
+                h_flex()
+                    .gap(THUMBNAIL_GAP)
+                    .items_start()
+                    .child(
+                        div()
+                            .id(("chat-attach-refusal", index))
+                            .debug_selector(|| ATTACH_REFUSAL_SELECTOR.to_owned())
+                            .role(gpui::Role::Alert)
+                            .aria_label(refusal.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(SECONDARY_SIZE)
+                            .text_color(danger)
+                            .child(refusal.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .debug_selector(|| format!("chat-attach-refusal-dismiss-{index}"))
+                            .child(dismiss),
+                    )
+            });
+        Some(
+            v_flex()
+                .on_children_prepainted(self.reveal_focused(focus.clone(), scroll, cx))
+                .children(lines),
+        )
+    }
+
+    /// Takes the refusal at `index` away, with the focus its button had.
+    fn dismiss_refusal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.attachments.dismiss_refusal(index);
+        window.focus(&self.composer_focus(cx), cx);
+        cx.notify();
+    }
+
+    /// The thumbnails of the files attached to the draft with `refusals` under them, or nothing
+    /// while there are neither.
+    pub(super) fn attachment_area(
+        &self,
+        refusals: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let entries = self.attachments.entries();
+        if entries.is_empty() && refusals.is_none() {
             return None;
         }
         let thumbnails: Vec<AnyElement> = entries
@@ -363,17 +452,8 @@ impl ChatView {
             .enumerate()
             .map(|(index, entry)| self.thumbnail(index, entry, cx))
             .collect();
-        let danger = cx.theme().danger;
-        let refusal_lines = refusals.iter().enumerate().map(|(index, refusal)| {
-            div()
-                .id(("chat-attach-refusal", index))
-                .debug_selector(|| ATTACH_REFUSAL_SELECTOR.to_owned())
-                .role(gpui::Role::Alert)
-                .aria_label(refusal.clone())
-                .text_size(SECONDARY_SIZE)
-                .text_color(danger)
-                .child(refusal.clone())
-        });
+        let reveal =
+            self.reveal_focused(self.attachments.thumbnails(), self.rooms.files.clone(), cx);
         Some(
             v_flex()
                 .debug_selector(|| ATTACHMENTS_SELECTOR.to_owned())
@@ -382,6 +462,7 @@ impl ChatView {
                 .when(!thumbnails.is_empty(), |area| {
                     area.child(
                         h_flex()
+                            .on_children_prepainted(reveal)
                             .id("chat-attachment-list")
                             .role(gpui::Role::List)
                             .aria_label(ATTACHMENT_LIST_LABEL)
@@ -390,7 +471,7 @@ impl ChatView {
                             .children(thumbnails),
                     )
                 })
-                .children(refusal_lines),
+                .children(refusals.map(|list| list.gap(AREA_GAP))),
         )
     }
 
@@ -399,14 +480,18 @@ impl ChatView {
         let opened = entry.focus.clone();
         let deleted = entry.focus.clone();
         let label: SharedString = entry.label().into();
+        let name = SharedString::from(entry.name().to_owned());
+        let (size, tokens) = entry.details();
         let theme = cx.theme();
-        let remove = Button::new(("chat-attachment-remove", index))
-            .ghost()
-            .xsmall()
-            .icon(IconName::Close)
+        let detail = |text: String| {
+            div()
+                .flex_shrink_0()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let remove = close_button(("chat-attachment-remove", index), REMOVE_LABEL)
             // Delete and Backspace remove the focused thumbnail from the keyboard.
             .tab_stop(false)
-            .accessibility_label("Remove attachment")
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.remove_attachment(&crossed_out, window, cx);
             }));
@@ -427,6 +512,7 @@ impl ChatView {
                 view.open_thumbnail(&opened, window, cx);
             }))
             .h(THUMBNAIL_HEIGHT)
+            .min_w_0()
             .max_w(THUMBNAIL_MAX_WIDTH)
             .px(THUMBNAIL_PADDING_X)
             .gap(THUMBNAIL_GAP)
@@ -437,9 +523,23 @@ impl ChatView {
             .child(
                 Icon::new(IconName::FileText)
                     .with_size(THUMBNAIL_ICON_SIZE)
+                    .flex_shrink_0()
                     .text_color(theme.muted_foreground),
             )
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .child(name),
+            )
+            .child(detail(size))
+            .children(
+                tokens.map(|tokens| {
+                    detail(tokens).debug_selector(|| thumbnail_count_selector(index))
+                }),
+            )
             .child(remove)
             .into_any_element()
     }

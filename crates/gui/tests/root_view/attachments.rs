@@ -4,27 +4,32 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::{Config, SummarizationConfig};
 use adamantine_core::files::{build_snapshot_body, content_hash_hex};
-use adamantine_core::session::Role;
+use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENT_VIEWER_COPY_SELECTOR,
-    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-    ATTACHMENT_VIEWER_SUMMARY_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR,
-    DROP_TO_ATTACH_SELECTOR, MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR,
-    RETRY_SELECTOR, STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
-    thumbnail_selector,
+    ATTACHMENT_VIEWER_NAME_SELECTOR, ATTACHMENT_VIEWER_SELECTOR,
+    ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
+    ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR,
+    MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR, RETRY_SELECTOR,
+    SEND_SELECTOR, STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
+    thumbnail_selector, timestamp_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::copy_feedback::COPIED_SELECTOR;
 use adamantine_gui::import_view::{
     ATTACH_DROP_OVERLAY_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, RowState,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
+use adamantine_gui::launch::{self, Target};
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
+use adamantine_gui::sidebar::row_selector;
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
     TestAppContext, VisualTestContext, point, px,
@@ -53,7 +58,7 @@ async fn the_attach_button_opens_the_multi_select_dialog_and_a_chosen_file_becom
         Some(paths.clone())
     });
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(composer_text(&view, &visual), "");
 }
@@ -170,10 +175,7 @@ async fn a_file_read_after_attachments_are_turned_off_is_refused(cx: &mut TestAp
     open_settings(&mut visual);
     visual.simulate_path_prompt_response(|_| Some(paths));
     visual.run_until_parked();
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["slow.md \u{b7} Reading\u{2026}"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
 
     click(&mut visual, SHOW_THINKING_SELECTOR);
     keys(&mut visual, "escape");
@@ -209,10 +211,7 @@ async fn a_refused_file_never_becomes_a_thumbnail_and_the_draft_is_untouched(
             .iter()
             .any(|label| label.ends_with("tokens"))
     });
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 5 B \u{b7} 8 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 5 B, 8 tokens"]);
     let mut shown = refusals(&view, &visual);
     shown.sort();
     assert_eq!(
@@ -239,7 +238,7 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
 
     attach(&mut visual, &paths[..1]);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
+        thumbnails(&view, visual) == ["one.md, 6 B, 7 tokens"]
     });
     attach(&mut visual, &paths[1..]);
     wait_until(&mut visual, |visual| !refusals(&view, visual).is_empty());
@@ -248,10 +247,7 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
         refusals(&view, &visual),
         ["Attachments would total 11 B; the limit per message is 10 B"]
     );
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["one.md, 6 B, 7 tokens"]);
 }
 
 #[gpui::test]
@@ -281,7 +277,7 @@ async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut
 
     assert_eq!(
         thumbnails(&view, &visual),
-        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        ["first.md, 6 B, 7 tokens"],
         "the file attached first is kept though it was read last"
     );
     assert_eq!(
@@ -304,10 +300,7 @@ async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut Te
     attach(&mut visual, &paths);
     visual.run_until_parked();
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["slow.md \u{b7} Reading\u{2026}"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
     assert_refused(
         &view,
         &mut visual,
@@ -315,7 +308,7 @@ async fn send_waits_for_a_file_being_read_which_the_count_then_holds(cx: &mut Te
     );
     drop(held_count);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["slow.md \u{b7} 10 B \u{b7} 40 tokens"]
+        thumbnails(&view, visual) == ["slow.md, 10 B, 40 tokens"]
     });
     assert_eq!(send_unavailable(&view, &visual), None);
     // The server counts 40 tokens in whatever holds the file's text, the whole prompt here.
@@ -359,10 +352,7 @@ async fn thumbnails_follow_the_draft_in_tab_order_and_delete_or_backspace_remove
     assert!(thumbnail_focused(&view, &mut visual, 1));
     press(&mut visual, "backspace");
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["two.md \u{b7} 1 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["two.md, 1 B, 7 tokens"]);
     assert!(
         thumbnail_focused(&view, &mut visual, 0),
         "the file before takes the focus"
@@ -547,7 +537,7 @@ async fn a_sent_message_shows_its_files_as_header_chips_and_no_file_snapshot_row
             (
                 Role::User,
                 "What do you make of it?".to_owned(),
-                vec!["notes.md \u{b7} 10 B".to_owned()]
+                vec!["notes.md, 10 B".to_owned()]
             ),
             (Role::Assistant, "Read it.".to_owned(), Vec::new()),
         ]
@@ -560,7 +550,15 @@ async fn a_sent_message_shows_its_files_as_header_chips_and_no_file_snapshot_row
         chip.bottom() <= body.top(),
         "the chip is in the header: {chip:?} {body:?}"
     );
-    assert!(chip.top() < author.bottom(), "{chip:?} {author:?}");
+    assert!(
+        (chip.center().y - author.center().y).abs() <= px(2.),
+        "the chip is on the name's line: {chip:?} {author:?}"
+    );
+    let time = rendered(&mut visual, leak(timestamp_selector(0))).expect("the time renders");
+    assert!(
+        time.left() - chip.right() < px(12.),
+        "the chip is beside the time: {chip:?} {time:?}"
+    );
 }
 
 #[gpui::test]
@@ -588,19 +586,19 @@ async fn a_file_snapshot_run_with_no_user_message_after_it_is_a_file_row(cx: &mu
             (
                 Role::User,
                 "About a".to_owned(),
-                vec!["a.md \u{b7} 4 B".to_owned()]
+                vec!["a.md, 4 B".to_owned()]
             ),
             (Role::Assistant, "Noted.".to_owned(), Vec::new()),
             (
                 Role::System,
                 String::new(),
-                vec!["a.md \u{b7} 4 B".to_owned(), "b.md \u{b7} 2 B".to_owned()]
+                vec!["a.md, 4 B".to_owned(), "b.md, 2 B".to_owned()]
             ),
         ]
     );
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.row_label(2, cx)).as_deref(),
-        Some("File")
+        Some("Attachments")
     );
     assert!(rendered(&mut visual, leak(attachment_chip_selector(2, 1))).is_some());
 }
@@ -672,10 +670,7 @@ async fn a_send_that_is_refused_puts_the_text_and_the_files_back(cx: &mut TestAp
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
 
     assert_eq!(composer_text(&view, &visual), "Summarise it");
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 10 B, 7 tokens"]);
     assert_eq!(stored_messages(&id), Vec::new());
 }
 
@@ -748,10 +743,7 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
         "a send whose prompt cannot be built stores neither the file nor the text"
     );
     assert_eq!(composer_text(&view, &visual), "Summarise it");
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["notes.md \u{b7} 10 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["notes.md, 10 B, 7 tokens"]);
 }
 
 #[gpui::test]
@@ -772,10 +764,7 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     assert!(!chat_value(&view, &visual, |chat, _| chat.thumbnail_read(0)));
     assert_eq!(
         thumbnails(&view, &visual),
-        [
-            "slow.md \u{b7} Reading\u{2026}",
-            "fast.md \u{b7} Reading\u{2026}"
-        ]
+        ["slow.md, Reading\u{2026}", "fast.md, Reading\u{2026}"]
     );
 
     focus_composer(&mut visual);
@@ -783,10 +772,7 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     assert!(thumbnail_focused(&view, &mut visual, 0));
     press(&mut visual, "delete");
 
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["fast.md \u{b7} 4 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["fast.md, 4 B, 7 tokens"]);
     assert_eq!(send_unavailable(&view, &visual), None);
 }
 
@@ -847,7 +833,7 @@ async fn enter_on_a_focused_thumbnail_opens_the_viewer_and_escape_returns_the_fo
 
     let shown = viewed(&view, &visual).expect("Enter opens the viewer");
     assert_eq!(shown.name, "notes.md");
-    assert_eq!(shown.details, "17 B \u{b7} 9 tokens");
+    assert_eq!(shown.details, "17 B, 9 tokens");
     assert_eq!(
         shown.text, "# zebra\n**zebra**",
         "the text is shown as extracted, not rendered"
@@ -929,7 +915,7 @@ async fn a_stored_chip_opens_the_viewer_with_a_token_count_and_gives_the_focus_b
     });
     let shown = viewed(&view, &visual).expect("the viewer is open");
     assert_eq!(shown.name, "notes.md");
-    assert_eq!(shown.details, "11 B \u{b7} 9 tokens");
+    assert_eq!(shown.details, "11 B, 9 tokens");
     assert_eq!(shown.text, "zebra zebra");
     press(&mut visual, "escape");
     assert!(
@@ -1005,7 +991,7 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
         viewed(&view, &visual)
             .map(|viewed| viewed.details)
             .as_deref(),
-        Some("11 B \u{b7} Counting tokens\u{2026}")
+        Some("11 B, Counting tokens\u{2026}")
     );
     drop(held_failure);
     wait_until(&mut visual, |visual| {
@@ -1013,7 +999,7 @@ async fn a_stored_chip_reads_counting_tokens_until_the_count_fails_and_then_why(
     });
     let details = viewed(&view, &visual).expect("the viewer is open").details;
     assert!(
-        details.starts_with("11 B \u{b7} Tokens not counted: ") && details.contains("500"),
+        details.starts_with("11 B, Tokens not counted: ") && details.contains("500"),
         "{details}"
     );
 }
@@ -1026,7 +1012,16 @@ async fn copy_puts_the_whole_extracted_text_on_the_clipboard(cx: &mut TestAppCon
     let (view, mut visual, _server) = open_chat_with_stored_file(cx, &runtime, &text);
 
     click(&mut visual, leak(attachment_chip_selector(0, 0)));
+    let copy = bounds_of(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR);
     click(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR);
+    assert!(
+        rendered(&mut visual, COPIED_SELECTOR).is_some(),
+        "Copy shows its check"
+    );
+    assert_eq!(
+        bounds_of(&mut visual, ATTACHMENT_VIEWER_COPY_SELECTOR),
+        copy
+    );
 
     assert_eq!(
         visual.read_from_clipboard().and_then(|item| item.text()),
@@ -1184,6 +1179,59 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
 }
 
 #[gpui::test]
+async fn the_viewers_summary_comes_under_the_text_and_moves_nothing(cx: &mut TestAppContext) {
+    the_viewers_summary_comes_under_the_text_and_moves_nothing_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn the_viewers_summary_comes_under_the_text_and_moves_nothing_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    the_viewers_summary_comes_under_the_text_and_moves_nothing_at(cx, NARROWEST);
+}
+
+fn the_viewers_summary_comes_under_the_text_and_moves_nothing_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let held = HeldSummaries::start(&runtime);
+    let (view, mut visual, _, _server) =
+        open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
+    resize(&mut visual, window);
+    open_stored_viewer(&view, &mut visual);
+    let placed = |visual: &mut VisualTestContext| {
+        [
+            ATTACHMENT_VIEWER_TEXT_SELECTOR,
+            ATTACHMENT_VIEWER_COPY_SELECTOR,
+        ]
+        .map(|selector| bounds_of(visual, selector))
+    };
+    let [text, copy] = placed(&mut visual);
+
+    wait_for_summarize_offer(&view, &mut visual);
+    draw_again(&mut visual);
+    assert_eq!(placed(&mut visual), [text, copy]);
+    let summarize = bounds_of(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    assert_eq!(summarize.center().y, copy.center().y, "in the footer row");
+    assert!(summarize.right() <= copy.left(), "{summarize:?} {copy:?}");
+    assert!(copy.bottom() <= px(window.1), "{copy:?}");
+
+    click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
+    held.release();
+    wait_for_summary(&view, &mut visual, SUMMARY);
+    draw_again(&mut visual);
+
+    assert_eq!(placed(&mut visual), [text, copy]);
+    let summary = bounds_of(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR);
+    assert!(
+        summary.top() >= text.bottom() && summary.bottom() <= copy.top(),
+        "{text:?} {summary:?} {copy:?}"
+    );
+}
+
+#[gpui::test]
 async fn regenerate_replaces_the_stored_summary_with_a_new_one(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
@@ -1270,7 +1318,7 @@ async fn a_failed_summary_shows_its_reason_and_summarize_now_tries_again(cx: &mu
     let shown = shown.expect("the failure is shown");
     assert!(
         shown.starts_with(
-            "Summary failed: The server answered with HTTP status 500: model crashed (http"
+            "Summary failed: The server failed: model crashed.\nHTTP status 500 from http"
         ),
         "{shown}"
     );
@@ -1330,6 +1378,74 @@ async fn with_condensing_off_the_viewer_has_no_summary_section(cx: &mut TestAppC
 
     assert_eq!(summary_shown(&view, &visual), (None, None));
     assert!(rendered(&mut visual, ATTACHMENT_VIEWER_SUMMARY_SELECTOR).is_none());
+}
+
+/// Whether the viewer on screen keeps nothing under the text.
+fn viewer_ends_at_its_text(visual: &mut VisualTestContext) -> bool {
+    let viewer = bounds_of(visual, ATTACHMENT_VIEWER_SELECTOR);
+    viewer.bottom() == bounds_of(visual, ATTACHMENT_VIEWER_TEXT_SELECTOR).bottom()
+}
+
+#[gpui::test]
+async fn the_viewer_keeps_no_summary_room_for_a_draft_with_no_session(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    cx.executor().allow_parking();
+    let config = Config {
+        api_url: Some(mock_backend_url(&server)),
+        ..Config::default()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    let (_files, paths) = files_on_disk(&[("notes.md", STORED_TEXT)]);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
+
+    click(&mut visual, leak(thumbnail_selector(0)));
+    draw_again(&mut visual);
+
+    assert!(viewer_ends_at_its_text(&mut visual));
+}
+
+#[gpui::test]
+async fn the_viewer_keeps_no_summary_room_without_a_connection(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let mut db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let mut session = Session::default();
+    let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
+    let file = session
+        .tree
+        .push(None, Message::new(Role::System, snapshot));
+    session.tree.push(
+        Some(file),
+        Message::new(Role::User, "About notes".to_owned()),
+    );
+    let id = generate_session_id();
+    db.insert_session(&id, &session, None)
+        .expect("session is stored");
+    drop(db);
+    let startup = launch::acquire(&Target::explicit(&dir));
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, leak(row_selector(&id)));
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| !chat.messages().is_empty())
+    });
+    draw_again(&mut visual);
+
+    open_stored_viewer(&view, &mut visual);
+    draw_again(&mut visual);
+
+    assert!(viewer_ends_at_its_text(&mut visual));
 }
 
 #[gpui::test]
@@ -1451,7 +1567,7 @@ async fn files_dragged_over_the_composer_tint_it_and_a_drop_attaches_them(cx: &m
 
     drop_files(&mut visual, composer, &paths);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(rendered(&mut visual, DROP_TO_ATTACH_SELECTOR), None);
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
@@ -1478,7 +1594,7 @@ async fn files_no_importer_reads_attach_wherever_they_are_dropped_and_any_other_
     assert_eq!(overlays(&mut visual), [true, false], "a table alone");
     drop_files(&mut visual, messages, &paths[..1]);
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["ledger.csv \u{b7} 5 B \u{b7} 8 tokens"]
+        thumbnails(&view, visual) == ["ledger.csv, 5 B, 8 tokens"]
     });
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     assert_eq!(overlays(&mut visual), [false, false], "nothing is dragged");
@@ -1629,7 +1745,7 @@ async fn attach_on_the_confirm_takes_exactly_the_pasted_text_out_and_attaches_th
     click(&mut visual, PASTE_ATTACH_SELECTOR);
 
     wait_until(&mut visual, |visual| {
-        thumbnails(&view, visual) == ["notes.md \u{b7} 11 B \u{b7} 9 tokens"]
+        thumbnails(&view, visual) == ["notes.md, 11 B, 9 tokens"]
     });
     assert_eq!(composer_text(&view, &visual), "See ");
     assert_eq!(paste_confirm(&view, &visual), None);
@@ -1972,7 +2088,7 @@ async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
 
     assert_eq!(
         thumbnails(&view, &visual),
-        ["first.md \u{b7} 6 B \u{b7} 7 tokens"],
+        ["first.md, 6 B, 7 tokens"],
         "the file dropped first is kept though it was read last"
     );
     assert_eq!(
@@ -2070,10 +2186,7 @@ async fn a_per_message_limit_changed_in_settings_holds_the_next_files_attached(
         refusals(&view, &visual),
         ["Attachments would total 1.2 KB; the limit per message is 1.0 KB"]
     );
-    assert_eq!(
-        thumbnails(&view, &visual),
-        ["one.md \u{b7} 6 B \u{b7} 7 tokens"]
-    );
+    assert_eq!(thumbnails(&view, &visual), ["one.md, 6 B, 7 tokens"]);
 }
 
 #[gpui::test]
@@ -2110,7 +2223,8 @@ async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, PROMPT);
     keys(&mut visual, filter_shortcut());
-    keys(&mut visual, "escape");
+    // The first empties the search.
+    keys(&mut visual, "escape escape");
     assert!(!dialog_open(&mut visual), "Settings closes");
 
     open_stored_viewer(&view, &mut visual);
@@ -2151,7 +2265,7 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         chat_value(&view, visual, |chat, _| {
-            chat.drawn_writing_status() == Some("Condensing conversation\u{2026}")
+            chat.drawn_writing_status() == Some("Condensing the session\u{2026}")
         })
     });
     click(&mut visual, STOP_SELECTOR);
@@ -2168,4 +2282,156 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
         .filter(|prompt| prompt.starts_with(FILE_REQUEST_START))
         .count();
     assert_eq!(file_requests, 1);
+}
+
+#[gpui::test]
+async fn a_long_name_is_cut_and_the_token_count_beside_it_never_is(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    resize(&mut visual, NARROWEST);
+    let name = format!("{}.md", "very-long-name-".repeat(8));
+    let (_files, paths) = files_on_disk(&[(&name, "zebra"), ("a.md", "zebra")]);
+
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            == [
+                format!("{name}, 5 B, 8 tokens"),
+                "a.md, 5 B, 8 tokens".to_owned(),
+            ]
+    });
+    draw_again(&mut visual);
+
+    let chip = bounds_of(&mut visual, "chat-attachment-0");
+    let count = bounds_of(&mut visual, "chat-attachment-0-count");
+    let short = bounds_of(&mut visual, "chat-attachment-1-count");
+    assert_eq!(count.size, short.size);
+    assert!(
+        count.left() > chip.left() && count.right() <= chip.right(),
+        "{count:?} {chip:?}"
+    );
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let (before, after) = (chip.left() - card.left(), card.right() - chip.right());
+    assert!(after >= before, "{chip:?} {card:?}");
+}
+
+#[gpui::test]
+async fn a_refused_files_line_goes_when_its_dismiss_button_is_pressed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (dir, paths) = files_on_disk(&[("one.bin", ""), ("two.bin", "")]);
+    for path in &paths {
+        std::fs::write(path, [0xff, 0xfe, 0x00]).expect("binary file is written");
+    }
+    type_message(&mut visual, "Keep me");
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| refusals(&view, visual).len() == 2);
+    draw_again(&mut visual);
+    let second = refusals(&view, &visual)[1].clone();
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let dismissals = spoken(&mut visual, "Button")
+        .into_iter()
+        .filter(|(name, _)| name == "Dismiss")
+        .count();
+    assert_eq!(dismissals, 2);
+
+    click(&mut visual, "chat-attach-refusal-dismiss-0");
+
+    assert_eq!(refusals(&view, &visual), [second]);
+    let shorter = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert!(
+        shorter.size.height < card.size.height,
+        "{shorter:?} {card:?}"
+    );
+    assert_eq!(composer_text(&view, &visual), "Keep me");
+    drop(dir);
+}
+
+#[gpui::test]
+async fn many_files_scroll_inside_the_card_which_keeps_send_in_the_window(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    for window in [NARROWEST, WIDE] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+        resize(&mut visual, window);
+        let names: Vec<String> = (0..30).map(|number| format!("file-{number}.md")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+        let (_files, mut paths) = files_on_disk(&files);
+        let (_binary, binary) = files_on_disk(&[("last.bin", "")]);
+        std::fs::write(&binary[0], [0xff, 0xfe, 0x00]).expect("binary file is written");
+        paths.extend(binary);
+
+        attach(&mut visual, &paths);
+        wait_until(&mut visual, |visual| {
+            thumbnails(&view, visual).len() == 30 && refusals(&view, visual).len() == 1
+        });
+        settle_stored_work(&mut visual);
+        draw_again(&mut visual);
+
+        let files = bounds_of(&mut visual, "composer-files");
+        assert!(files.size.height <= px(130.), "{window:?} {files:?}");
+        let send = bounds_of(&mut visual, SEND_SELECTOR);
+        assert!(send.bottom() <= px(window.1), "{window:?} {send:?}");
+        let refusal = bounds_of(&mut visual, ATTACH_REFUSAL_SELECTOR);
+        assert!(
+            refusal.top() >= files.top() && refusal.bottom() <= files.bottom(),
+            "{window:?} the new refusal is in view: {refusal:?} {files:?}"
+        );
+
+        focus_composer(&mut visual);
+        press(&mut visual, "tab");
+        draw_again(&mut visual);
+        draw_again(&mut visual);
+        assert!(thumbnail_focused(&view, &mut visual, 0), "{window:?}");
+        let first = bounds_of(&mut visual, "chat-attachment-0");
+        assert!(
+            first.top() >= files.top() && first.bottom() <= files.bottom(),
+            "{window:?} the focused file is in view: {first:?} {files:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_files_room_shows_a_refusal_once_as_it_comes_and_once_as_reading_ends(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, server) = open_counting_chat(cx, &runtime, &[]);
+    resize(&mut visual, NARROWEST);
+    let counted = ResponseTemplate::new(200).set_body_json(json!({ "tokens": vec![0; 9] }));
+    let held_count = hold_tokenizer(&runtime, &server, "slow", counted);
+    let (files, mut paths) = files_on_disk(&[("slow.md", "slow words")]);
+    paths.extend((0..12).map(|number| files.path().join(format!("gone-{number}.md"))));
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| refusals(&view, visual).len() == 12);
+    draw_again(&mut visual);
+    let room = bounds_of(&mut visual, "composer-files");
+    let last_is_shown = |visual: &mut VisualTestContext| {
+        bounds_of(visual, "chat-attach-refusal-dismiss-11").bottom() <= room.bottom()
+    };
+    assert!(last_is_shown(&mut visual), "a new refusal is in view");
+
+    visual.simulate_event(gpui::ScrollEvent {
+        position: room.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1000.))),
+        ..gpui::ScrollEvent::default()
+    });
+    for _ in 0..2 {
+        view.read_with(&visual, |view, _| view.chat().clone())
+            .update(&mut visual, |_, cx| cx.notify());
+        draw_again(&mut visual);
+    }
+
+    assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
+    let first = bounds_of(&mut visual, "chat-attachment-0");
+    assert!(first.top() >= room.top(), "the user scrolled up: {first:?}");
+    drop(held_count);
+    wait_until(&mut visual, |visual| {
+        !thumbnails(&view, visual)[0].contains("Reading")
+    });
+    draw_again(&mut visual);
+    assert!(last_is_shown(&mut visual), "reading ended");
 }

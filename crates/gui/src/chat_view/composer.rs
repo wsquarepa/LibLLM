@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
-    InteractiveElement as _, MouseButton, ParentElement as _, Pixels,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -16,16 +16,23 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::{floating_layer, note_element};
+use super::attach::docked_files_height;
+use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element, note_room};
+use super::steering::who_speaks_least_height;
 use super::{
-    Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, ChatView, PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR,
-    RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    Answerer, Asked, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
+    PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought, TurnState,
+    UNANSWERED_SELECTOR, WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
-use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, SECONDARY_SIZE};
+use crate::startup::MIN_WINDOW_HEIGHT;
+use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, HEADING_SIZE, SECONDARY_SIZE};
 
+/// What the line over the composer says of a last message that no reply follows.
+const NO_REPLY_YET: &str = "No reply yet";
+const CARD_BORDER: Pixels = px(1.);
 const CARD_RADIUS: Pixels = px(16.);
 const CARD_SHADOW_OFFSET_Y: Pixels = px(1.);
 /// GPUI takes a shadow's blur as the Gaussian's deviation, half of the design's 3 px radius.
@@ -37,6 +44,17 @@ const BODY_PADDING_X: Pixels = px(16.);
 /// The text field's size, whose own padding the body's padding makes up to the design's.
 const FIELD_SIZE: Size = Size::Small;
 const TYPED_LINE_HEIGHT: Pixels = px(21.);
+/// How many lines high the text of the start screen's card is in the smallest window, which has
+/// room for no more.
+const START_MIN_ROWS: usize = 3;
+/// The same in a window with room to spare.
+const START_MAX_ROWS: usize = 5;
+/// How many of those lines the files of a draft take.
+const START_FILE_ROWS: usize = 2;
+/// Names the room of the card that holds the files of the draft.
+const FILES_SELECTOR: &str = "composer-files";
+/// Names the line under the composer while it is the reason Enter did nothing.
+const REFUSED_HINT_ID: &str = "chat-refused-hint";
 const FOOTER_MIN_HEIGHT: Pixels = px(40.);
 const FOOTER_PADDING: Pixels = px(8.);
 const FOOTER_GAP: Pixels = px(4.);
@@ -51,7 +69,6 @@ const STATUS_PADDING_X: Pixels = px(6.);
 const STATUS_PADDING_BOTTOM: Pixels = px(8.);
 const STATUS_GAP: Pixels = px(6.);
 const STATUS_LINE_HEIGHT: Pixels = px(16.);
-const STATUS_DOT_SIZE: Pixels = px(6.);
 /// Two lines of words. What this is over [`STATUS_HEIGHT`] is less than a row keeps empty under
 /// its text.
 const FAILURE_HEIGHT: Pixels = px(36.);
@@ -69,8 +86,65 @@ const COMPOSER_GAP: Pixels = px(6.);
 const FAILURE_REPORT_TITLE: &str = "What went wrong";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
-/// What the placeholder says after naming the character.
-const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+/// What the empty composer of a group says, where `@` chooses who replies.
+const GROUP_PLACEHOLDER: &str = "Message, or @ to choose who replies";
+
+/// The height of the start screen's card, whatever it holds.
+pub(super) fn start_card_height(window: &Window) -> Pixels {
+    BODY_PADDING_TOP
+        + start_rows(window) * TYPED_LINE_HEIGHT
+        + BODY_PADDING_BOTTOM
+        + FOOTER_MIN_HEIGHT
+        + CARD_BORDER * 2.
+}
+
+/// How many lines high the text of the start screen's card is. Half of any window height over the
+/// minimum is below the centre, and a line is added for each that fits there.
+fn start_rows(window: &Window) -> usize {
+    let extra = (window.viewport_size().height - px(MIN_WINDOW_HEIGHT)).max(px(0.)) / 2.;
+    let additional = (extra / TYPED_LINE_HEIGHT).floor() as usize;
+    (START_MIN_ROWS + additional).min(START_MAX_ROWS)
+}
+
+/// A line over the composer that offers something: `text`, which takes the room, and `button`,
+/// named by its selector.
+fn line_with_button(text: impl IntoElement, button: Option<(&'static str, Button)>) -> Div {
+    h_flex()
+        .h(FAILURE_HEIGHT)
+        .px(STATUS_PADDING_X)
+        .pb(FAILURE_PADDING_BOTTOM)
+        .gap(STATUS_GAP)
+        .child(text)
+        .children(button.map(|(selector, button)| {
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| selector.to_owned())
+                .child(button)
+        }))
+}
+
+fn headline() -> Div {
+    div().text_center().pb(BODY_PADDING_TOP).child(
+        div()
+            .id(NO_SESSION_SELECTOR)
+            .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
+            .role(gpui::Role::Heading)
+            .aria_label(NO_SESSION)
+            .text_size(HEADING_SIZE)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(NO_SESSION),
+    )
+}
+
+fn choose_character(cx: &Context<ChatView>) -> Div {
+    h_flex().justify_center().child(
+        Button::new(START_CHARACTER_SELECTOR)
+            .debug_selector(|| START_CHARACTER_SELECTOR.to_owned())
+            .ghost()
+            .label(CHOOSE_CHARACTER_LABEL)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatViewEvent::ChooseCharacter))),
+    )
+}
 
 /// `number` with a comma before every group of three digits but the first.
 pub(super) fn thousands_separated(number: usize) -> String {
@@ -128,20 +202,24 @@ impl ChatView {
         if self.open.summarizing {
             return Some([String::new(), CONDENSING_STATUS.to_owned()]);
         }
-        let seconds = cx
+        let elapsed = cx
             .background_executor()
             .now()
-            .saturating_duration_since(running.started_at)
-            .as_secs();
+            .saturating_duration_since(running.started_at);
+        let waited = duration_label(elapsed.as_secs());
         if running.draft.is_none() && self.answerer() == Answerer::Cast {
-            let choosing = format!("Choosing who speaks\u{2026} {seconds}s");
+            let choosing = format!("Choosing who speaks\u{2026} {waited}");
             return Some([String::new(), choosing]);
         }
         let authors = &self.shown()?.authors;
         let writer = authors.author(Role::Assistant, self.draft_speaker());
+        let thinking = running.draft.as_ref().is_some_and(|draft| {
+            matches!(draft.thought, Thought::Thinking) && !draft.reasoning.is_empty()
+        });
+        let doing = if thinking { "thinking" } else { "writing" };
         Some([
             writer.name.to_owned(),
-            format!(" is writing\u{2026} {seconds}s"),
+            format!(" is {doing}\u{2026} {waited}"),
         ])
     }
 
@@ -172,10 +250,13 @@ impl ChatView {
         }
     }
 
-    /// What the empty composer says, in a session with a character or in one without.
+    /// What the empty composer says: in a group how to choose who replies, and otherwise how to
+    /// run a command, after naming the session's character if it has one.
     pub fn composer_placeholder(&self) -> String {
-        let hints = self.addressee().map_or("", |_| PLACEHOLDER_HINTS);
-        format!("{}\u{2026}{hints}", self.composer_name())
+        match self.answerer() {
+            Answerer::Cast => GROUP_PLACEHOLDER.to_owned(),
+            Answerer::Solo => format!("{}, or / for commands", self.composer_name()),
+        }
     }
 
     /// Whether the composer's round button, Send or Stop, has the keyboard focus.
@@ -198,7 +279,7 @@ impl ChatView {
             // What the chat is at may have changed while the Macro was looked up.
             Ok(text) => match self.submitting(invocation, cx) {
                 Ok(_) => self.send_message(text, None, window, cx),
-                Err(blocked) => self.refuse(blocked, cx),
+                Err(blocked) => self.refuse_enter(blocked, cx),
             },
             Err(error) => self.show_note(error_chain(error.as_ref()), cx),
         }
@@ -210,52 +291,135 @@ impl ChatView {
     /// while a reply runs. The open drawer floats on the card's top edge, over those lines and the
     /// docked banner; otherwise the "Who speaks next?" banner floats over them, where the list keeps
     /// room for it under the last message. The note floats on top of either.
+    ///
+    /// A docked banner and files can leave the list less than all this needs. What floats then
+    /// reaches down over the docked banner, and never up over the title bar. The question
+    /// covers none of the banner or takes its place. Room for a note over the question counts
+    /// whether or not one is shown, so that a note moves nothing. Without the question a note may
+    /// cover the lines.
+    ///
+    /// On the start screen the headline stands on the card, and everything said over the card floats
+    /// on the headline, up to the chat pane's top.
     pub(super) fn composer_area(
         &mut self,
-        unavailable: Option<Div>,
+        mut unavailable: Option<Stateful<Div>>,
         docked: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.keep_up_with_refusals(cx);
+        let start = self.on_start_screen();
+        let list = self.list_bounds;
+        let room_over_card = list
+            .zip(self.card_top.get())
+            .map(|(list, card_top)| card_top - list.top());
         let status = self.writer_and_activity(cx);
         self.drawn_status = status.as_ref().map(|parts| parts.concat());
-        let list = self.list_bounds;
         let background = cx.theme().background;
-        // A docked banner can leave the list less than the line's height, as the list was last
-        // painted. The line then covers the top of the banner, not the title bar.
-        let over_list = |line: Div, height: Pixels| {
-            let missing = list.map_or(px(0.), |list| (height - list.size.height).max(px(0.)));
-            floating_layer().mb(-missing).bg(background).child(line)
+        let failure = self.failure_line(cx).or_else(|| self.unanswered_line(cx));
+        let lines = self.floating_line_height(cx);
+        let drawer = self.drawer_element(cx);
+        let question = (!start && drawer.is_none())
+            .then(|| self.who_speaks_next_banner(cx))
+            .flatten();
+        // All of its names, up to the card's top edge, past which they scroll.
+        let question_least = question.as_ref().map_or(px(0.), |_| {
+            let most = room_over_card.map_or(Pixels::MAX, |room| room - lines - note_room());
+            self.open
+                .who_speaks_room
+                .min(most)
+                .max(who_speaks_least_height())
+        });
+        // As the list was last painted.
+        let reach_of =
+            |needed: Pixels| list.map_or(px(0.), |list| (needed - list.size.height).max(px(0.)));
+        let lacking = reach_of(lines + question_least + note_room());
+        // Then the question takes the docked banner's place, because what showed of that would read
+        // as part of the question. It keeps its room, so that no message moves.
+        let replaces_docked = question.is_some() && lacking > px(0.);
+        let docked_height = room_over_card
+            .zip(list)
+            .map_or(px(0.), |(room, list)| room - list.size.height);
+        let reach = if lacking > px(0.) {
+            lacking.max(docked_height)
+        } else {
+            lacking
         };
-        let status = status.map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
-        let failure = self
-            .failure_line(cx)
-            .map(|line| over_list(line, FAILURE_HEIGHT));
-        let edit_line = self.composer_edit_line(cx);
-        let note = self
+        // Alone, the lines leave the docked banner all they can of it.
+        let lines_reach = if question.is_some() {
+            reach
+        } else {
+            reach_of(lines)
+        };
+        let over_list = |line: Div, under: Pixels| {
+            floating_layer()
+                .mb(under - lines_reach)
+                .bg(background)
+                .child(line)
+        };
+        let under = self.edit_line_height();
+        let status = status.map(|status| over_list(self.status_line(status, cx), under));
+        let edit_line = self
+            .composer_edit_line(cx)
+            .map(|line| over_list(line, px(0.)));
+        let mut note = self
             .open
             .note
             .as_ref()
             .map(|note| note_element(note.text.clone(), cx));
-        let (over_messages, over_card) = if let Some(drawer) = self.drawer_element(cx) {
-            // The drawer answers what the banner asks, so it takes the banner's place while open.
-            // It reaches as far as the chat pane's top, as the card was last painted.
-            let room = list.zip(self.card_top.get());
+        let over_card = drawer.map(|drawer| {
+            // The drawer takes the banner's place and reaches up to the chat pane's top.
+            floating_layer()
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
+                .children(note.take())
+                .child(drawer)
+        });
+        let (over_messages, failure) = if start {
+            let said: Vec<AnyElement> = note
+                .map(|note| note.flex_shrink_0().into_any_element())
+                .into_iter()
+                .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
+                .chain(self.refusal_list(cx).map(|list| {
+                    list.flex_shrink_0()
+                        .gap(BANNER_GAP)
+                        .px(STATUS_PADDING_X)
+                        .into_any_element()
+                }))
+                .collect();
             let layer = floating_layer()
-                .when_some(room, |layer, (list, card_top)| {
-                    layer.max_h(card_top - list.top())
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
+                .when(!said.is_empty(), |layer| {
+                    // In a short pane these scroll, so the headline keeps its place on the card.
+                    layer.child(
+                        v_flex()
+                            .id("start-said")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.rooms.said)
+                            .gap(BANNER_GAP)
+                            .children(said),
+                    )
                 })
-                .children(note)
-                .child(drawer);
-            (None, Some(layer))
+                .children(unavailable.take())
+                .child(headline().flex_shrink_0());
+            (Some(layer), None)
         } else {
-            let banner = self.who_speaks_next_banner(cx);
-            let shown = note.is_some() || banner.is_some();
+            let shown = note.is_some() || question.is_some();
+            let room = list.map(|list| list.size.height + reach - lines);
             let layer = floating_layer()
-                .mb(self.floating_line_height())
-                .children(note)
-                .children(banner);
-            (shown.then_some(layer), None)
+                .mb(lines - reach)
+                .when_some(room, |layer, room| layer.max_h(room))
+                .children(note.map(|note| note.min_h_0().overflow_y_scroll()))
+                .children(question.map(|question| {
+                    // The names scroll in what the note's room leaves.
+                    question
+                        .flex_shrink_0()
+                        .when_some(room, |question, room| question.max_h(room - note_room()))
+                }));
+            (
+                shown.then_some(layer),
+                failure.map(|line| over_list(line, under)),
+            )
         };
         let card_top = self.card_top.clone();
         v_flex()
@@ -263,30 +427,90 @@ impl ChatView {
             .child(
                 v_flex()
                     .relative()
-                    .children(over_messages)
                     .children(unavailable)
-                    .children(docked)
+                    .children(
+                        docked.map(|docked| {
+                            div().when(replaces_docked, Styled::invisible).child(docked)
+                        }),
+                    )
                     .children(status)
                     .children(failure)
                     .children(edit_line)
+                    // After the docked banner, so that it is drawn over what it covers of it.
+                    .children(over_messages)
                     .child(
                         v_flex()
                             .relative()
                             .on_children_prepainted(move |bounds, _, _| {
                                 card_top.set(bounds.first().map(|bounds| bounds.top()));
                             })
-                            .child(self.composer_card(cx))
+                            .child(self.composer_card(window, cx))
                             .children(over_card),
                     ),
             )
             .child(self.context_strip_row(window, cx))
+            .when(start, |area| area.child(choose_character(cx)))
     }
 
-    /// The height of the line over the composer, which the banner and the note stand clear of.
-    fn floating_line_height(&self) -> Pixels {
-        if self.open.failure.is_some() {
+    /// The line that asks for the reply to the last message, when that is the user's and nothing
+    /// is going to answer it: nothing runs or failed, and a reply could be asked for now. It is
+    /// read from the state, so it is there again after a restart or a change of session.
+    fn unanswered_line(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.is_unanswered(cx) {
+            return None;
+        }
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(SECONDARY_SIZE)
+            .text_color(cx.theme().muted_foreground)
+            .child(NO_REPLY_YET);
+        let retry = (RETRY_SELECTOR, Self::last_reply_button("Retry", cx));
+        Some(line_with_button(text, Some(retry)).debug_selector(|| UNANSWERED_SELECTOR.to_owned()))
+    }
+
+    /// The button that asks for the reply to the last message.
+    fn last_reply_button(label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new(RETRY_SELECTOR)
+            .label(label)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.begin(Asked::LastReply, window, cx);
+            }))
+    }
+
+    /// Whether the line that says there is no reply is the one over the composer. A failure's line
+    /// stands there instead.
+    fn is_unanswered(&self, cx: &App) -> bool {
+        self.open.failure.is_none() && self.awaits_reply(cx)
+    }
+
+    /// Whether the last message is the user's and nothing is going to answer it.
+    fn awaits_reply(&self, cx: &App) -> bool {
+        matches!(self.open.turn, TurnState::Idle)
+            && self.composer_edit.is_none()
+            && self.who_speaks_next().is_none()
+            && self
+                .messages()
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+            && self.holds_request(cx).is_none()
+    }
+
+    /// The height of the lines over the composer, the edit's under the one about the reply,
+    /// which the banner and the note stand clear of.
+    fn floating_line_height(&self, cx: &App) -> Pixels {
+        let about_the_reply = if self.open.failure.is_some() || self.is_unanswered(cx) {
             FAILURE_HEIGHT
         } else if self.drawn_status.is_some() {
+            STATUS_HEIGHT
+        } else {
+            px(0.)
+        };
+        about_the_reply + self.edit_line_height()
+    }
+
+    fn edit_line_height(&self) -> Pixels {
+        if self.composer_edit.is_some() {
             STATUS_HEIGHT
         } else {
             px(0.)
@@ -298,7 +522,25 @@ impl ChatView {
         self.file_drag_over_composer
     }
 
-    fn composer_card(&self, cx: &mut Context<Self>) -> Div {
+    /// The docked card grows with what it holds. The start screen's has one height, where the text
+    /// and the files scroll.
+    fn composer_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let start = self.on_start_screen();
+        let paste = self.paste_row(cx);
+        let refusals = if start { None } else { self.refusal_list(cx) };
+        let attachments = self.attachment_area(refusals, cx);
+        let rows = if !start {
+            DOCKED_ROWS
+        } else {
+            let holds_files = paste.is_some() || attachments.is_some();
+            let rows = start_rows(window) - if holds_files { START_FILE_ROWS } else { 0 };
+            (rows, rows)
+        };
+        if self.composer_rows != rows {
+            self.composer_rows = rows;
+            self.composer
+                .update(cx, |input, cx| input.set_auto_grow(rows.0, rows.1, cx));
+        }
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let shadow = BoxShadow::new(
@@ -310,11 +552,12 @@ impl ChatView {
         let card = v_flex()
             .debug_selector(|| COMPOSER_CARD_SELECTOR.to_owned())
             .bg(background)
-            .border_1()
+            .border(CARD_BORDER)
             .border_color(border)
             .rounded(CARD_RADIUS)
             .overflow_hidden()
             .shadow(vec![shadow])
+            .when(start, |card| card.h(start_card_height(window)))
             // Escape from anywhere in the card, the text or a file, cancels an edit open in it.
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.is_editing_in_composer() {
@@ -333,9 +576,27 @@ impl ChatView {
                     }
                 }),
             )
-            .child(self.composer_body(cx))
-            .children(self.paste_row(cx))
-            .children(self.attachment_area(cx))
+            .child(self.composer_body(cx).when(start, |body| body.flex_1()))
+            .map(|card| {
+                // The start screen's card has one height, where the offer to attach a long paste
+                // scrolls with the files.
+                let (over_files, among_files, most) = if start {
+                    (None, paste, START_FILE_ROWS * TYPED_LINE_HEIGHT)
+                } else {
+                    (paste, None, docked_files_height())
+                };
+                card.children(over_files).child(
+                    v_flex()
+                        .id(FILES_SELECTOR)
+                        .debug_selector(|| FILES_SELECTOR.to_owned())
+                        .flex_shrink_0()
+                        .max_h(most)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.rooms.files)
+                        .children(among_files)
+                        .children(attachments),
+                )
+            })
             .child(self.composer_footer(cx));
         self.with_drop_prompt(card, cx)
     }
@@ -446,7 +707,7 @@ impl ChatView {
         } else {
             theme.muted_foreground
         };
-        let disabled_fill = theme.foreground;
+        let disabled_fill = theme.secondary;
         let button = self
             .round_button(SEND_SELECTOR)
             .primary()
@@ -501,38 +762,39 @@ impl ChatView {
             .child(button)
     }
 
-    /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
-    /// again.
+    /// Why the last request gave no whole reply, or what the user did failed, with a Retry when a
+    /// reply can be asked for: the one that failed, else the one the last message still waits
+    /// for. While the reply on screen is not saved, its Save stands there instead: a new reply
+    /// would take that one's place.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.open.failure.as_ref()?;
-        let retry = failure.retry.as_ref().map(|_| {
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| RETRY_SELECTOR.to_owned())
-                .child(
-                    Button::new(RETRY_SELECTOR)
-                        .label("Retry")
-                        .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx))),
-                )
-        });
-        Some(
-            h_flex()
-                .h(FAILURE_HEIGHT)
-                .px(STATUS_PADDING_X)
-                .pb(FAILURE_PADDING_BOTTOM)
-                .gap(STATUS_GAP)
-                .child(
-                    summed_up_line(
-                        CHAT_ERROR_SELECTOR,
-                        FAILURE_REPORT_TITLE,
-                        failure.reason.clone(),
-                        failure.report.clone(),
-                        Tone::Failed,
-                    )
-                    .two_lines(),
-                )
-                .children(retry),
+        let button = if self.is_draft_unsaved() {
+            let save = Button::new(SAVE_UNSAVED_SELECTOR)
+                .label("Save")
+                .disabled(self.open.turn.is_saving_reply() || self.open.condensing.is_some())
+                .on_click(cx.listener(|view, _, _, cx| view.save_unsaved_reply(cx)));
+            Some((SAVE_UNSAVED_SELECTOR, save))
+        } else if failure.retry.is_some() {
+            let retry = Button::new(RETRY_SELECTOR)
+                .label("Retry")
+                .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx)));
+            Some((RETRY_SELECTOR, retry))
+        } else {
+            // The failure may be of something else, such as a fork, which this does not repeat.
+            self.awaits_reply(cx).then(|| {
+                let retry = Self::last_reply_button("Retry reply", cx);
+                (RETRY_SELECTOR, retry)
+            })
+        };
+        let reason = summed_up_line(
+            CHAT_ERROR_SELECTOR,
+            FAILURE_REPORT_TITLE,
+            failure.reason.clone(),
+            failure.report.clone(),
+            Tone::Failed,
         )
+        .two_lines();
+        Some(line_with_button(reason, button))
     }
 
     fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {
@@ -547,13 +809,6 @@ impl ChatView {
             .text_size(SECONDARY_SIZE)
             .line_height(STATUS_LINE_HEIGHT)
             .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .size(STATUS_DOT_SIZE)
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(theme.success),
-            )
             .child(
                 h_flex()
                     .min_w_0()
@@ -605,8 +860,24 @@ impl ChatView {
                     .truncate()
                     .text_right()
                     .debug_selector(|| SEND_HINT_SELECTOR.to_owned())
-                    .child(self.enter_hint(window, cx)),
+                    .child(self.hint_line(window, cx)),
             )
+    }
+
+    /// What Enter does, or, as an alert in the warning colour, why it just did nothing.
+    fn hint_line(&self, window: &Window, cx: &App) -> AnyElement {
+        let hint = self.enter_hint(window, cx);
+        if self.open.refused.as_ref() != Some(&hint) {
+            return hint.into_any_element();
+        }
+        div()
+            .id(REFUSED_HINT_ID)
+            .role(gpui::Role::Alert)
+            .aria_label(hint.clone())
+            .truncate()
+            .text_color(cx.theme().warning)
+            .child(hint)
+            .into_any_element()
     }
 }
 

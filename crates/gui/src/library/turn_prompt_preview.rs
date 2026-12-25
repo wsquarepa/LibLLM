@@ -24,6 +24,7 @@ use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_c
 
 pub const TURN_PROMPT_PREVIEW_SELECTOR: &str = "turn-prompt-preview";
 pub const TURN_PROMPT_PREVIEW_SOURCE_SELECTOR: &str = "turn-prompt-preview-source";
+pub const TURN_PROMPT_PREVIEW_TEXT_SELECTOR: &str = "turn-prompt-preview-text";
 pub const TURN_PROMPT_PREVIEW_TOKENS_SELECTOR: &str = "turn-prompt-preview-tokens";
 
 const CURRENT_CHAT_LABEL: &str = "Current session";
@@ -219,6 +220,8 @@ impl TurnPromptPreviewPane {
             .preview()
             .map(|preview| token_count(preview.tokens.count));
         h_flex()
+            // The height of the select, which only the first render may bring.
+            .when(self.select.is_some(), |header| header.min_h_8())
             .gap_2()
             .justify_between()
             .child(
@@ -248,26 +251,29 @@ impl TurnPromptPreviewPane {
                 .into_any_element(),
             Some(Ok(preview)) => {
                 let (text, preset) = visible_whitespace(preview.segments.segments());
+                // The accent all but vanishes on a light page; the secondary fill shows on both.
                 let tint = HighlightStyle {
-                    color: Some(theme.accent_foreground),
-                    background_color: Some(theme.accent),
+                    color: Some(theme.foreground),
+                    background_color: Some(theme.secondary),
                     ..HighlightStyle::default()
                 };
                 let highlights = preset.into_iter().map(|range| (range, tint));
-                StyledText::new(text)
-                    .with_highlights(highlights)
+                // Only the prompt is in the code font, where its drawn whitespace lines up.
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(StyledText::new(text).with_highlights(highlights))
                     .into_any_element()
             }
         };
         div()
-            .id("turn-prompt-preview-text")
+            .id(TURN_PROMPT_PREVIEW_TEXT_SELECTOR)
+            .debug_selector(|| TURN_PROMPT_PREVIEW_TEXT_SELECTOR.to_owned())
             .min_h_0()
             .overflow_y_scroll()
             .p_2()
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .font_family(theme.mono_font_family.clone())
             .text_sm()
             .child(body)
     }

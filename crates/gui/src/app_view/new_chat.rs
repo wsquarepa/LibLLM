@@ -11,7 +11,7 @@ use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::modals::Modal;
-use super::sessions::{Opening, SessionWrite};
+use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::PRESETS_UNLISTED;
@@ -145,13 +145,6 @@ impl AppView {
                         view.create_chosen_chat(&wizard, chosen.clone(), window, cx);
                     });
                 }
-                WizardEvent::StartWithoutCharacter => {
-                    let wizard = wizard.clone();
-                    view.leave_session(window, cx, move |view, window, cx| {
-                        view.close_new_chat(&wizard, window, cx);
-                        view.create_session(cx);
-                    });
-                }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
                 WizardEvent::CreateCharacter => view.open_new_character(cx),
                 WizardEvent::NewSamplingPreset => {
@@ -208,7 +201,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_new_chat(wizard, window, cx);
-        self.show_sessions(Opening::Session(id), cx);
+        self.show_session_from_start(id, cx);
     }
 
     /// Closes `wizard` for the chat it led to, unless it was cancelled while the chat was being

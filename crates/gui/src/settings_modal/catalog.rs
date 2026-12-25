@@ -1,5 +1,6 @@
 //! What Settings offers: its sections, the rows each one holds and which rows a search keeps.
 
+use adamantine_app::chat::failure::UrlSetting;
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
@@ -70,17 +71,34 @@ impl Section {
     }
 }
 
+/// `text` with its first letter in upper case.
+pub(super) fn sentence_case(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect()
+}
+
+/// The heading over the authentication rows, which also names their select, titled "Method".
+pub(super) const AUTHENTICATION_HEADING: &str = "Authentication";
+/// The heading over what makes, checks and replaces backups.
+pub(super) const BACKUPS_HEADING: &str = "Backups";
+pub(super) const BACKUP_POINTS_HEADING: &str = "Backup points";
+
 /// What "Require OS sign-in to unlock" says it does: the check this platform runs, and that it
 /// stops this app only, not other programs that read the credential store (ADR-0026).
 #[cfg(target_os = "macos")]
 const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Touch ID or your Mac password before using the \
-    remembered key. Stops use of this app, not other programs that can read your keychain.";
+    remembered key. Other programs can still read your keychain.";
 #[cfg(windows)]
 const OS_SIGN_IN_DESCRIPTION: &str = "Asks for Windows Hello before using the remembered key. \
-    Stops use of this app, not other programs that can read your saved credentials.";
+    Other programs can still read your saved credentials.";
 #[cfg(not(any(target_os = "macos", windows)))]
-const OS_SIGN_IN_DESCRIPTION: &str = "Asks polkit before using the remembered key. Stops use of \
-    this app, not other programs that can read your keyring.";
+const OS_SIGN_IN_DESCRIPTION: &str = "Asks you to sign in to your system before using the \
+    remembered key. Other programs can still read your keyring.";
 
 /// One setting, or one action, as a line of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,28 +153,28 @@ impl Row {
             Row::DefaultPreset(PresetKind::Instruct) => "Instruct preset",
             Row::DefaultPreset(PresetKind::Context) => "Context preset",
             Row::DefaultPreset(PresetKind::Reasoning) => "Reasoning preset",
-            Row::ServerTemplateMatch => "Server template match",
+            Row::ServerTemplateMatch => "When the server's template matches another preset",
             Row::DismissedTemplates => "Dismissed template suggestions",
             Row::FilesEnabled => "Allow attachments",
             Row::Number(NumberSetting::PerFileBytes) => "Per-file limit (KB)",
             Row::Number(NumberSetting::PerMessageBytes) => "Per-message limit (KB)",
             Row::Prompt(PromptKind::File) => "File summary prompt",
             Row::Number(NumberSetting::ContextSize) => "Context size",
-            Row::CondensingEnabled => "Condense long conversations",
+            Row::CondensingEnabled => "Condense long sessions",
             Row::Number(NumberSetting::TriggerPercent) => "Condense at % of context",
             Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
-            Row::SummaryApiUrl => "Summary API URL",
-            Row::Prompt(PromptKind::Conversation) => "Conversation summary prompt",
+            Row::SummaryApiUrl => UrlSetting::SummaryApi.title(),
+            Row::Prompt(PromptKind::Conversation) => "Session summary prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
             Row::OsSignIn => "Require OS sign-in to unlock",
             Row::BackUpNow => "Back up now",
-            Row::Verify => "Verify",
+            Row::Verify => "Check backups",
             Row::RebuildIndex => "Rebuild index",
-            Row::ReplaceDatabase => "Replace database from file…",
-            Row::ExportDatabase => "Export database…",
+            Row::ReplaceDatabase => "Replace database",
+            Row::ExportDatabase => "Export database",
             Row::BackupPoints => "Backup points",
             Row::BackupsEnabled => "Automatic backups",
             Row::Number(NumberSetting::KeepAllDays) => "Keep all (days)",
@@ -169,15 +187,20 @@ impl Row {
         }
     }
 
-    /// The heading of the group this row belongs to. The rows of a group are next to each other
-    /// in their section.
-    pub(super) fn heading(self) -> &'static str {
-        match self {
-            Row::SendWithEnter | Row::ShowThinking | Row::DefaultPersona => "Sessions",
-            Row::Theme | Row::ChatWidth => "Look and layout",
-            Row::ApiUrl => "Server",
-            Row::Authentication | Row::AuthField(_) => "Authentication",
-            Row::TlsSkipVerify | Row::TestConnection => "Verification",
+    /// The heading of the group this row belongs to, or `None` in a section that is one group,
+    /// whose name already says what its rows are. The rows of a group are next to each other in
+    /// their section.
+    pub(super) fn heading(self) -> Option<&'static str> {
+        Some(match self {
+            Row::SendWithEnter
+            | Row::ShowThinking
+            | Row::DefaultPersona
+            | Row::Theme
+            | Row::ChatWidth
+            | Row::Version
+            | Row::UpdateChannel => return None,
+            Row::ApiUrl | Row::TlsSkipVerify | Row::TestConnection => "Server",
+            Row::Authentication | Row::AuthField(_) => AUTHENTICATION_HEADING,
             Row::DefaultPreset(_) => "Default presets",
             Row::ServerTemplateMatch | Row::DismissedTemplates => "Server template",
             Row::FilesEnabled
@@ -194,26 +217,26 @@ impl Row {
             Row::Number(NumberSetting::MaxConsecutiveReplies)
             | Row::Prompt(PromptKind::SpeakerNudge) => "Group chats",
             Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
-            Row::BackUpNow
+            Row::BackupsEnabled
+            | Row::BackUpNow
             | Row::Verify
             | Row::RebuildIndex
             | Row::ReplaceDatabase
-            | Row::ExportDatabase
-            | Row::BackupPoints => "Backups",
-            Row::BackupsEnabled
-            | Row::Number(
+            | Row::ExportDatabase => BACKUPS_HEADING,
+            Row::Number(
                 NumberSetting::KeepAllDays
                 | NumberSetting::KeepDailyDays
                 | NumberSetting::KeepWeeklyDays
                 | NumberSetting::RebaseThresholdPercent
                 | NumberSetting::RebaseHardCeiling,
             ) => "Retention",
-            Row::Version | Row::UpdateChannel => "This build",
-        }
+            // The list under it has no other title.
+            Row::BackupPoints => BACKUP_POINTS_HEADING,
+        })
     }
 
-    /// The line under the title that says what the setting does. "Send with Enter" says what
-    /// the keys do with `send_key`, the key its switch sets.
+    /// The line under the title that says what the setting does, empty where the title says it.
+    /// "Send with Enter" says what the keys do with `send_key`, the key its switch sets.
     pub(super) fn description(self, send_key: SendKey) -> SharedString {
         let text = match self {
             Row::SendWithEnter => match send_key {
@@ -223,39 +246,28 @@ impl Row {
                         .into();
                 }
             },
-            Row::ShowThinking => r#"Expand "Thought for Ns" blocks when they arrive"#,
-            Row::DefaultPersona => "The persona new sessions start with",
+            Row::ShowThinking | Row::DefaultPersona | Row::ChatWidth => "",
             Row::Theme => "Default follows the OS appearance",
-            Row::ChatWidth => "How much of the width the messages and composer take",
             Row::ApiUrl => "Where to reach your llama.cpp server",
-            Row::Authentication => "How requests sign in to the server",
-            Row::AuthField(_) => "",
-            Row::TlsSkipVerify => "",
-            Row::TestConnection => "",
+            Row::Authentication | Row::AuthField(_) | Row::TlsSkipVerify | Row::TestConnection => {
+                ""
+            }
             Row::DefaultPreset(PresetKind::Instruct) => "The chat template of every prompt",
             Row::DefaultPreset(PresetKind::Context) => "How each prompt is put together",
             Row::DefaultPreset(PresetKind::Reasoning) => "How a model's thinking is recognised",
-            Row::ServerTemplateMatch => "Suggest or switch instruct presets",
+            Row::ServerTemplateMatch => "",
             Row::DismissedTemplates => "Templates whose suggestion is not shown again",
-            Row::FilesEnabled => "Attach files from the dialog, by drop and by paste",
-            Row::Number(NumberSetting::PerFileBytes) => "",
-            Row::Number(NumberSetting::PerMessageBytes) => "The most one message's files may total",
-            Row::Prompt(PromptKind::File) => {
-                "How a file is summarized when a conversation is condensed"
-            }
+            Row::FilesEnabled
+            | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes) => "",
+            Row::Prompt(PromptKind::File) => "How a file is summarized when a session is condensed",
             Row::Number(NumberSetting::ContextSize) => {
-                "In tokens; a smaller size the server reports wins"
+                "In tokens. If the server allows less, its limit is used."
             }
-            Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
-            Row::Number(number @ NumberSetting::TriggerPercent) => {
-                return format!(
-                    "Condense at this share of the context size, {}",
-                    number.range()
-                )
-                .into();
+            Row::CondensingEnabled => {
+                "Sends the model a summary of older messages near the context limit"
             }
-            Row::Number(number @ NumberSetting::KeptMessages) => {
-                return format!("Newest messages left word for word, {}", number.range()).into();
+            Row::Number(number @ (NumberSetting::TriggerPercent | NumberSetting::KeptMessages)) => {
+                return sentence_case(&number.range().to_string()).into();
             }
             Row::Number(number @ NumberSetting::MaxConsecutiveReplies) => {
                 return format!(
@@ -269,23 +281,15 @@ impl Row {
             Row::Prompt(PromptKind::SpeakerNudge) => {
                 "Sent before each group reply; empty sends none"
             }
-            Row::Passkey => "Encrypts everything in this data directory",
+            Row::Passkey => "Encrypts your sessions, Library and backups",
             Row::RememberedDevice => "Unlocks here without asking for the passkey",
             Row::OsSignIn => OS_SIGN_IN_DESCRIPTION,
-            Row::BackUpNow => "Takes a backup point, even with automatic backups off",
-            Row::Verify => {
-                "Checks that every backup file is intact; a full check also rebuilds every point the \
-                 current passkey opens"
-            }
-            Row::RebuildIndex => {
-                "Reconstructs the backup index from the backup files, after copying it aside"
-            }
-            Row::ReplaceDatabase => {
-                "Loads a copy made by Export database or admc db dump, after taking a backup"
-            }
-            Row::ExportDatabase => "Saves a decrypted SQLite copy of the whole database",
-            Row::BackupPoints => "",
-            Row::BackupsEnabled => "On closing, and every hour while the app runs",
+            Row::BackUpNow | Row::BackupPoints => "",
+            Row::Verify => "Makes sure every backup file is intact",
+            Row::RebuildIndex => "Use this when backup points are missing from the list",
+            Row::ReplaceDatabase => "Loads a copy made with Export database, after taking a backup",
+            Row::ExportDatabase => "Saves a copy that is not encrypted",
+            Row::BackupsEnabled => "On closing and every hour, when something changed",
             Row::Number(NumberSetting::KeepAllDays) => {
                 "Every backup point younger than this is kept"
             }
@@ -307,11 +311,11 @@ impl Row {
         text.into()
     }
 
-    /// What a search matches besides the title.
+    /// What a search matches besides the title and the group's heading.
     fn keywords(self) -> &'static str {
         match self {
-            Row::Authentication | Row::AuthField(_) => self.heading(),
             Row::RememberedDevice => "Forget this device",
+            Row::BackupPoints => "restore",
             _ => "",
         }
     }
@@ -365,10 +369,26 @@ impl Row {
         }
     }
 
+    /// Whether the action of this row reads the setting called `field`, so that a refused value
+    /// of it keeps the action from starting.
+    pub(super) fn reads(self, field: &str) -> bool {
+        match self {
+            Row::TestConnection => {
+                field.starts_with("auth.") || matches!(field, "api_url" | "tls_skip_verify")
+            }
+            Row::BackUpNow => field.starts_with("backup."),
+            _ => false,
+        }
+    }
+
     fn matches(self, lowercase_query: &str) -> bool {
-        [self.title(), self.keywords()]
-            .iter()
-            .any(|text| text.to_lowercase().contains(lowercase_query))
+        [
+            self.title(),
+            self.heading().unwrap_or_default(),
+            self.keywords(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(lowercase_query))
     }
 }
 
@@ -376,6 +396,8 @@ impl Row {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Conditions {
     pub(super) auth: AuthKind,
+    /// Whether the directory has a passkey.
+    pub(super) encrypted: bool,
     pub(super) device_remembered: bool,
 }
 
@@ -388,11 +410,15 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 .into_iter()
                 .filter(|field| field.belongs_to(conditions.auth))
                 .map(Row::AuthField);
-            [Row::ApiUrl, Row::Authentication]
-                .into_iter()
-                .chain(fields)
-                .chain([Row::TlsSkipVerify, Row::TestConnection])
-                .collect()
+            [
+                Row::ApiUrl,
+                Row::TlsSkipVerify,
+                Row::TestConnection,
+                Row::Authentication,
+            ]
+            .into_iter()
+            .chain(fields)
+            .collect()
         }
         Section::Appearance => vec![Row::Theme, Row::ChatWidth],
         Section::Generation => [
@@ -419,7 +445,10 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             Row::Prompt(PromptKind::SpeakerNudge),
         ])
         .collect(),
-        Section::DataSecurity => std::iter::once(Row::Passkey)
+        Section::DataSecurity => conditions
+            .encrypted
+            .then_some(Row::Passkey)
+            .into_iter()
             .chain(
                 conditions
                     .device_remembered
@@ -428,18 +457,19 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .flatten(),
             )
             .chain([
+                Row::BackupsEnabled,
                 Row::BackUpNow,
                 Row::Verify,
                 Row::RebuildIndex,
                 Row::ReplaceDatabase,
                 Row::ExportDatabase,
-                Row::BackupPoints,
-                Row::BackupsEnabled,
                 Row::Number(NumberSetting::KeepAllDays),
                 Row::Number(NumberSetting::KeepDailyDays),
                 Row::Number(NumberSetting::KeepWeeklyDays),
                 Row::Number(NumberSetting::RebaseThresholdPercent),
                 Row::Number(NumberSetting::RebaseHardCeiling),
+                // Last, so that a list that grows moves no row.
+                Row::BackupPoints,
             ])
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],
@@ -481,18 +511,22 @@ mod tests {
 
     const NOTHING: Conditions = Conditions {
         auth: AuthKind::None,
+        encrypted: false,
         device_remembered: false,
     };
 
     #[test]
     fn a_description_names_the_values_its_number_accepts() {
-        for (number, range) in [
-            (NumberSetting::TriggerPercent, ", 1 to 100"),
-            (NumberSetting::KeptMessages, ", at least 1"),
-            (NumberSetting::MaxConsecutiveReplies, ", 1 to 50"),
+        for (number, expected) in [
+            (NumberSetting::TriggerPercent, "1 to 100"),
+            (NumberSetting::KeptMessages, "At least 1"),
+            (
+                NumberSetting::MaxConsecutiveReplies,
+                "Replies in a row before a group waits for you, 1 to 50",
+            ),
         ] {
             let description = Row::Number(number).description(SendKey::Enter);
-            assert!(description.ends_with(range), "{description}");
+            assert_eq!(description.as_ref(), expected);
         }
     }
 
@@ -507,25 +541,33 @@ mod tests {
             section_rows(Section::Connection, basic),
             [
                 Row::ApiUrl,
+                Row::TlsSkipVerify,
+                Row::TestConnection,
                 Row::Authentication,
                 Row::AuthField(Field::BasicUsername),
                 Row::AuthField(Field::BasicPassword),
-                Row::TlsSkipVerify,
-                Row::TestConnection,
             ]
         );
     }
 
     #[test]
-    fn a_remembered_device_adds_its_row_and_the_os_sign_in_row_below_it() {
+    fn the_encryption_rows_exist_only_for_what_the_directory_has() {
+        let encrypted = Conditions {
+            encrypted: true,
+            ..NOTHING
+        };
         let remembered = Conditions {
             device_remembered: true,
-            ..NOTHING
+            ..encrypted
         };
 
         assert_eq!(
-            section_rows(Section::DataSecurity, NOTHING)[..2],
-            [Row::Passkey, Row::BackUpNow]
+            section_rows(Section::DataSecurity, NOTHING)[0],
+            Row::BackupsEnabled
+        );
+        assert_eq!(
+            section_rows(Section::DataSecurity, encrypted)[..2],
+            [Row::Passkey, Row::BackupsEnabled]
         );
         assert_eq!(
             section_rows(Section::DataSecurity, remembered)[..4],
@@ -533,33 +575,54 @@ mod tests {
                 Row::Passkey,
                 Row::RememberedDevice,
                 Row::OsSignIn,
-                Row::BackUpNow
+                Row::BackupsEnabled
             ]
         );
     }
 
     #[test]
-    fn replace_database_from_file_follows_rebuild_index_in_the_backups_group() {
+    fn data_and_security_ends_with_retention_and_then_the_backup_points() {
         let rows = section_rows(Section::DataSecurity, NOTHING);
 
-        let at = rows
-            .iter()
-            .position(|&row| row == Row::ReplaceDatabase)
-            .expect("the row is listed");
-        assert_eq!(rows[at - 1], Row::RebuildIndex);
-        assert_eq!(Row::ReplaceDatabase.heading(), "Backups");
+        let titles: Vec<_> = rows.iter().map(|row| row.title()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Automatic backups",
+                "Back up now",
+                "Check backups",
+                "Rebuild index",
+                "Replace database",
+                "Export database",
+                "Keep all (days)",
+                "Keep daily (days)",
+                "Keep weekly (days)",
+                "New full backup at (%)",
+                "Changes between full backups",
+                "Backup points",
+            ]
+        );
     }
 
     #[test]
-    fn export_database_follows_replace_database_from_file_in_the_backups_group() {
-        let rows = section_rows(Section::DataSecurity, NOTHING);
+    fn a_section_names_its_groups_only_when_it_has_more_than_one() {
+        let everything = Conditions {
+            auth: AuthKind::Basic,
+            encrypted: true,
+            device_remembered: true,
+        };
 
-        let at = rows
-            .iter()
-            .position(|&row| row == Row::ExportDatabase)
-            .expect("the row is listed");
-        assert_eq!(rows[at - 1], Row::ReplaceDatabase);
-        assert_eq!(Row::ExportDatabase.heading(), "Backups");
+        for section in Section::ALL {
+            let rows = section_rows(section, everything);
+            let headings: Vec<_> = rows
+                .chunk_by(|a, b| a.heading() == b.heading())
+                .map(|group| group[0].heading())
+                .collect();
+            match headings[..] {
+                [only] => assert_eq!(only, None, "{section:?}"),
+                _ => assert!(headings.iter().all(Option::is_some), "{section:?}"),
+            }
+        }
     }
 
     #[test]
@@ -579,11 +642,15 @@ mod tests {
                 "Context",
                 "Group chats"
             ]
+            .map(Some)
         );
         let server_template: Vec<_> = rows[3..5].iter().map(|row| row.title()).collect();
         assert_eq!(
             server_template,
-            ["Server template match", "Dismissed template suggestions"]
+            [
+                "When the server's template matches another preset",
+                "Dismissed template suggestions"
+            ]
         );
         let titles: Vec<_> = rows[5..].iter().map(|row| row.title()).collect();
         assert_eq!(
@@ -594,11 +661,11 @@ mod tests {
                 "Per-message limit (KB)",
                 "File summary prompt",
                 "Context size",
-                "Condense long conversations",
+                "Condense long sessions",
                 "Condense at % of context",
                 "Messages kept verbatim",
                 "Summary API URL",
-                "Conversation summary prompt",
+                "Session summary prompt",
                 "Max consecutive replies",
                 "Speaker nudge",
             ]
@@ -619,6 +686,27 @@ mod tests {
                 vec![Row::Authentication, Row::AuthField(Field::BearerToken)]
             )]
         );
+    }
+
+    #[test]
+    fn a_search_matches_group_headings_and_restore() {
+        let encrypted = Conditions {
+            encrypted: true,
+            ..NOTHING
+        };
+        let found = |query| {
+            let matches = matching_rows(query, encrypted);
+            matches
+                .into_iter()
+                .flat_map(|(_, rows)| rows)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(found("encrypt"), [Row::Passkey]);
+        assert_eq!(found("restore"), [Row::BackupPoints]);
+        let backup = found("backup");
+        assert!(backup.contains(&Row::BackUpNow), "{backup:?}");
+        assert!(backup.contains(&Row::Verify), "{backup:?}");
     }
 
     #[test]

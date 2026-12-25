@@ -24,7 +24,7 @@ These go before a subcommand, as in `admc -d ./data recover list`, and override 
 | `--chat-mode <MODE>` | Speaker mode of a new group chat, how the next speaker is picked: `action-value` (the default, By talkativeness in the app), `round-robin`, `weighted-random`, or `directed` |
 | `--talkativeness <VALUES>` | Per-character weights of a new group chat, such as `alice=0.7,bob=0.3` |
 | `--speaker <NAME>` | Make this member of a group chat's cast reply, printed as `Name: text`; exits with code 2 outside a group or for a name not in the cast |
-| `--no-summarize` | Do not condense the conversation for this run, even when condensing is on |
+| `--no-summarize` | Do not condense the session for this run, even when condensing is on |
 | `-t`, `--template <NAME>` | Instruct preset by its exact, case-sensitive name, such as `Mistral V3-Tekken`, `ChatML`, or `Raw`; an unknown name fails and lists the valid ones |
 | `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--repeat-last-n`, `--repeat-penalty` `<N>` | Sampling values |
 | `--max-tokens <N>` | Maximum tokens to generate; `-1` means unlimited |
@@ -99,7 +99,7 @@ admc -d ./data --no-encrypt --continue <session-id> -m "continue it"
 
 Without `--data`, `-m` does not save the session. A saved run stores your message and its attachments with the reply once the reply is complete; a group chat stores your message first and keeps what arrived of a reply that fails.
 
-The prompt uses the session's author's note, prompt-send regex rules, context trimming and any World books that apply. Prompt-receive regex rules apply to the stored reply. A run without `--data` reads the presets and regex rules of the default data directory when it can open that database without asking for a passkey; when it cannot, it uses the built-in presets and no regex rules.
+The prompt uses the session's author's note, the regex rules for what is sent to the model, context trimming and any World books that apply. Rules for replies before saving apply to the stored reply. A run without `--data` reads the presets and regex rules of the default data directory when it can open that database without asking for a passkey; when it cannot, it uses the built-in presets and no regex rules.
 
 ## Subcommands
 
@@ -201,7 +201,7 @@ A `.txt` file always needs `--type`, and names the persona or system prompt by i
 admc search "redact pii"
 admc search "role:user redact" --limit 50
 admc search "\"exact phrase\"" --json
-admc search "after:2025-12-01 before:2026-01-15" --full
+admc search "after:2025-12-01 before:2026-01-15 redact" --full
 ```
 
 Prints at most `--limit` results (default `200`), as a JSON array with `--json`, and with the whole message instead of a snippet with `--full`. The query syntax is the one of [search in the app](usage.md#search).

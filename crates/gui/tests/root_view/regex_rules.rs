@@ -23,12 +23,14 @@ use adamantine_gui::library::regex_editor::{
 use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind,
-    LIBRARY_SELECTOR, NEW_SELECTOR, object_selector, rail_selector,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR, FILTER_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR, IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
+    NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
 };
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Entity, FileDropEvent, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     point, px, size,
@@ -147,9 +149,9 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "american-spelling, on, Display · Assistant",
-            "broken, on, Display · User, invalid pattern",
-            "shout, off, Display, Prompt receive · Assistant",
+            "american-spelling, on, Display for Assistant",
+            "broken, on, Display for User, invalid pattern",
+            "shout, off, Display, Replies before saving for Assistant",
         ]
     );
     // The ordered list's row, which takes the focus, carries the label and wraps the rule's row.
@@ -172,7 +174,7 @@ async fn the_regex_rules_open_in_the_order_they_run_with_a_filter_and_cursor(
     type_into_focus(&mut visual, "SHO");
     assert_eq!(
         row_labels(&view, &visual),
-        ["shout, off, Display, Prompt receive · Assistant"]
+        ["shout, off, Display, Replies before saving for Assistant"]
     );
     press(&mut visual, "ctrl-a backspace");
 
@@ -195,6 +197,26 @@ async fn a_kind_with_no_rules_says_so_and_offers_new_but_no_import(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_double_click_opens_a_rules_editor_but_not_on_its_switch_or_drag_handle(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+
+    double_click(&mut visual, leak(regex_rule_switch_selector(ids[0])));
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    double_click(&mut visual, leak(ordered_handle_selector(0)));
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    double_click(&mut visual, rule_row(ids[0]));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Regex rules / american-spelling")
+    );
+}
+
+#[gpui::test]
 async fn space_turns_the_focused_rule_on_and_off_and_the_chat_shows_it_at_once(
     cx: &mut TestAppContext,
 ) {
@@ -207,7 +229,7 @@ async fn space_turns_the_focused_rule_on_and_off_and_the_chat_shows_it_at_once(
 
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "american-spelling, off, Display · Assistant"
+        "american-spelling, off, Display for Assistant"
     );
     assert!(!stored_rules()[0].2);
     assert_eq!(shown_texts(&view, &visual), SHOWN_AS_STORED);
@@ -244,7 +266,7 @@ async fn a_duplicate_is_a_disabled_copy_directly_below_its_rule(cx: &mut TestApp
     );
     assert_eq!(
         row_labels(&view, &visual)[1],
-        "american-spelling (copy), off, Display · Assistant"
+        "american-spelling (copy), off, Display for Assistant"
     );
     assert_eq!(selected_row(&view, &visual), Some(stored_ids()[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -283,7 +305,7 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete rule",
-            body: "Delete rule 2, broken? This cannot be undone.".into(),
+            body: "Delete rule 2, \"broken\"? This cannot be undone.".into(),
         })
     );
     activate_focused(&mut visual);
@@ -301,7 +323,7 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete rule",
-            body: "Delete rule 1, american-spelling? This cannot be undone.".into(),
+            body: "Delete rule 1, \"american-spelling\"? This cannot be undone.".into(),
         })
     );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -328,7 +350,7 @@ async fn after_deleting_the_focused_rule_the_keys_act_on_the_rule_that_took_its_
 }
 
 #[gpui::test]
-async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut TestAppContext) {
+async fn a_failed_write_reverts_the_row_and_says_why_below_the_list(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
@@ -348,7 +370,7 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
 
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "american-spelling, on, Display · Assistant"
+        "american-spelling, on, Display for Assistant"
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
     assert!(
@@ -357,7 +379,12 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     );
     let shown = rendered(&mut visual, REGEX_ERROR_SELECTOR).expect("the error is drawn");
     let first_row = rendered(&mut visual, rule_row(ids[0])).expect("the row is drawn");
-    assert!(shown.bottom() <= first_row.top(), "{shown:?} {first_row:?}");
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+    assert!(
+        first_row.top() - filter.bottom() < px(16.),
+        "no room is kept above the rules: {filter:?} {first_row:?}"
+    );
+    assert!(shown.top() >= first_row.bottom(), "{shown:?} {first_row:?}");
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
 
     click(&mut visual, rule_row(ids[1]));
@@ -427,7 +454,7 @@ async fn alt_up_moves_the_focused_rule_says_where_it_landed_and_the_chat_applies
     assert!(rendered(&mut visual, "Moved to position 1 of 3").is_some());
     assert_eq!(
         row_labels(&view, &visual)[0],
-        "hue, on, Display · Assistant"
+        "hue, on, Display for Assistant"
     );
     assert_eq!(selected_row(&view, &visual), Some(ids[1]));
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
@@ -565,8 +592,8 @@ async fn a_failed_change_says_why_and_the_one_asked_for_after_it_is_still_stored
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "hue, off, Display · Assistant",
-            "shout, off, Display, Prompt receive · Assistant",
+            "hue, off, Display for Assistant",
+            "shout, off, Display, Replies before saving for Assistant",
         ]
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
@@ -590,8 +617,8 @@ async fn a_failed_move_shows_the_rules_as_they_are_stored(cx: &mut TestAppContex
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "american-spelling, on, Display · Assistant",
-            "shout, off, Display, Prompt receive · Assistant",
+            "american-spelling, on, Display for Assistant",
+            "shout, off, Display, Replies before saving for Assistant",
         ]
     );
     let error = list_note(&view, &visual).expect("the failure is shown");
@@ -629,6 +656,26 @@ async fn rules_cannot_be_moved_while_the_filter_hides_some(cx: &mut TestAppConte
 
     assert_eq!(stored_ids(), ids);
     assert_eq!(selected_row(&view, &visual), Some(ids[0]));
+}
+
+#[gpui::test]
+async fn a_move_is_not_announced_again_after_a_filter_that_nothing_matches(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &chained_rules());
+    click(&mut visual, rule_row(ids[0]));
+    press(&mut visual, "alt-down");
+    let announcement = "Moved to position 2 of 3";
+    assert!(rendered(&mut visual, announcement).is_some());
+
+    click(&mut visual, FILTER_SELECTOR);
+    type_into_focus(&mut visual, "z");
+    assert!(row_labels(&view, &visual).is_empty());
+    press(&mut visual, "backspace");
+
+    assert_eq!(rendered(&mut visual, announcement), None);
+    assert_eq!(row_labels(&view, &visual).len(), 3);
 }
 
 #[gpui::test]
@@ -1098,7 +1145,7 @@ async fn the_compile_error_shows_while_typing_and_a_save_that_cannot_be_stored_i
     press(&mut visual, SAVE_DRAFT_KEYS);
     assert_eq!(
         editor_error(&view, &visual).as_deref(),
-        Some("The pattern does not compile")
+        Some("Fix the pattern to save")
     );
 
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "red");
@@ -1126,6 +1173,55 @@ async fn the_compile_error_shows_while_typing_and_a_save_that_cannot_be_stored_i
 }
 
 #[gpui::test]
+async fn a_bad_pattern_and_any_result_leave_the_form_and_the_result_box_where_they_were(
+    cx: &mut TestAppContext,
+) {
+    const FIELDS: [&str; 4] = [
+        REGEX_EDITOR_PATTERN_SELECTOR,
+        REGEX_EDITOR_REPLACEMENT_SELECTOR,
+        REGEX_EDITOR_SAMPLE_SELECTOR,
+        REGEX_EDITOR_PREVIEW_SELECTOR,
+    ];
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_regex_rules(cx, &three_rules());
+    click(&mut visual, NEW_SELECTOR);
+    type_in_field(&mut visual, EDITOR_NAME_SELECTOR, "fresh");
+    type_in_field(
+        &mut visual,
+        REGEX_EDITOR_SAMPLE_SELECTOR,
+        "o o o o o o o o o o o o",
+    );
+    let places = |visual: &mut VisualTestContext| FIELDS.map(|field| bounds_of(visual, field));
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "");
+        type_in_field(&mut visual, REGEX_EDITOR_REPLACEMENT_SELECTOR, "");
+        let before = places(&mut visual);
+        assert!(rendered(&mut visual, "regex-editor-pattern-help").is_some());
+
+        type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "(unclosed");
+        press(&mut visual, SAVE_DRAFT_KEYS);
+        assert_eq!(
+            editor_error(&view, &visual).as_deref(),
+            Some("Fix the pattern to save")
+        );
+        assert!(rendered(&mut visual, REGEX_EDITOR_PATTERN_ERROR_SELECTOR).is_some());
+        assert_eq!(places(&mut visual), before, "{window:?}: two messages");
+
+        type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "o");
+        type_in_field(
+            &mut visual,
+            REGEX_EDITOR_REPLACEMENT_SELECTOR,
+            "replaced by many words ",
+        );
+        assert!(preview(&view, &visual).is_some_and(|result| result.len() > 200));
+        assert_eq!(places(&mut visual), before, "{window:?}: a long result");
+    }
+}
+
+#[gpui::test]
 async fn the_preview_applies_only_the_draft_even_when_it_is_disabled_and_applies_to_nothing(
     cx: &mut TestAppContext,
 ) {
@@ -1146,7 +1242,25 @@ async fn the_preview_applies_only_the_draft_even_when_it_is_disabled_and_applies
     type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "Colour red");
 
     assert_eq!(preview(&view, &visual).as_deref(), Some("red Colour"));
-    assert!(rendered(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR).is_some());
+    assert!(!outlined(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR));
+    // The footer covers the box until the form is scrolled to its end.
+    let position = bounds_of(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR).center();
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..ScrollEvent::default()
+    });
+    click(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR);
+    assert!(outlined(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR));
+    visual.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("red Colour"),
+        "the result is selectable"
+    );
 
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "(unclosed");
     assert_eq!(preview(&view, &visual), None);
@@ -1312,10 +1426,10 @@ async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
     assert_eq!(
         row_labels(&view, &visual),
         [
-            "broken, on, Display · Assistant, invalid pattern",
-            "also-broken, on, Display · Assistant, invalid pattern",
-            "disabled-broken, off, Display · Assistant, invalid pattern",
-            "fine, on, Display · Assistant",
+            "broken, on, Display for Assistant, invalid pattern",
+            "also-broken, on, Display for Assistant, invalid pattern",
+            "disabled-broken, off, Display for Assistant, invalid pattern",
+            "fine, on, Display for Assistant",
         ]
     );
 }

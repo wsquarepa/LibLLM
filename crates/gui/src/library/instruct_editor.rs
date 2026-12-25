@@ -1,6 +1,6 @@
 //! The instruct preset editor's form: a name, every sequence and suffix grouped by the turn it
-//! wraps, the first and last overrides, the separator, the stop sequences as ordered rows, and
-//! the two switches, and the draft they spell. System same as user disables the System fields
+//! wraps, the first and last overrides, the separator and the stop sequences as ordered rows, and
+//! the draft they spell. System same as user, in the System group, disables that group's fields
 //! while retaining their values.
 
 use adamantine_core::preset::{InstructPreset, StopSequence};
@@ -8,15 +8,15 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::Kind;
 use super::editor::{EditorEvent, LibraryEditor as _, editor_page};
-use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
+use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input, value_label};
 use super::request::Draft;
+use crate::dialog_controls::{add_button, field_label, remove_button};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
 pub const INSTRUCT_EDITOR_SELECTOR: &str = "instruct-editor";
@@ -296,25 +296,36 @@ impl InstructEditor {
             .or_else(|| self.stops.last())
             .map_or_else(|| self.add_stop_focus.clone(), |row| row.focus.clone());
         window.focus(&next, cx);
-        self.stop_list.update(cx, |list, cx| list.clear_status(cx));
         self.changed(cx);
     }
 
+    /// The fields of one group under its `title`, two to a row, and the switch that belongs to it.
     fn group(
         &self,
         title: &'static str,
         fields: &[InstructField],
-        cx: &App,
+        cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let rows = fields.chunks(2).map(|row| {
+            h_flex()
+                .gap_3()
+                .items_start()
+                .children(row.iter().map(|&field| self.field(field, cx)))
+        });
+        let system = fields.contains(&InstructField::SystemSequence).then(|| {
+            Self::switch(
+                INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR,
+                "System same as user",
+                self.system_same_as_user,
+                |editor, on| editor.system_same_as_user = on,
+                cx,
+            )
+        });
         v_flex()
             .gap_1()
             .child(div().text_sm().font_medium().child(title))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .children(fields.iter().map(|&field| self.field(field, cx))),
-            )
+            .children(rows)
+            .children(system)
     }
 
     fn field(&self, field: InstructField, cx: &App) -> impl IntoElement + use<> {
@@ -324,28 +335,27 @@ impl InstructEditor {
                 field,
                 InstructField::SystemSequence | InstructField::SystemSuffix
             );
+        let label = field_label(field.label()).when(disabled, |label| {
+            label.text_color(cx.theme().muted_foreground)
+        });
+        let value = self.fields[field.index()].read(cx).value();
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .when(disabled, |label| {
-                        label.text_color(cx.theme().muted_foreground)
-                    })
-                    .child(field.label()),
-            )
+            .child(value_label(label, selector, &value, cx))
             .child(
                 div().debug_selector(move || selector.to_owned()).child(
                     Textarea::new(&self.fields[field.index()])
                         .disabled(disabled)
+                        .font_family(cx.theme().mono_font_family.clone())
                         .aria_label(field.accessible_name()),
                 ),
             )
     }
 
     fn stop_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mono = cx.theme().mono_font_family.clone();
         let rows = self.stops.iter().enumerate().map(|(position, row)| {
             let remove = instruct_stop_remove_selector(position);
             let input = instruct_stop_selector(position);
@@ -353,6 +363,7 @@ impl InstructEditor {
             OrderedRow {
                 focus: row.focus.clone(),
                 label: label.clone(),
+                name: label.clone(),
                 selected: false,
                 content: h_flex()
                     .flex_1()
@@ -363,7 +374,11 @@ impl InstructEditor {
                             .flex_1()
                             .min_w_0()
                             .debug_selector(move || input)
-                            .child(Textarea::new(&row.input).aria_label(label)),
+                            .child(
+                                Textarea::new(&row.input)
+                                    .font_family(mono.clone())
+                                    .aria_label(label),
+                            ),
                     )
                     .child(
                         div()
@@ -372,14 +387,15 @@ impl InstructEditor {
                                 move || remove
                             })
                             .child(
-                                Button::new(SharedString::from(remove))
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::Close)
-                                    .tooltip("Remove")
-                                    .on_click(cx.listener(move |editor, _, window, cx| {
+                                remove_button(
+                                    SharedString::from(remove),
+                                    format!("Remove stop sequence {}", position + 1),
+                                )
+                                .on_click(cx.listener(
+                                    move |editor, _, window, cx| {
                                         editor.remove_stop(position, window, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             }
@@ -396,27 +412,31 @@ impl InstructEditor {
             )))
             .child(
                 h_flex().child(
-                    div()
-                        .debug_selector(|| INSTRUCT_STOP_ADD_SELECTOR.to_owned())
-                        .child(
-                            Button::new(INSTRUCT_STOP_ADD_SELECTOR)
-                                .small()
-                                .icon(IconName::Plus)
-                                .label("Add stop sequence")
-                                .track_focus(&self.add_stop_focus)
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.add_stop(window, cx);
-                                })),
-                        ),
+                    add_button(INSTRUCT_STOP_ADD_SELECTOR, "Add stop sequence")
+                        .track_focus(&self.add_stop_focus)
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.add_stop(window, cx);
+                        })),
                 ),
             )
+            .child(Self::switch(
+                INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR,
+                "Sequences as stop strings",
+                self.sequences_as_stop_strings,
+                |editor, on| editor.sequences_as_stop_strings = on,
+                cx,
+            ))
     }
 
-    fn switches(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let switch = |selector: &'static str,
-                      label: &'static str,
-                      checked: bool,
-                      set: fn(&mut Self, bool)| {
+    /// A switch of the preset named `selector`, which `set` stores.
+    fn switch(
+        selector: &'static str,
+        label: &'static str,
+        checked: bool,
+        set: fn(&mut Self, bool),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex().child(
             div().debug_selector(move || selector.to_owned()).child(
                 Switch::new(selector)
                     .label(label)
@@ -425,22 +445,8 @@ impl InstructEditor {
                         set(editor, *checked);
                         editor.changed(cx);
                     })),
-            )
-        };
-        v_flex()
-            .gap_2()
-            .child(switch(
-                INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR,
-                "System same as user",
-                self.system_same_as_user,
-                |editor, on| editor.system_same_as_user = on,
-            ))
-            .child(switch(
-                INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR,
-                "Sequences as stop strings",
-                self.sequences_as_stop_strings,
-                |editor, on| editor.sequences_as_stop_strings = on,
-            ))
+            ),
+        )
     }
 }
 
@@ -475,14 +481,13 @@ impl PresetEditor for InstructEditor {
 impl Render for InstructEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.form.head.name_field(div().text_sm()))
+            .child(self.form.head.name_field())
             .children(
                 GROUPS
                     .iter()
                     .map(|(title, fields)| self.group(title, fields, cx)),
             )
-            .child(self.stop_section(cx))
-            .child(self.switches(cx));
+            .child(self.stop_section(cx));
         let body = self.form.page(fields, window, cx);
         editor_page(
             INSTRUCT_EDITOR_SELECTOR,

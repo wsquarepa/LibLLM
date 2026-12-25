@@ -28,6 +28,7 @@ pub mod links;
 mod long_text;
 mod markdown;
 pub mod new_chat;
+mod open_dialogs;
 pub mod ordered_list;
 pub mod panes;
 pub mod panic_hook;

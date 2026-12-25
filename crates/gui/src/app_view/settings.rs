@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use adamantine_app::data_dir::DEV_CHANNEL;
-use adamantine_app::probes::{self, ConnectionReport};
+use adamantine_app::data_dir::{DEV_CHANNEL, DataDirState};
+use adamantine_app::probes::{self, ConnectionProblem, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
 use adamantine_core::config::{Config, ThemeChoice, WindowConfig};
@@ -13,13 +13,14 @@ use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::modals::{Modal, Newcomer};
-use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
-use crate::settings_modal::{About, Section, SettingsEvent, SettingsModal, write_failure_text};
+use crate::settings_modal::{
+    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, unsaved_report,
+};
 use crate::{theme, tokio_bridge};
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
@@ -31,6 +32,9 @@ pub(super) fn show_chat_settings(chat: &mut ChatView, config: &Config, cx: &mut 
     chat.set_show_thinking(config.messages.show_thinking, cx);
     chat.set_files_settings(config.files.clone(), cx);
 }
+
+/// What a write of settings hands back: its outcome and the file that resulted.
+type WrittenSettings = (Result<(), SettingsWriteError>, Config);
 
 impl AppView {
     /// The settings, every change asked for included.
@@ -93,7 +97,13 @@ impl AppView {
             return;
         }
         match &fallback {
-            Some(fallback) => feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx),
+            Some(fallback) => {
+                self.raise_theme_toast(
+                    feedback::theme_fallback(fallback, cx.weak_entity()),
+                    window,
+                    cx,
+                );
+            }
             None => feedback::Toast::withdraw(feedback::THEME_FALLBACK, window, cx),
         }
         self.theme_fallback = fallback;
@@ -102,15 +112,29 @@ impl AppView {
         }
     }
 
-    /// The toasts about the themes read as the window opened: how many files could not be
+    /// Shows `toast` once the main screen is up: its button opens the Library, which the screens
+    /// before that cannot. [`Self::raise_theme_toasts`] makes up for what those held back.
+    pub(super) fn raise_theme_toast(
+        &self,
+        toast: feedback::Toast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.screen, Screen::Main) {
+            toast.show(window, cx);
+        }
+    }
+
+    /// The toasts about the themes as the main screen appears: how many files could not be
     /// loaded, if any, and the fallback, if the window shows one.
-    pub(super) fn raise_startup_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn raise_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
         let count = self.reportable_invalid_theme_count();
         if count > 0 {
-            feedback::themes_not_loaded(count, cx.weak_entity()).show(window, cx);
+            self.raise_theme_toast(feedback::themes_not_loaded(count, view.clone()), window, cx);
         }
         if let Some(fallback) = &self.theme_fallback {
-            feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx);
+            self.raise_theme_toast(feedback::theme_fallback(fallback, view), window, cx);
         }
     }
 
@@ -236,12 +260,19 @@ impl AppView {
         });
     }
 
+    /// Drops what the sidebar says for Settings, which is out of date once Settings is open
+    /// again or a write of the settings succeeds.
+    fn clear_settings_error(&self, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.clear_settings_error(cx));
+    }
+
     pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
         match self.settings_modal() {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => self
                 .sidebar
-                .update(cx, |sidebar, cx| sidebar.fail(message, cx)),
+                .update(cx, |sidebar, cx| sidebar.fail_from_settings(message, cx)),
         }
     }
 
@@ -297,26 +328,21 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = self.settings.read(cx);
-        let Some(file) = settings.file() else {
+        let Some(write) = self.settings_write(changes.clone(), cx) else {
             self.show_settings_error(DATABASE_CLOSED.to_owned(), cx);
             then(self, Err(anyhow!(DATABASE_CLOSED)), window, cx);
             return;
         };
-        let environment = settings.environment().clone();
         let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
         let (previous, refusals) = self
             .settings
-            .update(cx, |settings, cx| settings.ask(changes.clone(), cx));
+            .update(cx, |settings, cx| settings.ask(changes, cx));
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| modal.settings_asked(&asked, &refusals, cx));
         }
         self.write_files(
             EveryTime,
-            move || -> Result<_, ConfigError> {
-                let outcome = settings::write_settings(file.path(), &environment, &changes);
-                Ok((outcome, adamantine_config::load_at(file.path())?))
-            },
+            write,
             move |view, written, window, cx| {
                 let written = view.settings_written(&asked, written, window, cx);
                 then(view, written, window, cx);
@@ -326,12 +352,27 @@ impl AppView {
         self.show_changed_settings(&previous, window, cx);
     }
 
+    /// The write of `changes` in order, or `None` unless the directory is open.
+    fn settings_write(
+        &self,
+        changes: Vec<SettingChange>,
+        cx: &App,
+    ) -> Option<impl FnOnce() -> Result<WrittenSettings, ConfigError> + Send + use<>> {
+        let settings = self.settings.read(cx);
+        let file = settings.file()?;
+        let environment = settings.environment().clone();
+        Some(move || {
+            let outcome = settings::write_settings(file.path(), &environment, &changes);
+            Ok((outcome, adamantine_config::load_at(file.path())?))
+        })
+    }
+
     /// Takes up what the write of the settings called `asked` left: its outcome and the file, or
     /// why that cannot be read.
     fn settings_written(
         &mut self,
         asked: &[&'static str],
-        written: anyhow::Result<(Result<(), SettingsWriteError>, Config)>,
+        written: anyhow::Result<WrittenSettings>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -349,14 +390,15 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
         }
         self.show_changed_settings(&previous, window, cx);
-        if let Err(error) = &outcome {
-            tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-            if self.settings_modal().is_none() {
-                let message = format!(
-                    "A change in Settings was not saved: {}",
-                    write_failure_text(error)
-                );
-                self.fail_in_sidebar(message, cx);
+        match &outcome {
+            Ok(()) => self.clear_settings_error(cx),
+            Err(error) => {
+                tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
+                if self.settings_modal().is_none() {
+                    let report = unsaved_report(asked, error);
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.fail_unsaved_setting(report, cx));
+                }
             }
         }
         outcome
@@ -411,10 +453,13 @@ impl AppView {
             .to_owned(),
         };
         let settings = self.settings.clone();
-        let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
+        let directory = match self.keys() {
+            Some(_) => DataDirState::Encrypted,
+            None => DataDirState::Plaintext,
+        };
         let operations = self.data_operations.clone();
-        let modal = cx
-            .new(|cx| SettingsModal::new(about, settings, passkey_locked, operations, window, cx));
+        let modal =
+            cx.new(|cx| SettingsModal::new(about, settings, directory, operations, window, cx));
         let events = cx.subscribe_in(
             &modal,
             window,
@@ -424,6 +469,7 @@ impl AppView {
         );
         let shown = Modal::Settings(modal.clone());
         self.open_modal(shown, &returns_focus, events, window, cx);
+        self.clear_settings_error(cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);
@@ -453,7 +499,7 @@ impl AppView {
             }
             SettingsEvent::EditPreset(kind) => self.edit_default_preset_of(kind, window, cx),
             SettingsEvent::TestConnection => {
-                self.commit_typed_inputs(Self::probe_connection, window, cx);
+                self.commit_typed_inputs(Row::TestConnection, Self::probe_connection, window, cx);
             }
             SettingsEvent::ForgetDismissedTemplates => self.forget_dismissed_templates(cx),
             SettingsEvent::ChangePasskey => self.open_passkey_dialog(window, cx),
@@ -461,13 +507,18 @@ impl AppView {
             SettingsEvent::RequireOsSignIn(gate) => self.require_os_sign_in(gate, cx),
             SettingsEvent::InstallPolkitAction => self.install_polkit_action(cx),
             SettingsEvent::BackUpNow => {
-                self.commit_typed_inputs(|view, _, cx| view.back_up_now(cx), window, cx);
+                let back_up = |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                    view.back_up_now(cx);
+                };
+                self.commit_typed_inputs(Row::BackUpNow, back_up, window, cx);
             }
             SettingsEvent::Verify(scope) => self.verify_backups(scope, window, cx),
             SettingsEvent::RebuildIndex => self.rebuild_index(window, cx),
             SettingsEvent::ReplaceDatabase => self.choose_replacement_database(window, cx),
             SettingsEvent::ExportDatabase => self.choose_database_export(window, cx),
-            SettingsEvent::Restore(point) => self.ask_to_restore(point, window, cx),
+            SettingsEvent::Restore { point, taken } => {
+                self.ask_to_restore(point, &taken, window, cx);
+            }
             SettingsEvent::CheckWithPasskey(point_id) => {
                 self.ask_to_check_chain(point_id, window, cx);
             }
@@ -487,13 +538,28 @@ impl AppView {
         }
     }
 
+    /// [`Self::save_typed_settings`] for an app that quits, which shows nothing any more.
+    pub(super) fn write_typed_settings(&mut self, cx: &mut Context<Self>) {
+        let changes = match self.settings_modal() {
+            Some(modal) => modal.read(cx).uncommitted_changes(cx),
+            None => return,
+        };
+        if !changes.is_empty()
+            && let Some(write) = self.settings_write(changes, cx)
+        {
+            self.write_files(EveryTime, write, |_, _, _, _| {}, cx);
+        }
+    }
+
     /// Saves what the open Settings' inputs hold, for a button that acts on the saved settings:
     /// a press on a button does not move the focus, so the input being typed in has not
     /// committed its text by being left. Runs `then` once everything is written, along with every
-    /// change asked for before. When one is not saved, `then` does not run, and Settings' header
-    /// says so: the row with the reason may be in another section.
+    /// change asked for before. When the file cannot be written, or a setting that the action of
+    /// `row` reads is refused, `then` does not run, and `row` says why: the field with the
+    /// reason may be in another section. A closed Settings leaves it to the sidebar.
     fn commit_typed_inputs(
         &mut self,
+        row: Row,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -508,11 +574,17 @@ impl AppView {
         }
         self.apply_settings(
             changes,
-            |view, written, window, cx| match written {
-                Ok(()) => then(view, window, cx),
-                Err(error) => {
-                    let message = format!("Not started: {}", write_failure_text(&error));
-                    view.show_settings_error(message, cx);
+            move |view, written, window, cx| {
+                let blocked = written.err().and_then(|error| blocking_text(&error, row));
+                let Some(reason) = blocked else {
+                    return then(view, window, cx);
+                };
+                let message = format!("Not started: {reason}");
+                match view.settings_modal() {
+                    Some(modal) => {
+                        modal.update(cx, |modal, cx| modal.refuse_action(row, message, cx));
+                    }
+                    None => view.show_settings_error(message, cx),
                 }
             },
             window,
@@ -529,15 +601,18 @@ impl AppView {
         let Some(client) = self.client(cx).cloned() else {
             return;
         };
-        modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
+        let tested = modal.update(cx, |modal, cx| modal.begin_connection_test(cx));
         let url = client.shown_models_url();
         let work = tokio_bridge::spawn(cx, async move { probes::test_connection(&client).await });
         cx.spawn_in(window, async move |_, cx| {
             let report = work.await.unwrap_or_else(|error| ConnectionReport::Failed {
+                problem: ConnectionProblem::Other(error.to_string()),
                 url,
                 reason: error_chain(&error),
             });
-            modal.update(cx, |modal, cx| modal.finish_connection_test(report, cx));
+            modal.update(cx, |modal, cx| {
+                modal.finish_connection_test(&tested, report, cx);
+            });
         })
         .detach();
     }

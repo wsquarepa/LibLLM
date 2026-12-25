@@ -1,5 +1,5 @@
-//! The message typed and not sent. It belongs to the session it was typed in: while another one is
-//! shown it is set aside in memory, and it comes back with its session.
+//! The message typed and not sent. It belongs to the session it was typed in, or to the start screen:
+//! while another one is shown it is set aside in memory, and it comes back with its session.
 
 use gpui::{App, Context, FocusHandle, Window};
 use gpui_component::input::InputContent;
@@ -16,8 +16,8 @@ pub(super) struct Unsent {
     pub(super) files: PendingAttachments,
 }
 
-/// A message that closing the window would lose: the id of its session, `None` when none was open,
-/// its text and its thumbnails.
+/// A message that closing the window would lose: the id of its session, `None` for the start
+/// screen, its text and its thumbnails.
 pub(super) type AtRisk = (Option<String>, InputContent, Vec<FocusHandle>);
 
 /// What is lost of a message in `session`, unless it has neither text nor files.
@@ -52,6 +52,7 @@ impl ChatView {
         });
         self.drawer = None;
         self.open.note = None;
+        self.open.refused = None;
         self.recount_prompt(cx);
         cx.notify();
         Unsent {
@@ -61,9 +62,8 @@ impl ChatView {
     }
 
     /// Sets aside what the composer holds for the session being left, and brings back what it held
-    /// in session `entered`. A message typed with no session open goes along into the session
-    /// shown next, such as the one created for it. One that waits there comes first, and it goes to
-    /// the next session without one.
+    /// in session `entered`, where `None` is the start screen. A message typed there goes along only
+    /// into the session of [`Self::send_start_draft_to`].
     pub(super) fn change_unsent(
         &mut self,
         entered: Option<String>,
@@ -71,18 +71,36 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let left = self.open_session_id();
-        let waiting = self
-            .unsent
-            .remove(&entered)
-            .or_else(|| self.unsent.remove(&None));
+        let goes_along = entered.is_some() && entered == self.start_draft_for;
+        if entered.is_none() {
+            self.start_draft_for = None;
+        }
+        if goes_along && left.is_none() {
+            return;
+        }
+        let mut waiting = self.unsent.remove(&entered);
+        if goes_along && waiting.is_none() {
+            waiting = self.unsent.remove(&None);
+        }
         let held = match waiting {
             Some(waiting) => self.compose(waiting.content, waiting.files, window, cx),
-            None if left.is_none() => return,
             None => self.compose("", PendingAttachments::default(), window, cx),
         };
         if at_risk(left.as_ref(), &held.content, &held.files).is_some() {
             self.unsent.insert(left, held);
         }
+    }
+
+    /// Takes in that session `id` was created from the start screen, so that the message typed there
+    /// goes along into it once it is shown.
+    pub(crate) fn send_start_draft_to(&mut self, id: String) {
+        self.start_draft_for = Some(id);
+    }
+
+    /// Takes in that the user stays on the start screen, so the session created from it does not
+    /// take what is typed there from now on.
+    pub(crate) fn keep_start_draft(&mut self) {
+        self.start_draft_for = None;
     }
 
     /// Drops what is not stored of session `id`, which the user deleted.
@@ -154,17 +172,22 @@ impl ChatView {
         self.open.session.as_ref().map(|shown| shown.id.clone())
     }
 
-    /// The files of the message not sent in `session`, where `None` is the one typed with no
-    /// session open: in the composer while the session is shown, or the message went along into
-    /// the one shown, and set aside otherwise.
+    /// The files of the message not sent in `session`, where `None` is the start screen or the
+    /// session its message went along into: in the composer while the session is shown, and set
+    /// aside otherwise.
     pub(super) fn files_of(&mut self, session: &Option<String>) -> &mut PendingAttachments {
-        let went_along = session.is_none() && !self.unsent.contains_key(session);
-        if went_along || *session == self.open_session_id() {
+        let open = self.open_session_id();
+        let went_along = session.is_none() && open.is_some() && !self.unsent.contains_key(session);
+        let session = match &self.start_draft_for {
+            Some(created) if went_along => Some(created.clone()),
+            _ => session.clone(),
+        };
+        if session == open {
             return &mut self.attachments;
         }
         &mut self
             .unsent
-            .entry(session.clone())
+            .entry(session)
             .or_insert_with(|| Unsent {
                 content: "".into(),
                 files: PendingAttachments::default(),

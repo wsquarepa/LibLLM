@@ -46,11 +46,10 @@ pub use self::note::{
     PROMPT_NOTE_EXPAND_SELECTOR, PROMPT_NOTE_SELECTOR,
 };
 pub use self::prompt::{
-    PROMPT_CARD_LINE_SELECTOR, PROMPT_DUPLICATE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR,
-    PROMPT_EDIT_SELECTOR, PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, prompt_option_selector,
+    PROMPT_CARD_LINE_SELECTOR, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_NEW_SELECTOR,
+    prompt_duplicate_selector, prompt_edit_selector, prompt_option_selector,
 };
 pub use self::roles::{CHARACTER_NEW_SELECTOR, character_edit_selector, character_option_selector};
-pub(crate) use self::sampling::summary as sampling_summary;
 pub use self::sampling::{
     SAMPLING_NEW_SELECTOR, SamplingChoices, sampling_duplicate_selector, sampling_edit_selector,
     sampling_option_selector,
@@ -394,6 +393,11 @@ impl ComposerChips {
     /// What the chip tells: the choice's name, or for World books how many apply and how many
     /// entries are active, or why there is nothing to tell. The chip may draw less of it.
     pub fn label(&self, kind: ChipKind) -> SharedString {
+        if self.session_open
+            && let Some(unread) = self.unread_reason(kind)
+        {
+            return unread.into();
+        }
         match kind {
             ChipKind::Sampling => self
                 .sampling()
@@ -402,11 +406,9 @@ impl ComposerChips {
                     || NO_SAMPLING_PRESET.into(),
                     |preset| preset.name.clone().into(),
                 ),
-            ChipKind::WorldBooks if self.is_loading(kind) => WORLD_BOOKS_LOADING.into(),
             ChipKind::WorldBooks => {
                 world_books::label(self.applying_world_books(), self.active.len()).into()
             }
-            ChipKind::Prompt if self.is_loading(kind) => PROMPTS_LOADING.into(),
             ChipKind::Prompt => self
                 .prompt()
                 .and_then(|choices| {
@@ -427,9 +429,7 @@ impl ComposerChips {
             ChipKind::Sampling => self.sampling().map(|_| self.label(kind)),
             ChipKind::WorldBooks => {
                 self.world_books()?;
-                let label =
-                    world_books::drawn_label(self.applying_world_books(), self.active.len());
-                Some(label.into())
+                Some(self.applying_world_books().to_string().into())
             }
             ChipKind::Prompt => self.prompt().map(|choices| {
                 linked_prompt(choices).map_or_else(
@@ -714,6 +714,11 @@ impl ComposerChips {
         if !self.session_open {
             return Some(NO_OPEN_CHAT);
         }
+        self.unread_reason(kind)
+    }
+
+    /// Why the choices of the chip are not known, in an open session.
+    fn unread_reason(&self, kind: ChipKind) -> Option<&'static str> {
         match kind {
             ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
             ChipKind::WorldBooks => self
@@ -1251,9 +1256,9 @@ mod tests {
     fn menu_selectors() -> Vec<String> {
         let fixed = [
             CHIP_MENU_SELECTOR,
-            "SAMPLING PRESET",
-            "WORLD BOOKS IN THIS SESSION",
-            "PROMPT",
+            "Sampling preset",
+            "World books in this session",
+            "Prompt",
             CHECKED_CHOICE_SELECTOR,
         ];
         let rows = (1..=3).map(uuid).flat_map(|id| {
@@ -1265,16 +1270,16 @@ mod tests {
                 world_book_every_session_selector(id),
                 world_book_edit_selector(id),
                 prompt_option_selector(id),
+                prompt_edit_selector(id),
+                prompt_duplicate_selector(id),
             ]
         });
         let below = [
             SAMPLING_NEW_SELECTOR,
             WORLD_BOOK_NEW_SELECTOR,
             ACTIVE_ENTRIES_SELECTOR,
-            "ACTIVE IN LAST TURN (1)",
+            "Active in last turn (1)",
             "world-book-active-open-0",
-            PROMPT_EDIT_SELECTOR,
-            PROMPT_DUPLICATE_SELECTOR,
             PROMPT_NEW_SELECTOR,
             PROMPT_CARD_LINE_SELECTOR,
             PROMPT_EDIT_CHARACTER_SELECTOR,
@@ -1282,7 +1287,6 @@ mod tests {
             PROMPT_DEPTH_SELECTOR,
             PROMPT_CARD_NOTE_SELECTOR,
             PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
-            PROMPT_FOOTER_SELECTOR,
         ];
         fixed
             .map(str::to_owned)
@@ -1443,7 +1447,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_world_books_count_grows_left_without_moving_the_other_chips(cx: &mut TestAppContext) {
+    fn a_change_in_active_entries_leaves_the_world_books_count_and_layout_in_place(
+        cx: &mut TestAppContext,
+    ) {
         init(cx);
         let (chips, mut visual) = window_showing(
             |chips, cx| {
@@ -1461,8 +1467,11 @@ mod tests {
         chips.update(&mut visual, show_books);
         visual.run_until_parked();
         let after = places(&mut visual);
-        assert_ne!(before[0], after[0]);
-        assert_eq!(before[1..], after[1..]);
+        assert_eq!(before, after);
+        assert!(place(&chip_label_selector(ChipKind::WorldBooks, "2"), &mut visual).is_some());
+        assert!(announced(&mut visual).iter().any(|line| {
+            line.contains("World books: 2 in this session, 1 entry active in the last turn")
+        }));
     }
 
     #[gpui::test]
@@ -1509,8 +1518,8 @@ mod tests {
     fn each_menu_answers_the_keys_its_rows_allow(cx: &mut TestAppContext) {
         use ChipEvent::{
             DuplicateSamplingPreset, DuplicateSystemPrompt, EditSamplingPreset, EditSystemPrompt,
-            EditWorldBook, NewSamplingPreset, NewWorldBook, SamplingPreset, SystemPrompt,
-            WorldBook,
+            EditWorldBook, NewSamplingPreset, NewSystemPrompt, NewWorldBook, SamplingPreset,
+            SystemPrompt, WorldBook,
         };
         init(cx);
         let [one, two, three] = [1, 2, 3].map(uuid);
@@ -1569,11 +1578,12 @@ mod tests {
                     ("enter", None),
                     ("down enter", Some(SystemPrompt(one))),
                     ("down space", None),
-                    (edit, None),
-                    (duplicate, None),
-                    (NEW_ITEM_KEYS, None),
-                    ("down tab enter", Some(EditSystemPrompt(two))),
-                    ("down tab tab enter", Some(DuplicateSystemPrompt(two))),
+                    (edit, Some(EditSystemPrompt(one))),
+                    (duplicate, Some(DuplicateSystemPrompt(one))),
+                    (NEW_ITEM_KEYS, Some(NewSystemPrompt)),
+                    ("down tab enter", Some(EditSystemPrompt(one))),
+                    ("down tab tab enter", Some(DuplicateSystemPrompt(one))),
+                    ("down tab tab tab tab tab enter", Some(NewSystemPrompt)),
                 ],
             ),
         ];

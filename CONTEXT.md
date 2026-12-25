@@ -99,7 +99,7 @@ A world book attached to every session by the "Attach to every session" switch i
 _Avoid_: default world book
 
 **Active entry**:
-An entry that activated in the last turn prompt sent for a session. Shown in the World books chip; not stored.
+An entry that activated in the last turn prompt sent for a session. The World books menu lists active entries, and the chip's tooltip gives their count. Active entries are held in memory.
 
 **Author's note**:
 A short instruction injected as a system message at a fixed depth in the turn prompt, or above the history at depth 0. A session has its own, and a character card may carry one that is injected in addition.
@@ -121,7 +121,7 @@ _Avoid_: model template, Jinja template
 The turn prompt a preset editor shows, rendered from its unsaved draft against the current session or a fixed sample conversation, with whitespace made visible.
 
 **Regex rule**:
-A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, prompt send, prompt receive (rewriting a reply once as it is stored), and export. Only prompt receive changes stored text.
+A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, sent to the model (`PromptSend`), replies before saving (`PromptRecv`, rewriting a reply once as it is stored), and export. Only replies before saving changes stored text.
 
 **Macro**:
 A named template with positional placeholders (`{{1}}`, `{{2..}}`, `{{}}`), run from the composer with `/macro <name> <args>`. Its expansion is sent and stored as an ordinary user message.
@@ -194,7 +194,7 @@ A chain whose key was made under an earlier passkey; replaying it needs that pas
 The single copy of the live database a restore keeps before replacing it, overwritten by the next restore.
 
 **Verify**:
-The check that every backup point's file exists and matches its recorded hash. A full check also replays every chain not archived against its recorded content hash, and reports each archived chain as not replayed.
+The check that every backup point's file exists and matches its recorded hash. A full check also replays every chain not archived against its recorded content hash, and reports each archived chain as not replayed. The desktop app labels it "Check backups".
 
 **Rebuild index**:
 Reconstructing the backup index from the backup files, after copying the old index aside. A rebuild that finds fewer points than the old index is saved only once confirmed.
@@ -204,7 +204,7 @@ Work that needs what the data directory holds to stay as it is, or that rewrites
 _Avoid_: job, task
 
 **Row operation**:
-A long data operation started from a row of Settings › Data & security, Verify, Rebuild index or Export database, which shows its progress and Cancel in that row and keeps running when Settings closes.
+A long data operation started from a row of Settings › Data & security, Check backups, Rebuild index or Export database, which shows its progress and Cancel in that row and keeps running when Settings closes.
 
 **Database loan**:
 Handing the open database and key set to the worker of a restore or a database replace, which closes the connection, replaces the file and reopens the database before handing it back. The window takes no input meanwhile.
@@ -225,6 +225,9 @@ A setting forced from the command line or environment; Settings shows it read-on
 _Avoid_: flag
 
 ### Interface
+
+**Start screen**:
+The chat pane with no session open. The sidebar's New session button, Ctrl+N in the sidebar and `/clear` open it. Sending from the centred composer saves a session with the Assistant system prompt and docks the composer at the bottom. A message left there unsent waits there. Choose a character… opens the wizard.
 
 **Sidebar**:
 The pane listing sessions, with the search field and the Library and New session buttons.
@@ -268,5 +271,5 @@ A theme colour the theme leaves unset, which the toolkit computes from the theme
 _Avoid_: inherited colour
 
 **Code block**:
-A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language, or "Code" without one, and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
+A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language, if the fence names one, and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
 _Avoid_: snippet

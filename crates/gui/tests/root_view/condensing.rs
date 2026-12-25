@@ -11,21 +11,21 @@ use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
     DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, EDIT_SAVE_WAITS,
-    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, body_selector, copy_selector,
-    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
-    summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, author_selector,
+    body_selector, copy_selector, edit_selector, message_selector, raw_toggle_selector,
+    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const CONDENSING_STATUS: &str = "Condensing conversation\u{2026}";
+const CONDENSING_STATUS: &str = "Condensing the session\u{2026}";
 const NOTES_SUMMARY: &str = "The notes list three errands.";
 
 /// The prompts of the file summary requests the server received, oldest first.
@@ -91,13 +91,19 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
         2,
         "the messages above the summary are not sent"
     );
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
-        Some("Summary \u{b7} condensed 2 messages".to_owned())
+    assert_line_stands_between(&mut visual, 1, 2);
+}
+
+/// The line that says the messages above it are not sent stands between the rows `above` and
+/// `summary`.
+fn assert_line_stands_between(visual: &mut VisualTestContext, above: usize, summary: usize) {
+    let line = bounds_of(visual, NOT_SENT_DIVIDER_SELECTOR);
+    let above = bounds_of(visual, leak(message_selector(above)));
+    let summary = bounds_of(visual, leak(message_selector(summary)));
+    assert!(
+        above.bottom() <= line.top() && line.bottom() <= summary.top(),
+        "{above:?} {line:?} {summary:?}"
     );
-    let divider = rendered(&mut visual, NOT_SENT_DIVIDER_SELECTOR).expect("the divider renders");
-    let first = rendered(&mut visual, leak(message_selector(0))).expect("the first row renders");
-    assert!(divider.origin.y < first.origin.y);
 }
 
 /// Runs one task at a time until a Summary is shown, and checks after each that the last row reads
@@ -203,9 +209,41 @@ async fn a_summary_put_in_as_the_list_changes_size_scrolls_it_nowhere(cx: &mut T
         chat_value(&view, visual, |chat, _| chat.unavailable().is_some())
     });
 
-    // The line over the messages that are no longer sent is the first thing in the list now.
-    let now_first = bounds_of(&mut visual, NOT_SENT_DIVIDER_SELECTOR).top();
+    let now_first = bounds_of(&mut visual, leak(message_selector(0))).top();
     assert_eq!(now_first, first);
+}
+
+#[gpui::test]
+async fn a_message_changed_before_a_summary_is_put_in_above_it_stays_in_place(
+    cx: &mut TestAppContext,
+) {
+    let WaitingSend {
+        runtime: _runtime,
+        held,
+        view,
+        mut visual,
+        _data_dir,
+        ..
+    } = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&view, &mut visual);
+    visual.simulate_resize(size(px(700.), px(500.)));
+    let asked = 2;
+    let place = |visual: &mut VisualTestContext, index| {
+        bounds_of(visual, leak(author_selector(index))).top()
+    };
+    focus_message(&mut visual, asked);
+    click(&mut visual, leak(raw_toggle_selector(asked)));
+    draw_again(&mut visual);
+    let before = place(&mut visual, asked);
+
+    held.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.unsent_count() > 0)
+    });
+    draw_again(&mut visual);
+
+    assert_eq!(shown_texts(&view, &visual)[asked + 1], "Tell me a story");
+    assert_eq!(place(&mut visual, asked + 1), before);
 }
 
 #[gpui::test]
@@ -669,6 +707,67 @@ async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn the_condensing_retry_says_why_it_waits(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(600)))
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (first, second) = (long("one"), long("two"));
+    let (third, fourth) = (long("three"), long("four"));
+    let (view, mut visual, _) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &first),
+            (Role::Assistant, &second),
+            (Role::User, &third),
+            (Role::Assistant, &fourth),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_some()
+    });
+
+    let waits = "Wait for the reply, or press Esc to stop it.";
+    let retry = ("Retry".to_owned(), waits.to_owned());
+    let buttons = spoken(&mut visual, "Button");
+    assert!(buttons.contains(&retry), "{buttons:?}");
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    chat.update(&mut visual, |chat, cx| {
+        chat.disconnect("The settings are not readable.".to_owned(), cx);
+    });
+    let failure = condense_failure(&view, &visual);
+    assert!(failure.is_some());
+    let retry = (
+        "Retry".to_owned(),
+        "The settings are not readable.".to_owned(),
+    );
+    let buttons = spoken(&mut visual, "Button");
+    assert!(buttons.contains(&retry), "{buttons:?}");
+    click(&mut visual, CONDENSE_RETRY_SELECTOR);
+    assert_eq!(condense_failure(&view, &visual), failure);
+}
+
+#[gpui::test]
 async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     cx: &mut TestAppContext,
 ) {
@@ -711,14 +810,14 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR);
     assert!(banner.is_some(), "the docked banner shows");
     let failure = condense_failure(&view, &visual).expect("a failure is shown");
-    assert!(failure.contains("500"), "{failure}");
+    assert_eq!(failure, "The server failed: summarizer down.");
     click(&mut visual, CONDENSE_DETAILS_SELECTOR);
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
-    assert_report_text(
-        &feedback,
-        "The conversation could not be condensed",
-        &["summarizer down"],
+    let status = format!(
+        "The server failed: summarizer down.\nHTTP status 500 from {}/completions",
+        mock_backend_url(&server)
     );
+    assert_report_text(&feedback, "The session could not be condensed", &[&status]);
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
 
@@ -1104,7 +1203,7 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
 
     let names: Vec<String> = thumbnails(&view, &visual)
         .iter()
-        .map(|label| label.split(' ').next().unwrap_or_default().to_owned())
+        .map(|label| label.split(", ").next().unwrap_or_default().to_owned())
         .collect();
     assert_eq!(
         names,
@@ -1187,33 +1286,25 @@ async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_summary_counts_the_file_snapshots_it_condensed(cx: &mut TestAppContext) {
+async fn the_line_over_what_is_not_sent_stands_above_the_last_summary_only(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (a, b, c) = (
-        build_snapshot_body("a.md", "A"),
-        build_snapshot_body("b.md", "B"),
-        build_snapshot_body("c.md", "C"),
-    );
-    let (view, visual, _) = open_chat(
+    let (_view, mut visual, _) = open_chat(
         cx,
         "http://127.0.0.1:9/v1",
         &[
-            (Role::System, &a),
-            (Role::User, "About a"),
-            (Role::Assistant, "Noted."),
-            (Role::System, &b),
-            (Role::System, &c),
-            (Role::Assistant, "More."),
-            (Role::Summary, "They read three files."),
-            (Role::User, "Go on"),
+            (Role::User, "One"),
+            (Role::Assistant, "Two"),
+            (Role::Summary, "They counted."),
+            (Role::User, "Three"),
+            (Role::Assistant, "Four"),
+            (Role::Summary, "They counted on."),
+            (Role::User, "Five"),
         ],
     );
 
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(4)),
-        Some("Summary \u{b7} condensed 6 messages".to_owned()),
-        "a user message with its file and a File row of two count as the messages they stand for"
-    );
+    assert_line_stands_between(&mut visual, 4, 5);
 }
 
 #[gpui::test]
@@ -1238,11 +1329,7 @@ async fn the_summary_row_is_announced_collapsed_and_expandable(cx: &mut TestAppC
 
     assert_eq!(label(&visual, 2).as_deref(), Some("Summary"));
     assert_eq!(label(&visual, 4).as_deref(), Some("System message"));
-    assert_eq!(label(&visual, 3).as_deref(), Some("User message by User"));
-    assert_eq!(
-        chat_value(&view, &visual, |chat, _| chat.summary_label(2)),
-        Some("Summary \u{b7} condensed 2 messages".to_owned())
-    );
+    assert_eq!(label(&visual, 3).as_deref(), Some("User message by You"));
     assert_eq!(chat_value(&view, &visual, |chat, _| chat.unsent_count()), 2);
     let collapsed = rendered(&mut visual, leak(body_selector(2))).expect("the summary renders");
 
@@ -1471,6 +1558,99 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
     );
     assert_eq!(rendered(&mut visual, DOCKED_BANNER_SELECTOR), None);
     assert!(condense_failure(&view, &visual).is_none());
+}
+
+#[gpui::test]
+async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_reach(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for (width, height) in [(1200., 800.), NARROWEST] {
+        let _data_dir = isolated_data_dir();
+        let (_view, mut visual, _) = open_chat(
+            cx,
+            &mock_backend_url(&server),
+            &[
+                (Role::User, "Covered question"),
+                (Role::Summary, SUMMARY),
+                (Role::User, "Kept question"),
+            ],
+        );
+        visual.simulate_resize(size(px(width), px(height)));
+        focus_message(&mut visual, 1);
+        let places = |visual: &mut VisualTestContext| {
+            [0, 1, 2].map(|index| bounds_of(visual, leak(message_selector(index))))
+        };
+        let before = places(&mut visual);
+
+        click(&mut visual, leak(summary_regenerate_selector(1)));
+        let failure = summary_failure_selector(1);
+        wait_until(&mut visual, |visual| {
+            rendered(visual, leak(failure.clone())).is_some()
+        });
+
+        assert_eq!(places(&mut visual), before, "at {width}x{height}");
+        let line = bounds_of(&mut visual, leak(failure.clone()));
+        let summary = bounds_of(&mut visual, leak(body_selector(1)));
+        assert!(summary.bottom() <= line.top() && line.bottom() <= before[1].bottom());
+        assert_eq!(line.size.width, summary.size.width);
+        let alerts = spoken(&mut visual, "Alert");
+        assert_eq!(
+            alerts,
+            [(
+                "Not regenerated. The server failed: summarizer down.".to_owned(),
+                String::new()
+            )]
+        );
+        click(&mut visual, leak(format!("{failure}-details")));
+        assert_report_text(
+            &feedback,
+            "The summary could not be regenerated",
+            &["The server failed: summarizer down.\nHTTP status 500 from "],
+        );
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn regenerate_says_that_it_waits_for_the_condensing_under_way(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        request.contains("/completions")
+    });
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        &held.api_url,
+        &[
+            (Role::User, "Covered question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "Kept question"),
+        ],
+    );
+    let regenerate = leak(summary_regenerate_selector(1));
+
+    click(&mut visual, regenerate);
+    hover(&mut visual, leak(message_selector(1)));
+    hover(&mut visual, regenerate);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, "Wait for condensing to finish.").is_some());
+    held.release();
 }
 
 #[gpui::test]

@@ -8,15 +8,17 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::sampling::SamplingParams;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::group_settings::{
-    GroupSettings, SCENARIO_SELECTOR, speaker_mode_selector, talkativeness_slider_selector,
+    GroupSettings, SCENARIO_SELECTOR, TALKATIVENESS_OFF_SELECTOR, speaker_mode_selector,
+    talkativeness_name_selector, talkativeness_slider_selector,
 };
 use adamantine_gui::keyboard::EXPAND_FIELD_KEYS;
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::new_chat::{
     NewChatWizard, WIZARD_BACK_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
-    WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_NOTE_SELECTOR, WIZARD_PRESET_SELECTOR,
-    new_chat_card_selector,
+    WIZARD_FOOTER_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, new_chat_card_selector,
 };
+use std::time::Duration;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 use uuid::Uuid;
 
@@ -53,12 +55,6 @@ fn summary(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String>
     wizard_value(view, visual, NewChatWizard::summary)
 }
 
-fn note(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    wizard_value(view, visual, |wizard, cx| {
-        Some(wizard.picker()?.read(cx).note()?.to_string())
-    })
-}
-
 fn error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     wizard_value(view, visual, |wizard, _| {
         wizard.error().map(|reason| reason.to_string())
@@ -82,7 +78,7 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
         summary(&view, &visual).as_deref(),
         Some("2 characters selected")
     );
-    assert_eq!(note(&view, &visual), None);
+    assert_eq!(error(&view, &visual), None);
 
     for number in 3..=8 {
         click_card(&mut visual, &format!("C{number}"));
@@ -91,10 +87,10 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
 
     assert_eq!(chosen_names(&view, &visual).len(), 8);
     assert_eq!(
-        note(&view, &visual).as_deref(),
-        Some("A group chat takes at most 8 characters")
+        error(&view, &visual).as_deref(),
+        Some("A session takes at most 8 characters")
     );
-    assert!(rendered(&mut visual, WIZARD_NOTE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WIZARD_ERROR_SELECTOR).is_some());
 
     click_card(&mut visual, "C1");
     assert_eq!(
@@ -102,7 +98,7 @@ async fn step_one_selects_characters_in_picking_order_and_stops_at_eight(cx: &mu
         ["C2", "C3", "C4", "C5", "C6", "C7", "C8"],
         "a second click drops a character"
     );
-    assert_eq!(note(&view, &visual), None);
+    assert_eq!(error(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -234,9 +230,9 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
 
     assert_eq!(
         summary(&view, &visual).as_deref(),
-        Some("Creating a group chat with 3 characters as Charles")
+        Some("3 characters as Charles")
     );
-    assert_eq!(readings(&view, &visual), ["50% · 33% share"; 3]);
+    assert_eq!(readings(&view, &visual), ["50%, 33% share"; 3]);
     assert_eq!(mode(&view, &visual), ChatMode::ActionValue);
     keys(&mut visual, "enter down enter");
 
@@ -246,7 +242,7 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
     keys(&mut visual, "tab left");
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 75% share", "0% · 0% share", "33% · 25% share"]
+        ["100%, 75% share", "0%, 0% share", "33%, 25% share"]
     );
 
     keys(&mut visual, "tab down");
@@ -304,6 +300,38 @@ fn click_slider_end(visual: &mut VisualTestContext, position: usize) {
 }
 
 #[gpui::test]
+async fn the_group_settings_explain_their_modes_names_and_idle_sliders(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_cast_app(cx);
+    open_wizard(&view, &mut visual);
+    finalize_with(&mut visual, &[ADA_NAME, BOB_NAME]);
+    let name = bounds_of(&mut visual, leak(talkativeness_name_selector(0)));
+    let slider = bounds_of(&mut visual, leak(talkativeness_slider_selector(0)));
+    assert!(name.size.width > px(120.), "the row has room: {name:?}");
+    assert!(slider.size.width >= px(160.), "{slider:?}");
+    assert_eq!(rendered(&mut visual, TALKATIVENESS_OFF_SELECTOR), None);
+
+    hover(&mut visual, leak(talkativeness_name_selector(0)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, ADA_NAME).is_some());
+
+    hover(&mut visual, speaker_mode_selector(ChatMode::Directed));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "You choose who speaks next.").is_some());
+
+    click(&mut visual, speaker_mode_selector(ChatMode::Directed));
+
+    assert!(rendered(&mut visual, TALKATIVENESS_OFF_SELECTOR).is_some());
+    assert_eq!(
+        bounds_of(&mut visual, leak(talkativeness_slider_selector(0))),
+        slider,
+        "saying why moves nothing"
+    );
+}
+
+#[gpui::test]
 async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_cast_app(cx);
@@ -326,7 +354,7 @@ async fn the_sliders_are_off_in_the_modes_that_ignore_talkativeness(cx: &mut Tes
     click_slider_end(&mut visual, 0);
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 67% share", "50% · 33% share"]
+        ["100%, 67% share", "50%, 33% share"]
     );
 }
 
@@ -349,7 +377,7 @@ async fn going_back_to_change_the_cast_keeps_the_choices_made_for_the_rest(
 
     assert_eq!(
         readings(&view, &visual),
-        ["100% · 50% share", "50% · 25% share", "50% · 25% share"]
+        ["100%, 50% share", "50%, 25% share", "50%, 25% share"]
     );
     assert_eq!(mode(&view, &visual), ChatMode::WeightedRandom);
     keys(&mut visual, primary_enter());
@@ -363,7 +391,6 @@ async fn going_back_to_change_the_cast_keeps_the_choices_made_for_the_rest(
 async fn cancelling_a_group_leaves_nothing_behind(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_cast_app(cx);
-    let before = open_id(&view, &visual);
     open_wizard(&view, &mut visual);
     finalize_with(&mut visual, &[ADA_NAME, BOB_NAME]);
 
@@ -371,7 +398,7 @@ async fn cancelling_a_group_leaves_nothing_behind(cx: &mut TestAppContext) {
 
     assert!(!wizard_is_open(&view, &visual));
     assert_eq!(stored_sessions().len(), 1);
-    assert_eq!(open_id(&view, &visual), before);
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]

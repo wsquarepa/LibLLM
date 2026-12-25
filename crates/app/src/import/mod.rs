@@ -394,7 +394,7 @@ impl ImportObject {
     fn left_out(&self) -> Option<String> {
         match self {
             Self::CharacterCard { dropped, .. } => {
-                (!dropped.is_empty()).then(|| format!("drops: {}", dropped.join(", ")))
+                (!dropped.is_empty()).then(|| format!("{} left out", dropped.join(", ")))
             }
             Self::WorldBook(parsed) => world_book::left_out(parsed.left_out),
             _ => None,
@@ -418,8 +418,9 @@ impl ImportObject {
             }
             Self::Macro(stored) => first_line(&stored.template),
         };
+        // What is lost comes first, where a line cut short still shows it.
         match self.left_out() {
-            Some(left_out) => format!("{content} \u{b7} {left_out}"),
+            Some(left_out) => format!("{left_out}. {content}"),
             None => content,
         }
     }

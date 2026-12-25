@@ -35,8 +35,8 @@ use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputContent, InputEvent, TextareaState};
 use gpui_component::text::TextViewState;
@@ -53,7 +53,8 @@ pub use self::attachment_viewer::{
 pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::ComposerEdit;
-use self::condensing::ActiveCondensing;
+use self::composer_rooms::ComposerRooms;
+use self::condensing::{ActiveCondensing, CondenseFailure};
 use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
 pub use self::drawer_view::{
@@ -62,7 +63,8 @@ pub use self::drawer_view::{
 };
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
-pub use self::file_rows::{AttachedFile, attachment_chip_selector};
+pub use self::file_rows::{AttachedFile, attachment_chip_selector, attachment_chip_size_selector};
+use self::held_row::Place;
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
 use self::pending_attachments::PendingAttachments;
@@ -80,10 +82,10 @@ pub use self::summary_row::{
 };
 pub use self::template_banner::TemplateBannerAction;
 pub(crate) use self::turn::MESSAGE_NOT_SENT;
-pub(crate) use self::unsaved::CloseRefusal;
+use self::unsaved::Progress;
+pub(crate) use self::unsaved::Unkept;
 pub use self::unsaved::{EDIT_IS_OPEN, Save};
-use self::unsaved::{Progress, Unsaved};
-use self::unsent::{AtRisk, Unsent};
+use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
@@ -101,6 +103,7 @@ mod attachment_viewer;
 mod code_blocks;
 mod composer;
 mod composer_edit;
+mod composer_rooms;
 mod condensing;
 mod dock;
 mod drawer;
@@ -133,8 +136,9 @@ pub const MESSAGE_COLUMN_SELECTOR: &str = "chat-message-column";
 /// Names the dock under the messages, which has the message column's bounds.
 pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
-/// Names the line shown in place of the messages while no session is open.
+/// The start screen headline.
 pub const NO_SESSION_SELECTOR: &str = "chat-no-session";
+pub const START_CHARACTER_SELECTOR: &str = "start-choose-character";
 /// Names the empty composer's text.
 pub const PLACEHOLDER_SELECTOR: &str = "composer-placeholder";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
@@ -150,6 +154,8 @@ pub const TEMPLATE_COMPARE_SELECTOR: &str = "template-banner-compare";
 pub const TEMPLATE_OPEN_PRESETS_SELECTOR: &str = "template-banner-open-presets";
 pub const TEMPLATE_DISMISS_SELECTOR: &str = "template-banner-dismiss";
 pub const RETRY_SELECTOR: &str = "chat-retry";
+/// Names the line that says the last message has no reply.
+pub const UNANSWERED_SELECTOR: &str = "chat-unanswered";
 pub const SEND_SELECTOR: &str = "chat-send";
 pub const STOP_SELECTOR: &str = "chat-stop";
 pub const CHAT_ERROR_SELECTOR: &str = "chat-error";
@@ -162,7 +168,8 @@ pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
 /// Names the paperclip that attaches files to the draft.
 pub const ATTACH_SELECTOR: &str = "chat-attach";
-/// Names the area of the composer card that holds the thumbnails and the refusals.
+/// Names the area of the composer card that holds the thumbnails and, in a session, the
+/// refusals.
 pub const ATTACHMENTS_SELECTOR: &str = "chat-attachments";
 /// Names the prompt over the composer card while files are dragged over it.
 pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
@@ -170,7 +177,7 @@ pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
 pub const PASTE_AS_TEXT_SELECTOR: &str = "chat-paste-as-text";
 /// Names the paste row's button that attaches the pasted path's file.
 pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
-/// Names each refusal line of the attachment area.
+/// Names each line that says why a file was refused.
 pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";
@@ -268,6 +275,24 @@ pub fn author_selector(index: usize) -> String {
     format!("chat-message-{index}-author")
 }
 
+/// Names the time in the header of message row `index` while the action pill leaves it to be
+/// seen.
+pub fn uncovered_time_selector(index: usize) -> String {
+    format!("chat-message-{index}-uncovered-time")
+}
+
+/// Names the display rules icon of message row `index` while the action pill leaves it to be
+/// seen.
+pub fn uncovered_badge_selector(index: usize) -> String {
+    format!("chat-message-{index}-uncovered-badge")
+}
+
+/// Names the shortened name that stands in for an author's while the action pill of row `index`
+/// reaches it.
+pub fn covered_name_selector(index: usize) -> String {
+    format!("chat-message-{index}-covered-name")
+}
+
 pub fn timestamp_selector(index: usize) -> String {
     format!("chat-message-{index}-timestamp")
 }
@@ -292,14 +317,19 @@ pub fn branch_indicator_selector(index: usize) -> String {
 pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
-const NO_SESSION: &str = "Type a message to start a new session.";
+/// How many lines of why nothing can be sent are in view. The half says that there is more.
+const UNAVAILABLE_LINES: f32 = 3.5;
+const NO_SESSION: &str = "What should we chat about today?";
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
 const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
-const COMPOSER_MAX_ROWS: usize = 8;
+/// The fewest and the most lines the docked composer grows between.
+const DOCKED_ROWS: (usize, usize) = (1, 8);
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
+/// Keeps the line of a reply's text once its thinking shows that it is under way.
+const LINE_FOR_THE_TEXT: &str = "\u{a0}";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -447,8 +477,10 @@ pub enum ChatViewEvent {
     /// The user saved an edit made in its row, or a reply that could not be stored. The owner
     /// stores it, tells the chat what came of it, and shows the session again.
     Save(Save),
-    /// `/clear` was submitted from the composer. The owner opens a new, empty session.
+    /// `/clear` returns to the start screen.
     NewSession,
+    /// Open the wizard from the start screen.
+    ChooseCharacter,
     /// The composer submitted a Macro invocation for the owner to expand.
     RunMacro(String),
     /// The command drawer's "New macro…" row was taken. The owner opens Library › Macros at a
@@ -559,8 +591,17 @@ impl Thought {
 
 pub(crate) fn thought_label(seconds: Option<u32>) -> String {
     match seconds {
-        Some(seconds) => format!("Thought for {seconds}s"),
+        Some(seconds) => format!("Thought for {}", duration_label(u64::from(seconds))),
         None => "Thought".to_owned(),
+    }
+}
+
+/// How long something has taken, as "59s", and from a minute on as "2m 5s", with no unit above
+/// the minute.
+fn duration_label(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => format!("{seconds}s"),
+        minutes => format!("{minutes}m {}s", seconds % 60),
     }
 }
 
@@ -703,7 +744,8 @@ struct Running {
     request: Request,
     /// The messages shown before the request changed them, shown again if it is refused.
     before: Vec<ChatMessage>,
-    /// When the request was made, which the line over the composer counts from.
+    /// What the line over the composer counts from: when the request was made, and in a group when
+    /// the current speaker started or the choosing of the next one did.
     started_at: Instant,
     /// Whether what it posts is stored, after which it is no longer refused.
     posted: bool,
@@ -776,6 +818,8 @@ struct Row {
     /// The chip of each file.
     files: Vec<FocusHandle>,
     body: RowBody,
+    /// What the action pill would lie over in its header.
+    covered: message_row::Covered,
 }
 
 impl Row {
@@ -785,6 +829,7 @@ impl Row {
             portrait: cx.focus_handle().tab_stop(true),
             files: Vec::new(),
             body: RowBody::new(cx),
+            covered: message_row::Covered::default(),
         }
     }
 }
@@ -805,20 +850,22 @@ struct Open {
     summarizing: bool,
     /// Why the last condensing failed, which the docked banner reports until a later one
     /// succeeds.
-    condense_failure: Option<SharedString>,
+    condense_failure: Option<CondenseFailure>,
     failure: Option<Failure>,
     /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
     /// floating over the composer until they type or send.
     note: Option<Note>,
+    /// Why Enter last did nothing, while the hint under the composer reads it and so says it in
+    /// place of a note, until they type.
+    refused: Option<SharedString>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
-    /// The room the list keeps at its end for that banner, as high as it was last drawn. It
-    /// outlasts the banner until the next request, so that hiding the banner moves no message.
+    /// The height of that banner with all of its names, as last drawn, which the list keeps free at
+    /// its end. It outlasts the banner until the next request, so that hiding the banner moves no
+    /// message.
     who_speaks_room: Pixels,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
-    /// What closing the window was refused for, each once.
-    refused_close: Vec<Unsaved>,
     editing: Option<Editing>,
     /// The rows of the list, the reply streaming in last, kept in step with the messages as the
     /// view renders.
@@ -831,9 +878,7 @@ struct Open {
     hovered_prompt: Option<usize>,
     /// The Copy button that confirms the last copy, while it does.
     copy_feedback: Option<Confirmation<CopyFeedback>>,
-    /// Whether the user scrolled away from the end, which the list otherwise keeps in view as
-    /// text arrives.
-    scrolled_away: bool,
+    place: Place,
     /// How many messages the last count left out, where the next one starts looking.
     last_drop: usize,
     prompt_tokens: Option<usize>,
@@ -856,7 +901,7 @@ struct MessageLook {
     /// Whether the first lines of a Summary, as last drawn, leave some of its text out.
     cut: bool,
     /// Why the last regeneration of a Summary failed, until it is regenerated or edited.
-    summary_failure: Option<SharedString>,
+    summary_failure: Option<CondenseFailure>,
 }
 
 pub struct ChatView {
@@ -889,6 +934,8 @@ pub struct ChatView {
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
     composer: Entity<TextareaState>,
+    /// The fewest and the most lines the composer's field shows.
+    composer_rows: (usize, usize),
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
     /// How much of the pane the message column and the dock take.
@@ -896,8 +943,9 @@ pub struct ChatView {
     /// The messages typed and not sent in sessions that are not shown, by session id. `None` is the
     /// one typed with no session open.
     unsent: BTreeMap<Option<String>, Unsent>,
-    /// The unsent messages that a close of the window was last refused for.
-    close_refused_for: Vec<AtRisk>,
+    /// The session created from the start screen since that was last shown, which the message typed
+    /// there goes along into.
+    start_draft_for: Option<String>,
     /// Held by the composer's round button, whether it reads Send or Stop.
     action_focus: FocusHandle,
     chips: Entity<ComposerChips>,
@@ -908,6 +956,8 @@ pub struct ChatView {
     /// The open attachment viewer, which is gone once its dialog is.
     viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
+    /// The size of the window the last frame was drawn in.
+    drawn_in: Option<Size<Pixels>>,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer_state: TokenizerState,
     /// The last write the window queued, such as of the open session's sampling preset or persona,
@@ -921,6 +971,8 @@ pub struct ChatView {
     /// Whether the owner may be about to open a session, which a message then waits for rather
     /// than start another.
     opening: bool,
+    /// Until the first listing succeeds or fails, neither composer position is known.
+    listing_received: bool,
     /// The turns, and the database reads of counts, which go on after their task is dropped.
     in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -937,6 +989,7 @@ pub struct ChatView {
     paste_row_focus: FocusHandle,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
+    rooms: ComposerRooms,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
     files: FilesConfig,
     _subscriptions: Vec<Subscription>,
@@ -954,7 +1007,8 @@ impl ChatView {
     /// A chat showing messages the way `display` says. The reply streaming in is shown through
     /// the same display rules as the stored messages.
     pub fn new(display: Arc<DisplaySettings>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, COMPOSER_MAX_ROWS));
+        let composer =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(DOCKED_ROWS.0, DOCKED_ROWS.1));
         let subscription = cx.subscribe_in(
             &composer,
             window,
@@ -996,8 +1050,9 @@ impl ChatView {
             card_top: Rc::default(),
             composer_edit: None,
             unsent: BTreeMap::new(),
-            close_refused_for: Vec::new(),
+            start_draft_for: None,
             composer,
+            composer_rows: DOCKED_ROWS,
             send_with_enter: true,
             chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
@@ -1006,11 +1061,13 @@ impl ChatView {
             focus_handle: cx.focus_handle(),
             viewer: None,
             scroll: ScrollHandle::new(),
+            drawn_in: None,
             tokenizer_state: TokenizerState::default(),
             last_write: None,
             path_writes: 0,
             branch_moved: false,
             opening: false,
+            listing_received: false,
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1018,6 +1075,7 @@ impl ChatView {
             paste_focus: cx.focus_handle().tab_stop(true),
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
+            rooms: ComposerRooms::default(),
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, changed, chips_changed],
         }
@@ -1143,7 +1201,7 @@ impl ChatView {
             .map(|failure| failure.reason.as_ref())
     }
 
-    /// Why sending is unavailable, shown under the messages until the settings load.
+    /// Why sending is unavailable, shown over the composer until the settings load.
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
     }
@@ -1302,19 +1360,6 @@ impl ChatView {
             .map(|row| row.body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
-    /// Whether the list follows new text.
-    pub fn is_following(&self) -> bool {
-        !self.open.scrolled_away
-    }
-
-    /// Whether the list is scrolled to its end.
-    pub fn is_at_bottom(&self) -> bool {
-        at_bottom(
-            self.scroll.offset().y.as_f32(),
-            self.scroll.max_offset().y.as_f32(),
-        )
-    }
-
     /// Where replies are requested from. Without one nothing can be sent.
     pub fn connect(&mut self, connection: Option<ChatConnection>, cx: &mut Context<Self>) {
         self.connection = connection;
@@ -1323,7 +1368,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Takes the connection away and shows `reason` under the messages until the next
+    /// Takes the connection away and shows `reason` over the composer until the next
     /// [`ChatView::connect`].
     pub fn disconnect(&mut self, reason: String, cx: &mut Context<Self>) {
         self.connection = None;
@@ -1355,6 +1400,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.listing_received = true;
         self.chips.update(cx, |chips, cx| {
             chips.show_session(
                 shown.is_some(),
@@ -1427,6 +1473,11 @@ impl ChatView {
             let is_new = !shown.contains(&message.node_id);
             if is_new && message.role == Role::Summary && index < self.open.rows.len() {
                 self.open.rows.insert(index, Row::new(cx));
+                if let Place::Held(hold) = &mut self.open.place
+                    && index <= hold.row
+                {
+                    hold.row += 1;
+                }
             }
         }
     }
@@ -1451,6 +1502,7 @@ impl ChatView {
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.listing_received = true;
         self.branch_moved = false;
         self.close_stored_edit(window, cx);
         if let Some(asked) = self.reloaded() {
@@ -1461,7 +1513,7 @@ impl ChatView {
 
     /// Shows `message` over the composer, as the failure of something the user did that never
     /// reached the model. Over a reply that is not stored it is a note, so that the reason and the
-    /// Retry of that reply stay.
+    /// Save of that reply stay.
     pub fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
         if self.is_draft_unsaved() {
             self.show_note(message, cx);
@@ -1672,7 +1724,7 @@ impl ChatView {
         self.open.who_speaks_room = px(0.);
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.scrolled_away = false;
+        self.open.place = Place::End;
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -1870,17 +1922,21 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         if self.composer.read(cx).value().is_empty() {
-            let content = mention_chip::with_chip(text, chip).unwrap_or_else(|error| {
-                tracing::warn!(error = %error_chain(&error), "chat_view.mention_chip_restore");
-                self.show_note(
-                    format!("The mention could not be restored: {}", error_chain(&error)),
-                    cx,
-                );
-                InputContent::new(text.to_owned())
-            });
+            let (content, unplaced) = match mention_chip::with_chip(text, chip) {
+                Ok(content) => (content, None),
+                Err(error) => (
+                    InputContent::new(text.to_owned()),
+                    Some(error_chain(&error)),
+                ),
+            };
             self.composer
                 .update(cx, |composer, cx| composer.set_value(content, window, cx));
             self.draft_changed(cx);
+            // Last, as a change of the draft takes the note away.
+            if let Some(error) = unplaced {
+                tracing::warn!(error = %error, "chat_view.mention_chip_restore");
+                self.show_note(format!("The mention could not be restored: {error}"), cx);
+            }
         }
         self.restore_attachments(attachments, cx);
         self.recount_prompt(cx);
@@ -1936,6 +1992,7 @@ impl ChatView {
             return self.refuse(blocked, cx);
         }
         if let Some(node_id) = self.message_node(index) {
+            self.hold_row(index);
             self.leave_branch(window, cx);
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
@@ -2015,6 +2072,7 @@ impl ChatView {
         let (Some(node_id), stored) = (message.node_id, message.stored_text.clone()) else {
             return;
         };
+        self.hold_row(index);
         let raw = &mut self.look_mut(node_id).raw;
         if raw.take().is_none() {
             *raw = Some(cx.new(|cx| {
@@ -2030,6 +2088,7 @@ impl ChatView {
         let Some(node_id) = self.message_node(index) else {
             return;
         };
+        self.hold_row(index);
         let open = self.is_reasoning_open(index);
         self.look_mut(node_id).reasoning_open = Some(!open);
         cx.notify();
@@ -2045,6 +2104,7 @@ impl ChatView {
     }
 
     fn toggle_draft_reasoning(&mut self, cx: &mut Context<Self>) {
+        self.hold_row(self.messages().len());
         let show_thinking = self.show_thinking;
         if let Some(draft) = self.open.turn.draft_mut() {
             draft.reasoning_open = Some(!draft.reasoning_open.unwrap_or(show_thinking));
@@ -2116,6 +2176,7 @@ impl ChatView {
         if let Some(blocked) = self.changed_edit(cx) {
             return self.refuse(blocked, cx);
         }
+        self.hold_row(index);
         if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
             if let Some(connection) = self.connection.clone() {
@@ -2130,6 +2191,7 @@ impl ChatView {
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         self.open.note = None;
+        self.open.refused = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_drawer(Beneath::Typed, cx);
@@ -2275,11 +2337,6 @@ impl ChatView {
         }
     }
 
-    /// Re-reads where the list is after the user scrolled it.
-    fn sync_follow(&mut self) {
-        self.open.scrolled_away = !self.is_at_bottom();
-    }
-
     /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let row_count = self.row_count();
@@ -2340,7 +2397,7 @@ impl ChatView {
         }
         self.sync_rows(cx);
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.scrolled_away = true;
+        self.open.place = Place::Scrolled;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(index));
         cx.notify();
@@ -2363,8 +2420,10 @@ impl ChatView {
             return;
         };
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.scrolled_away = true;
-        self.scroll.scroll_to_item(self.list_child_index(index));
+        if !self.holds_in_view(index) {
+            self.open.place = Place::Scrolled;
+            self.scroll.scroll_to_item(self.list_child_index(index));
+        }
         cx.notify();
     }
 
@@ -2384,44 +2443,38 @@ impl ChatView {
         }
         if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
             let shown = draft.show(session.as_ref(), &self.display);
-            let text = match without_trailing_line_endings(&shown.text) {
-                "" => WAITING_FOR_REPLY,
-                text => text,
+            let text = match (
+                without_trailing_line_endings(&shown.text),
+                draft.reasoning.is_empty(),
+            ) {
+                ("", true) => WAITING_FOR_REPLY,
+                ("", false) => LINE_FOR_THE_TEXT,
+                (text, _) => text,
             };
             row.body.show(text, cx);
             draft.shown = Some(shown);
         }
     }
 
-    /// What to do where no session is open, in place of its messages, while it can be done.
-    fn no_session_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        (self.open.session.is_none() && self.takes_messages(cx)).then(|| {
-            v_flex()
-                .id(NO_SESSION_SELECTOR)
-                .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
-                .role(gpui::Role::Label)
-                .aria_label(NO_SESSION)
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(NO_SESSION)
-        })
+    fn on_start_screen(&self) -> bool {
+        self.open.session.is_none()
     }
 }
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.listing_received {
+            // The composer has the focus already, and keys reach the app only through a place in
+            // the tree.
+            return v_flex().size_full().track_focus(&self.composer_focus(cx));
+        }
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
         self.sync_rows(cx);
         self.sync_markdown(cx);
+        self.drop_stale_hold(window);
         let held = self.held_row(window, cx);
-        let divider = self
-            .shows_not_sent_divider()
-            .then(|| message_row::in_column(Self::not_sent_divider(cx), self.chat_width));
         let rows = self.messages().iter().enumerate().map(|(index, message)| {
             let row = self.stored_row(index, message, window, cx);
             message_row::in_column(row, self.chat_width)
@@ -2429,19 +2482,15 @@ impl Render for ChatView {
         let draft = self
             .streaming_row(window, cx)
             .map(|row| message_row::in_column(row, self.chat_width));
-        let rows: Vec<_> = divider
-            .into_iter()
-            .chain(rows)
+        let mut children: Vec<_> = rows
             .chain(draft)
-            .enumerate()
-            .map(|(child, row)| {
-                let row = row.into_any_element();
-                match &held {
-                    Some(held) if held.child == child => held.track(row),
-                    _ => row,
-                }
-            })
+            .map(IntoElement::into_any_element)
             .collect();
+        if self.shows_not_sent_divider() {
+            let line = message_row::in_column(Self::not_sent_divider(cx), self.chat_width);
+            children.insert(self.unsent_count(), line.into_any_element());
+        }
+        let children = self.list_children(children, held.as_ref(), window);
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2466,20 +2515,15 @@ impl Render for ChatView {
             .on_scroll(cx.listener(|_, _: &ScrollEvent, window, cx| {
                 // The list's own handler has or has not moved it yet, depending on dispatch
                 // order, so look after the event is fully handled.
-                cx.defer_in(window, |view, _, _| view.sync_follow());
+                cx.defer_in(window, |view, _, _| view.list_scrolled());
             }))
-            .children(rows)
-            // A child, because the list is never less high than its padding.
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(composer::STATUS_HEIGHT + self.open.who_speaks_room),
-            );
+            .children(children);
 
         let (rail_watcher, rail) = self.prompt_rail(cx);
         // The rail lies over the list rather than in it, so that it neither shifts the rows'
         // child indices nor scrolls with them.
         let view = cx.entity();
+        let caret_view = view.clone();
         let list = v_flex()
             .relative()
             .flex_1()
@@ -2497,17 +2541,36 @@ impl Render for ChatView {
                 .size_full(),
             )
             .child(list)
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        caret_view.update(cx, |view, cx| {
+                            view.keep_caret_in_view(bounds, window, cx);
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(rail_watcher)
             .children(rail)
-            .children(self.no_session_line(cx));
+            .when(self.on_start_screen(), |list| {
+                list.flex_none()
+                    .h(gpui::relative(0.5))
+                    .mb(-composer::start_card_height(window) / 2.)
+            });
 
         let unavailable = self.unavailable.clone().map(|reason| {
-            div().pb_2().child(
-                div()
-                    .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
-                    .text_color(cx.theme().danger)
-                    .child(reason),
-            )
+            div()
+                .id(UNAVAILABLE_SELECTOR)
+                .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
+                .mb_2()
+                .min_h_0()
+                .max_h(window.line_height() * UNAVAILABLE_LINES)
+                .overflow_y_scroll()
+                .text_color(cx.theme().danger)
+                .child(reason)
         });
         let docked = self.docked_element(window, cx);
 
@@ -2547,6 +2610,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_duration_from_a_minute_on_is_in_minutes_and_seconds() {
+        for (seconds, shown) in [
+            (0, "0s"),
+            (59, "59s"),
+            (60, "1m 0s"),
+            (125, "2m 5s"),
+            (3600, "60m 0s"),
+        ] {
+            assert_eq!(duration_label(seconds), shown);
+        }
+    }
+
     /// A chat window showing a stored session of `messages`.
     fn chat_showing(
         messages: Vec<ChatMessage>,
@@ -2577,7 +2653,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_message_typed_with_no_session_open_goes_to_the_next_one_without_its_own(
+    fn a_message_typed_on_the_start_screen_goes_only_into_the_session_created_from_it(
         cx: &mut TestAppContext,
     ) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
@@ -2590,7 +2666,39 @@ mod tests {
             assert_eq!(chat.composer_text(cx), "Its own");
 
             chat.show(Some(session("other", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "");
+
+            chat.show(None, window, cx);
+            chat.send_start_draft_to("left".to_owned());
+            chat.keep_start_draft();
+            chat.show(Some(session("left", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "");
+
+            chat.send_start_draft_to("created".to_owned());
+            chat.show(Some(session("created", Vec::new())), window, cx);
             assert_eq!(chat.composer_text(cx), "Typed in none");
+
+            chat.show(None, window, cx);
+            assert_eq!(chat.composer_text(cx), "");
+        });
+    }
+
+    #[gpui::test]
+    fn a_mention_that_cannot_be_put_back_is_said_until_the_draft_changes(cx: &mut TestAppContext) {
+        let (chat, visual) = chat_showing(Vec::new(), cx);
+        chat.update_in(visual, |chat, window, cx| {
+            let speaker = CharacterId::generate();
+            chat.return_refused_send("Alice", Vec::new(), Some((&speaker, 3..9)), window, cx);
+
+            assert_eq!(chat.composer_text(cx), "Alice");
+            let said = chat.note().expect("the note shows");
+            assert!(
+                said.starts_with("The mention could not be restored: "),
+                "{said}"
+            );
+
+            chat.draft_changed(cx);
+            assert_eq!(chat.note(), None);
         });
     }
 

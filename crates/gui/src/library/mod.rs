@@ -57,9 +57,9 @@ use gpui::{
     FocusHandle, Focusable, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
     Subscription, Window, actions, div, prelude::*, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use self::actions::Act;
@@ -69,7 +69,8 @@ use self::detail::DetailText;
 use self::editing::{Arrival, BREADCRUMB_SELECTOR, Leave, OpenEditor};
 use self::editor::EditorId;
 use self::grid::{
-    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, render_card_grid,
+    Activation, CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions,
+    render_card_grid,
 };
 use self::importing::{HeldImport, OpenImport};
 use self::regex_editor::RegexDraft;
@@ -83,7 +84,8 @@ use self::world_book_editor::WorldBookEditor;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, header_bar, inner_corner, room, tab_stop_focus,
+    DIALOG_BORDER, back_button, breadcrumb, close_button, dialog_size, header_bar, inner_corner,
+    room, tab_stop_focus,
 };
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
@@ -220,8 +222,22 @@ impl Kind {
         }
     }
 
+    /// What an empty list of the kind says: what its items do, where the name does not tell,
+    /// else that there are none.
     fn empty_label(self) -> String {
-        format!("No {}", self.plural())
+        match self {
+            Self::WorldBook => "Facts added to the prompt when their keywords come up.".to_owned(),
+            Self::RegexRule => "Find and replace in messages, prompts and exports.".to_owned(),
+            Self::Macro => "Saved messages you send with /macro and a name.".to_owned(),
+            Self::Character
+            | Self::Persona
+            | Self::SystemPrompt
+            | Self::SamplingPreset
+            | Self::InstructPreset
+            | Self::ContextPreset
+            | Self::ReasoningPreset
+            | Self::Theme => format!("No {}", self.plural()),
+        }
     }
 
     fn filter_label(self) -> String {
@@ -312,15 +328,8 @@ pub(crate) fn usage_label(count: usize) -> String {
     }
 }
 
-fn chat_count_label(count: u32) -> String {
-    match count {
-        1 => "In 1 session".to_owned(),
-        count => format!("In {count} sessions"),
-    }
-}
-
 pub(crate) fn card_label<Id>(entry: &LibraryEntry<Id>) -> String {
-    format!("{}, {}", entry.name, chat_count_label(entry.chat_count))
+    format!("{}, {}", entry.name, usage_label(entry.chat_count as usize))
 }
 
 /// A picture of a grid's card, with its stored content key.
@@ -373,6 +382,20 @@ pub(crate) enum LibraryEvent {
     ChooseImportFiles(Option<ImportKind>),
     /// Render a turn prompt preview and hand it to its pane.
     TurnPromptPreview(PreviewWanted),
+}
+
+impl LibraryEvent {
+    /// Whether this and `other` ask for the same draft to be stored.
+    fn stores_same_draft(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Change(request), Self::Change(other)) => request == other,
+            (
+                Self::ThemeDraft(ThemeDraftRequest::Save(_, draft)),
+                Self::ThemeDraft(ThemeDraftRequest::Save(_, other)),
+            ) => draft == other,
+            _ => false,
+        }
+    }
 }
 
 impl From<LibraryRequest> for LibraryEvent {
@@ -478,6 +501,14 @@ impl Focusable for Library {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// `part` of the details shown as a view of their own, which answers Escape by closing them.
+fn closing_detail<E: InteractiveElement>(part: E, cx: &Context<Library>) -> E {
+    part.key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+        .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
+            library.close_detail_view(window, cx);
+        }))
 }
 
 impl Library {
@@ -711,6 +742,8 @@ impl Library {
             self.set_cursor((!self.grid.is_empty()).then_some(0), cx);
         }
         self.browser.filter(query, cx);
+        // The list that would forget the last move is not drawn while nothing matches.
+        self.forget_rule_move(cx);
         cx.notify();
     }
 
@@ -792,7 +825,9 @@ impl Library {
     /// left at the cursor to show the details of.
     fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         self.layout = layout;
-        let in_details = self.detail_focus.contains_focused(window, cx);
+        // Back is in the header, outside the panel, and belongs to the details all the same.
+        let in_details =
+            self.detail_focus.contains_focused(window, cx) || self.back_focus.is_focused(window);
         if !self.has_selection() {
             self.detail_view = false;
             if in_details {
@@ -821,45 +856,44 @@ impl Library {
         header_bar(title, close, cx)
     }
 
-    /// The header over the open editor or import, with an optional way to the list.
-    fn breadcrumb_header(&self, back: Option<Button>, trail: String, cx: &Context<Self>) -> Div {
-        let trail = SharedString::from(trail);
+    /// The header over a view inside a section: the open editor, the import or a narrow window's
+    /// details, with an optional way back.
+    fn breadcrumb_header(
+        &self,
+        back: Option<Button>,
+        leading: &[&str],
+        name: SharedString,
+        cx: &Context<Self>,
+    ) -> Div {
         let title = h_flex()
             .gap(HEADER_GAP)
-            .children(back.map(|back| {
-                back.small()
-                    .ghost()
-                    .flex_shrink_0()
-                    .icon(IconName::ArrowLeft)
-                    .label("Back")
-            }))
-            .child(
-                div()
-                    .id("library-breadcrumb")
-                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                    .role(Role::Label)
-                    .aria_label(trail.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(trail),
-            );
+            .children(back.map(|back| back.flex_shrink_0()))
+            .child(breadcrumb(BREADCRUMB_SELECTOR, leading, name, cx).flex_1());
         self.header(title, cx)
+    }
+
+    /// The header over the details shown as a view of their own, whose Escape it answers too.
+    fn detail_header(&self, cx: &Context<Self>) -> Div {
+        let back = back_button(BACK_SELECTOR)
+            .track_focus(&self.back_focus)
+            .on_click(cx.listener(|library, _, window, cx| {
+                library.close_detail_view(window, cx);
+            }));
+        let name = self.browser.kind.label().into();
+        closing_detail(
+            self.breadcrumb_header(Some(back), &["Library"], name, cx),
+            cx,
+        )
     }
 
     /// The rail, the filtered cards or rows, and the details of the one at the cursor.
     fn browser(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> AnyElement {
         let corner = inner_corner(cx);
         if layout == Layout::Narrow && self.detail_view {
-            return div()
-                .id("library-detail-view")
-                .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
-                .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
-                    library.close_detail_view(window, cx);
-                }))
+            return closing_detail(div().id("library-detail-view"), cx)
                 .size_full()
                 .child(
-                    self.details(Layout::Narrow, window, cx)
+                    self.details(window, cx)
                         .w_full()
                         .border_l_0()
                         .rounded_bl(corner),
@@ -876,7 +910,7 @@ impl Library {
         h_flex()
             .size_full()
             .items_start()
-            .child(self.rail(corner, cx))
+            .child(self.rail(corner, window, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -888,7 +922,7 @@ impl Library {
                     .child(self.items(items_width, layout, cx)),
             )
             .when(layout == Layout::Wide, |body| {
-                body.child(self.details(Layout::Wide, window, cx))
+                body.child(self.details(window, cx))
             })
             .into_any_element()
     }
@@ -934,9 +968,8 @@ impl Library {
             .into_any_element()
     }
 
-    /// The detail panel in `layout`, empty without anything at the cursor. In the narrow layout, a
-    /// view of its own, the details start with Back.
-    fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
+    /// The detail panel, empty without anything at the cursor.
+    fn details(&self, window: &Window, cx: &Context<Self>) -> Div {
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
             .rounded_br(inner_corner(cx));
@@ -952,12 +985,9 @@ impl Library {
                 (item.selector(kind), contents)
             }),
         };
-        let Some((selector, mut contents)) = described else {
+        let Some((selector, contents)) = described else {
             return panel;
         };
-        if layout == Layout::Narrow {
-            contents.insert(0, self.detail_back(cx).into_any_element());
-        }
         // Without its own id every object would share one scroll position.
         let scroll = SharedString::from(format!("{selector}-details"));
         panel
@@ -991,7 +1021,7 @@ impl CardGridHost for Library {
         object_selector(kind.kind(), id.uuid())
     }
 
-    fn card_width(&self) -> Pixels {
+    fn card_min_width(&self) -> Pixels {
         portrait_card::SNUG_WIDTH
     }
 
@@ -999,10 +1029,12 @@ impl CardGridHost for Library {
         self.set_cursor(cursor, cx);
     }
 
-    /// Selects the card, and in the narrow layout shows its details.
+    /// Selects the card. The narrow layout shows its details, and opening it in the wide one,
+    /// where they are on screen already, edits it.
     fn open_card(
         &mut self,
         position: usize,
+        activation: Activation,
         layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1016,7 +1048,12 @@ impl CardGridHost for Library {
                 self.detail_view = true;
                 window.focus(&self.back_focus, cx);
             }
-            Layout::Wide => window.focus(self.grid.focus(), cx),
+            Layout::Wide => {
+                window.focus(self.grid.focus(), cx);
+                if activation == Activation::Open {
+                    self.edit_selected(window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1047,6 +1084,10 @@ impl Render for Library {
             (None, Some(import)) => (
                 self.import_header(import, cx),
                 room().child(import.view.clone()),
+            ),
+            (None, None) if layout == Layout::Narrow && self.detail_view => (
+                self.detail_header(cx),
+                room().child(self.browser(layout, window, cx)),
             ),
             (None, None) => (
                 self.header(

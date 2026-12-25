@@ -3,7 +3,7 @@
 //! A data operation replaces or rewrites what the data directory holds: a backup, a restore, a
 //! database replace, a passkey change, Rebuild index, or an import commit (ADR-0024). Reading the
 //! backup index for the desktop app's list counts too, because that open can resolve a journal,
-//! migrate the index and save it, and so does Verify, which opens it the same way and reads
+//! migrate the index and save it, and so does a check of the backups, which opens it the same way and reads
 //! every backup file a backup or its retention could be writing or deleting. Export database
 //! counts as well, because a restore, replace or passkey change would swap or rekey the database
 //! it reads. Two of them at once could interleave writes to the database or the backup index, or
@@ -30,7 +30,7 @@ pub enum DataOperation {
     ImportCommit,
     /// Opening the backup index to list its points.
     BackupIndexRead,
-    /// Verify, or "Check with its passkey…" on one archived chain.
+    /// "Check backups", or "Check with its passkey…" on one archived chain.
     Verify,
     DatabaseExport,
 }

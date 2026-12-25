@@ -4,20 +4,21 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 use adamantine_core::session::{Message, Role, Session};
-use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR};
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, EDIT_IS_OPEN, EDIT_SAVE_WAITS, EDITOR_SELECTOR,
     MESSAGE_LIST_SELECTOR, edit_selector, message_selector, previous_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::launch::Startup;
-use adamantine_gui::new_chat::{WIZARD_NEXT_SELECTOR, WIZARD_WITHOUT_CHARACTER_SELECTOR};
+use adamantine_gui::sidebar::NEW_CHAT_SELECTOR;
 use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
 use crate::message_search::{jump_to_first_hit, seeded_sessions};
 use crate::support::*;
+use crate::unsent_messages::close_behind_a_held_rename;
 
 /// Opens the editor of the reply or Summary in row `index` and types `addition` at its end. By
 /// key, because a row scrolled out of sight by a reply streaming in cannot be clicked.
@@ -269,8 +270,7 @@ impl Place {
     }
 }
 
-/// Takes the step `way` names to another session than the one open, which a wizard asks for only
-/// once it is open and filled in.
+/// Takes the step `way` names to leave the open session.
 fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
     match way {
         "its row" => click_row(visual, other),
@@ -279,8 +279,7 @@ fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
             focus_message(visual, 0);
             press(visual, "f");
         }
-        "Start without a character" => click(visual, WIZARD_WITHOUT_CHARACTER_SELECTOR),
-        "Create" => click(visual, WIZARD_NEXT_SELECTOR),
+        "New session" => click(visual, NEW_CHAT_SELECTOR),
         command => submit(visual, command),
     }
 }
@@ -290,13 +289,7 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
-    let both = [
-        "its row",
-        "a hit in it",
-        "Fork",
-        "Start without a character",
-        "Create",
-    ];
+    let both = ["its row", "a hit in it", "Fork", "New session"];
     let in_composer = both.map(|way| (Place::Composer, way));
     // No command runs while the composer holds an edit.
     let in_row = both.map(|way| (Place::Row, way));
@@ -310,15 +303,6 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
         let (startup, ids) = two_chats();
         let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
         let text = place.edit(&mut visual);
-        if way == "Create" {
-            import_card(&stored_database(), BOB_CARD);
-            open_wizard(&view, &mut visual);
-            click(&mut visual, leak(new_chat_card(BOB_NAME)));
-            press(&mut visual, primary_enter());
-            press(&mut visual, primary_enter());
-        } else if way == "Start without a character" {
-            open_wizard(&view, &mut visual);
-        }
         let stored = || {
             let heads: Vec<_> = ids
                 .iter()
@@ -376,17 +360,12 @@ async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_ent
 ) {
     cx.executor().allow_parking();
     for (place, edited, other, hint) in [
-        (
-            Place::Row,
-            3,
-            2,
-            "Enter to save the edit \u{b7} Esc to cancel",
-        ),
+        (Place::Row, 3, 2, "Enter to save the edit, Esc to cancel"),
         (
             Place::Composer,
             2,
             3,
-            "Enter to send the edit \u{b7} Esc to cancel",
+            "Enter to send the edit, Esc to cancel",
         ),
     ] {
         let _data_dir = isolated_data_dir();
@@ -415,7 +394,7 @@ async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_ent
 }
 
 #[gpui::test]
-async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext) {
+async fn closing_the_window_over_an_edit_asks_before_it_is_discarded(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for place in [Place::Row, Place::Composer] {
@@ -425,20 +404,36 @@ async fn closing_the_window_over_an_edit_is_refused_once(cx: &mut TestAppContext
         let text = place.edit(&mut visual);
 
         assert!(!visual.simulate_close());
-        wait_until(&mut visual, |visual| {
-            cx.update(|cx| cx.windows().is_empty())
-                || rendered(visual, FEEDBACK_REPORT_SELECTOR).is_some()
-        });
 
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{place:?}");
         assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
-        assert_report_text(
-            &feedback,
-            "The edit is not saved",
-            &["Closing the window again does not save it."],
+        let asked = last_question(&feedback);
+        assert!(asked.starts_with("The edit in \""), "{asked}");
+        assert!(
+            asked.ends_with("\" is not saved. Closing discards it."),
+            "{asked}"
         );
-        assert!(!visual.simulate_close(), "the window waits for the backup");
+        click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+    }
+}
+
+#[gpui::test]
+async fn an_edit_is_asked_about_while_something_else_is_stored(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for place in [Place::Row, Place::Composer] {
+        let _data_dir = isolated_data_dir();
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+        let text = place.edit(&mut visual);
+        let held = close_behind_a_held_rename(&view, &mut visual, &ids[0]);
+
+        assert!(!visual.simulate_close(), "the edit would be lost");
+
+        let asked = last_question(&feedback);
+        assert!(asked.starts_with("The edit in \""), "{asked}");
+        assert_eq!(place.text(&view, &visual).as_deref(), Some(text));
+        store_what_waits(held, &mut visual);
     }
 }
 

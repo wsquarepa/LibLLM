@@ -23,7 +23,7 @@ use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
 use crate::chat::ChatContext;
-use crate::chat::failure::ReplyFailure;
+use crate::chat::failure::FrontEnd;
 
 /// The reason a file whose summary request would not fit the context is failed with.
 const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
@@ -322,7 +322,11 @@ impl FileSummarizer {
         Ok(match complete(&client, &prompt).await {
             Ok(summary) if summary.is_empty() => FileSummary::Failed(EMPTY_SUMMARY.to_owned()),
             Ok(summary) => FileSummary::Done(summary),
-            Err(error) => FileSummary::Failed(ReplyFailure::new(&client, &error).to_string()),
+            Err(error) => {
+                let failure = self.ctx.summary_request_failure(&client, &error);
+                // Only the desktop app shows the reason, also of one that `admc` stored.
+                FileSummary::Failed(failure.described(FrontEnd::DesktopApp))
+            }
         })
     }
 }
@@ -515,6 +519,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_from_the_summary_url_names_the_summary_setting() {
+        let store = store();
+        let server = answering(&[ResponseTemplate::new(404)]).await;
+        let mut ctx = context(&store, &api_url(&server));
+        ctx.summarization.api_url = Some(api_url(&server));
+
+        let outcome = open(ctx)
+            .await
+            .regenerate(&store.session_id, &notes())
+            .await
+            .expect("the outcome is stored");
+
+        let FileSummary::Failed(reason) = outcome else {
+            panic!("a refused request gives no summary: {outcome:?}");
+        };
+        assert!(
+            reason.contains("Correct the Summary API URL in Settings \u{203a} Generation."),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
     async fn two_askers_at_once_cause_one_request_and_both_get_what_it_came_to() {
         for (response, sent, outcome) in [
             (reply(" new ").set_delay(SHORT_TIMEOUT), 1, done("new")),
@@ -522,8 +548,7 @@ mod tests {
                 ResponseTemplate::new(500).set_body_string("model crashed"),
                 3,
                 failed(
-                    "The server answered with HTTP status 500: model crashed (SERVER/completions). \
-                     Try again, or look in the server's log.",
+                    "The server failed: model crashed.\nHTTP status 500 from SERVER/completions",
                 ),
             ),
         ] {

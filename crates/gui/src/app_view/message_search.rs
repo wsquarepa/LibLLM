@@ -138,6 +138,10 @@ impl AppView {
                         .update(cx, |sidebar, cx| sidebar.say_hit_unopened(reason, cx));
                 }
             }
+        } else if self.session_for_draft.is_some() {
+            // The session of a message being sent opens first, and a jump under way would hold the
+            // message back.
+            self.focus_shown_chat(window, cx);
         } else {
             self.leave_session(window, cx, move |view, _, cx| {
                 view.jump_to(target.clone(), cx)

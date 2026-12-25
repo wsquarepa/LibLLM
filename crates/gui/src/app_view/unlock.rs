@@ -140,19 +140,20 @@ fn unlock_failure(path: &Path, error: &UnlockError) -> String {
         UnlockError::WrongPasskey => WRONG_PASSKEY_MESSAGE.to_owned(),
         error => error_chain(error),
     };
-    match (error, data_dir::damage_advice(path, error, THIS_APP)) {
+    let advice = data_dir::damage_advice(path, error).map(|advice| advice.in_paragraphs(THIS_APP));
+    match (error, advice) {
         (_, None) => said,
         (UnlockError::WrongPasskey, Some(advice)) => format!("{said}\n{advice}"),
-        (_, Some(advice)) => format!("{advice}\n{said}"),
+        (_, Some(advice)) => format!("{advice}\n\n{said}"),
     }
 }
 
 /// Why the database of `path`, for which there is no passkey to type again, did not open.
 pub(super) fn fatal_failure(path: &Path, error: &DataDirError) -> String {
     let said = error_chain(error);
-    match data_dir::damage_advice(path, error, THIS_APP) {
+    match data_dir::damage_advice(path, error) {
         None => said,
-        Some(advice) => format!("{said}\n{advice}"),
+        Some(advice) => format!("{said}\n\n{}", advice.in_paragraphs(THIS_APP)),
     }
 }
 
@@ -381,10 +382,13 @@ impl AppView {
         self._screen_subscription = Some(cx.subscribe_in(
             &screen,
             window,
-            |view, _, event: &ScreenEvent, window, cx| {
-                if *event == ScreenEvent::Retry {
-                    view.retry(window, cx);
-                }
+            |view, _, event: &ScreenEvent, window, cx| match event {
+                ScreenEvent::Retry => view.retry(window, cx),
+                ScreenEvent::Quit => view.close_window(window, cx),
+                ScreenEvent::Unlock
+                | ScreenEvent::TypePasskey
+                | ScreenEvent::SetPasskey
+                | ScreenEvent::UsePlaintext => {}
             },
         ));
         self.screen = Screen::Error(screen);
@@ -412,6 +416,7 @@ impl AppView {
         self.focus_shown_chat(window, cx);
         self.report_skipped_imports(window, cx);
         self.report_skipped_regex_rules(window, cx);
+        self.raise_theme_toasts(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(cx);
@@ -556,7 +561,10 @@ impl AppView {
                 screen.update(cx, |screen, cx| screen.begin_plaintext(cx));
                 self.open_directory(Unlock::Plaintext(data_dir::set_up_plaintext), window, cx);
             }
-            ScreenEvent::Unlock | ScreenEvent::TypePasskey | ScreenEvent::Retry => {}
+            ScreenEvent::Unlock
+            | ScreenEvent::TypePasskey
+            | ScreenEvent::Retry
+            | ScreenEvent::Quit => {}
         }
     }
 

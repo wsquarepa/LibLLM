@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{Context, Div, SharedString, Stateful, Window, prelude::*};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon};
+use gpui_component::{ActiveTheme as _, Icon};
 use gpui_kit_assets::IconName;
 
 use super::cards::card_actions;
@@ -21,7 +21,6 @@ use crate::tooltip::tooltipped;
 pub enum Act {
     Edit,
     Rename,
-    New,
     Duplicate,
     Export,
     Restore,
@@ -31,7 +30,6 @@ pub enum Act {
 
 /// How the bar under the details draws an action.
 enum Look {
-    Text,
     IconAndText(IconName),
     /// Named by its tooltip.
     Icon(IconName),
@@ -42,7 +40,6 @@ impl Act {
         match self {
             Self::Edit => "Edit\u{2026}",
             Self::Rename => "Rename",
-            Self::New => "New",
             Self::Duplicate => "Duplicate",
             Self::Export => "Export\u{2026}",
             Self::Restore => "Restore built-in",
@@ -55,7 +52,6 @@ impl Act {
         match self {
             Self::Edit => "edit",
             Self::Rename => "rename",
-            Self::New => "new",
             Self::Duplicate => "duplicate",
             Self::Export => "export",
             Self::Restore => "restore",
@@ -64,25 +60,16 @@ impl Act {
         }
     }
 
-    /// How an object of `kind` offers the action under its details, or `None` when only its menu
-    /// does.
-    fn look(self, kind: Kind) -> Option<Look> {
-        Some(match (self, kind) {
-            (Self::Rename | Self::New, _) => return None,
-            (Self::Edit | Self::Duplicate, Kind::SystemPrompt | Kind::Theme) => Look::Text,
-            (Self::Edit, _) => Look::IconAndText(IconName::Pencil),
-            (Self::Duplicate, Kind::Character | Kind::Persona) => Look::IconAndText(IconName::Copy),
-            (Self::Duplicate, _) => Look::Icon(IconName::Copy),
-            (Self::Export, Kind::InstructPreset | Kind::ContextPreset | Kind::ReasoningPreset) => {
-                Look::Icon(IconName::Upload)
-            }
-            (Self::Export, _) => Look::IconAndText(IconName::Upload),
-            (Self::Restore, _) => Look::IconAndText(IconName::RotateCcw),
-            (Self::ShowInFolder, _) => Look::IconAndText(IconName::FolderOpen),
-            (Self::Delete, Kind::Character | Kind::Persona | Kind::SystemPrompt | Kind::Theme) => {
-                Look::IconAndText(IconName::Trash)
-            }
-            (Self::Delete, _) => Look::Icon(IconName::Trash),
+    /// How the action is offered under the details, or `None` when only the menu does.
+    fn look(self) -> Option<Look> {
+        Some(match self {
+            Self::Rename => return None,
+            Self::Edit => Look::IconAndText(IconName::Pencil),
+            Self::Restore => Look::IconAndText(IconName::RotateCcw),
+            Self::Duplicate => Look::Icon(IconName::Copy),
+            Self::Export => Look::Icon(IconName::Upload),
+            Self::ShowInFolder => Look::Icon(IconName::FolderOpen),
+            Self::Delete => Look::Icon(IconName::Trash),
         })
     }
 }
@@ -156,35 +143,22 @@ impl Action {
     fn button(self, kind: Kind, look: Look, cx: &Context<Library>) -> Stateful<Div> {
         let label = self.act.label();
         let id = SharedString::from(action_selector(kind, self.act));
-        let refused = self.refused.clone();
-        let labelled = |icon| (labelled_button(id.clone(), icon, label, None), None);
         let (button, tooltip) = match look {
-            Look::Text => labelled(None),
-            Look::IconAndText(icon) => labelled(Some(icon)),
+            Look::IconAndText(icon) => (labelled_button(id.clone(), Some(icon), label, None), None),
             Look::Icon(icon) => {
-                let colour = match self.act {
-                    Act::Delete => cx.theme().danger,
-                    _ => cx.theme().muted_foreground,
-                };
-                // A disabled button keeps its own colour, which is how it looks switched off.
-                let icon = Icon::new(icon).when(refused.is_none(), |icon| icon.text_color(colour));
-                let tooltip = refused.clone().unwrap_or_else(|| label.into());
-                (icon_button(id.clone(), icon, label), Some(tooltip))
+                let icon = Icon::new(icon).when(self.act == Act::Delete, |icon| {
+                    icon.text_color(cx.theme().danger)
+                });
+                (icon_button(id.clone(), icon, label), Some(label.into()))
             }
         };
-        let plain = self.act == Act::Delete && kind != Kind::Theme;
-        let button = button
-            .map(|button| {
-                if plain {
-                    button.ghost()
-                } else {
-                    button.secondary()
-                }
-            })
-            .disabled(refused.is_some())
-            .on_click(cx.listener(move |library, _, window, cx| {
-                library.perform(&self, window, cx);
-            }));
+        let button = match self.act {
+            Act::Delete => button.ghost(),
+            _ => detail_panel::button_look(button, cx),
+        };
+        let button = button.on_click(cx.listener(move |library, _, window, cx| {
+            library.perform(&self, window, cx);
+        }));
         tooltipped(id, tooltip, button)
     }
 }
@@ -231,49 +205,20 @@ impl Library {
             .collect()
     }
 
-    /// The buttons under the details of the object at the cursor. One it does not allow is left
-    /// out, except a sampling preset's, which is drawn switched off.
+    /// The buttons under the details of the object at the cursor, with Delete held apart at the
+    /// far right. One the object does not allow is left out.
     pub(super) fn action_bar(&self, cx: &Context<Self>) -> Div {
         let kind = self.browser.kind;
-        // Delete is held apart from the other actions.
-        let apart = !matches!(kind, Kind::SystemPrompt | Kind::Theme);
         let buttons = self
             .actions()
             .into_iter()
-            .filter(|action| action.refused.is_none() || kind == Kind::SamplingPreset)
-            .filter_map(|action| Some((action.act.look(kind)?, action)));
+            .filter(|action| action.refused.is_none())
+            .filter_map(|action| Some((action.act.look()?, action)));
         let (delete, others): (Vec<_>, Vec<_>) =
             buttons.partition(|(_, action)| action.act == Act::Delete);
         let draw = |(look, action): (Look, Action)| action.button(kind, look, cx);
         detail_panel::footer()
             .children(others.into_iter().map(draw))
-            .children(
-                delete
-                    .into_iter()
-                    .map(|delete| draw(delete).when(apart, |delete| delete.ml_auto())),
-            )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_kind_draws_export_with_the_upload_icon() {
-        for kind in [
-            Kind::WorldBook,
-            Kind::InstructPreset,
-            Kind::ContextPreset,
-            Kind::ReasoningPreset,
-            Kind::Macro,
-            Kind::Theme,
-        ] {
-            let icon = match Act::Export.look(kind) {
-                Some(Look::IconAndText(icon) | Look::Icon(icon)) => Some(icon),
-                Some(Look::Text) | None => None,
-            };
-            assert_eq!(icon, Some(IconName::Upload), "{kind:?}");
-        }
+            .children(delete.into_iter().map(|delete| draw(delete).ml_auto()))
     }
 }

@@ -28,12 +28,13 @@ use std::sync::Arc;
 
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
+use adamantine_app::data_dir::DataDirState;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
-use adamantine_app::probes::ConnectionReport;
+use adamantine_app::probes::{ConnectionProblem, ConnectionReport, ServerRefusal};
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
-    NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
+    Connection, NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
 };
 use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
@@ -49,9 +50,10 @@ use uuid::Uuid;
 
 use self::backups::Backups;
 pub use self::backups::{
-    BACK_UP_NOW_SELECTOR, INDEX_UNAVAILABLE_NOTE, REPLACE_DATABASE_SELECTOR,
-    backup_point_date_selector, backup_point_facts_selector, backup_point_selector,
-    check_with_passkey_selector, restore_selector,
+    BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUP_POINTS_NOTICE_SELECTOR,
+    INDEX_UNAVAILABLE_NOTE, REPLACE_DATABASE_SELECTOR, backup_point_date_selector,
+    backup_point_selector, backup_point_status_selector, check_with_passkey_selector,
+    restore_selector,
 };
 use self::catalog::{Conditions, matching_rows, section_rows, selection_for};
 pub use self::catalog::{Row, Section};
@@ -64,12 +66,13 @@ pub use self::row_operation::{
 };
 pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
-pub(crate) use self::text::write_failure_text;
-use self::text::{TextEntry, TextSetting, refusal_text};
+use self::text::write_failure_text;
+use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
+pub(crate) use self::text::{blocking_text, unsaved_report};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
-use crate::dialog_controls::{dialog_size, room, tab_stop_focus};
-use crate::feedback_line::{self, Tone};
+use crate::dialog_controls::{DIALOG_BORDER, TRAIL_SEPARATOR, dialog_size, room, tab_stop_focus};
+use crate::feedback_line;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings::SettingsStore;
@@ -78,6 +81,8 @@ pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
 pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const NAV_SELECTOR: &str = "settings-nav";
+/// Names the list of sections, whose frame shows that it has the keyboard.
+pub const RAIL_SELECTOR: &str = "settings-rail";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
 pub const SEND_WITH_ENTER_SELECTOR: &str = "settings-send-with-enter";
@@ -128,10 +133,6 @@ pub fn auth_mode_selector(kind: AuthKind) -> &'static str {
 /// shown.
 pub const THEME_SELECT_EDIT_SELECTOR: &str = "settings-theme-edit";
 
-/// Names the error marker of the theme select, drawn while the custom theme the config chooses
-/// is missing or invalid.
-pub const THEME_MARKER_SELECTOR: &str = "settings-theme-marker";
-
 /// Names the chat width select.
 pub const CHAT_WIDTH_SELECTOR: &str = "settings-chat-width";
 
@@ -168,12 +169,7 @@ pub fn preset_edit_selector(kind: PresetKind) -> String {
     format!("{}-edit", preset_select_selector(kind))
 }
 
-/// Names the warning under a default preset whose configured preset is not stored.
-pub fn preset_unresolved_selector(kind: PresetKind) -> String {
-    format!("{}-unresolved", preset_select_selector(kind))
-}
-
-/// The warning under a default preset whose configured preset is not stored, naming `used`, the
+/// The warning of a default preset whose configured preset is not stored, naming `used`, the
 /// kind's default in use in its place.
 fn unresolved_warning(used: &str) -> String {
     format!("The chosen preset no longer exists; using \"{used}\"")
@@ -236,7 +232,7 @@ pub fn prompt_reset_selector(kind: PromptKind) -> String {
     format!("{}-reset", prompt_selector(kind))
 }
 
-/// Names a match behaviour's option in the open "Server template match" select.
+/// Names a match behaviour's option in the open select of the server template row.
 pub fn server_template_match_option_selector(mode: ServerTemplateMatch) -> &'static str {
     match mode {
         ServerTemplateMatch::Ask => "settings-server-template-match-ask",
@@ -247,9 +243,9 @@ pub fn server_template_match_option_selector(mode: ServerTemplateMatch) -> &'sta
 
 fn server_template_match_label(mode: ServerTemplateMatch) -> &'static str {
     match mode {
-        ServerTemplateMatch::Ask => "Ask",
-        ServerTemplateMatch::Always => "Always",
-        ServerTemplateMatch::Never => "Never",
+        ServerTemplateMatch::Ask => "Suggest it",
+        ServerTemplateMatch::Always => "Switch to it",
+        ServerTemplateMatch::Never => "Do nothing",
     }
 }
 
@@ -343,8 +339,28 @@ impl ConnectionTest {
             ConnectionTest::Done(ConnectionReport::Reachable { model }) => {
                 Some(format!("Connected. Model: {model}"))
             }
-            ConnectionTest::Done(ConnectionReport::Failed { url, reason }) => {
-                Some(format!("Could not use {url}: {reason}"))
+            ConnectionTest::Done(ConnectionReport::Failed {
+                url,
+                reason,
+                problem,
+            }) => {
+                // What happened leads, and the address and the whole answer follow.
+                let happened = match problem {
+                    ConnectionProblem::Refused(ServerRefusal { status, said })
+                        if said.is_empty() =>
+                    {
+                        format!("The server answered {status}")
+                    }
+                    ConnectionProblem::Refused(ServerRefusal { status, said }) => {
+                        format!("The server answered {status}: {said}")
+                    }
+                    ConnectionProblem::TimedOut => "The server did not answer in time".to_owned(),
+                    ConnectionProblem::NotConnected(cause) => format!("Could not connect: {cause}"),
+                    ConnectionProblem::Other(cause) => {
+                        format!("Could not use the server: {cause}")
+                    }
+                };
+                Some(format!("{happened}\nCould not use {url}: {reason}"))
             }
         }
     }
@@ -374,17 +390,20 @@ pub enum SettingsEvent {
     ForgetThisDevice,
     /// The "Require OS sign-in to unlock" switch, turned to this gate.
     RequireOsSignIn(Gate),
-    /// Install polkit action… on the locked OS sign-in row.
+    /// Set up OS sign-in… on the locked OS sign-in row.
     InstallPolkitAction,
     BackUpNow,
     Verify(VerifyScope),
     RebuildIndex,
-    /// Replace database from file…, before its file is chosen.
+    /// Replace database's Replace…, before its file is chosen.
     ReplaceDatabase,
-    /// Export database…, before its destination is chosen.
+    /// Export database's Export…, before its destination is chosen.
     ExportDatabase,
-    /// Restore… on this backup point.
-    Restore(BackupPoint),
+    /// Restore… on this backup point, which the list says was taken at `taken`.
+    Restore {
+        point: BackupPoint,
+        taken: String,
+    },
     /// "Check with its passkey…" on the backup point with this id.
     CheckWithPasskey(String),
 }
@@ -480,7 +499,7 @@ impl OsSignIn {
             .map_or(PolkitInstall::NotOffered, |lock| lock.install)
     }
 
-    /// Whether Install polkit action… can start: it is offered and nothing else runs, so two
+    /// Whether Set up OS sign-in… can start: it is offered and nothing else runs, so two
     /// installs never run at once.
     pub(crate) fn can_install(&self) -> bool {
         !self.busy() && self.install() == PolkitInstall::Offered
@@ -512,7 +531,7 @@ pub enum OsSignInActivity {
 pub enum PolkitInstall {
     /// Nothing to install, or this build has no way to install it.
     NotOffered,
-    /// The action is missing: the row offers Install polkit action….
+    /// The action is missing: the row offers Set up OS sign-in….
     Offered,
     /// There is no `pkexec` to install it, so the row links to the manual steps.
     ManualSteps,
@@ -532,21 +551,27 @@ pub struct SettingsModal {
     dismissed_templates: Option<u64>,
     about: About,
     test: ConnectionTest,
+    /// The connection settings that `test` is about, unless it is [`ConnectionTest::Idle`].
+    tested: Option<Connection>,
     os_sign_in: OsSignIn,
-    /// Why there is no passkey to change, if there is none.
-    passkey_locked: Option<&'static str>,
+    /// Whether the directory has a passkey, which its row and some backup facts depend on.
+    encrypted: bool,
     passkey_form: Option<ShownPasskeyForm>,
     /// Where the focus returns when the passkey form is left.
     passkey_button_focus: FocusHandle,
     backups: Backups,
-    /// Whether the next check Verify runs is a full one.
+    /// Whether the next check of "Check backups" is a full one.
     full_check: bool,
     /// How the last operation of each of the rows that run one ended.
     results: Vec<(Row, RowResult)>,
-    /// What no row owns: how a restore or a database replace ended, or why something else did not
-    /// happen. The header, which every page shows, says it until a newer one takes its place or
-    /// a write of settings ends it.
-    notice: Option<RowStatus>,
+    /// The row whose result has just been said, which the next frame scrolls into view.
+    reveal: Option<Row>,
+    /// The row whose action a refused setting or a failed write kept from starting, and why.
+    not_started: Option<(Row, SharedString)>,
+    /// Why something that no row owns did not happen. The header, which every page shows, says
+    /// it until another section is chosen, a newer one takes its place or a write of settings
+    /// ends it.
+    notice: Option<SharedString>,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     /// An input for each of [`TextSetting::all`], in its order.
@@ -566,13 +591,12 @@ impl Focusable for SettingsModal {
 }
 
 impl SettingsModal {
-    /// `passkey_locked` is why there is no passkey to change, if there is none. `operations` is the
-    /// app's data operation state, which decides whether Back up now can run and what it shows
-    /// meanwhile.
+    /// `directory` says whether the open directory has a passkey. `operations` is the app's data
+    /// operation state, which decides whether Back up now can run and what it shows meanwhile.
     pub(crate) fn new(
         about: About,
         settings: Entity<SettingsStore>,
-        passkey_locked: Option<&'static str>,
+        directory: DataDirState,
         operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -673,14 +697,17 @@ impl SettingsModal {
             dismissed_templates: None,
             about,
             test: ConnectionTest::Idle,
+            tested: None,
             os_sign_in: OsSignIn::default(),
-            passkey_locked,
+            encrypted: directory == DataDirState::Encrypted,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
             full_check: false,
             notice: None,
             results: Vec::new(),
+            reveal: None,
+            not_started: None,
             operation: None,
             texts,
             focus: cx.focus_handle(),
@@ -704,22 +731,28 @@ impl SettingsModal {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.section = section;
+        // What it said is about something that the new section does not show.
+        self.notice = None;
         self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
 
-    /// The trail naming what is on screen: the selected section, or the passkey form.
+    /// The trail naming what is on screen: the selected section, the passkey form, or only
+    /// Settings over the results of a search, which come from several sections.
     pub fn breadcrumb(&self, cx: &App) -> String {
+        let (leading, name) = self.trail(cx);
+        [leading, vec![name]].concat().join(TRAIL_SEPARATOR)
+    }
+
+    /// The parts of [`Self::breadcrumb`]: what leads to what is on screen, then its own name.
+    fn trail(&self, cx: &App) -> (Vec<&'static str>, &'static str) {
         match self.passkey_form {
-            Some(_) => format!(
-                "Settings / {} / Change passkey",
-                Section::DataSecurity.label()
+            Some(_) => (
+                vec!["Settings", Section::DataSecurity.label()],
+                "Change passkey",
             ),
-            None => self
-                .shown_section(cx)
-                .map_or("Settings".to_owned(), |section| {
-                    format!("Settings / {}", section.label())
-                }),
+            None if self.query(cx).is_empty() => (vec!["Settings"], self.section.label()),
+            None => (Vec::new(), "Settings"),
         }
     }
 
@@ -747,7 +780,15 @@ impl SettingsModal {
         cx.notify();
     }
 
+    /// Clears what is typed into the passkey form, if it is shown.
+    pub(crate) fn clear_passkey_entries(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.passkey_form() {
+            form.update(cx, |form, cx| form.clear_entries(window, cx));
+        }
+    }
+
     pub(crate) fn close_passkey_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_passkey_entries(window, cx);
         if self.passkey_form.take().is_some() {
             window.focus(&self.passkey_button_focus, cx);
             cx.notify();
@@ -812,23 +853,14 @@ impl SettingsModal {
         &self.test
     }
 
-    /// What the header says, when it is why something did not happen.
+    /// What the header says: why something that belongs to no section did not happen, else why
+    /// the presets could not be read.
     pub fn error(&self) -> Option<String> {
-        let shown = self.header_message()?;
-        (shown.tone == Tone::Failed).then_some(shown.text)
+        self.header_message().map(|shown| shown.to_string())
     }
 
-    /// What the header says of how an operation without a row of its own ended, unless it failed.
-    pub fn notice(&self) -> Option<String> {
-        let shown = self.header_message()?;
-        (shown.tone != Tone::Failed).then_some(shown.text)
-    }
-
-    /// What the header says, in either tone: [`Self::notice`], else why the presets could not be
-    /// read.
-    fn header_message(&self) -> Option<RowStatus> {
-        let unread = self.presets.unread.as_ref();
-        (self.notice.clone()).or_else(|| Some(RowStatus::failed(unread?.as_str())))
+    fn header_message(&self) -> Option<SharedString> {
+        self.notice.clone().or_else(|| self.presets.unread.clone())
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
@@ -858,7 +890,7 @@ impl SettingsModal {
         Some(stored.chosen_id(kind, self.saved(cx)))
     }
 
-    /// What the warning under the default-preset select of `kind` says, while it shows one: the
+    /// What the warning in the default-preset row of `kind` says, while it shows one: the
     /// config names no stored preset, and the kind's default is in use in its place.
     pub fn preset_warning(&self, kind: PresetKind, cx: &App) -> Option<String> {
         self.presets
@@ -896,6 +928,15 @@ impl SettingsModal {
             .find(|listed| same_theme_name(listed, name))
     }
 
+    /// Whether the saved theme is a custom one that the select lists, which Edit… opens itself.
+    fn custom_theme_shown(&self, cx: &App) -> bool {
+        self.saved(cx)
+            .appearance
+            .theme
+            .custom_name()
+            .is_some_and(|name| self.listed_theme(name).is_some())
+    }
+
     /// The theme the select shows as chosen.
     pub fn chosen_theme(&self, cx: &App) -> Option<ThemeChoice> {
         self.theme.select.read(cx).selected_value().cloned()
@@ -922,13 +963,11 @@ impl SettingsModal {
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row, cx: &App) -> Option<String> {
         match row {
-            Row::Passkey => {
-                return self
-                    .passkey_locked
-                    .map(str::to_owned)
-                    .or_else(|| self.backups.index_unavailable_note());
-            }
-            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
+            Row::Passkey
+            | Row::BackUpNow
+            | Row::Verify
+            | Row::RebuildIndex
+            | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
             Row::OsSignIn => {
@@ -958,6 +997,11 @@ impl SettingsModal {
                 let saved = entry.setting.saved(self.settings.read(cx));
                 entry.show(saved, window, cx);
             }
+        }
+        let in_use = self.settings.read(cx).connection();
+        if self.tested.as_ref().is_some_and(|tested| tested != in_use) {
+            self.tested = None;
+            self.test = ConnectionTest::Idle;
         }
         let saved = self.saved(cx).clone();
         self.show_chosen_persona(window, cx);
@@ -1144,7 +1188,7 @@ impl SettingsModal {
 
     /// Shows why something other than a change of a text setting did not happen.
     pub(crate) fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.notice = Some(RowStatus::failed(message));
+        self.notice = Some(message.into().into());
         cx.notify();
     }
 
@@ -1161,8 +1205,15 @@ impl SettingsModal {
             if asked.contains(&name) {
                 let refusal = refusals.iter().find(|refusal| refusal.field() == name);
                 entry.typed = false;
-                entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
+                entry.refusal = refusal.map(Refusal::of);
             }
+        }
+        let tried_again = self
+            .not_started
+            .as_ref()
+            .is_some_and(|(row, _)| asked.iter().any(|name| row.reads(name)));
+        if tried_again {
+            self.not_started = None;
         }
         cx.notify();
     }
@@ -1183,7 +1234,7 @@ impl SettingsModal {
             Err(error) => match error.downcast_ref() {
                 Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
-                    self.notice = Some(RowStatus::failed(write_failure_text(error)));
+                    self.notice = Some(write_failure_text(error).into());
                     return;
                 }
             },
@@ -1197,37 +1248,65 @@ impl SettingsModal {
                 entry.refusal = None;
                 let setting = entry.setting;
                 if setting.is_offered(auth_kind) && entry.text(cx) != setting.saved(settings) {
-                    entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
+                    entry.refusal = refusal.map(Refusal::of);
                     continue;
                 }
             }
             if let Some(refusal) = refusal {
-                self.notice = Some(RowStatus::failed(format!(
-                    "Not saved: {}",
-                    refusal_text(refusal)
-                )));
+                self.notice = Some(format!("Not saved: {}", refusal_text(refusal)).into());
             }
         }
     }
 
     /// Why the last change of the setting of `row` was refused, until it is written again.
     pub fn refusal(&self, row: Row) -> Option<&str> {
+        Some(&self.row_refusal(row)?.full)
+    }
+
+    /// Why the action of `row` was not started, as the row says it, until it is tried again or a
+    /// setting it reads is changed.
+    pub fn not_started(&self, row: Row) -> Option<&str> {
+        let (refused, reason) = self.not_started.as_ref()?;
+        (*refused == row).then_some(reason)
+    }
+
+    /// Says in `row` why its action was not started, in place of how it ended before.
+    pub(crate) fn refuse_action(&mut self, row: Row, reason: String, cx: &mut Context<Self>) {
+        self.begin_row(row, cx);
+        self.not_started = Some((row, reason.into()));
+    }
+
+    /// [`Self::refusal`] as the row itself says it.
+    pub fn refusal_in_row(&self, row: Row) -> Option<&str> {
+        Some(&self.row_refusal(row)?.in_row)
+    }
+
+    fn row_refusal(&self, row: Row) -> Option<&Refusal> {
         let entry = self.texts.iter().find(|entry| entry.setting.row() == row)?;
-        entry.refusal.as_deref()
+        entry.refusal.as_ref()
     }
 
-    pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {
+    /// Shows a test of the connection settings in use as running, and returns them.
+    pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) -> Connection {
+        self.begin_row(Row::TestConnection, cx);
         self.test = ConnectionTest::Running;
+        let tested = self.settings.read(cx).connection().clone();
+        self.tested = Some(tested.clone());
         cx.notify();
+        tested
     }
 
+    /// Shows the `report` of the test of `tested`, unless those settings are no longer in use.
     pub(crate) fn finish_connection_test(
         &mut self,
+        tested: &Connection,
         report: ConnectionReport,
         cx: &mut Context<Self>,
     ) {
-        self.test = ConnectionTest::Done(report);
-        cx.notify();
+        if self.tested.as_ref() == Some(tested) {
+            self.test = ConnectionTest::Done(report);
+            cx.notify();
+        }
     }
 
     /// The changes that save the inputs that hold text of the user's own.
@@ -1251,13 +1330,29 @@ impl SettingsModal {
         }
     }
 
-    /// Puts the default into the text area of `kind` and saves it, even when it is saved already,
-    /// which ends a refusal of this prompt.
+    /// Asks, then puts the default into the text area of `kind` and saves it, which ends a refusal
+    /// of this prompt.
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
-        let default = kind.default_text();
-        self.entry(TextSetting::Prompt(kind))
-            .set_text(default.clone(), window, cx);
-        cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
+        let title = TextSetting::Prompt(kind).row().title().to_lowercase();
+        let modal = cx.weak_entity();
+        confirm::destructive(
+            "Reset to default",
+            format!("Replace your {title} with the default?"),
+            "Reset",
+            window,
+            cx,
+            move |window, cx| {
+                modal
+                    .update(cx, |view, cx| {
+                        let default = kind.default_text();
+                        view.entry(TextSetting::Prompt(kind))
+                            .set_text(default.clone(), window, cx);
+                        cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
+                    })
+                    // A Settings that is gone has no prompt left to reset.
+                    .ok();
+            },
+        );
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
@@ -1319,6 +1414,7 @@ impl SettingsModal {
     fn conditions(&self, cx: &App) -> Conditions {
         Conditions {
             auth: self.auth_kind(cx),
+            encrypted: self.encrypted,
             device_remembered: self.device_remembered(cx),
         }
     }
@@ -1346,9 +1442,9 @@ impl SettingsModal {
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.backups
-            .fit(dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width);
+            .fit(dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width - DIALOG_BORDER * 2.);
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
-        let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
+        let navigation = shown_form.is_none().then(|| self.navigation(cx));
         let page = v_flex()
             .flex_1()
             .min_w_0()

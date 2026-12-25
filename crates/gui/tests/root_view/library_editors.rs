@@ -6,14 +6,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 #[cfg(unix)]
-use adamantine_gui::confirm::{UNSAVED_CANCEL_SELECTOR, UNSAVED_SAVE_SELECTOR};
+use adamantine_gui::confirm::UNSAVED_SAVE_SELECTOR;
+use adamantine_gui::confirm::{
+    CONFIRM_ACCEPT_SELECTOR, UNSAVED_CANCEL_SELECTOR, UNSAVED_DISCARD_SELECTOR,
+};
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::actions::Act;
 #[cfg(unix)]
+use adamantine_gui::library::character_editor::CharacterEditor;
 use adamantine_gui::library::character_editor::{
-    CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor,
+    CHARACTER_EDITOR_DEPTH_SELECTOR, CHARACTER_EDITOR_FIELDS_SELECTOR,
+    CHARACTER_EDITOR_PICTURE_SELECTOR,
 };
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_SAVE_SELECTOR,
@@ -30,8 +34,8 @@ use adamantine_gui::library::{
 #[cfg(unix)]
 use gpui::Image;
 use gpui::{
-    ClipboardItem, Entity, EntityInputHandler as _, FileDropEvent, TestAppContext,
-    VisualTestContext,
+    ClipboardItem, Entity, EntityInputHandler as _, FileDropEvent, Pixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::AnyInputState;
@@ -408,6 +412,11 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
                 Some("Needs a name"),
                 "{kind:?}"
             );
+            assert_eq!(
+                rendered(&mut visual, "library-editor-name-error-details"),
+                None,
+                "{kind:?}: a missing name has nothing more to say"
+            );
             type_into_focus(&mut visual, "N");
             assert_eq!(editor_name(&view, &visual), "N", "{kind:?} has the focus");
             assert_eq!(name_error(&view, &visual), None, "{kind:?}");
@@ -430,6 +439,10 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
         }
         let summary = name_error_summary(&view, &visual);
         assert_eq!(summary, Some("Name already in use"), "{kind:?}");
+        assert!(
+            rendered(&mut visual, "library-editor-name-error-details").is_some(),
+            "{kind:?}: Details says which name"
+        );
         press(&mut visual, "escape");
         click(&mut visual, UNSAVED_DISCARD_SELECTOR);
     }
@@ -704,15 +717,90 @@ async fn a_way_out_asked_for_while_a_save_runs_asks_about_the_draft_once_it_fail
 }
 
 #[gpui::test]
-async fn a_second_close_while_a_save_runs_closes_the_window(cx: &mut TestAppContext) {
+async fn a_second_close_while_a_save_runs_asks_only_about_what_was_typed_since(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    for (kind, table) in STORED_KINDS {
+        name_a_new_one(&mut visual, kind);
+        let held = hold_write_lock();
+        press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+        assert!(!visual.simulate_close(), "{kind:?}: the save is under way");
+        assert!(visual.simulate_close(), "{kind:?}: nothing more is typed");
+
+        type_into_focus(&mut visual, "!");
+        assert!(!visual.simulate_close(), "{kind:?}: the window would close");
+        visual.run_until_parked();
+        assert!(guard_open(&mut visual), "{kind:?}");
+        click_unsettled(&mut visual, UNSAVED_CANCEL_SELECTOR);
+        store_what_waits(held, &mut visual);
+
+        assert_eq!(stored_drafts(table), Ok(vec!["Kept".to_owned()]));
+        assert_eq!(open_name(&view, &visual).as_deref(), Some("Kept!"));
+        press(&mut visual, "escape");
+        click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    }
+}
+
+/// Scrolls the page of the open character editor by `delta`, down when it is negative.
+fn scroll_page(visual: &mut VisualTestContext, delta: Pixels) {
+    let page = bounds_of(visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+    visual.simulate_event(ScrollEvent {
+        position: page.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), delta)),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_second_close_while_a_save_runs_leaves_a_draft_that_cannot_be_saved_as_it_is_shown(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    name_a_new_one(&mut visual, Kind::Macro);
+    name_a_new_one(&mut visual, Kind::Character);
     let held = hold_write_lock();
     press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    scroll_page(&mut visual, px(-5000.));
+    click_unsettled(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+    type_into_focus(&mut visual, "x");
+    scroll_page(&mut visual, px(5000.));
+    let place = |visual: &mut VisualTestContext| {
+        draw_again(visual);
+        bounds_of(visual, CHARACTER_EDITOR_PICTURE_SELECTOR)
+    };
+    let before = place(&mut visual);
 
     assert!(!visual.simulate_close(), "the save is under way");
-    assert!(visual.simulate_close());
+    assert!(!visual.simulate_close(), "the depth would be lost");
+    visual.run_until_parked();
+
+    assert!(guard_open(&mut visual));
+    assert_eq!(place(&mut visual), before, "the page is not scrolled");
+    store_what_waits(held, &mut visual);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_second_close_while_a_save_runs_asks_about_a_picture_being_chosen(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    name_a_new_one(&mut visual, Kind::Character);
+    let held = hold_write_lock();
+    press_unsettled(&mut visual, SAVE_DRAFT_KEYS);
+    click_unsettled(&mut visual, CHARACTER_EDITOR_PICTURE_SELECTOR);
+
+    assert!(!visual.simulate_close(), "the save is under way");
+    assert!(!visual.simulate_close(), "the picture would be lost");
+    visual.run_until_parked();
+    assert!(guard_open(&mut visual));
     store_what_waits(held, &mut visual);
 }

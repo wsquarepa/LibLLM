@@ -42,15 +42,15 @@ pub(super) fn menu(replacements: &Replacements) -> Menu {
         }
     };
     Menu {
-        heading: "CHARACTER",
+        heading: "Character",
         filter: Some("Filter characters"),
         multi_select: false,
         rows: replacements.characters.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: CHARACTER_NEW_SELECTOR,
             label: "New character\u{2026}",
             event: ChipEvent::NewCharacter,
-        }),
+        },
         footer: Footer::None,
     }
 }

@@ -4,15 +4,15 @@ use adamantine_core::commands::{Action, CommandInfo};
 use gpui_kit_assets::IconName;
 
 /// Whether `command` only steers a group's turns, so that the command drawer lists it only in a
-/// group chat.
+/// group chat whose mode picks the speakers, which Directed does not.
 pub fn group_only(command: &CommandInfo) -> bool {
     command.action == Action::Next
 }
 
 pub(crate) fn icon_for(action: Action) -> IconName {
     match action {
-        Action::NewChat => IconName::SquarePen,
-        Action::Retry => IconName::RotateCcw,
+        Action::NewChat => IconName::Plus,
+        Action::Retry => IconName::RotateCw,
         Action::Continue => IconName::StepForward,
         Action::Macro => IconName::SquareTerminal,
         Action::Next => IconName::SkipForward,

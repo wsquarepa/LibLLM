@@ -536,11 +536,11 @@ fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
         case: "attachment".to_owned(),
         surface: "dialog-0",
         header: &[ATTACHMENT_VIEWER_NAME_SELECTOR],
-        footer: &[ATTACHMENT_VIEWER_COPY_SELECTOR],
-        content: vec![
+        footer: &[
             ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR,
-            ATTACHMENT_VIEWER_TEXT_SELECTOR,
+            ATTACHMENT_VIEWER_COPY_SELECTOR,
         ],
+        content: vec![ATTACHMENT_VIEWER_TEXT_SELECTOR],
     };
     let problems = viewer.problems(visual);
     press(visual, "escape");
@@ -553,6 +553,7 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_everything(cx);
+    let session = open_id(&view, &visual).expect("a session is open");
 
     let mut problems = Vec::new();
     for (name, window) in [("smallest", SMALLEST), ("normal", NORMAL)] {
@@ -560,6 +561,8 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
         resize(&mut visual, window);
         found.extend(import_problems(&mut visual));
         found.extend(settings_problems(&view, &mut visual));
+        // The wizard is opened from the start screen, which leaves the session.
+        click_row(&mut visual, &session);
         found.extend(attachment_problems(&mut visual));
         found.extend(wizard_problems(&view, &mut visual));
         problems.extend(

@@ -18,6 +18,7 @@ use crate::dialog_controls::modal_frame;
 use crate::library::Library;
 use crate::library::editing::Leave;
 use crate::new_chat::NewChatWizard;
+use crate::open_dialogs::{close_all_dialogs, close_dialog, is_on_top, open_dialog};
 use crate::settings_modal::SettingsModal;
 use crate::{library, new_chat, settings_modal};
 
@@ -146,7 +147,7 @@ impl AppView {
         let id = modal.id();
         let shown = modal.clone();
         let this = cx.weak_entity();
-        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = open_dialog(window, cx, move |dialog, window, cx| {
             let leaving = shown.clone();
             let closed = this.clone();
             shown
@@ -177,9 +178,17 @@ impl AppView {
             return false;
         };
         let open = self.modals.remove(position);
-        window.close_dialog_by_id(open.dialog, cx);
+        close_dialog(open.dialog, window, cx);
         self.modal_closed(&open.modal, window, cx);
         true
+    }
+
+    /// Whether the modal whose view is `id` is open with no question or report over it.
+    pub(super) fn is_modal_on_top(&self, id: EntityId, window: &Window, cx: &mut App) -> bool {
+        self.modals
+            .iter()
+            .find(|open| open.modal.id() == id)
+            .is_some_and(|open| is_on_top(open.dialog, window, cx))
     }
 
     /// Closes every modal, and with it every question and report over it. A question about a
@@ -187,7 +196,7 @@ impl AppView {
     pub(super) fn close_every_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Closing none would still forget that a field outside the dialogs has the focus.
         if window.has_active_dialog(cx) {
-            window.close_all_dialogs(cx);
+            close_all_dialogs(window, cx);
         }
         for open in mem::take(&mut self.modals) {
             self.modal_closed(&open.modal, window, cx);
@@ -223,6 +232,17 @@ impl AppView {
             }
             None => false,
         }
+    }
+
+    /// Whether the unsaved-changes guard asks about what a Library draft holds beyond what the save
+    /// that runs was sent.
+    pub(super) fn asks_about_rest(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.library()
+            .cloned()
+            .filter(|_| !self.holds_screen(cx))
+            .is_some_and(|library| {
+                library.update(cx, |library, cx| library.asks_about_rest(window, cx))
+            })
     }
 
     /// Closes what is open for `newcomer` to take its place, except the wizard that the Library
@@ -264,7 +284,12 @@ impl AppView {
                     window.focus(&wizard.read(cx).step_focus(cx), cx);
                 }
             }
-            Modal::Settings(settings) => self.save_typed_settings(settings, window, cx),
+            Modal::Settings(settings) => {
+                settings.update(cx, |settings, cx| {
+                    settings.clear_passkey_entries(window, cx)
+                });
+                self.save_typed_settings(settings, window, cx);
+            }
             Modal::NewChat(_) => {}
         }
         cx.notify();

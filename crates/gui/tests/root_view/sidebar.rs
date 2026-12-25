@@ -16,19 +16,22 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     AppView, FeedbackText, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR,
 };
+#[cfg(unix)]
+use adamantine_gui::chat_view::MESSAGE_LIST_SELECTOR;
+use adamantine_gui::chat_view::NO_SESSION_SELECTOR;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::LIBRARY_SELECTOR;
-use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::portrait::Thumbnail;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::sidebar::SESSION_LIST_SELECTOR;
 use adamantine_gui::sidebar::{
-    CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
+    CHATS_HEADING_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_ERROR_SELECTOR,
     RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar, age_selector,
-    member_portrait_selector, more_members_selector, portrait_selector, preview_selector,
-    row_selector, title_selector,
+    member_portrait_selector, portrait_selector, preview_selector, row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -154,7 +157,7 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn a_group_row_shows_two_overlapped_portraits_and_how_many_more(cx: &mut TestAppContext) {
+async fn a_group_row_overlaps_two_portraits_in_the_room_of_one(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
     let mut db = set_up_plaintext(&dir).unwrap().database;
@@ -187,69 +190,42 @@ async fn a_group_row_shows_two_overlapped_portraits_and_how_many_more(cx: &mut T
         .unwrap()
     };
     let many = group(&four);
-    let pair = group(&plain[..2]);
+    let solo = sessions_store::create_session(&mut db).unwrap();
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
-    let more = |view: &Entity<AppView>, visual: &VisualTestContext, id: &str| {
-        view.read_with(visual, |view, cx| {
-            view.sidebar().read(cx).more_members_label(id)
-        })
-    };
 
-    let row = bounds_of(&mut visual, leak(row_selector(&many)));
+    let portrait = bounds_of(&mut visual, leak(portrait_selector(&many)));
     let first = bounds_of(&mut visual, leak(member_portrait_selector(&many, 0)));
     let second = bounds_of(&mut visual, leak(member_portrait_selector(&many, 1)));
-    let rest = bounds_of(&mut visual, leak(more_members_selector(&many)));
     let title = bounds_of(&mut visual, leak(title_selector(&many)));
-    for part in [first, second, rest] {
-        assert!(row.contains(&part.origin) && row.contains(&part.bottom_right()));
-    }
-    assert_eq!(first.size, size(px(32.), px(48.)));
-    assert_eq!(second.size, first.size);
-    assert!(first.left() < second.left() && second.left() < first.right());
-    assert!(second.right() <= rest.left() && rest.right() <= title.left());
-    assert_eq!(more(&view, &visual, &many).as_deref(), Some("+2"));
+    assert_eq!(portrait.size, size(px(32.), px(48.)));
+    assert_eq!(first.size, second.size);
+    assert_eq!(first.origin, portrait.origin);
+    assert_eq!(second.bottom_right(), portrait.bottom_right());
+    assert!(first.intersects(&second));
+    let solo_title = bounds_of(&mut visual, leak(title_selector(&solo)));
+    assert_eq!(title.left(), solo_title.left());
     assert!(view.read_with(&visual, |view, cx| {
         view.sidebar()
             .read(cx)
             .character_picture(&pictured)
             .is_some()
     }));
-
-    assert!(rendered(&mut visual, leak(member_portrait_selector(&pair, 1))).is_some());
-    assert_eq!(
-        rendered(&mut visual, leak(more_members_selector(&pair))),
-        None
-    );
-    assert_eq!(more(&view, &visual, &pair), None);
 }
 
 #[gpui::test]
-async fn slash_clear_creates_opens_and_stores_a_session(cx: &mut TestAppContext) {
+async fn slash_clear_leaves_the_list_and_the_remembered_session_alone(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    click_row(&mut visual, &ids[0]);
 
-    new_blank_chat(&mut visual);
+    submit(&mut visual, "/clear");
 
-    let stored = stored_sessions();
-    assert_eq!(stored.len(), 2);
-    let created = stored
-        .iter()
-        .find(|summary| summary.id != ids[0])
-        .expect("a new session is stored");
-    assert_eq!(listed_names(&view, &visual).len(), 2);
-    assert_eq!(open_id(&view, &visual), Some(created.id.clone()));
-    assert_eq!(chat_shows(&view, &visual), Some((created.name.clone(), 0)));
-    assert!(rendered(&mut visual, leak(row_selector(&created.id))).is_some());
-    assert_eq!(
-        saved_config().window.last_session.as_deref(),
-        Some(created.id.as_str())
-    );
-}
-
-fn wizard_is_offered(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
-    view.read_with(visual, |view, _| view.new_chat_wizard().is_some())
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(listed_names(&view, &visual), ["Beta", "Alpha"]);
+    assert_eq!(saved_config().window.last_session.as_ref(), Some(&ids[0]));
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -411,7 +387,7 @@ async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) 
     let preview = view.read_with(&visual, |view, cx| {
         view.sidebar().read(cx).sessions()[0].preview.clone()
     });
-    assert_eq!(preview.as_deref(), Some("Assistant: ok"));
+    assert_eq!(preview.as_deref(), Some("ok"));
 }
 
 #[gpui::test]
@@ -520,32 +496,24 @@ async fn the_library_button_opens_the_library(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_new_chat_button_opens_the_wizard_and_stores_nothing_yet(cx: &mut TestAppContext) {
+async fn the_plus_button_opens_the_start_screen_and_leaves_the_draft_with_its_session(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = seeded_startup(&[("Alpha", 0)]);
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    type_message(&mut visual, "For Alpha");
 
-    allow_library_reads(&visual);
     click(&mut visual, NEW_CHAT_SELECTOR);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
-    assert!(rendered(&mut visual, NEW_CHAT_WIZARD_SELECTOR).is_some());
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(!wizard_is_open(&view, &visual));
+    assert!(composer_focused(&view, &mut visual));
+    assert_eq!(composer_text(&view, &visual), "");
     assert_eq!(stored_sessions().len(), 1);
-}
-
-#[gpui::test]
-async fn with_no_sessions_the_list_offers_one_new_chat(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    let offered = bounds_of(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
-    assert!(offered.top() >= bounds_of(&mut visual, SEARCH_FIELD_SELECTOR).bottom());
-    assert!(offered.bottom() <= bounds_of(&mut visual, SETTINGS_BUTTON_SELECTOR).top());
-
-    allow_library_reads(&visual);
-    click(&mut visual, EMPTY_NEW_CHAT_SELECTOR);
-
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    click_row(&mut visual, &ids[0]);
+    assert_eq!(composer_text(&view, &visual), "For Alpha");
 }
 
 #[gpui::test]
@@ -560,12 +528,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
     allow_library_reads(&visual);
-    // The sidebar's shortcut lands in the search field, and Tab passes its two buttons.
-    keys(&mut visual, PANE_FOCUS_KEYS[0]);
-    keys(&mut visual, "tab tab tab");
-    // The third stop is the list's New session.
-    activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    open_wizard(&view, &mut visual);
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard, cx| {
             !wizard.card_labels(cx).is_empty()
@@ -575,8 +538,7 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     for _ in 0..3 {
         keys(&mut visual, primary_enter());
     }
-    assert!(!wizard_is_offered(&view, &visual));
-    assert_eq!(rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR), None);
+    assert!(!wizard_is_open(&view, &visual));
     assert_typing_reaches_the_composer(&view, &mut visual);
     keys(&mut visual, TOGGLE_SIDEBAR_KEYS);
 
@@ -649,11 +611,6 @@ async fn the_search_field_filters_rows_by_name_under_the_chats_heading(cx: &mut 
         "a Sessions group with no session is left out"
     );
     assert_eq!(rendered(&mut visual, CHATS_HEADING_SELECTOR), None);
-    assert_eq!(
-        rendered(&mut visual, EMPTY_NEW_CHAT_SELECTOR),
-        None,
-        "a filter that matches nothing is not an empty list of sessions"
-    );
 
     search_chats(&mut visual, "");
 
@@ -894,25 +851,51 @@ async fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn an_empty_name_is_refused_and_the_rename_stays_open(cx: &mut TestAppContext) {
+async fn an_empty_name_is_refused_in_its_row_and_the_next_name_is_typed_at_once(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Beta", 0)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    let parts = |visual: &mut VisualTestContext| {
+        let selectors = [
+            row_selector(&ids[0]),
+            row_selector(&ids[1]),
+            age_selector(&ids[0]),
+        ];
+        selectors.map(|selector| bounds_of(visual, leak(selector)))
+    };
+    for window in [size(px(1200.), px(800.)), size(px(520.), px(400.))] {
+        visual.simulate_resize(window);
+        let before = parts(&mut visual);
+        let preview = bounds_of(&mut visual, leak(preview_selector(&ids[0])));
 
-    begin_rename_by_double_click(&view, &mut visual, &ids[0]);
-    replace_edited_text(&mut visual, "   ");
-    let row = leak(row_selector(&ids[0]));
-    let before = bounds_of(&mut visual, row);
-    keys(&mut visual, "enter");
+        begin_rename_by_double_click(&view, &mut visual, &ids[0]);
+        replace_edited_text(&mut visual, "   ");
+        press_enter(&mut visual);
 
-    assert_eq!(bounds_of(&mut visual, row), before);
-    assert!(rendered(&mut visual, "sidebar-error").is_some());
-    assert!(is_renaming(&view, &visual));
-    let error = view.read_with(&visual, |view, cx| {
-        view.sidebar().read(cx).error().map(str::to_owned)
-    });
-    assert!(error.is_some_and(|message| message.contains("empty")));
-    assert_eq!(stored_sessions()[0].name, "Alpha");
+        let reason = bounds_of(&mut visual, RENAME_ERROR_SELECTOR);
+        assert_eq!(reason, preview, "{window:?}");
+        assert_eq!(parts(&mut visual), before, "{window:?}");
+        assert_eq!(rendered(&mut visual, "sidebar-error"), None);
+
+        keys(&mut visual, "ctrl-a");
+        type_text(&mut visual, "Alph");
+        assert_eq!(rendered(&mut visual, RENAME_ERROR_SELECTOR), None);
+        type_text(&mut visual, "a");
+        keys(&mut visual, "enter");
+        assert!(!is_renaming(&view, &visual));
+        assert_eq!(stored_name(&ids[0]), "Alpha");
+        assert!(a_row_has_the_keyboard(&mut visual));
+    }
+}
+
+/// Whether a session row has the keyboard, which its Delete key shows.
+fn a_row_has_the_keyboard(visual: &mut VisualTestContext) -> bool {
+    keys(visual, "delete");
+    let asked = dialog_open(visual);
+    keys(visual, "escape");
+    asked
 }
 
 fn menu_session(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -935,19 +918,21 @@ fn open_with_a_focused_row(
 }
 
 #[gpui::test]
-async fn the_new_item_key_in_the_session_list_opens_the_new_chat_wizard(cx: &mut TestAppContext) {
+async fn the_new_item_key_in_the_session_list_focuses_the_start_screen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _ids) = open_with_a_focused_row(cx);
     allow_library_reads(&visual);
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(composer_focused(&view, &mut visual));
     assert_eq!(stored_sessions().len(), 3, "nothing is stored yet");
 }
 
 #[gpui::test]
-async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
+async fn the_new_item_key_in_an_empty_session_list_focuses_the_start_screen(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -957,7 +942,9 @@ async fn the_new_item_key_in_an_empty_session_list_opens_the_new_chat_wizard(
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
-    wait_until(&mut visual, |visual| wizard_is_offered(&view, visual));
+    assert_eq!(open_id(&view, &visual), None);
+    assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
+    assert!(composer_focused(&view, &mut visual));
 }
 
 #[gpui::test]
@@ -1031,9 +1018,17 @@ async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
     keys(&mut visual, PANE_FOCUS_KEYS[2]);
     let position = bounds_of(&mut visual, leak(row_selector(&ids[0]))).center();
 
+    let row = bounds_of(&mut visual, leak(row_selector(&ids[0])));
+    let open_row = bounds_of(&mut visual, leak(row_selector(&ids[2])));
+
     right_click_at(&mut visual, position);
 
     assert_eq!(menu_session(&view, &visual).as_ref(), Some(&ids[0]));
+    // The pointer is over the menu now, so no hover fills the row.
+    hover(&mut visual, SETTINGS_BUTTON_SELECTOR);
+    let marked = fill_of(&mut visual, row);
+    assert!(marked.is_some(), "the row the menu is for is marked");
+    assert_eq!(marked, fill_of(&mut visual, open_row));
     assert_eq!(
         open_id(&view, &visual),
         open,
@@ -1058,6 +1053,88 @@ async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
     assert_eq!(stored_name(&ids[0]), "Clicked");
+}
+
+/// The frame a client-decorated Linux window shows, inside the shadow it draws around itself.
+#[cfg(target_os = "linux")]
+fn decorated_frame(
+    cx: &mut TestAppContext,
+    visual: &mut VisualTestContext,
+    frame: gpui::Size<gpui::Pixels>,
+) -> gpui::Bounds<gpui::Pixels> {
+    const SHADOW: gpui::Pixels = px(20.);
+    let window = visual.windows()[0];
+    cx.simulate_window_decorations_change(
+        window,
+        gpui::Decorations::Client {
+            tiling: gpui::Tiling::default(),
+        },
+    );
+    visual.simulate_resize(size(frame.width + SHADOW * 2., frame.height + SHADOW * 2.));
+    gpui::Bounds::new(point(SHADOW, SHADOW), frame)
+}
+
+/// Right-clicks down the area at `selector`, and at the heights where a menu hanging from the
+/// pointer ends around the lower edge of `frame`, and asserts that every menu this opens stays
+/// inside `frame`.
+#[cfg(target_os = "linux")]
+fn assert_menus_stay_inside(
+    visual: &mut VisualTestContext,
+    selector: &'static str,
+    frame: gpui::Bounds<gpui::Pixels>,
+) {
+    let area = bounds_of(visual, selector).intersect(&frame);
+    let mut menu_at = |y| {
+        right_click_at(visual, point(area.center().x, y));
+        let menu = rendered(visual, ROW_MENU_SELECTOR);
+        if menu.is_some() {
+            keys(visual, "escape");
+        }
+        menu
+    };
+    let down: Vec<_> = (0..8)
+        .map(|step| area.top() + area.size.height * (step as f32 + 0.5) / 8.)
+        .collect();
+    let mut menus: Vec<_> = down
+        .into_iter()
+        .filter_map(|y| Some((y, menu_at(y)?)))
+        .collect();
+    let height = menus.first().expect("a menu opens").1.size.height;
+    for step in -1..5 {
+        let y = frame.bottom() - height + px(6.) * step as f32;
+        if y < area.bottom() {
+            menus.extend(menu_at(y).map(|menu| (y, menu)));
+        }
+    }
+    let outside: Vec<_> = menus
+        .into_iter()
+        .filter(|(_, menu)| menu.intersect(&frame) != *menu)
+        .collect();
+    assert_eq!(outside, [], "{selector} in {frame:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn a_menu_stays_inside_the_window_frame_wherever_it_is_opened(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let long = "A line of a long message.\n\n".repeat(60);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[(Role::User, "Question"), (Role::Assistant, &long)],
+    );
+    let windows = [size(px(1200.), px(800.)), size(px(520.), px(400.))];
+    for window in windows {
+        let frame = decorated_frame(cx, &mut visual, window);
+        assert_menus_stay_inside(&mut visual, MESSAGE_LIST_SELECTOR, frame);
+    }
+    for _ in 0..12 {
+        new_blank_chat(&view, &mut visual);
+    }
+    for window in windows {
+        let frame = decorated_frame(cx, &mut visual, window);
+        assert_menus_stay_inside(&mut visual, SESSION_LIST_SELECTOR, frame);
+    }
 }
 
 #[gpui::test]
@@ -1112,11 +1189,8 @@ async fn the_menu_keys_leave_the_rename_field_alone(cx: &mut TestAppContext) {
 fn delete_question(name: &str) -> FeedbackText {
     FeedbackText::Question {
         title: "Delete session",
-        body: format!(
-            "Delete the session \"{name}\"? Its messages are removed for good. This cannot be \
-             undone."
-        )
-        .into(),
+        body: format!("Delete the session \"{name}\" and its messages? This cannot be undone.")
+            .into(),
     }
 }
 
@@ -1449,21 +1523,6 @@ async fn the_rename_field_is_outlined_in_the_titles_place_with_the_name_selected
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
     assert_eq!(stored_name(&ids[0]), "Gamma", "typing replaces the name");
-}
-
-/// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.
-fn outlined(visual: &mut VisualTestContext, selector: &'static str) -> bool {
-    draw_again(visual);
-    let element = bounds_of(visual, selector);
-    visual.update(|window, cx| {
-        let ring = Theme::global(cx).ring;
-        let element = element.scale(window.scale_factor());
-        window.painted_quads().into_iter().any(|quad| {
-            quad.border_color == ring
-                && quad.border_widths.top > ScaledPixels(0.)
-                && quad.bounds == element
-        })
-    })
 }
 
 /// Deletes the focused row from the keyboard and confirms it.

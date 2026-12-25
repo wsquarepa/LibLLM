@@ -202,10 +202,7 @@ async fn a_stream_error_ends_the_chain_and_is_shown_as_for_a_solo_reply_with_a_r
     wait_for_idle_chat(&view, &mut visual);
 
     let shown = chat_error(&view, &visual).expect("the failure is shown");
-    assert!(
-        shown.contains("HTTP status 500") && shown.contains("model crashed"),
-        "{shown}"
-    );
+    assert_eq!(shown, "The server failed: model crashed.");
     assert_eq!(
         stored_messages(&id),
         [(Role::User, "Hello both".to_owned())]

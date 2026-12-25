@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window, div,
     prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent};
-use crate::dialog_controls::{labelled_button, pointer_slider};
+use crate::dialog_controls::{field_label, labelled_button, pointer_slider};
 
 pub const EDITOR_SELECTOR: &str = "sampling-editor";
 pub const EDITOR_RESET_SELECTOR: &str = "sampling-editor-reset";
@@ -202,7 +202,7 @@ impl SamplingEditor {
         let slider = slider_selector(row.parameter);
         h_flex()
             .gap_3()
-            .child(div().w(LABEL_WIDTH).flex_shrink_0().text_sm().child(label))
+            .child(field_label(label).w(LABEL_WIDTH).flex_shrink_0())
             .child(
                 div()
                     .debug_selector(move || slider)
@@ -223,7 +223,6 @@ impl SamplingEditor {
 
     fn reset_button(&self, cx: &Context<Self>) -> Button {
         labelled_button(EDITOR_RESET_SELECTOR, None, "Reset to defaults", None)
-            .danger()
             .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx)))
     }
 }
@@ -246,12 +245,7 @@ impl LibraryEditor for SamplingEditor {
             || parameters_changed(&self.original.params, &self.texts(cx))
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
             .map(|draft| LibraryRequest::save(editor, Draft::SamplingPreset(draft)).into())
             .map_err(|error| Refusal::Form(error_chain(&error)))
@@ -266,7 +260,7 @@ impl LibraryEditor for SamplingEditor {
 impl Render for SamplingEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fields = v_flex()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .children(self.rows.iter().map(|row| self.parameter_row(row)));
         editor_page(
             EDITOR_SELECTOR,

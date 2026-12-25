@@ -244,7 +244,11 @@ impl AppView {
         match self.reportable_invalid_theme_count() {
             count if count == previous_count => {}
             0 => feedback::Toast::withdraw(feedback::THEMES_NOT_LOADED, window, cx),
-            count => feedback::themes_not_loaded(count, cx.weak_entity()).show(window, cx),
+            count => self.raise_theme_toast(
+                feedback::themes_not_loaded(count, cx.weak_entity()),
+                window,
+                cx,
+            ),
         }
     }
 

@@ -1,6 +1,6 @@
 //! The Messages group of the sidebar's search: the hint below three characters, the full-text
-//! hits under the Sessions group with their rows, the inline query error, "No matches" and the
-//! line saying why a chosen hit did not open.
+//! hits under the Sessions group with their rows, the inline query error, "No matches" and why a
+//! chosen hit did not open, in place of the group's heading.
 //!
 //! The sidebar asks for a search with [`SidebarEvent::SearchMessages`] once the query has rested
 //! for 150 ms; [`AppView`](crate::app_view::AppView) runs it and hands the outcome back to the
@@ -13,9 +13,9 @@ use adamantine_app::message_header::AuthoredHit;
 use adamantine_app::sessions_store::age_label_since;
 use adamantine_storage::search::{DEFAULT_MAX_HITS, HighlightSegment};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -25,10 +25,10 @@ use super::{
     MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR, SECTION_GAP,
     SESSION_ROW_GAP, Sidebar, SidebarEvent, UNOPENED_HIT_SELECTOR, hit_row_selector,
 };
-use crate::keyboard::{ActivateItem, FILTER_KEYS_LABEL, MESSAGE_HIT_CONTEXT};
+use crate::keyboard::{ActivateItem, MESSAGE_HIT_CONTEXT};
 use crate::theme;
 use crate::theme::app_colours::search_hit_colour;
-use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT};
+use crate::theme::type_scale::{BASE_LINE_HEIGHT, SECONDARY_SIZE};
 
 /// How long the query rests after the last keystroke before the messages are searched.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -66,13 +66,13 @@ pub(crate) enum UnopenedHit {
 }
 
 impl UnopenedHit {
-    /// Each fits one line of the sidebar at its default width, which is all the slot has.
+    /// Each fits one line of the sidebar at its smallest width, which is all the heading has.
     fn line(self) -> &'static str {
         match self {
-            Self::SessionGone => "That session no longer exists",
-            Self::MessageGone => "That message no longer exists",
+            Self::SessionGone => "Session no longer exists",
+            Self::MessageGone => "Message no longer exists",
             Self::ReplyGenerating => "Wait for the reply to finish",
-            Self::EditOpen => "Save or cancel the open edit first",
+            Self::EditOpen => "Save or cancel the edit first",
         }
     }
 }
@@ -81,8 +81,7 @@ impl UnopenedHit {
 pub(super) struct MessageSearch {
     /// The last answer with the trimmed query it was searched for, which differs from the
     /// field's while a search for its new query has not answered. `None` while the trimmed query
-    /// is shorter than [`MIN_QUERY_CHARS`], so only the hint shows, and past that length until
-    /// the first search answers.
+    /// is shorter than [`MIN_QUERY_CHARS`], and past that length until the first search answers.
     results: Option<(String, MessageResults)>,
     /// Why the hit chosen last did not open; said until the next results replace the group or a
     /// hit chosen since is revealed.
@@ -120,7 +119,15 @@ impl MessageSearch {
 struct HeadLine {
     selector: &'static str,
     text: String,
-    is_heading: bool,
+    kind: HeadLineKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeadLineKind {
+    Heading,
+    /// Stands in the heading's own line, so it is cut off, never wrapped.
+    Unopened,
+    Note,
 }
 
 /// One line of plain text with the byte ranges set in bold.
@@ -345,28 +352,35 @@ impl Sidebar {
     }
 
     /// The muted line where the Messages group would be: the hint below three characters, or
-    /// why the query cannot be searched.
+    /// why the query cannot be searched. Nothing while a search has not answered.
     pub fn messages_note(&self) -> Option<String> {
         if self.query.is_empty() {
             return None;
         }
-        match &self.messages.results {
-            None => Some(format!(
-                "Messages search from {MIN_QUERY_CHARS} characters · {FILTER_KEYS_LABEL}"
-            )),
-            Some((_, MessageResults::Invalid(reason))) => Some(reason.clone()),
-            Some((_, MessageResults::NotShown | MessageResults::Hits(_))) => None,
+        if self.message_query().is_none() {
+            return Some(format!(
+                "Type {MIN_QUERY_CHARS} or more characters to search messages"
+            ));
+        }
+        match self.answered_results()? {
+            MessageResults::Invalid(reason) => Some(reason.clone()),
+            MessageResults::NotShown | MessageResults::Hits(_) => None,
         }
     }
 
-    /// Whether the search found neither a session nor a message.
+    /// Whether the search for the query in the field found neither a session nor a message.
     pub fn shows_no_matches(&self) -> bool {
-        let messages_found_nothing = match &self.messages.results {
-            None => true,
-            Some((_, MessageResults::Hits(hits))) => hits.is_empty(),
-            Some((_, MessageResults::NotShown | MessageResults::Invalid(_))) => false,
-        };
-        !self.query.is_empty() && messages_found_nothing && self.shown_sessions().next().is_none()
+        let no_message = matches!(
+            self.answered_results(),
+            Some(MessageResults::Hits(hits)) if hits.is_empty()
+        );
+        no_message && self.shown_sessions().next().is_none()
+    }
+
+    /// The results of the query now in the field, once its search has answered.
+    fn answered_results(&self) -> Option<&MessageResults> {
+        let (query, results) = self.messages.results.as_ref()?;
+        (Some(query.as_str()) == self.message_query()).then_some(results)
     }
 
     /// What hit row `index` shows, if there is one.
@@ -374,46 +388,31 @@ impl Sidebar {
         self.messages.hits().get(index).map(hit_row)
     }
 
-    /// The muted lines the Messages group's head shows above [`Self::unopened_slot`], in order.
+    /// The muted lines the Messages group's head shows, in order.
     fn head_lines(&self) -> Vec<HeadLine> {
         let no_matches = self.shows_no_matches().then(|| HeadLine {
             selector: NO_MATCHES_SELECTOR,
             text: NO_MATCHES.to_owned(),
-            is_heading: false,
+            kind: HeadLineKind::Note,
         });
         let note = self.messages_note().map(|text| HeadLine {
             selector: MESSAGES_NOTE_SELECTOR,
             text,
-            is_heading: false,
+            kind: HeadLineKind::Note,
         });
-        let heading = self.messages_heading().map(|text| HeadLine {
-            selector: MESSAGES_HEADING_SELECTOR,
-            text,
-            is_heading: true,
+        let unopened = self.unopened_hit_line().map(|text| HeadLine {
+            selector: UNOPENED_HIT_SELECTOR,
+            text: text.to_owned(),
+            kind: HeadLineKind::Unopened,
+        });
+        let heading = unopened.or_else(|| {
+            self.messages_heading().map(|text| HeadLine {
+                selector: MESSAGES_HEADING_SELECTOR,
+                text,
+                kind: HeadLineKind::Heading,
+            })
         });
         [no_matches, note, heading].into_iter().flatten().collect()
-    }
-
-    /// The line under the heading saying why the hit chosen last did not open. It stands there
-    /// blank while hits show, so that saying so moves no row. Text wider than the sidebar is cut
-    /// off, never wrapped.
-    fn unopened_slot(&self, cx: &App) -> Option<Stateful<Div>> {
-        let line = self.unopened_hit_line();
-        (line.is_some() || !self.messages.hits().is_empty()).then(|| {
-            div()
-                .id("unopened-hit-slot")
-                .h(SUPPORTING_LINE_HEIGHT)
-                .line_height(SUPPORTING_LINE_HEIGHT)
-                .truncate()
-                .text_size(SECONDARY_SIZE)
-                .text_color(cx.theme().muted_foreground)
-                .when_some(line, |slot, line| {
-                    slot.debug_selector(|| UNOPENED_HIT_SELECTOR.to_owned())
-                        .role(gpui::Role::Status)
-                        .aria_label(line)
-                        .child(line)
-                })
-        })
     }
 
     /// Whether the results shown are of a query the field has left, its search not yet answered.
@@ -433,7 +432,7 @@ impl Sidebar {
         if self.results_are_stale() {
             return Vec::new();
         }
-        // Hits always have their heading above them, so the head is one list child.
+        // Hits always have a line above them, so the head is one list child.
         let first_hit = first_child + 1;
         self.messages
             .shown_hits()
@@ -452,16 +451,23 @@ impl Sidebar {
             .map(|line| {
                 let selector = line.selector;
                 div()
+                    .id(selector)
                     .debug_selector(move || selector.to_owned())
                     .text_size(SECONDARY_SIZE)
                     .text_color(muted)
-                    .when(line.is_heading, |line| line.font_semibold())
+                    .map(|shown| match line.kind {
+                        HeadLineKind::Heading => shown.font_semibold(),
+                        HeadLineKind::Unopened => shown
+                            .truncate()
+                            .role(gpui::Role::Status)
+                            .aria_label(line.text.clone()),
+                        HeadLineKind::Note => shown,
+                    })
                     .child(line.text)
             })
             .collect();
-        let slot = self.unopened_slot(cx);
         let follows_sessions = self.shown_sessions().next().is_some();
-        let head = (!lines.is_empty() || slot.is_some()).then(|| {
+        let head = (!lines.is_empty()).then(|| {
             v_flex()
                 .flex_shrink_0()
                 .when(follows_sessions, |head| {
@@ -469,7 +475,6 @@ impl Sidebar {
                 })
                 .pb(SECTION_GAP - SESSION_ROW_GAP)
                 .children(lines)
-                .children(slot)
                 .into_any_element()
         });
         let rows: Vec<_> = self
@@ -609,6 +614,39 @@ mod tests {
         HighlightSegment {
             text: text.to_owned(),
             matched,
+        }
+    }
+
+    /// GPUI's test platform shapes no text, so this shapes on the text system the Linux app
+    /// draws with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn why_a_hit_did_not_open_fits_the_narrowest_sidebar() {
+        use std::sync::Arc;
+
+        let platform_text =
+            gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+        cx.update(|cx| crate::startup::init(cx).expect("GUI initialises"));
+        let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));
+        let room = px(crate::panes::SIDEBAR_MIN_WIDTH) - 2. * super::super::SIDEBAR_PADDING;
+
+        for unopened in [
+            UnopenedHit::SessionGone,
+            UnopenedHit::MessageGone,
+            UnopenedHit::ReplyGenerating,
+            UnopenedHit::EditOpen,
+        ] {
+            let line = unopened.line();
+            let run = gpui::TextRun {
+                len: line.len(),
+                font: gpui::font("Noto Sans"),
+                ..Default::default()
+            };
+            let width = text_system
+                .shape_line(line.into(), SECONDARY_SIZE, &[run], None)
+                .width;
+            assert!(width <= room, "{line:?} is {width} wide in {room}");
         }
     }
 

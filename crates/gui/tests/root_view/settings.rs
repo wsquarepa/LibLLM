@@ -1,6 +1,7 @@
 //! The Settings dialog: its sections and search, general settings, the connection and
 //! authentication.
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, NumberSetting, PromptKind, SettingChange};
 use adamantine_core::config::{
@@ -14,7 +15,7 @@ use adamantine_core::preset::{
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FeedbackText, OPEN_SETTINGS_KEYS};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::context_editor::ContextEditor;
 use adamantine_gui::library::editor::{
@@ -25,16 +26,17 @@ use adamantine_gui::library::persona_editor::PersonaEditor;
 use adamantine_gui::library::reasoning_editor::ReasoningEditor;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,
-    ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
-    DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
-    Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR,
+    CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
+    DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
+    FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row,
+    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
+    Section, TEST_CONNECTION_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     chat_width_option_selector, default_persona_option_selector, number_selector,
     option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
-    preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
-    section_selector, settings_row_selector, settings_status_details_selector,
-    settings_status_selector, theme_option_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
+    settings_row_selector, settings_status_details_selector, settings_status_selector,
+    theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -47,6 +49,13 @@ use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
+
+/// What the row itself says of a refused text.
+fn refusal_in_row(view: &Entity<AppView>, visual: &VisualTestContext, row: Row) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.refusal_in_row(row).map(str::to_owned)
+    })
+}
 
 fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
     view.read_with(visual, |view, cx| {
@@ -147,9 +156,9 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
         "Settings / Connection",
         &[
             Row::ApiUrl,
-            Row::Authentication,
             Row::TlsSkipVerify,
             Row::TestConnection,
+            Row::Authentication,
         ],
     ),
     (Section::Appearance, "Settings / Appearance", &[Row::Theme]),
@@ -180,15 +189,14 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
         Section::DataSecurity,
         "Settings / Data & security",
         &[
-            Row::Passkey,
-            Row::BackUpNow,
-            Row::BackupPoints,
             Row::BackupsEnabled,
+            Row::BackUpNow,
             Row::Number(NumberSetting::KeepAllDays),
             Row::Number(NumberSetting::KeepDailyDays),
             Row::Number(NumberSetting::KeepWeeklyDays),
             Row::Number(NumberSetting::RebaseThresholdPercent),
             Row::Number(NumberSetting::RebaseHardCeiling),
+            Row::BackupPoints,
         ],
     ),
     (
@@ -235,25 +243,14 @@ async fn the_settings_rail_moves_between_sections_with_the_arrow_keys(cx: &mut T
 }
 
 #[gpui::test]
-async fn general_describes_show_thinking_and_search_still_filters_settings(
-    cx: &mut TestAppContext,
-) {
+async fn a_search_filters_the_rows_of_the_open_section(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
 
-    let title = "settings-title-Show thinking by default";
-    let description = r#"settings-description-Expand "Thought for Ns" blocks when they arrive"#;
-    let row = rendered(&mut visual, "settings-row-show-thinking").expect("thinking row is shown");
-    let title_bounds = rendered(&mut visual, title).expect("thinking title is rendered");
-    let description_bounds =
-        rendered(&mut visual, description).expect("thinking description is rendered");
-    assert!(row.top() <= title_bounds.top());
-    assert!(title_bounds.bottom() <= description_bounds.top());
-    assert!(description_bounds.bottom() <= row.bottom());
-
     type_text(&mut visual, "thinking");
-    assert!(rendered(&mut visual, description).is_some());
+
+    assert!(row_shown(&mut visual, Row::ShowThinking));
     assert!(!row_shown(&mut visual, Row::SendWithEnter));
     assert!(!row_shown(&mut visual, Row::Theme));
 }
@@ -283,6 +280,246 @@ async fn narrow_settings_keep_the_persona_label_and_both_controls_readable(
     );
 }
 
+/// Resizes the window to the smallest it can be.
+fn resize_to_minimum(visual: &mut VisualTestContext) {
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn edit_buttons_stand_left_of_their_select_while_it_ends_the_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+
+    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+    let edit = bounds_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
+    let without_edit = bounds_of(&mut visual, "settings-server-template-match");
+    assert_eq!(select.right(), row.right());
+    assert_eq!(without_edit.right(), row.right());
+    assert_eq!(select.left() - edit.right(), px(8.));
+
+    resize_to_minimum(&mut visual);
+    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+    let edit = bounds_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
+    assert_eq!(
+        select.left(),
+        row.left(),
+        "a wrapped select starts its line"
+    );
+    assert_eq!(edit.left() - select.right(), px(8.));
+}
+
+#[gpui::test]
+async fn a_select_with_edit_comes_first_exactly_when_its_row_wraps(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let edit_selector = leak(preset_edit_selector(PresetKind::Instruct));
+    let mut seen = Vec::new();
+
+    // The window widths across which the row starts to wrap.
+    for width in 690_u16..=790 {
+        visual.simulate_resize(size(px(f32::from(width)), px(800.)));
+        visual.run_until_parked();
+        let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+        let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+        let edit = bounds_of(&mut visual, edit_selector);
+        // A control on a line of its own starts it; beside its text it ends the row.
+        let wrapped = select.left().min(edit.left()) == row.left();
+        assert_eq!(select.left() < edit.left(), wrapped, "width {width}");
+        seen.push(wrapped);
+    }
+
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+}
+
+#[gpui::test]
+async fn every_edit_button_says_what_it_opens(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_with_themes(cx, Config::default(), [paper()]);
+    let tooltip_of = |visual: &mut VisualTestContext, button: &'static str, text| {
+        hover(visual, button);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        assert!(rendered(visual, text).is_some(), "{button}: {text}");
+    };
+
+    open_settings_at(&mut visual, Section::General);
+    tooltip_of(
+        &mut visual,
+        DEFAULT_PERSONA_EDIT_SELECTOR,
+        "Choose a persona to edit it",
+    );
+    click(&mut visual, section_selector(Section::Appearance));
+    tooltip_of(
+        &mut visual,
+        THEME_SELECT_EDIT_SELECTOR,
+        "Edit a copy in the Library",
+    );
+    click(&mut visual, THEME_SELECTOR);
+    click(&mut visual, leak(theme_option_selector(&custom("Paper"))));
+    tooltip_of(
+        &mut visual,
+        THEME_SELECT_EDIT_SELECTOR,
+        "Edit in the Library",
+    );
+    click(&mut visual, section_selector(Section::Generation));
+    tooltip_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+        "Edit in the Library",
+    );
+}
+
+#[gpui::test]
+async fn a_prompt_box_runs_under_its_buttons_over_the_whole_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "file summary prompt");
+    let expand = leak(prompt_expand_selector(PromptKind::File));
+    let reset = leak(prompt_reset_selector(PromptKind::File));
+
+    for minimum in [false, true] {
+        if minimum {
+            resize_to_minimum(&mut visual);
+        }
+        let row = bounds_of(&mut visual, "settings-row-file-summary-prompt");
+        let area = bounds_of(&mut visual, prompt_selector(PromptKind::File));
+        let buttons = [
+            bounds_of(&mut visual, expand),
+            bounds_of(&mut visual, reset),
+        ];
+        assert_eq!((area.left(), area.right()), (row.left(), row.right()));
+        assert!(area.top() - buttons[0].bottom() >= px(8.), "{area:?}");
+        assert_eq!(buttons[1].left() - buttons[0].right(), px(8.));
+
+        click(&mut visual, expand);
+        assert!(
+            bounds_of(&mut visual, prompt_selector(PromptKind::File))
+                .size
+                .height
+                > area.size.height
+        );
+        assert_eq!(
+            [
+                bounds_of(&mut visual, expand),
+                bounds_of(&mut visual, reset)
+            ],
+            buttons,
+            "Collapse stands where Expand did, and moves nothing beside it"
+        );
+        click(&mut visual, expand);
+    }
+}
+
+#[gpui::test]
+async fn a_wrapped_control_stands_clear_of_its_text_and_a_result_starts_where_the_text_does(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    resize_to_minimum(&mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let description = bounds_of(
+        &mut visual,
+        "settings-description-Use this when backup points are missing from the list",
+    );
+    let button = bounds_of(&mut visual, REBUILD_INDEX_SELECTOR);
+    assert!(
+        description.size.height > px(20.),
+        "two lines: {description:?}"
+    );
+    assert_eq!(button.top() - description.bottom(), px(8.));
+
+    click_in_settings(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rebuild_result(&view, visual).is_some()
+    });
+
+    let status = bounds_of(
+        &mut visual,
+        leak(settings_status_selector(Row::RebuildIndex)),
+    );
+    let button = bounds_of(&mut visual, REBUILD_INDEX_SELECTOR);
+    assert_eq!(
+        button.top() - status.top(),
+        description.size.height + px(8.)
+    );
+}
+
+#[gpui::test]
+async fn a_control_of_a_row_with_only_a_title_is_level_with_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    let levels = |visual: &mut VisualTestContext, title: &str, control: &'static str| {
+        let title = bounds_of(visual, leak(format!("settings-title-{title}")));
+        let control = bounds_of(visual, control);
+        let apart = control.center().y - title.center().y;
+        assert!(apart.abs() <= px(0.5), "{title:?} {control:?}");
+    };
+
+    open_settings_at(&mut visual, Section::Connection);
+    levels(&mut visual, "Test connection", TEST_CONNECTION_SELECTOR);
+    choose_auth(&mut visual, AuthKind::Basic);
+    levels(&mut visual, "Username", Field::BasicUsername.selector());
+    click(&mut visual, section_selector(Section::DataSecurity));
+    levels(&mut visual, "Back up now", BACK_UP_NOW_SELECTOR);
+    click(&mut visual, section_selector(Section::Generation));
+    scroll_settings_to(&mut visual, per_file);
+    levels(&mut visual, "Per-file limit (KB)", per_file);
+
+    // Nothing moves for the reason that comes to stand under the title.
+    let row = leak(settings_row_selector(Row::Number(
+        NumberSetting::PerFileBytes,
+    )));
+    let before = (
+        bounds_of(&mut visual, row),
+        bounds_of(&mut visual, per_file),
+    );
+    type_into(&mut visual, per_file, "abc");
+    let status = settings_status_selector(Row::Number(NumberSetting::PerFileBytes));
+    assert!(rendered(&mut visual, leak(status)).is_some());
+    assert_eq!(
+        (
+            bounds_of(&mut visual, row),
+            bounds_of(&mut visual, per_file)
+        ),
+        before
+    );
+}
+
+#[gpui::test]
+async fn a_wrapped_control_under_a_title_stands_clear_of_the_room_for_a_reason(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    resize_to_minimum(&mut visual);
+    open_settings_at(&mut visual, Section::Generation);
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    scroll_settings_to(&mut visual, per_file);
+
+    let title = bounds_of(&mut visual, "settings-title-Per-file limit (KB)");
+    let input = bounds_of(&mut visual, per_file);
+    let room = px(2.) + px(18.);
+    assert_eq!(input.top() - (title.bottom() + room), px(8.));
+}
+
 #[gpui::test]
 async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -309,6 +546,12 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(general.left(), search.left());
     assert_eq!(general.top(), search.bottom() + px(12.));
     assert_eq!(connection.top(), general.bottom() + px(2.));
+    let about = shown(section_selector(Section::About));
+    let rail = shown(RAIL_SELECTOR);
+    assert!(
+        rail.bottom() - about.bottom() < px(8.),
+        "the keyboard frame goes round the sections only: {rail:?} {about:?}"
+    );
 
     let close = shown(CLOSE_SELECTOR);
     assert_eq!(close.size, size(px(32.), px(32.)));
@@ -316,14 +559,11 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
     assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
 
-    let heading = shown("settings-heading-Sessions");
-    assert_eq!(heading.top(), nav.top() + px(56.) + px(8.));
-
     let enter = shown("settings-row-send-with-enter");
     let thinking = shown("settings-row-show-thinking");
     assert_eq!(enter.size, size(px(768.), px(60.)));
     assert_eq!(enter.left(), nav.right() + px(20.));
-    assert_eq!(enter.top(), heading.bottom() + px(4.));
+    assert_eq!(enter.top(), nav.top() + px(56.) + px(8.));
     assert_eq!(thinking.top(), enter.bottom() + px(4.));
 
     assert_eq!(shown(SEND_WITH_ENTER_SELECTOR).right(), enter.right());
@@ -337,15 +577,23 @@ async fn settings_rows_reserve_the_supporting_line_only_where_it_is_used(cx: &mu
 
     for (section, _, rows) in SECTION_ROWS {
         click(&mut visual, section_selector(section));
-        // A plaintext directory has no passkey to change, so that row also says why. The backup
-        // point list is as tall as its points.
+        // The backup point list is as tall as its points.
         for &row in rows
             .iter()
-            .filter(|&&row| !matches!(row, Row::Passkey | Row::BackupPoints | Row::Prompt(_)))
+            .filter(|&&row| !matches!(row, Row::BackupPoints | Row::Prompt(_)))
         {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
-            if matches!(row, Row::TlsSkipVerify | Row::Version) {
+            // A row that says nothing under its title keeps no line there.
+            if matches!(
+                row,
+                Row::ShowThinking
+                    | Row::Authentication
+                    | Row::TlsSkipVerify
+                    | Row::FilesEnabled
+                    | Row::ServerTemplateMatch
+                    | Row::Version
+            ) {
                 assert!(bounds.size.height < px(60.), "{row:?}: {bounds:?}");
             } else {
                 assert_eq!(bounds.size.height, px(60.), "{row:?}");
@@ -400,17 +648,14 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
     assert!(rendered(&mut visual, on).is_none());
 }
 
+/// The headings of each section. A section whose rows are all one group names none.
 const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
-    (Section::General, &["settings-heading-Sessions"]),
+    (Section::General, &[]),
     (
         Section::Connection,
-        &[
-            "settings-heading-Server",
-            "settings-heading-Authentication",
-            "settings-heading-Verification",
-        ],
+        &["settings-heading-Server", "settings-heading-Authentication"],
     ),
-    (Section::Appearance, &["settings-heading-Look and layout"]),
+    (Section::Appearance, &[]),
     (
         Section::Generation,
         &[
@@ -424,16 +669,18 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
     (
         Section::DataSecurity,
         &[
-            "settings-heading-Encryption",
             "settings-heading-Backups",
             "settings-heading-Retention",
+            "settings-heading-Backup points",
         ],
     ),
-    (Section::About, &["settings-heading-This build"]),
+    (Section::About, &[]),
 ];
 
 #[gpui::test]
-async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppContext) {
+async fn each_settings_section_names_its_groups_only_when_it_has_more_than_one(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
@@ -451,27 +698,20 @@ async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppCo
         }
     }
 
-    click(&mut visual, section_selector(Section::General));
-    let heading = rendered(&mut visual, "settings-heading-Sessions").expect("heading is rendered");
-    let first = rendered(&mut visual, "settings-row-send-with-enter").expect("row is shown");
-    assert!(heading.bottom() <= first.top());
-
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "tls");
-    assert!(rendered(&mut visual, "settings-heading-Verification").is_some());
-    assert!(rendered(&mut visual, "settings-heading-Server").is_none());
+    assert!(rendered(&mut visual, "settings-heading-Server").is_some());
+    assert!(rendered(&mut visual, "settings-heading-Authentication").is_none());
 }
 
 #[gpui::test]
-async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
-    cx: &mut TestAppContext,
-) {
+async fn searching_filters_rows_across_sections_and_the_header_names_none(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
 
     type_text(&mut visual, "preset");
-    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    assert_eq!(breadcrumb(&view, &visual), "Settings");
     assert!(row_shown(
         &mut visual,
         Row::DefaultPreset(PresetKind::Instruct)
@@ -479,18 +719,21 @@ async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
     assert!(!row_shown(&mut visual, Row::Theme));
 
     keys(&mut visual, "ctrl-a");
-    type_text(&mut visual, "VERI");
+    type_text(&mut visual, "VER");
     assert!(
         row_shown(&mut visual, Row::TlsSkipVerify),
-        "any case matches"
+        "any case matches, also a row's group heading"
     );
-    assert!(row_shown(&mut visual, Row::Verify), "sections are combined");
-    assert!(!row_shown(&mut visual, Row::ApiUrl));
-    assert_eq!(
-        breadcrumb(&view, &visual),
-        "Settings / Connection",
-        "the selection moves to the first section with a match"
+    assert!(
+        row_shown(&mut visual, Row::ServerTemplateMatch),
+        "sections are combined"
     );
+    assert!(!row_shown(&mut visual, Row::Theme));
+    assert_eq!(breadcrumb(&view, &visual), "Settings");
+
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "restore");
+    assert!(row_shown(&mut visual, Row::BackupPoints));
 
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "no such setting");
@@ -515,6 +758,8 @@ async fn a_search_that_matches_the_open_section_keeps_it_selected(cx: &mut TestA
     keys(&mut visual, filter_shortcut());
 
     type_text(&mut visual, "ver");
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
 
     assert_eq!(breadcrumb(&view, &visual), "Settings / About");
 }
@@ -757,6 +1002,37 @@ async fn a_bearer_token_chosen_in_settings_is_sent_with_the_next_request(cx: &mu
     );
 }
 
+fn not_started(view: &Entity<AppView>, visual: &VisualTestContext, row: Row) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.not_started(row).map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+async fn a_refused_value_the_test_does_not_read_does_not_keep_it_from_running(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let per_file = number_selector(NumberSetting::PerFileBytes);
+    type_into(&mut visual, per_file, "abc");
+    click(&mut visual, section_selector(Section::Connection));
+
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    let settings = settings_modal(&view, &visual);
+    wait_until(&mut visual, |visual| {
+        settings.read_with(visual, |s, _| *s.connection_test() != ConnectionTest::Idle)
+    });
+
+    assert_eq!(not_started(&view, &visual, Row::TestConnection), None);
+    assert_eq!(settings_error(&view, &visual), None);
+    assert!(
+        refusal(&view, &visual, Row::Number(NumberSetting::PerFileBytes)).is_some(),
+        "the field keeps its own message"
+    );
+}
+
 /// Presses "Test connection" and returns the report once it has arrived.
 fn test_the_connection(view: &Entity<AppView>, visual: &mut VisualTestContext) -> ConnectionTest {
     let settings = settings_modal(view, visual);
@@ -994,6 +1270,60 @@ async fn test_connection_reports_the_model_on_success(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_test_result_goes_once_the_settings_it_tested_are_no_longer_in_use(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, models_response());
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    let result = test_the_connection(&view, &mut visual);
+    let shown = |visual: &VisualTestContext| {
+        settings_modal(&view, visual).read_with(visual, |s, _| s.connection_test().clone())
+    };
+
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), "http://other.test");
+    assert_eq!(shown(&visual), result, "nothing is saved yet");
+    click(&mut visual, TLS_SELECTOR);
+
+    assert_eq!(shown(&visual), ConnectionTest::Idle);
+}
+
+#[gpui::test]
+async fn a_test_still_running_with_old_settings_is_dropped(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let delay = std::time::Duration::from_millis(300);
+    mock_models(&runtime, &server, models_response().set_delay(delay));
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+    let settings = settings_modal(&view, &visual);
+    click(&mut visual, TEST_CONNECTION_SELECTOR);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Running
+    );
+
+    click(&mut visual, TLS_SELECTOR);
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Idle,
+        "Test can be pressed again"
+    );
+    // Long enough for the delayed answer to arrive.
+    std::thread::sleep(delay * 4);
+    visual.run_until_parked();
+
+    assert_eq!(
+        settings.read_with(&visual, |s, _| s.connection_test().clone()),
+        ConnectionTest::Idle
+    );
+}
+
+#[gpui::test]
 async fn test_connection_reports_the_url_and_status_on_failure(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
@@ -1100,11 +1430,19 @@ async fn a_refused_value_does_not_keep_the_others_typed_with_it_from_being_saved
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert_eq!(error, "API URL must start with http:// or https://");
-    let not_run = settings_error(&view, &visual).expect("the header says the test did not run");
     assert_eq!(
-        not_run,
-        "Not started: API URL must start with http:// or https://"
+        not_started(&view, &visual, Row::TestConnection).as_deref(),
+        Some("Not started: API URL must start with http:// or https://")
     );
+    assert!(
+        rendered(
+            &mut visual,
+            leak(settings_status_selector(Row::TestConnection))
+        )
+        .is_some(),
+        "the row of the pressed button says it"
+    );
+    assert_eq!(settings_error(&view, &visual), None);
     let saved = saved_config();
     assert_eq!(saved.api_url, None);
     assert_eq!(
@@ -1126,6 +1464,11 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert_eq!(error, "API URL must start with http:// or https://");
+    assert_eq!(
+        refusal_in_row(&view, &visual, Row::ApiUrl).as_deref(),
+        Some("Must start with http:// or https://"),
+        "the title stands right above"
+    );
     assert_eq!(settings_error(&view, &visual), None);
     assert_eq!(saved_config().api_url, None);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
@@ -1316,7 +1659,9 @@ fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
         (Vec::new(), None, Some(name.to_owned())),
         "the chosen name is shown, never replaced by the built-in that stands in"
     );
-    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Theme))).is_some());
+    let below = leak(settings_row_selector(Row::ChatWidth));
+    let marked = bounds_of(&mut visual, below);
 
     pick_theme(&mut visual, &ThemeChoice::Light);
 
@@ -1324,7 +1669,8 @@ fn assert_unavailable_choice_is_marked(cx: &mut TestAppContext, name: &str) {
         shown(&mut visual),
         (Vec::new(), Some(ThemeChoice::Light), None)
     );
-    assert!(rendered(&mut visual, THEME_MARKER_SELECTOR).is_none());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Theme))).is_none());
+    assert_eq!(bounds_of(&mut visual, below), marked);
 }
 
 #[gpui::test]
@@ -1696,6 +2042,16 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
             error,
             format!("Max consecutive replies must be a whole number from 1 to 50, not {refused:?}")
         );
+        assert_eq!(
+            refusal_in_row(
+                &view,
+                &visual,
+                Row::Number(NumberSetting::MaxConsecutiveReplies)
+            )
+            .as_deref(),
+            Some("Must be a whole number from 1 to 50"),
+            "the field shows what was typed"
+        );
         assert_eq!(saved_config().group_chat.max_consecutive_turns, 12);
     }
 
@@ -1733,6 +2089,13 @@ async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut Tes
     find_setting(&mut visual, "speaker nudge");
     activate_window(&mut visual);
     assert_eq!(shown(&visual), "[Write the next reply only as {{char}}.]");
+    let reset = leak(prompt_reset_selector(PromptKind::SpeakerNudge));
+    click(&mut visual, reset);
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+        None,
+        "there is nothing to reset"
+    );
 
     click(&mut visual, nudge);
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -1754,10 +2117,9 @@ async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut Tes
     assert_eq!(shown(&visual), "");
     assert_eq!(settings_error(&view, &visual), None);
 
-    click(
-        &mut visual,
-        leak(prompt_reset_selector(PromptKind::SpeakerNudge)),
-    );
+    click(&mut visual, reset);
+    assert_eq!(saved_config().group_chat.nudge_prompt, "", "it asks first");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().group_chat.nudge_prompt,
         "[Write the next reply only as {{char}}.]"
@@ -1783,6 +2145,7 @@ async fn an_invalid_summary_url_is_refused_inline_and_names_its_own_setting(
 #[gpui::test]
 async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
     find_setting(&mut visual, "file summary prompt");
@@ -1810,6 +2173,20 @@ async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut
     assert_eq!(collapsed_again.size.height, collapsed.size.height);
 
     click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    assert!(
+        matches!(
+            feedback.borrow().last(),
+            Some(FeedbackText::Question { body, .. })
+                if body == "Replace your file summary prompt with the default?"
+        ),
+        "{:?}",
+        feedback.borrow()
+    );
+    click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+    assert_eq!(saved_config().files.summary_prompt, "Two lines\nof advice.");
+
+    click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().files.summary_prompt,
         FilesConfig::default().summary_prompt
@@ -1824,7 +2201,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
-    find_setting(&mut visual, "conversation summary prompt");
+    find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
 
     click(&mut visual, prompt_selector(PromptKind::Conversation));
@@ -1840,7 +2217,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
     let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
         .expect("the refusal is shown");
     assert!(
-        error.starts_with("Conversation summary prompt cannot be empty"),
+        error.starts_with("Session summary prompt cannot be empty"),
         "{error}"
     );
     let status = leak(settings_status_selector(Row::Prompt(
@@ -1853,6 +2230,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
         &mut visual,
         leak(prompt_reset_selector(PromptKind::Conversation)),
     );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().summarization.prompt,
         SummarizationConfig::default().prompt
@@ -2024,7 +2402,7 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
         SUMMARY_API_URL_SELECTOR,
         &mock_backend_url(&summarizer),
     );
-    find_setting(&mut visual, "conversation summary prompt");
+    find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
     click(&mut visual, prompt_selector(PromptKind::Conversation));
     keys(&mut visual, "ctrl-a");
@@ -2060,6 +2438,7 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     assert_eq!(saved_config().files.summary_prompt, default);
 
     click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(refusal(&view, &visual, Row::Prompt(PromptKind::File)), None);
     let shown = settings_modal(&view, &visual)
@@ -2458,7 +2837,9 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert!(
         rendered(
             &mut visual,
-            leak(preset_unresolved_selector(PresetKind::Instruct))
+            leak(settings_status_selector(Row::DefaultPreset(
+                PresetKind::Instruct
+            )))
         )
         .is_some()
     );
@@ -2466,6 +2847,10 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
         settings.read_with(&visual, |s, cx| s.preset_warning(PresetKind::Context, cx)),
         None
     );
+    let below = leak(settings_row_selector(Row::DefaultPreset(
+        PresetKind::Context,
+    )));
+    let warned = bounds_of(&mut visual, below);
 
     pick(
         &mut visual,
@@ -2479,10 +2864,13 @@ async fn a_default_preset_that_is_not_stored_warns_naming_the_one_used_until_ano
     assert_eq!(
         rendered(
             &mut visual,
-            leak(preset_unresolved_selector(PresetKind::Instruct))
+            leak(settings_status_selector(Row::DefaultPreset(
+                PresetKind::Instruct
+            )))
         ),
         None
     );
+    assert_eq!(bounds_of(&mut visual, below), warned);
 }
 
 #[gpui::test]
@@ -2635,7 +3023,49 @@ async fn a_connection_test_keeps_its_row_the_height_it_had_and_gives_a_failure_u
         leak(settings_status_details_selector(Row::TestConnection)),
     );
     let message = report.message().expect("a result is shown");
+    assert_eq!(message.lines().next(), Some("The server answered 401"));
     assert_report_text(&shown, "Test connection", &[&message]);
+}
+
+#[gpui::test]
+async fn a_connection_test_with_nothing_listening_leads_with_that_and_not_the_address(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    // Nothing listens on the discard port.
+    let address = "http://127.0.0.1:9/v1";
+    let (view, mut visual) = open_chatting(cx, address, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+
+    let message = test_the_connection(&view, &mut visual)
+        .message()
+        .expect("a result is shown");
+
+    let (first, rest) = message.split_once('\n').expect("the rest is under Details");
+    assert_eq!(first, "Could not connect: connection refused");
+    assert!(rest.contains(address), "{rest}");
+}
+
+#[gpui::test]
+async fn a_refused_connection_test_leads_with_the_servers_reason(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let body = json!({ "error": { "code": 500, "message": "Internal error" } });
+    let refusal = ResponseTemplate::new(500).set_body_json(body);
+    mock_models(&runtime, &server, refusal);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    open_settings_at(&mut visual, Section::Connection);
+
+    let message = test_the_connection(&view, &mut visual)
+        .message()
+        .expect("a result is shown");
+
+    let (first, rest) = message.split_once('\n').expect("the rest is under Details");
+    assert_eq!(first, "The server answered 500: Internal error");
+    for named in [server.uri().as_str(), r#""message":"Internal error""#] {
+        assert!(rest.contains(named), "{named:?} is not in {rest:?}");
+    }
 }
 
 #[gpui::test]
@@ -2670,7 +3100,8 @@ async fn a_refused_text_stays_in_its_field_with_the_reason_beside_it_and_moves_n
         &mut visual,
         leak(settings_status_details_selector(Row::ApiUrl)),
     );
-    assert_report_text(&shown, "API URL", &[&reason]);
+    let in_row = refusal_in_row(&view, &visual, Row::ApiUrl).expect("the row says it");
+    assert_report_text(&shown, "API URL", &[&in_row]);
 }
 
 /// Types `text` into the input at `selector` in place of its text, without committing it and
@@ -2843,6 +3274,7 @@ async fn a_refusal_for_a_row_no_longer_offered_shows_in_the_header(cx: &mut Test
 #[gpui::test]
 async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     for reopened in [true, false] {
         open_settings_at(&mut visual, Section::Connection);
@@ -2862,12 +3294,124 @@ async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut 
                 "Not saved: API URL must start",
             )
         } else {
-            (
-                sidebar_error(&view, &visual),
-                "A change in Settings was not saved: API URL must start",
-            )
+            (sidebar_error(&view, &visual), "API URL must start")
         };
         let error = error.expect("the refusal is reported");
-        assert!(error.contains(says), "{error}");
+        assert!(error.starts_with(says), "{error}");
+    }
+
+    click(&mut visual, "sidebar-error-details");
+    assert_report_text(&shown, "Setting not saved", &["API URL must start"]);
+    keys(&mut visual, "escape");
+
+    open_settings_at(&mut visual, Section::Connection);
+
+    assert_eq!(sidebar_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    type_unsettled(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://localhost:8080",
+    );
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+
+    press_unsettled(&mut visual, "escape");
+    settle_stored_work(&mut visual);
+
+    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert!(report.starts_with("API URL: failed to parse "), "{report}");
+}
+
+#[gpui::test]
+async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let held = HeldConfigWrite::new();
+    click_unsettled(&mut visual, BACKUPS_ENABLED_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    // The write waits for the held one, so it finds the file damaged with Settings closed.
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert!(
+        report.starts_with("Automatic backups: failed to parse "),
+        "{report}"
+    );
+}
+
+#[gpui::test]
+async fn a_later_write_that_succeeds_clears_the_setting_not_saved_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let held = HeldConfigWrite::new();
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    press_unsettled(&mut visual, "tab");
+    type_unsettled(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://localhost:8080",
+    );
+    press_unsettled(&mut visual, "escape");
+
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(sidebar_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn the_settings_search_has_a_button_that_clears_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "summary");
+
+    let field = bounds_of(&mut visual, SEARCH_SELECTOR);
+    let clear = point(field.right() - px(20.), field.center().y);
+    click_at(&mut visual, clear, 1);
+
+    let settings = settings_modal(&view, &visual);
+    assert_eq!(settings.read_with(&visual, |s, cx| s.query(cx)), "");
+}
+
+#[gpui::test]
+async fn text_typed_in_settings_is_saved_however_the_window_goes_while_another_operation_runs(
+    cx: &mut TestAppContext,
+) {
+    for by_the_platform in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        let _rebuilding = view
+            .read_with(&visual, |view, _| {
+                view.data_operations().begin(DataOperation::RebuildIndex)
+            })
+            .expect("nothing else runs");
+        open_settings_at(&mut visual, Section::Connection);
+        type_without_leaving(&mut visual, Field::ApiUrl.selector(), "http://left.test/v1");
+
+        if by_the_platform {
+            cx.quit();
+        } else {
+            assert!(!visual.simulate_close(), "the close waits for the backup");
+            visual.run_until_parked();
+            assert!(visual.simulate_close(), "asking again closes at once");
+            settle_stored_work(&mut visual);
+        }
+
+        assert_eq!(
+            saved_config().api_url.as_deref(),
+            Some("http://left.test/v1"),
+            "{by_the_platform}"
+        );
     }
 }

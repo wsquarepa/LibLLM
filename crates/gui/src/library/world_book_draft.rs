@@ -94,22 +94,21 @@ pub(super) fn entry_matches(entry: &Entry, query: &str) -> bool {
         .any(|text| text.to_lowercase().contains(&query))
 }
 
-/// Why the entry never activates, as the form's hint says it, or `None` when it can.
+/// Why the entry never activates and what helps against that, as the form's hint says it, or
+/// `None` when it can.
 pub(super) fn never_activates_hint(entry: &Entry) -> Option<String> {
     if !entry.never_activates() {
         return None;
     }
-    let mut reasons = Vec::new();
-    if entry.keys.iter().all(String::is_empty) {
-        reasons.push("it has no key");
-    }
-    if entry.depth == 0 {
-        reasons.push("its depth is 0, which looks at no messages");
-    }
-    Some(format!(
-        "Never activates: {}. Add a key, raise the depth, or turn on Constant.",
-        reasons.join(" and ")
-    ))
+    let keyless = entry.keys.iter().all(String::is_empty);
+    let hint = match (keyless, entry.depth == 0) {
+        (true, true) => {
+            "Never activates without a key and at depth 0. Fix both or turn on Constant."
+        }
+        (true, false) => "Never activates without a key. Add one or turn on Constant.",
+        (false, _) => "Never activates at depth 0. Raise the depth or turn on Constant.",
+    };
+    Some(hint.to_owned())
 }
 
 #[cfg(test)]
@@ -176,16 +175,23 @@ mod tests {
         assert_eq!(hint(&entry("", &["key"])), None);
         assert_eq!(
             hint(&entry("", &[])).as_deref(),
-            Some(
-                "Never activates: it has no key. Add a key, raise the depth, or turn on Constant."
-            )
+            Some("Never activates without a key. Add one or turn on Constant.")
         );
-        assert!(
+        assert_eq!(
             hint(&Entry {
                 depth: 0,
                 ..entry("", &["key"])
             })
-            .is_some_and(|text| text.contains("its depth is 0"))
+            .as_deref(),
+            Some("Never activates at depth 0. Raise the depth or turn on Constant.")
+        );
+        assert_eq!(
+            hint(&Entry {
+                depth: 0,
+                ..entry("", &[])
+            })
+            .as_deref(),
+            Some("Never activates without a key and at depth 0. Fix both or turn on Constant.")
         );
         assert_eq!(
             hint(&Entry {

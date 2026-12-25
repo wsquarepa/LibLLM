@@ -44,7 +44,7 @@ pub(super) fn left_out(entries_left_out: LeftOutEntries) -> Option<String> {
         .filter(|(count, _)| *count > 0)
         .map(|(count, described)| format!("{} left out", entries(count, described)))
         .collect();
-    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// The book's entry count.

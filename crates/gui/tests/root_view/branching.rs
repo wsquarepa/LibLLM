@@ -3,12 +3,13 @@
 use adamantine_core::config::Config;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_EDIT_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
     branch_indicator_selector, copy_selector, drawer_row_selector, edit_selector, next_selector,
     previous_selector, retry_row_selector,
 };
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -458,7 +459,7 @@ async fn a_refused_edit_goes_back_to_the_composer_with_its_typed_text(cx: &mut T
     assert!(!visual.simulate_close());
     settle_stored_work(&mut visual);
     assert!(
-        rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some(),
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some(),
         "its text is still not stored"
     );
 }
@@ -588,10 +589,10 @@ async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
     for typed in ["/retry", "/macro", "/mac"] {
         select_all_and_clear(&mut visual);
         submit(&mut visual, typed);
-        assert_eq!(
-            chat_note(&view, &visual).as_deref(),
-            Some("Finish or cancel the edit to run a command."),
-            "{typed}"
+        assert_said_by_the_hint(
+            &view,
+            &mut visual,
+            "Finish or cancel the edit to run a command.",
         );
         assert_eq!(composer_text(&view, &visual), typed, "the text is kept");
     }

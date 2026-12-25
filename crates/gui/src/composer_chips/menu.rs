@@ -69,7 +69,7 @@ pub(super) const ICON_SIZE: Pixels = px(14.);
 /// The inset of a section a menu puts below its rows, and the gap inside one.
 pub(super) const SECTION_PADDING: Pixels = px(8.);
 const DIVIDER_HEIGHT: Pixels = px(1.);
-const EMPTY_FILTER_RESULT: &str = "No results found.";
+const EMPTY_FILTER_RESULT: &str = "No matches";
 const CHECKBOX_RADIUS: Pixels = px(3.);
 const ACTION_SIZE: Pixels = px(26.);
 const NEW_ROW_HEIGHT: Pixels = px(35.);
@@ -89,7 +89,7 @@ pub(super) struct Menu {
     pub(super) multi_select: bool,
     pub(super) rows: Vec<Row>,
     /// The "New …" row under the others.
-    pub(super) new: Option<NewRow>,
+    pub(super) new: NewRow,
     pub(super) footer: Footer,
 }
 
@@ -104,7 +104,6 @@ pub(super) enum Footer {
     None,
     ActiveEntries(Vec<Activation>),
     Prompt {
-        linked: Uuid,
         card: CardSlot,
         note: Option<NoteSection>,
     },
@@ -380,7 +379,7 @@ impl ComposerChips {
     }
 
     fn new_event(&self, cx: &App) -> Option<ChipEvent> {
-        Some(self.open_contents(cx)?.new?.event)
+        Some(self.open_contents(cx)?.new.event)
     }
 
     fn choose_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,29 +458,42 @@ fn shell(menu: &Menu, view: &MenuView, chips: &WeakEntity<ComposerChips>, cx: &A
     };
     let previous = moving(CursorDirection::Previous);
     let next = moving(CursorDirection::Next);
-    let leaving = |event: fn(&ComposerChips, &App) -> Option<ChipEvent>| {
+    // The author's note and its depth keep these keys: they are about its text, not about a row.
+    let outside_note = |act: fn(&mut ComposerChips, &mut Window, &mut Context<ComposerChips>)| {
         let chips = chips.clone();
         move |window: &mut Window, cx: &mut App| {
-            if let Ok(Some(event)) = chips.read_with(cx, event) {
-                leave_for(&chips, event, window, cx);
-            }
+            chips
+                .update(cx, |chips, cx| {
+                    if !chips.note_fields_focused(window, cx) {
+                        act(chips, window, cx);
+                    }
+                })
+                .ok();
         }
     };
-    let edit = leaving(ComposerChips::highlighted_edit);
-    let duplicate = leaving(ComposerChips::highlighted_duplicate);
-    let new = leaving(ComposerChips::new_event);
-    let choosing = chips.clone();
+    let choose = outside_note(ComposerChips::choose_highlighted);
+    let edit = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.highlighted_edit(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
+    let duplicate = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.highlighted_duplicate(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
+    let new = outside_note(|chips, window, cx| {
+        if let Some(event) = chips.new_event(cx) {
+            chips.leave_menu_for(event, window, cx);
+        }
+    });
 
     v_flex()
         .key_context(CHIP_MENU_CONTEXT)
         .track_focus(&view.focus)
         .on_action(move |_: &PreviousItem, _, cx| previous(cx))
         .on_action(move |_: &NextItem, _, cx| next(cx))
-        .on_action(move |_: &ActivateItem, window, cx| {
-            choosing
-                .update(cx, |chips, cx| chips.choose_highlighted(window, cx))
-                .ok();
-        })
+        .on_action(move |_: &ActivateItem, window, cx| choose(window, cx))
         .on_action(move |_: &EditItem, window, cx| edit(window, cx))
         .on_action(move |_: &DuplicateItem, window, cx| duplicate(window, cx))
         .on_action(move |_: &NewItem, window, cx| new(window, cx))
@@ -545,8 +557,8 @@ pub(super) fn render(
         .child(frame.when_some(room, |frame, room| frame.max_h(room)))
 }
 
-/// `frame` with the filter, the rows it shows, and what follows them. That scrolls with the rows
-/// where `room` is too low for both, except under a New row, which stays in reach.
+/// `frame` with the filter, the rows it shows, and what follows them. In a short window the
+/// Prompt list, New row and footer share their scroll so the author's note stays reachable.
 fn with_rows(
     frame: Div,
     menu: &Menu,
@@ -559,18 +571,30 @@ fn with_rows(
     let shown = matching(&menu.rows, &view.query(cx));
     // A menu with neither a row nor a filter has searched nothing.
     let nothing_matches = shown.is_empty() && (view.filter.is_some() || !menu.rows.is_empty());
-    let footer = match &menu.footer {
-        Footer::None => Vec::new(),
-        Footer::ActiveEntries(active) => vec![world_books::active_section(active, chips, cx)],
-        Footer::Prompt { linked, card, note } => {
-            vec![prompt::footer(*linked, card, note.as_ref(), chips, cx)]
+    let mut below = vec![
+        divider(cx).into_any_element(),
+        action_row(
+            menu.new.selector,
+            IconName::Plus,
+            menu.new.label,
+            menu.new.event.clone(),
+            chips,
+            cx,
+        ),
+    ];
+    match &menu.footer {
+        Footer::None => {}
+        Footer::ActiveEntries(active) => below.push(world_books::active_section(active, chips, cx)),
+        Footer::Prompt { card, note } => {
+            below.push(prompt::footer(card, note.as_ref(), chips, cx));
         }
-    };
-    let one_scroll = menu.new.is_none() && room.is_some_and(|room| room < ONE_SCROLL_BELOW);
+    }
+    let one_scroll = matches!(&menu.footer, Footer::Prompt { .. })
+        && room.is_some_and(|room| room < ONE_SCROLL_BELOW);
     let (after_rows, below) = if one_scroll {
-        (footer, Vec::new())
+        (below, Vec::new())
     } else {
-        (Vec::new(), footer)
+        (Vec::new(), below)
     };
     frame
         .children(view.filter.as_ref().map(|filter| {
@@ -614,21 +638,6 @@ fn with_rows(
                     .text_color(muted)
                     .child(EMPTY_FILTER_RESULT),
             )
-        })
-        .when_some(menu.new.as_ref(), |frame, new| {
-            let NewRow {
-                selector,
-                label,
-                event,
-            } = new;
-            frame.child(divider(cx)).child(action_row(
-                selector,
-                IconName::Plus,
-                label,
-                event.clone(),
-                chips,
-                cx,
-            ))
         })
         .children(below)
 }

@@ -12,7 +12,7 @@ use adamantine_gui::app_view::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+    PROMPT_CHIP_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, prompt_edit_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -32,7 +32,6 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
-use crate::background_work::ask_for_a_session;
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::late_answers::{open_app_with_settings_toast, store_group};
 use crate::support::*;
@@ -227,7 +226,7 @@ async fn settings_opened_while_the_library_reads_is_the_only_one_to_open(cx: &mu
     write_note(&mut visual, "Speak up.");
     let held = hold_write_lock();
 
-    click_unsettled(&mut visual, PROMPT_EDIT_SELECTOR);
+    click_unsettled(&mut visual, leak(prompt_edit_selector(muse)));
     press_unsettled(&mut visual, OPEN_SETTINGS_KEYS);
     store_what_waits(held, &mut visual);
 
@@ -330,17 +329,17 @@ const OPENED: [Opened; 4] = [
     },
     Opened {
         name: "the wizard",
-        open: |_, visual| press(visual, NEW_ITEM_KEYS),
-        by_key: true,
+        open: open_wizard,
+        by_key: false,
         changed: false,
     },
     Opened {
         name: "the Library over the wizard",
-        open: |_, visual| {
-            press(visual, NEW_ITEM_KEYS);
+        open: |view, visual| {
+            open_wizard(view, visual);
             new_preset_from_the_wizard(visual);
         },
-        by_key: true,
+        by_key: false,
         changed: false,
     },
 ];

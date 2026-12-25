@@ -10,7 +10,7 @@ use super::{
     Phase, Row, RowState, State, collision_select_selector, kind_select_selector, row_selector,
 };
 use crate::dialog_controls::{CONTROL_SIZE, footer_bar, page};
-use crate::feedback_line::{Tone, cut_line};
+use crate::feedback_line::{Tone, cut_line, summed_up_line};
 use crate::settings_modal::choices::Choice;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -36,6 +36,30 @@ fn state_word(state: &RowState) -> Option<&'static str> {
     }
 }
 
+/// The line under a row's name: what the row holds, or why it cannot be stored, after the file it
+/// is from. `taken` is the item's own name when a stored one has it, told first so that it is not
+/// the part that gets cut.
+fn row_detail(file: &str, name: &str, said: &str, taken: Option<&str>) -> String {
+    // A file that was not read is named by its own row.
+    let held = match (file == name, said) {
+        (true, said) => said.to_owned(),
+        (false, "") => file.to_owned(),
+        (false, said) => format!("{file}: {said}"),
+    };
+    match taken {
+        Some(taken) => format!("{taken} is taken. {held}"),
+        None => held,
+    }
+}
+
+/// The label of the button that stores `ready` rows.
+fn commit_label(ready: usize) -> String {
+    match ready {
+        0 => "Import".to_owned(),
+        ready => format!("Import {ready}"),
+    }
+}
+
 /// The place of a row's control, the same size whether it holds a select, words or nothing.
 fn control_cell() -> Div {
     h_flex().w(SELECT_WIDTH).h(CONTROL_SIZE).flex_shrink_0()
@@ -54,8 +78,9 @@ impl ImportView {
     /// The kind select of a file that more than one kind reads, or the kind as text. Choices can
     /// change until the commit begins.
     fn kind_control(&self, row: &Row, shown: &ImportRow) -> Div {
+        let damaged = matches!(&row.state, State::Unreadable(unreadable) if unreadable.damaged);
         match &self.files[row.id.file].kind_select {
-            Some(select) if row.id.item == 0 => select_box(
+            Some(select) if row.id.item == 0 && !damaged => select_box(
                 kind_select_selector(row.id.file),
                 Select::new(select)
                     .placeholder("Choose a kind")
@@ -91,20 +116,22 @@ impl ImportView {
             RowState::Unreadable(reason) | RowState::Failed(reason) => (reason, true),
             _ => (&shown.preview, false),
         };
-        // A file that was not read is named by its own row.
-        let detail: SharedString = match (shown.file == shown.name, said.as_str()) {
-            (true, said) => said.to_owned(),
-            (false, "") => shown.file.clone(),
-            (false, said) => format!("{} · {said}", shown.file),
-        }
-        .into();
+        // The collision select shows without a word of why; a failure says more than it does.
+        let taken = (!failed && shown.collision.is_some()).then_some(row.name.as_str());
+        let detail: SharedString = row_detail(&shown.file, &shown.name, said, taken).into();
         let label: SharedString = format!("{}, {detail}", shown.name).into();
         let (title, tone) = if failed {
             ("Not imported", Tone::Failed)
         } else {
             ("Preview", Tone::Quiet)
         };
-        let line = cut_line("import-row-line", title, detail, tone);
+        let report = match &row.state {
+            State::Unreadable(unreadable) if unreadable.report != unreadable.said => {
+                unreadable.report.clone().into()
+            }
+            _ => detail.clone(),
+        };
+        let line = summed_up_line("import-row-line", title, detail, report, tone).two_lines();
         h_flex()
             .id(SharedString::from(row_selector(index, item)))
             .debug_selector(move || row_selector(index, item))
@@ -172,7 +199,7 @@ impl ImportView {
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (label, pressable) = match self.phase {
             Phase::Choosing | Phase::Committing => {
-                (format!("Import {}", self.ready_count()), self.can_commit())
+                (commit_label(self.ready_count()), self.can_commit())
             }
             Phase::Finished => ("Done".to_owned(), true),
         };
@@ -208,5 +235,30 @@ impl Render for ImportView {
             .size_full()
             .child(self.rows_list(cx))
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{commit_label, row_detail};
+
+    #[test]
+    fn a_taken_name_leads_the_line_under_the_row() {
+        assert_eq!(
+            row_detail("a.json", "Ada (2)", "1 greeting", Some("Ada")),
+            "Ada is taken. a.json: 1 greeting"
+        );
+        assert_eq!(
+            row_detail("a.json", "Ada", "1 greeting", None),
+            "a.json: 1 greeting"
+        );
+        assert_eq!(row_detail("a.json", "Ada", "", None), "a.json");
+        assert_eq!(row_detail("a.json", "a.json", "Not JSON", None), "Not JSON");
+    }
+
+    #[test]
+    fn the_import_button_offers_no_count_of_nothing() {
+        assert_eq!(commit_label(0), "Import");
+        assert_eq!(commit_label(2), "Import 2");
     }
 }

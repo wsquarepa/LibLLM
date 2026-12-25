@@ -11,8 +11,8 @@
 //! deliberately slow. They do not take the lock themselves; the caller must hold it.
 
 use std::collections::HashSet;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 use adamantine_backup::index::backup_file_ids;
 use adamantine_config::ConfigError;
@@ -133,7 +133,7 @@ pub enum DataDirError {
 )]
 pub struct DatabaseLost {
     path: PathBuf,
-    way_back: String,
+    way_back: RestoreCommands,
 }
 
 impl DatabaseLost {
@@ -163,44 +163,97 @@ pub(crate) fn holds_database(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// What to do about `error`, of opening the database of `path`, when the file may be damaged and
-/// there are backups to go back to. Damage to the first page looks like a wrong key, so the advice
-/// then is to check the passkey first. `app` is what the reader knows the desktop app as, which
-/// has to close before a restore.
+/// What to do about a database that did not open, when its file may be damaged and there are
+/// backups to go back to.
+#[derive(Debug)]
+pub struct DamageAdvice {
+    /// What is wrong, or what to do first when that may put it right.
+    first: &'static str,
+    /// What is wrong if `first` was of no help, for damage that shows as something else.
+    otherwise: Option<&'static str>,
+    /// `Err` when the backups could not be listed.
+    way_back: io::Result<RestoreCommands>,
+}
+
+impl DamageAdvice {
+    /// The advice as sentences, for a terminal. `app` is what the reader knows the desktop app
+    /// as, which has to close before a restore.
+    pub fn in_sentences(&self, app: &str) -> String {
+        let (first, way_back) = (self.first, self.steps(app));
+        let way_back = match &self.way_back {
+            Ok(commands) => format!("{way_back}, then: {commands}."),
+            Err(_) => way_back,
+        };
+        match self.otherwise {
+            Some(otherwise) => format!("{first} {otherwise} {way_back}"),
+            None => format!("{first}\n{way_back}"),
+        }
+    }
+
+    /// The advice as paragraphs with each command on a line of its own, for a dialog or a screen.
+    /// `app` as in [`Self::in_sentences`].
+    pub fn in_paragraphs(&self, app: &str) -> String {
+        let otherwise = self
+            .otherwise
+            .map_or_else(String::new, |otherwise| format!("{otherwise} "));
+        let steps = self.steps(app);
+        let commands = match &self.way_back {
+            Ok(RestoreCommands { list, restore }) => format!(
+                ". The first command shows the backups, the second brings one back:\n{list}\n{restore}"
+            ),
+            Err(_) => String::new(),
+        };
+        format!("{}\n\n{otherwise}{steps}{commands}", self.first)
+    }
+
+    /// What comes before the commands, without a full stop, or why there are none.
+    fn steps(&self, app: &str) -> String {
+        match &self.way_back {
+            Ok(_) => format!(
+                "A restore replaces your current sessions with those of the backup. To do that, \
+                 close {app}"
+            ),
+            Err(error) => format!("The backups could not be listed: {error}."),
+        }
+    }
+}
+
+/// The [`DamageAdvice`] for `error`, of opening the database of `path`, or `None` when the error is
+/// no sign of damage or there is no backup. Damage to the first page looks like a wrong key, so the
+/// advice then is to check the passkey first.
 pub fn damage_advice(
     path: &Path,
     error: &(dyn std::error::Error + 'static),
-    app: &str,
-) -> Option<String> {
+) -> Option<DamageAdvice> {
     let encrypted = path.join(SALT_FILE).exists();
-    let finding = error_causes(error).find_map(|cause| {
+    let (first, otherwise) = error_causes(error).find_map(|cause| {
         let code = cause
             .downcast_ref()
             .and_then(rusqlite::Error::sqlite_error_code);
         match (cause.downcast_ref(), code) {
-            (_, Some(ErrorCode::DatabaseCorrupt)) => Some("The database is damaged.\n"),
+            (_, Some(ErrorCode::DatabaseCorrupt)) => Some(("The database is damaged.", None)),
             (Some(UnlockError::WrongPasskey), _) => Some(CHECK_THE_PASSKEY),
             (_, Some(ErrorCode::NotADatabase)) if encrypted => Some(CHECK_THE_PASSKEY),
             (_, Some(ErrorCode::NotADatabase)) => Some(PUT_THE_SALT_BACK),
             _ => None,
         }
     })?;
-    let restore = match way_back(path) {
-        Ok(way_back) => format!(
-            "A restore replaces your current sessions with those of the backup. To do that, close \
-             {app}, then: {}.",
-            way_back?
-        ),
-        Err(error) => format!("The backups could not be listed: {error}."),
-    };
-    Some(format!("{finding}{restore}"))
+    Some(DamageAdvice {
+        first,
+        otherwise,
+        way_back: way_back(path).transpose()?,
+    })
 }
 
-const CHECK_THE_PASSKEY: &str = "Check Caps Lock and the keyboard layout, and whether the passkey \
-    was changed. If you are sure it is right, the database or its .salt file may be damaged. ";
+const CHECK_THE_PASSKEY: (&str, Option<&str>) = (
+    "Check Caps Lock and the keyboard layout, and whether the passkey was changed.",
+    Some("If you are sure it is right, the database or its .salt file may be damaged."),
+);
 
-const PUT_THE_SALT_BACK: &str = "If your data was encrypted, put the .salt file back first: no \
-    backup opens without it. If it was not, the database is damaged. ";
+const PUT_THE_SALT_BACK: (&str, Option<&str>) = (
+    "If your data was encrypted, put the .salt file back first: no backup opens without it.",
+    Some("If it was not, the database is damaged."),
+);
 
 fn error_causes<'a>(
     error: &'a (dyn std::error::Error + 'static),
@@ -208,17 +261,34 @@ fn error_causes<'a>(
     std::iter::successors(Some(error), |error| error.source())
 }
 
-/// The `admc` commands that bring the chats of the directory `path` back from its backups, or
-/// `None` when it has no backup files.
-fn way_back(path: &Path) -> io::Result<Option<String>> {
+/// The `admc` commands that show the backups of a directory and bring one back.
+#[derive(Debug)]
+struct RestoreCommands {
+    list: String,
+    restore: String,
+}
+
+impl fmt::Display for RestoreCommands {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { list, restore } = self;
+        write!(
+            formatter,
+            "`{list}` shows the backups and `{restore}` brings one back"
+        )
+    }
+}
+
+/// The commands that bring the chats of the directory `path` back from its backups, or `None` when
+/// it has no backup files.
+fn way_back(path: &Path) -> io::Result<Option<RestoreCommands>> {
     if backup_file_ids(&path.join("backups"))?.is_empty() {
         return Ok(None);
     }
     let command = cli_command(path);
-    Ok(Some(format!(
-        "`{command} recover list` shows the backups and `{command} recover restore <id>` brings \
-         one back"
-    )))
+    Ok(Some(RestoreCommands {
+        list: format!("{command} recover list"),
+        restore: format!("{command} recover restore <id>"),
+    }))
 }
 
 #[derive(Debug, Error)]

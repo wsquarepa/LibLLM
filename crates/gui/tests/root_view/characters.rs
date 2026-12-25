@@ -14,15 +14,20 @@ use adamantine_gui::composer_chips::{
     CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, character_edit_selector, character_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
-use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
+use adamantine_gui::keyboard::{
+    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
+};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::character_editor::{
-    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_HINT_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
     CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, CharacterField,
     alternate_greeting_selector, remove_greeting_selector,
 };
-use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
+};
 use adamantine_gui::library::{
     BACK_SELECTOR, CLOSE_SELECTOR, DETAIL_SELECTOR, Kind, NEW_SELECTOR, rail_selector,
 };
@@ -30,6 +35,8 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::settings_modal::{DEFAULT_PERSONA_MARKER_SELECTOR, Section, section_selector};
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::size;
 use gpui::{
     App, Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     point, px,
@@ -184,7 +191,10 @@ async fn a_character_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCo
     assert_eq!(stored.first_mes, "Good day. Shall we *compute*?");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada King, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada King, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 }
 
@@ -537,7 +547,7 @@ fn alternate_greetings(view: &Entity<AppView>, visual: &VisualTestContext) -> Ve
     in_editor(view, visual, |editor, cx| editor.alternate_greetings(cx))
 }
 
-/// Adds an alternate greeting with "+ Add greeting", which puts the focus in it, and types `text`.
+/// Adds an alternate greeting with Add alternate greeting, which puts the focus in it, and types `text`.
 fn add_greeting(visual: &mut VisualTestContext, text: &str) {
     click_in_page(visual, CHARACTER_EDITOR_ADD_GREETING_SELECTOR);
     type_into_focus(visual, text);
@@ -554,6 +564,12 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
 
     edit_ada(&mut visual);
     assert!(alternate_greetings(&view, &visual).is_empty());
+    let add = bounds_of(&mut visual, CHARACTER_EDITOR_ADD_GREETING_SELECTOR);
+    let field = bounds_of(&mut visual, CharacterField::FirstMessage.selector());
+    assert!(
+        add.size.width < field.size.width / 2.,
+        "the add button is as wide as its own label: {add:?}"
+    );
     add_greeting(&mut visual, "Hello.");
     add_greeting(&mut visual, "Welcome back.");
     add_greeting(&mut visual, " ");
@@ -658,7 +674,7 @@ async fn removing_a_greeting_puts_the_focus_in_the_next_row_else_the_one_before_
     assert_eq!(
         alternate_greetings(&view, &visual),
         [""],
-        "the focus is on + Add greeting"
+        "the focus is on Add alternate greeting"
     );
 }
 
@@ -715,9 +731,9 @@ async fn a_character_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppC
     assert_eq!(
         card_labels(&view, &visual),
         [
-            "Ada Lovelace, In 2 sessions",
-            "Bob Builder, In 0 sessions",
-            "Grace Hopper, In 0 sessions"
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions",
+            "Grace Hopper, Used by no sessions"
         ]
     );
     assert_eq!(
@@ -769,7 +785,10 @@ async fn new_in_an_empty_characters_list_opens_an_unsaved_draft(cx: &mut TestApp
 
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_names(), ["Grace Hopper"]);
-    assert_eq!(card_labels(&view, &visual), ["Grace Hopper, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Grace Hopper, Used by no sessions"]
+    );
 }
 
 #[gpui::test]
@@ -906,8 +925,8 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
     let ada = character_id(ADA_NAME);
     let question = (
         "Delete character",
-        "Delete \"Ada Lovelace\"? The card and its picture are removed for good. Sessions \
-         that used it keep their messages. Used by 2 sessions."
+        "Delete the character \"Ada Lovelace\" and its picture? 2 sessions use it and keep their \
+         messages. This cannot be undone."
             .to_owned(),
     );
     click(&mut visual, ada_card());
@@ -935,7 +954,10 @@ async fn deleting_a_character_asks_with_its_chats_and_enter_answers_cancel(
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     assert_eq!(stored_card(&ada).name, ADA_NAME);
     assert_eq!(stored_card(&ada).description, "");
     assert_eq!(stored_picture(&ada), None);
@@ -966,7 +988,10 @@ async fn deleting_from_the_narrow_card_details_returns_to_the_grid_or_the_emptie
     settle_stored_work(&mut visual);
 
     assert_eq!(rendered(&mut visual, DETAIL_SELECTOR), None);
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
     press_enter(&mut visual);
     visual.run_until_parked();
     assert!(
@@ -1019,8 +1044,8 @@ async fn deleting_the_default_persona_keeps_its_chat_link_and_clears_the_config(
         questions(&shown),
         [(
             "Delete persona",
-            "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-             session; it keeps the name. It is also the default persona for new sessions."
+            "Delete the persona \"Charles\" and its picture? 1 session uses it and keeps the name. \
+             It is also the default persona for new sessions. This cannot be undone."
                 .to_owned()
         )]
     );
@@ -1271,4 +1296,78 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
         "a deleted card is not offered Edit"
     );
     assert!(rendered(&mut visual, leak(character_option_selector(ada.uuid()))).is_none());
+}
+
+#[gpui::test]
+async fn a_depth_that_cannot_be_read_takes_the_place_of_its_hint_and_save_goes_to_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    edit_ada(&mut visual);
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        click_in_page(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "4");
+        let field = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        let hint = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_HINT_SELECTOR);
+
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "abc");
+
+        assert!(rendered(&mut visual, CHARACTER_EDITOR_DEPTH_HINT_SELECTOR).is_none());
+        let error = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR);
+        assert_eq!(error.left(), hint.left(), "{window:?}");
+        assert_eq!(error.size.height, hint.size.height, "{window:?}: one line");
+        assert!(error.right() <= px(window.0), "{window:?}: {error:?}");
+        assert_eq!(
+            bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR),
+            field,
+            "{window:?}: nothing moves"
+        );
+
+        let page = bounds_of(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+        visual.simulate_event(ScrollEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        click(&mut visual, EDITOR_NAME_SELECTOR);
+        press(&mut visual, SAVE_DRAFT_KEYS);
+
+        assert_eq!(
+            editor_error(&view, &visual).as_deref(),
+            Some("Insert at depth: enter a whole number from 0 to 999")
+        );
+        draw_again(&mut visual);
+        let page = bounds_of(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+        let shown = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        assert!(
+            shown.top() >= page.top() && shown.bottom() <= page.bottom(),
+            "{window:?}: {shown:?} in {page:?}"
+        );
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "7");
+        assert_eq!(
+            in_editor(&view, &visual, |editor, cx| editor.depth(cx)),
+            "7",
+            "{window:?}: the depth field has the focus"
+        );
+    }
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "abc");
+    click_in_page(&mut visual, CharacterField::AuthorsNote.selector());
+    press(&mut visual, EXPAND_FIELD_KEYS);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.expanded_field(cx)),
+        None,
+        "the field that filled the editor is left"
+    );
 }

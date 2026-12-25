@@ -116,7 +116,7 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 }
 
 #[gpui::test]
-async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog(
+async fn a_focus_taken_from_an_open_dialog_returns_to_it_and_opens_no_drawer(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
@@ -127,8 +127,8 @@ async fn the_drawer_shortcut_does_nothing_when_the_focus_has_left_an_open_dialog
     visual.run_until_parked();
     assert!(dialog_open(&mut visual));
     assert!(
-        composer_focused(&view, &mut visual),
-        "the focus is outside the dialog"
+        !composer_focused(&view, &mut visual),
+        "the focus stays in the dialog"
     );
 
     assert_drawer_stays_closed(&view, &mut visual);
@@ -168,7 +168,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     for (text, expected, matched_through) in [
         ("/ret", "/retry", "a name"),
         ("/cont", "/continue", "an alias"),
-        ("/EMPTY", "/clear", "a description, in any case"),
+        ("/SCREEN", "/clear", "a description, in any case"),
     ] {
         replace_composer_text(&mut visual, text);
         assert_eq!(
@@ -183,10 +183,7 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     assert!(!drawer_open(&view, &visual), "nothing matches");
     press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /zzz")
-    );
+    assert_said_by_the_hint(&view, &mut visual, "Unknown command /zzz");
 }
 
 /// Lists the commands that match "re", `/retry` and then `/continue`, has `take` take `/continue`,
@@ -441,7 +438,7 @@ fn open_chat_with_unreadable_persona(
     let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     store_preset(&stored_database(), PRECISE_PRESET, 0.3);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    new_blank_chat(&mut visual);
+    new_blank_chat(&view, &mut visual);
     let second = open_id(&view, &visual).expect("the new chat is open");
     corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
@@ -632,7 +629,8 @@ async fn switching_windows_leaves_the_highlight(cx: &mut TestAppContext) {
     assert_eq!(highlighted_command(&view, &visual), Some("/clear"));
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
-    assert_eq!(stored_sessions().len(), 2);
+    assert_eq!(stored_sessions().len(), 1);
+    assert_eq!(open_id(&view, &visual), None);
 }
 
 #[gpui::test]
@@ -834,6 +832,12 @@ async fn before_the_macros_are_read_the_drawer_says_so_and_then_lists_them(
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    // Give the chat its empty listing before the independent macro read can finish.
+    visual.update(|window, cx| {
+        let chat = view.read(cx).chat().clone();
+        chat.update(cx, |chat, cx| chat.show(None, window, cx));
+        window.draw(cx).clear(cx);
+    });
     visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
     press_before_any_read_answers(&mut visual, PASTE_KEYS);
 
@@ -1154,8 +1158,8 @@ async fn each_drawer_row_is_announced_with_its_description_and_which_one_enter_t
 
     type_message(&mut visual, "/c");
 
-    let continue_row = "/continue, Continue the last assistant response".to_owned();
-    let clear_row = "/clear, Start a new, empty session".to_owned();
+    let continue_row = "/continue, Continue the last reply".to_owned();
+    let clear_row = "/clear, Open the start screen".to_owned();
     assert_eq!(
         drawer_options(&view, &visual)[..2],
         [(continue_row.clone(), true), (clear_row.clone(), false)]

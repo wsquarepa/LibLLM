@@ -12,7 +12,7 @@ use adamantine_core::text::error_chain;
 
 use crate::crypto::require_salt;
 use crate::error::{BackupError, Result};
-use crate::index::{BackupEntry, BackupIndex, FingerprintField, Point, chain_key};
+use crate::index::{BackupEntry, BackupIndex, BackupType, FingerprintField, Point, chain_key};
 use crate::restore::{ChainReplayer, archived_chain_error};
 
 /// Summary of a backup verification run: how many entries were checked and any errors found.
@@ -98,6 +98,24 @@ pub fn check_point_file(
         });
     }
     Ok(())
+}
+
+/// What a report adds to saying that the file of `lost` is missing, damaged or unreadable: ", and
+/// 5 later points that need it cannot be restored", or nothing when no point of `index` needs it.
+/// Those points have no error of their own, because the file they need has one.
+pub fn points_lost_with(index: &BackupIndex, lost: &BackupEntry) -> String {
+    let needing = index
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.entry_type == BackupType::Diff && entry.base_id.as_ref() == Some(&lost.id)
+        })
+        .count();
+    match needing {
+        0 => String::new(),
+        1 => ", and 1 later point that needs it cannot be restored".to_owned(),
+        count => format!(", and {count} later points that need it cannot be restored"),
+    }
 }
 
 /// Replays `point` under `kek` (`None` for an unencrypted chain) and compares the result with the
@@ -191,7 +209,8 @@ pub fn verify_chain_with_index(
     let mut damaged: HashSet<&str> = HashSet::new();
     for entry in &index.entries {
         if let Err(problem) = check_point_file(backups_dir, entry) {
-            errors.push(error_chain(&problem));
+            let also_lost = points_lost_with(index, entry);
+            errors.push(format!("{}{also_lost}", error_chain(&problem)));
             damaged.insert(&entry.id);
         }
     }
@@ -322,6 +341,37 @@ mod tests {
             !result.errors.is_empty(),
             "expected errors for missing file"
         );
+    }
+
+    #[test]
+    fn a_lost_full_backup_says_how_many_points_need_it_as_one_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        for _ in 0..3 {
+            crate::snapshot::create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let mut index = crate::index::load_index(&backups_dir.join("index.json")).unwrap();
+        let base = index.entries.remove(0);
+        for entry in &mut index.entries {
+            entry.entry_type = crate::index::BackupType::Diff;
+            entry.base_id = Some(base.id.clone());
+        }
+        index.entries.push(base.clone());
+        std::fs::remove_file(backups_dir.join(&base.filename)).unwrap();
+
+        for full in [false, true] {
+            let result = verify_chain_with_index(&backups_dir, &index, None, None, full).unwrap();
+
+            assert_eq!(
+                result.errors,
+                [format!(
+                    "the file {} of backup {} is missing, and 2 later points that need it cannot \
+                     be restored",
+                    base.filename, base.id
+                )]
+            );
+        }
     }
 
     #[test]

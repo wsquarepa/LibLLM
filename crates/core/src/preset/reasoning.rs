@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Diagnostic;
 
-const ONE_SIDED_WARNING: &str = "No thinking block will be recognised.";
+const ONE_SIDED_WARNING: &str = "Thinking is recognised only with both Prefix and Suffix.";
 
 /// A reasoning-mode wrapper that adds think-aloud prefix/suffix around assistant output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

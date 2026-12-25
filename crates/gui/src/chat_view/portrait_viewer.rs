@@ -10,9 +10,10 @@ use gpui::{
     ParentElement as _, Pixels, RenderOnce, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, Window, div, img, px,
 };
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui_component::ActiveTheme as _;
 
 use super::ChatView;
+use crate::open_dialogs::open_dialog;
 use crate::portrait::thumbnail;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT};
 
@@ -146,7 +147,7 @@ impl ChatView {
         let radius = cx.theme().radius;
         window.focus(&return_focus, cx);
         let whole = cx.new(|cx| WholePicture::new(picture, cx));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        open_dialog(window, cx, move |dialog, _, cx| {
             let picture = whole.read(cx).0.clone();
             let unreadable = picture.clone();
             dialog

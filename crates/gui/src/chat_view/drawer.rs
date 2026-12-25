@@ -12,12 +12,12 @@ use std::ops::Range;
 
 use adamantine_core::character::CharacterId;
 use adamantine_core::commands::{self, CommandInfo, MACRO};
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::macros::Macro;
 use adamantine_core::text::folded_name;
 use gpui::SharedString;
 use gpui_kit_assets::IconName;
 
-use super::Answerer;
 use crate::slash_commands;
 
 /// The name of the row that stands in for the Macros when there are none.
@@ -26,8 +26,9 @@ pub const NEW_MACRO_LABEL: &str = "New macro…";
 const NEW_MACRO_HINT: &str = "Write a reusable prompt in the Library";
 const COMMAND_DRAWER: &str = "Command drawer";
 const MENTION_SIGN: char = '@';
-/// What a cast member's row says choosing it does.
-const CHIP_DETAIL: &str = "Asks for a reply";
+const CHARACTERS_HEADING: &str = "Characters";
+/// The heading over the cast of a group, where choosing a member asks it for a reply.
+const CAST_HEADING: &str = "Ask for a reply from";
 
 /// Why there are no Macros to list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,16 +164,16 @@ impl Drawer {
 }
 
 /// What the drawer lists while the composer holds `text` with the caret at the byte `cursor`, in
-/// a session that `answerer` answers and where `@` offers `mentions`. `None` when nothing that it
-/// lists is being typed or nothing matches what is.
+/// a session that is a group when it has a `speaker_mode` and where `@` offers `mentions`. `None`
+/// when nothing that it lists is being typed or nothing matches what is.
 pub(super) fn drawer_for(
     text: &str,
     cursor: usize,
-    answerer: Answerer,
+    speaker_mode: Option<ChatMode>,
     macros: &MacroList,
     mentions: &[Mention],
 ) -> Option<Drawer> {
-    commands_for(text, answerer)
+    commands_for(text, speaker_mode)
         .or_else(|| macros_for(text, macros))
         .or_else(|| mentions_for(text, cursor, mentions))
 }
@@ -180,8 +181,8 @@ pub(super) fn drawer_for(
 /// The commands that run without the composer, listed over a message in it: all but `/macro`, whose
 /// name and arguments are typed there. Tab takes a row as the key that sends does, as filling a
 /// command in would replace the message.
-pub(super) fn commands_over_draft(answerer: Answerer) -> Option<Drawer> {
-    let mut drawer = commands_for("/", answerer)?;
+pub(super) fn commands_over_draft(speaker_mode: Option<ChatMode>) -> Option<Drawer> {
+    let mut drawer = commands_for("/", speaker_mode)?;
     if let Ok(rows) = &mut drawer.listed {
         rows.retain(|row| row.name != MACRO.name);
         for row in rows {
@@ -195,15 +196,17 @@ pub(super) fn commands_over_draft(answerer: Answerer) -> Option<Drawer> {
 }
 
 /// The commands that match the name in `text`: those with a name or alias that starts with it,
-/// then those whose description contains it, ignoring case.
-fn commands_for(text: &str, answerer: Answerer) -> Option<Drawer> {
+/// then those whose description contains it, ignoring case. One that steers a group's turns is
+/// listed only where it can run: in a group whose speaker mode picks a speaker.
+fn commands_for(text: &str, speaker_mode: Option<ChatMode>) -> Option<Drawer> {
     let stem = text.strip_prefix('/')?;
     if stem.starts_with('/') || text.contains(char::is_whitespace) {
         return None;
     }
+    let takes_rounds = speaker_mode.is_some_and(|mode| mode != ChatMode::Directed);
     let rows = commands::matching_commands(stem)
         .into_iter()
-        .filter(|command| answerer == Answerer::Cast || !slash_commands::group_only(command))
+        .filter(|command| takes_rounds || !slash_commands::group_only(command))
         .map(command_row)
         .collect();
     Drawer::open(COMMAND_DRAWER, "Commands", Ok(rows))
@@ -306,7 +309,13 @@ fn mentions_for(text: &str, cursor: usize, offered: &[Mention]) -> Option<Drawer
         .filter(|mention| folded_name(&mention.name).starts_with(&prefix))
         .map(|mention| mention_row(mention, &typed))
         .collect();
-    Drawer::open("Mention drawer", "Characters", Ok(rows))
+    let in_cast = offered.iter().any(|mention| mention.speaker.is_some());
+    let heading = if in_cast {
+        CAST_HEADING
+    } else {
+        CHARACTERS_HEADING
+    };
+    Drawer::open("Mention drawer", heading, Ok(rows))
 }
 
 fn mention_row(mention: &Mention, typed: &Range<usize>) -> Row {
@@ -317,11 +326,7 @@ fn mention_row(mention: &Mention, typed: &Range<usize>) -> Row {
     Row {
         icon: IconName::UserRound,
         name: mention.name.clone(),
-        detail: match mention.speaker {
-            Some(_) => CHIP_DETAIL,
-            None => "",
-        }
-        .to_owned(),
+        detail: String::new(),
         tab: insert.clone(),
         enter: insert.clone(),
         click: insert,
@@ -333,6 +338,7 @@ mod tests {
     use super::*;
 
     const NONE_STORED: MacroList = Ok(Vec::new());
+    const GROUP: Option<ChatMode> = Some(ChatMode::ActionValue);
 
     fn library(stored: &[(&str, &str)]) -> MacroList {
         Ok(stored
@@ -346,20 +352,19 @@ mod tests {
 
     /// The names listed for `text` with the caret at its end, or `None` with the drawer closed.
     fn listed(text: &str, macros: &MacroList) -> Option<Vec<String>> {
-        let drawer = drawer_for(text, text.len(), Answerer::Cast, macros, &[])?;
+        let drawer = drawer_for(text, text.len(), GROUP, macros, &[])?;
         Some(drawer.rows().iter().map(|row| row.name.clone()).collect())
     }
 
     fn first_row(text: &str, macros: &MacroList) -> Row {
-        let drawer = drawer_for(text, text.len(), Answerer::Cast, macros, &[]);
+        let drawer = drawer_for(text, text.len(), GROUP, macros, &[]);
         drawer.expect("the drawer opens").rows()[0].clone()
     }
 
     #[test]
     fn a_moved_selection_wraps_around_both_ends() {
         let stored = library(&[("a", ""), ("b", ""), ("c", "")]);
-        let mut drawer =
-            drawer_for("/macro ", 7, Answerer::Solo, &stored, &[]).expect("the drawer opens");
+        let mut drawer = drawer_for("/macro ", 7, None, &stored, &[]).expect("the drawer opens");
         for (delta, selected) in [(-1, 2), (1, 0), (1, 1), (-1, 0)] {
             drawer.move_selection(delta);
             assert_eq!(drawer.selected, selected);
@@ -371,7 +376,7 @@ mod tests {
         for (text, expected) in [
             ("/ret", &["/retry"][..]),
             ("/cont", &["/continue"]),
-            ("/EMPTY", &["/clear"]),
+            ("/SCREEN", &["/clear"]),
         ] {
             assert_eq!(listed(text, &NONE_STORED).expect(text), expected, "{text}");
         }
@@ -385,13 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn a_command_for_groups_is_listed_only_in_one() {
+    fn a_command_for_rounds_is_listed_only_where_one_can_start() {
         let solo = |text: &str| {
-            drawer_for(text, text.len(), Answerer::Solo, &NONE_STORED, &[])
-                .map(|drawer| drawer.rows().len())
+            drawer_for(text, text.len(), None, &NONE_STORED, &[]).map(|drawer| drawer.rows().len())
         };
         assert_eq!(solo("/"), Some(commands::COMMANDS.len() - 1));
         assert_eq!(solo("/nex"), None);
+        let directed = Some(ChatMode::Directed);
+        assert!(drawer_for("/nex", 4, directed, &NONE_STORED, &[]).is_none());
         assert_eq!(listed("/nex", &NONE_STORED).expect("/next"), ["/next"]);
     }
 
@@ -456,7 +462,7 @@ mod tests {
     fn a_list_read_again_keeps_the_highlight_on_its_row_unless_that_is_gone() {
         let open = |names: &[&str]| {
             let stored: Vec<_> = names.iter().map(|name| (*name, "Hello")).collect();
-            drawer_for("/macro ", 7, Answerer::Solo, &library(&stored), &[]).expect("it opens")
+            drawer_for("/macro ", 7, None, &library(&stored), &[]).expect("it opens")
         };
         for (listed, selected) in [(["a", "aa", "b"], 2), (["a", "c", "d"], 0)] {
             let before = Drawer {
@@ -480,7 +486,7 @@ mod tests {
     fn macros_that_could_not_be_read_leave_the_reason_and_no_row_to_take() {
         let failed = Unlisted::Failed("The disk is gone".into());
         let unread = Err(failed.clone());
-        let drawer = drawer_for("/macro gr", 9, Answerer::Solo, &unread, &[]).expect("it says why");
+        let drawer = drawer_for("/macro gr", 9, None, &unread, &[]).expect("it says why");
         assert!(matches!(&drawer.listed, Err(unlisted) if *unlisted == failed));
         assert!(drawer.highlighted().is_none());
     }
@@ -492,7 +498,7 @@ mod tests {
             name: name.to_owned(),
             speaker: None,
         });
-        drawer_for(text, cursor, Answerer::Cast, &NONE_STORED, &offered)
+        drawer_for(text, cursor, GROUP, &NONE_STORED, &offered)
     }
 
     #[test]

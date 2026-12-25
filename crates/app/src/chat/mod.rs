@@ -45,7 +45,7 @@ use tokio::sync::watch;
 
 use crate::attachments::Attachment;
 use crate::characters::DeletedCast;
-use crate::chat::failure::ReplyFailure;
+use crate::chat::failure::{FrontEnd, ReplyFailure};
 use crate::chat::group_turn::{GroupTurnSettings, group_reply, load_group_turn};
 use crate::chat::turn::{Turn, TurnEnd, TurnEvent};
 use crate::file_summarizer::SummariesInFlight;
@@ -85,8 +85,8 @@ pub struct ChatContext {
     /// book migration has succeeded; until then a 3.x name can only be resolved against the
     /// stored books, so they are resolved when the turn's prompt is loaded.
     pub worldbooks: Vec<String>,
-    /// The regex rules stored in the database, in order, read for each turn. Those of the
-    /// prompt-send scope rewrite the text sent.
+    /// The regex rules stored in the database, in order, read for each turn. Those of
+    /// the scope "sent to the model" rewrite the text sent.
     pub regex: Vec<RegexRule>,
     /// The config's `[files]` settings, which decide whether `@` tokens that name a message's
     /// own attachments are sent as `[basename]`.
@@ -104,19 +104,35 @@ pub struct ChatContext {
 }
 
 impl ChatContext {
-    /// The client summary requests go to: the main one, at `[summarization] api_url` when that
-    /// is set.
+    /// The client summary requests go to: the main one, at [`ChatContext::summary_url`] when
+    /// that is set.
     pub(crate) fn summarization_client(&self) -> ApiClient {
-        match self
-            .summarization
+        match self.summary_url() {
+            Some(url) => self.client.at_base_url(url),
+            None => self.client.clone(),
+        }
+    }
+
+    /// The failure of a summary request of `client`, [`ChatContext::summarization_client`], that
+    /// ended in `error`.
+    pub(crate) fn summary_request_failure(
+        &self,
+        client: &ApiClient,
+        error: &ApiError,
+    ) -> ReplyFailure {
+        match self.summary_url() {
+            Some(_) => ReplyFailure::of_summary_url(client, error),
+            None => ReplyFailure::new(client, error),
+        }
+    }
+
+    /// `[summarization] api_url`, when it names an address.
+    pub(crate) fn summary_url(&self) -> Option<&str> {
+        self.summarization
             .api_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
-        {
-            Some(url) => self.client.at_base_url(url),
-            None => self.client.clone(),
-        }
     }
 }
 
@@ -674,12 +690,12 @@ impl ReplyStorage {
             (Ok(None), Outcome::Completed) => TurnEnd::ReplyRemovedByRules,
             (Ok(node_id), Outcome::Stopped) => TurnEnd::Stopped { node_id },
             (Ok(node_id), Outcome::Failed(failure)) => TurnEnd::Failed { failure, node_id },
-            (Err((error, reply)), outcome) => storage_failed(error, reply, &outcome),
+            (Err((error, reply)), outcome) => storage_failed(error, reply, outcome),
         })
     }
 
     /// The message `reply` is stored as: a new reply, or the continued one with what arrived
-    /// added to it, rewritten as a whole by the prompt receive rules of `prompt`.
+    /// added to it, rewritten as a whole by the rules `prompt` has for replies before saving.
     fn reply_message(&self, reply: &ReplyStream, prompt: &TurnPrompt) -> Message {
         let arrived = reply.stored_content();
         match &self.original {
@@ -711,6 +727,18 @@ pub enum StoreError {
     Interrupted(#[source] tokio::task::JoinError),
 }
 
+impl StoreError {
+    /// Why the reply could not be stored, and then why its `request` failed when it did too, for
+    /// the user of `front_end`.
+    pub fn described(&self, request: Option<&ReplyFailure>, front_end: FrontEnd) -> String {
+        let reason = error_chain(self);
+        match request {
+            Some(failure) => format!("{reason}. {}", failure.words(front_end)),
+            None => reason,
+        }
+    }
+}
+
 /// Stores `message` on the blocking pool, where SQLite may wait on the disk. A reply that could
 /// not be stored comes back with the error.
 async fn store_reply(
@@ -731,16 +759,15 @@ async fn store_reply(
     }
 }
 
-fn storage_failed(error: StoreError, reply: Box<UnsavedReply>, outcome: &Outcome) -> TurnEnd {
-    let reason = error_chain(&error);
-    tracing::error!(error = reason, "chat.store_reply");
-    let message = match outcome {
-        Outcome::Failed(failure) => format!("{reason}. {failure}"),
-        Outcome::Completed | Outcome::Stopped => reason,
+fn storage_failed(error: StoreError, reply: Box<UnsavedReply>, outcome: Outcome) -> TurnEnd {
+    tracing::error!(error = error_chain(&error), "chat.store_reply");
+    let request = match outcome {
+        Outcome::Failed(failure) => Some(Box::new(failure)),
+        Outcome::Completed | Outcome::Stopped => None,
     };
     TurnEnd::StorageFailed {
-        message,
         error,
+        request,
         reply,
     }
 }
@@ -2368,7 +2395,8 @@ pub(crate) mod tests {
             let Some(TurnEvent::Ended(TurnEnd::Failed { failure, node_id })) = events.last() else {
                 panic!("the failure is reported: {events:?}");
             };
-            assert!(failure.to_string().contains("model failed"), "{failure}");
+            let words = failure.words(FrontEnd::Admc);
+            assert!(words.contains("model failed"), "{words}");
             let session = stored(&store);
             let mut expected = vec![(Role::User, "Hello".to_owned())];
             expected.extend(kept.map(|text| (Role::Assistant, text.to_owned())));
@@ -2395,10 +2423,15 @@ pub(crate) mod tests {
 
         let mut events = all_events(&mut running).await;
 
-        let Some(TurnEvent::Ended(TurnEnd::StorageFailed { message, reply, .. })) = events.pop()
+        let Some(TurnEvent::Ended(TurnEnd::StorageFailed {
+            error,
+            request,
+            reply,
+        })) = events.pop()
         else {
             panic!("the reply is not stored: {events:?}");
         };
+        let message = error.described(request.as_deref(), FrontEnd::Admc);
         assert!(message.contains("injected reply failure"), "{message}");
         assert!(message.contains("model failed"), "{message}");
         store
@@ -2435,7 +2468,8 @@ pub(crate) mod tests {
         else {
             panic!("unexpected events: {events:?}");
         };
-        assert!(failure.to_string().contains("model exploded"), "{failure}");
+        let words = failure.words(FrontEnd::Admc);
+        assert!(words.contains("model exploded"), "{words}");
         let session = stored(&store);
         assert_eq!(contents(&session), [(Role::User, "Hello".to_owned())]);
         assert_eq!(session.tree.head(), Some(0));

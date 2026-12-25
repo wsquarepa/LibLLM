@@ -1,8 +1,9 @@
 //! The grey column of kinds, in labelled groups, each with how many objects of it are stored.
 
 use gpui::{Context, Pixels, Role, Window, div, prelude::*, px};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use super::row_list::selection_fill;
 use super::{Kind, Library, LibraryEvent, rail_count_selector, rail_selector};
 use crate::detail_panel::section_label;
 use crate::keyboard::{
@@ -24,7 +25,7 @@ const ENTRY_PADDING_Y: Pixels = px(7.);
 /// The rail's groups and their kinds, top to bottom.
 const GROUPS: [(&str, &[Kind]); 4] = [
     (
-        "SESSION CONTENT",
+        "Session content",
         &[
             Kind::Character,
             Kind::Persona,
@@ -33,7 +34,7 @@ const GROUPS: [(&str, &[Kind]); 4] = [
         ],
     ),
     (
-        "GENERATION",
+        "Generation",
         &[
             Kind::SamplingPreset,
             Kind::InstructPreset,
@@ -41,8 +42,8 @@ const GROUPS: [(&str, &[Kind]); 4] = [
             Kind::ReasoningPreset,
         ],
     ),
-    ("TEXT", &[Kind::RegexRule, Kind::Macro]),
-    ("APPEARANCE", &[Kind::Theme]),
+    ("Text", &[Kind::RegexRule, Kind::Macro]),
+    ("Appearance", &[Kind::Theme]),
 ];
 
 fn entries() -> impl Iterator<Item = (usize, Kind)> {
@@ -93,7 +94,13 @@ impl Library {
     }
 
     /// The rail, with `corner` rounding the corner it shares with the dialog.
-    pub(super) fn rail(&self, corner: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn rail(
+        &self,
+        corner: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let focused = self.rail_focus.is_focused(window) && window.last_input_was_keyboard();
         let list = v_flex()
             .id("library-rail")
             .key_context(LIBRARY_RAIL_CONTEXT)
@@ -105,10 +112,6 @@ impl Library {
             .overflow_y_scroll()
             .track_scroll(&self.rail_scroll)
             .gap(GAP)
-            // The reserved focus outline hangs outside the entries so they keep their place.
-            .m(-theme::FOCUS_RING_WIDTH)
-            .map(|rail| theme::focus_ring(rail, false, cx))
-            .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|library, _: &PreviousItem, window, cx| {
                 library.move_kind(CursorDirection::Previous, window, cx);
             }))
@@ -129,7 +132,7 @@ impl Library {
                         std::iter::once(label).chain(
                             kinds
                                 .iter()
-                                .map(|kind| self.rail_entry(*kind, cx).into_any_element()),
+                                .map(|kind| self.rail_entry(*kind, focused, cx).into_any_element()),
                         )
                     }),
             );
@@ -145,7 +148,14 @@ impl Library {
             .child(list)
     }
 
-    fn rail_entry(&self, kind: Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The entry of `kind`, ringed while it is the selected one and the rail is `focused` by
+    /// keyboard.
+    fn rail_entry(
+        &self,
+        kind: Kind,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let fill = cx.theme().sidebar_accent;
         let selected = kind == self.browser.kind;
         h_flex()
@@ -156,17 +166,13 @@ impl Library {
             .aria_selected(selected)
             .items_start()
             .justify_between()
-            .px(ENTRY_PADDING_X)
-            .py(ENTRY_PADDING_Y)
+            // The focus ring's room is part of the padding.
+            .px(ENTRY_PADDING_X - theme::FOCUS_RING_WIDTH)
+            .py(ENTRY_PADDING_Y - theme::FOCUS_RING_WIDTH)
             .rounded(cx.theme().radius)
             .cursor_pointer()
-            .map(|entry| {
-                if selected {
-                    entry.font_medium().bg(fill)
-                } else {
-                    entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
-                }
-            })
+            .map(|entry| theme::focus_ring(entry, selected && focused, cx))
+            .map(|entry| selection_fill(entry, selected, fill))
             .child(
                 div()
                     .text_base()
@@ -176,7 +182,6 @@ impl Library {
             .children(self.stored_count(kind).map(|count| {
                 div()
                     .debug_selector(move || rail_count_selector(kind))
-                    .font_normal()
                     .text_size(SECONDARY_SIZE)
                     .text_color(cx.theme().muted_foreground)
                     .child(count.to_string())

@@ -138,7 +138,10 @@ async fn a_persona_is_edited_and_saved_entirely_by_keyboard(cx: &mut TestAppCont
     );
     assert_eq!(
         card_labels(&view, &visual),
-        ["Charles Babbage, In 1 session", "Dana, In 0 sessions"]
+        [
+            "Charles Babbage, Used by 1 session",
+            "Dana, Used by no sessions"
+        ]
     );
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
@@ -341,9 +344,9 @@ async fn a_persona_is_created_and_saved_entirely_by_keyboard(cx: &mut TestAppCon
     assert_eq!(
         card_labels(&view, &visual),
         [
-            "Charles, In 1 session",
-            "Dana, In 0 sessions",
-            "Grace Hopper, In 0 sessions"
+            "Charles, Used by 1 session",
+            "Dana, Used by no sessions",
+            "Grace Hopper, Used by no sessions"
         ]
     );
     assert_eq!(
@@ -393,7 +396,10 @@ async fn new_in_an_empty_personas_list_opens_an_unsaved_draft(cx: &mut TestAppCo
 
     assert!(!editor_open(&view, &visual));
     assert_eq!(stored_names(), ["Grace Hopper"]);
-    assert_eq!(card_labels(&view, &visual), ["Grace Hopper, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Grace Hopper, Used by no sessions"]
+    );
 }
 
 #[gpui::test]

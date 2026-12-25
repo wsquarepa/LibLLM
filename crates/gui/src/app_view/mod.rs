@@ -48,7 +48,9 @@ mod window_geometry;
 mod work;
 mod world_book_chip;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adamantine_app::backup_points::IndexUnavailable;
@@ -74,7 +76,8 @@ use gpui_component::resizable::{ResizablePanelEvent, ResizableState};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 pub use self::backend::{BackendState, ModelStatus};
-use self::closing::{CloseProgress, CloseRequest};
+pub use self::closing::CLOSE_WITHOUT_BACKUP_SELECTOR;
+use self::closing::Closing;
 pub use self::database_loan::LOAN_PROGRESS_SELECTOR;
 pub use self::feedback::{
     BACKUP_INDEX_SETTINGS_SELECTOR, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_DETAILS_SELECTOR,
@@ -99,6 +102,7 @@ use crate::composer_chips::ChipEvent;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::turn_prompt_preview::TurnPromptPreviewPane;
+use crate::open_dialogs::lies_beneath_dialogs;
 use crate::portrait::PortraitCache;
 use crate::screens::{ErrorScreen, FirstRunScreen, UnlockScreen};
 use crate::settings::SettingsStore;
@@ -244,6 +248,7 @@ pub struct AppView {
     /// Held by the one attempt that opens the database.
     opening_turns: Arc<tokio::sync::Mutex<()>>,
     focus_handle: FocusHandle,
+    _beneath_dialogs: Rc<Cell<bool>>,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     /// What the reading of the sessions under way opens, if one is.
@@ -270,9 +275,7 @@ pub struct AppView {
     portraits: PortraitCache,
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
-    close_progress: CloseProgress,
-    /// A close requested while the database was lent, answered once it is back.
-    held_close: Option<CloseRequest>,
+    closing: Closing,
     /// The reads and writes under way.
     work: Work,
     /// The one data operation that may run at a time.
@@ -320,6 +323,7 @@ impl AppView {
             this.update(cx, |view, cx| view.close_requested(window, cx))
                 .unwrap_or(true)
         });
+        window_geometry::add_shadow_to_opened_size(window);
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);
@@ -344,10 +348,6 @@ impl AppView {
         let theme_changes = theme_store.watch();
         let themes = theme::load_custom(theme_store.list(), cx);
         let theme_fallback = theme::apply(&config.appearance, &themes, window, cx);
-        // Toasts need the window's root, which holds this view once it is made.
-        cx.defer_in(window, |view: &mut Self, window, cx| {
-            view.raise_startup_theme_toasts(window, cx);
-        });
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         // The reasoning preset and the regex rules live in the database, so they join when the
         // directory opens.
@@ -394,7 +394,8 @@ impl AppView {
                         view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
                     }
                 }
-                ChatViewEvent::NewSession => view.open_new_session(window, cx),
+                ChatViewEvent::NewSession => view.open_start_screen(window, cx),
+                ChatViewEvent::ChooseCharacter => view.open_new_chat(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
                 ChatViewEvent::Template(action) => {
@@ -437,6 +438,7 @@ impl AppView {
             os_sign_in: OsSignIn::default(),
             attempt: None,
             opening_turns: Arc::default(),
+            _beneath_dialogs: lies_beneath_dialogs(&focus_handle, window, cx),
             focus_handle,
             panes,
             open: None,
@@ -452,8 +454,7 @@ impl AppView {
             portraits: PortraitCache::default(),
             chat,
             pending_geometry_save: None,
-            close_progress: CloseProgress::NotStarted,
-            held_close: None,
+            closing: Closing::default(),
             work: Work::default(),
             data_operations: DataOperations::default(),
             backup_points_reading: None,
@@ -520,9 +521,20 @@ impl AppView {
             .map(|directory| directory.path())
     }
 
-    /// Leaves the open session for a new, empty one.
-    pub fn open_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_session(window, cx, |view, _, cx| view.create_session(cx));
+    /// Leaves the open session for the start screen, unless the session of a message sent there is
+    /// about to open, which would then be left empty.
+    fn open_start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_for_draft.is_some() {
+            self.focus_shown_chat(window, cx);
+            return;
+        }
+        self.leave_session(window, cx, |view, window, cx| {
+            if view.open.is_some() || view.sessions_opening.is_some() {
+                view.show_sessions(Opening::Nothing, cx);
+            }
+            view.chat.update(cx, |chat, _| chat.keep_start_draft());
+            view.focus_shown_chat(window, cx);
+        });
     }
 
     /// Opens the command drawer on the composer of the main screen, unless a modal is open.
@@ -545,7 +557,7 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.open_new_chat(window, cx),
+            SidebarEvent::NewChat => self.open_start_screen(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(|_, _, _| {}, cx),
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, window, cx);

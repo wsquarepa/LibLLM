@@ -1,16 +1,17 @@
-//! The entry column: the Name field, the filter, "+ New entry" and the ordered list of entries.
+//! The entry column: the Name field, the filter, New entry and the ordered list of entries.
 
 use gpui::{Div, ElementId, SharedString, Window, div, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, Half, NEW_ENTRY_SELECTOR, WorldBookEditor,
-    entry_row_selector,
+    ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_NO_MATCHES_SELECTOR, Half,
+    NEW_ENTRY_SELECTOR, WorldBookEditor, entry_remove_selector, entry_row_selector,
 };
-use crate::dialog_controls::{labelled_button, scroll_to_drawn};
+use crate::dialog_controls::{
+    add_button, labelled_button, remove_button, scroll_to_drawn, search_field,
+};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -21,7 +22,7 @@ use crate::library::{DeleteItem, OpenCard, PADDING};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow};
 use crate::theme;
 
-/// Filter and "+ New entry" come after the form in the Tab order: Tab goes Name, entry list,
+/// Filter and New entry come after the form in the Tab order: Tab goes Name, entry list,
 /// form, and Ctrl/Cmd+F and Ctrl/Cmd+N reach these two.
 const AFTER_FORM: isize = 1;
 
@@ -55,7 +56,7 @@ impl WorldBookEditor {
             if Layout::of(window, cx) == Layout::Narrow
                 && let Some(row) = self.list_scroll.bounds_for_item(at)
             {
-                scroll_to_drawn(&self.list_page, row);
+                scroll_to_drawn(&self.head.page, row);
             }
             self.select(Some(next), window, cx);
             window.focus(&self.entries[next].focus, cx);
@@ -95,11 +96,37 @@ impl WorldBookEditor {
                     .truncate()
                     .child(entry_name(&entry.title, &entry.keys)),
             )
-            .when(!entry.enabled, |row| row.child(marker("disabled", muted)))
+            .when(!entry.enabled, |row| row.child(marker("Disabled", muted)))
             .when(entry.never_activates(), |row| {
                 row.child(marker("Never activates", muted))
             })
-            .child(marker(entry.order.to_string(), muted))
+            .child(marker(format!("Order {}", entry.order), muted))
+    }
+
+    /// The button at the end of the row of the entry at `index` that removes it. A press leaves
+    /// the focus, and with it the selection, where it was. It is not a tab stop: Tab passes the
+    /// list by one stop, and Delete removes the focused row's entry.
+    fn remove_entry_button(
+        &self,
+        index: usize,
+        cx: &gpui::Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let entry = &self.entries[index].data;
+        let name = entry_name(&entry.title, &entry.keys);
+        let selector = entry_remove_selector(index);
+        div()
+            .debug_selector(move || selector)
+            .flex_shrink_0()
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(
+                remove_button(("remove-entry", index), format!("Remove entry {name}"))
+                    .tooltip("Remove entry")
+                    .tab_stop(false)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        cx.stop_propagation();
+                        editor.delete_entry(index, window, cx);
+                    })),
+            )
     }
 
     /// The Name field, the filter beside the button that adds an entry, and the entries, which
@@ -123,11 +150,25 @@ impl WorldBookEditor {
                 OrderedRow {
                     focus: entry.focus.clone().tab_stop(stop == Some(index)),
                     label: entry_label(&entry.data, index, total).into(),
+                    name: entry_name(&entry.data.title, &entry.data.keys).into(),
                     selected: self.selected == Some(index),
-                    content: self.entry_row(index, cx),
+                    content: h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(self.entry_row(index, cx))
+                        .child(self.remove_entry_button(index, cx)),
                 }
             })
             .collect();
+        let no_matches = (shown.is_empty() && total > 0).then(|| {
+            div()
+                .debug_selector(|| ENTRY_NO_MATCHES_SELECTOR.to_owned())
+                .px_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No matches")
+        });
         let list = v_flex()
             .id("world-book-entry-list")
             .flex_1()
@@ -144,7 +185,9 @@ impl WorldBookEditor {
             }))
             .on_action(cx.listener(|editor, _: &DeleteItem, window, cx| {
                 editor.select_focused_row(window, cx);
-                editor.delete_selected(window, cx);
+                if let Some(index) = editor.selected {
+                    editor.delete_entry(index, window, cx);
+                }
             }))
             .on_action(cx.listener(|editor, _: &OpenCard, window, cx| {
                 editor.select_focused_row(window, cx);
@@ -160,7 +203,7 @@ impl WorldBookEditor {
         v_flex()
             .p(PADDING)
             .gap_2()
-            .child(self.head.name_field(div().text_sm()))
+            .child(self.head.name_field())
             .child(
                 h_flex()
                     .id("world-book-entry-tools")
@@ -171,18 +214,13 @@ impl WorldBookEditor {
                     .child(
                         marked(
                             ENTRY_FILTER_SELECTOR,
-                            Input::new(&self.filter).aria_label("Filter entries"),
+                            search_field(&self.filter, "Filter entries", cx),
                         )
                         .flex_1()
                         .min_w_0(),
                     )
-                    .child(marked(
-                        NEW_ENTRY_SELECTOR,
-                        Button::new(NEW_ENTRY_SELECTOR)
-                            .label("+ New entry")
-                            .on_click(
-                                cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
-                            ),
+                    .child(add_button(NEW_ENTRY_SELECTOR, "New entry").on_click(
+                        cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
                     )),
             )
             // Every row is built on each draw: a book of a few hundred entries is the ceiling the
@@ -194,6 +232,7 @@ impl WorldBookEditor {
                     .min_h_0()
                     .rounded(cx.theme().radius)
                     .map(|scroll| theme::focus_ring(scroll, false, cx))
+                    .children(no_matches)
                     .child(list),
             )
     }
@@ -220,7 +259,7 @@ impl WorldBookEditor {
     }
 }
 
-/// Small text at the end of an entry's row: a marker, or the entry's Order.
+/// Small text at the end of an entry's row: what is unusual about it, or its Order.
 fn marker(text: impl Into<SharedString>, color: gpui::Hsla) -> impl IntoElement {
     div()
         .flex_shrink_0()

@@ -14,10 +14,11 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::detail::marked;
+use super::grid::Layout;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{GAP, Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{footer_bar, labelled_button, page};
-use crate::feedback_line::{Tone, beside, cut_line, summed_up_line};
+use crate::dialog_controls::{field_label, footer_bar, labelled_button, page};
+use crate::feedback_line::{FeedbackLine, Tone, beside, cut_line, summed_up_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
@@ -26,6 +27,8 @@ pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
 pub const EDITOR_ERROR_SELECTOR: &str = "library-editor-error";
 pub const EDITOR_CANCEL_SELECTOR: &str = "library-editor-cancel";
 pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
+/// The one line a narrow editor keeps for what is wrong with its draft.
+const EDITOR_NOTICE_SELECTOR: &str = "library-editor-notice";
 
 /// Names the open editor that asked for a save, so that the answer reaches it and no editor opened
 /// since.
@@ -67,6 +70,8 @@ pub(crate) enum Refusal {
     /// Its name was refused, which the editor says at its Name field: what is wrong in short, and
     /// the whole reason in Details.
     Name(BadName, String),
+    /// Errors that the editor lists, which its footer sums up as this.
+    Listed(&'static str),
     /// Anything else, which the editor says in its footer.
     Form(String),
 }
@@ -75,6 +80,7 @@ impl Refusal {
     pub(super) fn into_reason(self) -> String {
         match self {
             Self::Name(_, reason) | Self::Form(reason) => reason,
+            Self::Listed(summary) => summary.to_owned(),
         }
     }
 }
@@ -100,7 +106,7 @@ pub struct DraftHead {
     name_error: Option<(BadName, SharedString)>,
     error: Option<SharedString>,
     /// Scrolls the page that the Name field is at the top of, in a form that scrolls.
-    page: ScrollHandle,
+    pub(super) page: ScrollHandle,
     _name_changes: Subscription,
 }
 
@@ -166,10 +172,6 @@ impl DraftHead {
         self.error.as_deref()
     }
 
-    pub(super) fn input(&self) -> &Entity<InputState> {
-        &self.name
-    }
-
     pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.name.read(cx).focus_handle(cx)
     }
@@ -179,8 +181,19 @@ impl DraftHead {
         self.clear();
         match refusal {
             Refusal::Name(wrong, reason) => self.name_error = Some((wrong, reason.into())),
+            Refusal::Listed(summary) => self.error = Some(summary.into()),
             Refusal::Form(reason) => self.error = Some(reason.into()),
         }
+    }
+
+    /// Forgets that the last save was refused for `reason`, if it was, once that no longer holds.
+    pub(super) fn withdraw(&mut self, reason: &str) {
+        self.error.take_if(|error| error.as_ref() == reason);
+    }
+
+    /// Forgets why the last save was refused, unless that was for its name.
+    pub(super) fn clear_error(&mut self) {
+        self.error = None;
     }
 
     /// Forgets why the last save was refused, as the draft it was about changed.
@@ -189,14 +202,14 @@ impl DraftHead {
         self.error = None;
     }
 
-    /// The Name field under `label`, with why the name was refused beside that.
-    pub(super) fn name_field(&self, label: Div) -> Div {
-        self.name_field_as(label, Input::new(&self.name))
-    }
-
-    /// [`Self::name_field`] drawn as `input`, which shows [`Self::input`].
-    pub(super) fn name_field_as(&self, label: Div, input: Input) -> Div {
+    /// The Name field under its label, with why the name was refused beside that.
+    pub(super) fn name_field(&self) -> Div {
         let error = self.name_error.clone().map(|(wrong, reason)| {
+            // That a name is missing is all there is to say of it, so nothing is behind Details.
+            let reason = match wrong {
+                BadName::Missing => wrong.summary().into(),
+                BadName::Taken | BadName::Spaced => reason,
+            };
             summed_up_line(
                 EDITOR_NAME_ERROR_SELECTOR,
                 "Name",
@@ -207,8 +220,16 @@ impl DraftHead {
         });
         v_flex()
             .gap_1()
-            .child(beside(label.child("Name"), error))
-            .child(marked(EDITOR_NAME_SELECTOR, input.aria_label("Name")))
+            .child(beside(field_label("Name"), error))
+            .child(marked(
+                EDITOR_NAME_SELECTOR,
+                Input::new(&self.name).aria_label("Name"),
+            ))
+    }
+
+    /// Scrolls the page of the form to its end, once it is next drawn.
+    pub(super) fn scroll_to_end(&self) {
+        self.page.scroll_to_bottom();
     }
 
     /// The form's `fields` as one page.
@@ -253,17 +274,17 @@ pub(super) fn editor_page<E: LibraryEditor>(
         .debug_selector(move || selector.to_owned())
         .size_full()
         .child(body)
-        .children(notice.map(|notice| {
-            div()
-                .flex_shrink_0()
-                .h_auto()
-                .max_h(NOTICE_MAX_HEIGHT)
-                .px(PADDING)
-                .pb(GAP)
-                .child(notice)
-                .overflow_y_scrollbar()
-        }))
+        .children(notice.map(|notice| scrolling_notice(div().px(PADDING).pb(GAP).child(notice))))
         .child(footer_bar(leading, refused, [cancel, save], cx))
+}
+
+/// `notice` in no more than [`NOTICE_MAX_HEIGHT`], beyond which it scrolls.
+pub(super) fn scrolling_notice(notice: Div) -> impl IntoElement {
+    notice
+        .flex_shrink_0()
+        .h_auto()
+        .max_h(NOTICE_MAX_HEIGHT)
+        .overflow_y_scrollbar()
 }
 
 /// The form of an editor the Library opens on a draft of one kind of object.
@@ -287,14 +308,24 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
     /// opened on or was last stored as, or waits for a picture being chosen.
     fn is_dirty(&self, cx: &App) -> bool;
 
+    /// Whether a picture is being chosen for the draft, which no request to store it holds yet.
+    fn waits_for_picture(&self) -> bool {
+        false
+    }
+
     /// The request that stores what the form spells for `editor`, which is this one, or why that
     /// cannot be stored.
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal>;
+
+    /// [`Self::request`] for a user who asked to save, whom a refusal leads to what it is about.
     fn save(
         &mut self,
         editor: EditorId,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal>;
+    ) -> Result<LibraryEvent, Refusal> {
+        self.request(editor, cx)
+    }
 
     /// Takes `stored` for the draft the form is compared with and the next save overwrites. What
     /// the form shows stays as it is.
@@ -339,6 +370,9 @@ pub(super) trait EditorForm {
     fn view(&self) -> AnyView;
     fn head<'a>(&self, cx: &'a App) -> &'a DraftHead;
     fn is_dirty(&self, cx: &App) -> bool;
+    fn waits_for_picture(&self, cx: &App) -> bool;
+    /// What [`LibraryEditor::request`] returns for this editor.
+    fn request(&self, cx: &App) -> Result<LibraryEvent, Refusal>;
     /// What [`LibraryEditor::save`] returns for this editor.
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal>;
     /// Says in the form why its draft was not stored, with the focus in the Name field when it was
@@ -368,16 +402,31 @@ impl<E: LibraryEditor> EditorForm for Entity<E> {
         self.read(cx).is_dirty(cx)
     }
 
+    fn waits_for_picture(&self, cx: &App) -> bool {
+        self.read(cx).waits_for_picture()
+    }
+
+    fn request(&self, cx: &App) -> Result<LibraryEvent, Refusal> {
+        self.read(cx).request(EditorForm::id(self), cx)
+    }
+
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal> {
         self.update(cx, |form, cx| form.save(EditorForm::id(self), window, cx))
     }
 
     fn refuse(&self, refusal: Refusal, window: &mut Window, cx: &mut App) {
         self.update(cx, |form, cx| {
-            if matches!(refusal, Refusal::Name(..)) {
-                form.collapse(window, cx);
-                form.head().page.set_offset(Point::default());
-                window.focus(&form.head().focus_handle(cx), cx);
+            match refusal {
+                Refusal::Name(..) => {
+                    form.collapse(window, cx);
+                    form.head().page.set_offset(Point::default());
+                    window.focus(&form.head().focus_handle(cx), cx);
+                }
+                // Where the Library is wide the list ends the page, and elsewhere it is in view.
+                Refusal::Listed(_) if Layout::of(window, cx) == Layout::Wide => {
+                    form.head().scroll_to_end();
+                }
+                Refusal::Listed(_) | Refusal::Form(_) => {}
             }
             form.head_mut().refuse(refusal);
             cx.notify();
@@ -432,9 +481,10 @@ pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option
         .iter()
         .enumerate()
         .map(|(position, diagnostic)| {
-            let (label, colour) = match diagnostic.severity {
-                Severity::Error => ("Error", theme.danger),
-                Severity::Warning => ("Warning", theme.warning),
+            let label = severity_label(diagnostic.severity);
+            let colour = match diagnostic.severity {
+                Severity::Error => theme.danger,
+                Severity::Warning => theme.warning,
             };
             let selector = editor_diagnostic_selector(position);
             h_flex()
@@ -451,9 +501,81 @@ pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option
     Some(v_flex().gap_1().children(lines).into_any_element())
 }
 
+/// What one line says of `diagnostics`.
+#[derive(Debug, PartialEq)]
+struct SummedUp {
+    title: &'static str,
+    /// The first of them, errors before warnings.
+    summary: String,
+    /// All of them, one to a line.
+    report: String,
+    worst: Severity,
+}
+
+fn summed_up(diagnostics: &[Diagnostic]) -> Option<SummedUp> {
+    let mut ordered: Vec<&Diagnostic> = diagnostics.iter().collect();
+    ordered.sort_by_key(|diagnostic| diagnostic.severity != Severity::Error);
+    let lines: Vec<String> = ordered
+        .iter()
+        .map(|diagnostic| {
+            let label = severity_label(diagnostic.severity);
+            format!("{label}: {}", diagnostic.message)
+        })
+        .collect();
+    let worst = ordered.first()?.severity;
+    Some(SummedUp {
+        title: match worst {
+            Severity::Error => "Errors",
+            Severity::Warning => "Warnings",
+        },
+        summary: lines.first()?.clone(),
+        report: lines.join("\n"),
+        worst,
+    })
+}
+
+fn severity_label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+    }
+}
+
+/// [`editor_diagnostics`] in one line, with the whole list behind Details.
+pub(super) fn diagnostics_line(diagnostics: &[Diagnostic]) -> Option<FeedbackLine> {
+    let said = summed_up(diagnostics)?;
+    let tone = match said.worst {
+        Severity::Error => Tone::Failed,
+        Severity::Warning => Tone::Warning,
+    };
+    Some(summed_up_line(
+        EDITOR_NOTICE_SELECTOR,
+        said.title,
+        said.summary.into(),
+        said.report.into(),
+        tone,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_says_an_error_before_a_warning_that_came_first_and_reports_both() {
+        let said = summed_up(&[Diagnostic::warning("odd"), Diagnostic::error("broken")]);
+
+        assert_eq!(
+            said,
+            Some(SummedUp {
+                title: "Errors",
+                summary: "Error: broken".to_owned(),
+                report: "Error: broken\nWarning: odd".to_owned(),
+                worst: Severity::Error,
+            })
+        );
+        assert_eq!(summed_up(&[]), None);
+    }
 
     #[test]
     fn an_error_that_blocks_save_is_an_alert_and_a_warning_a_status() {

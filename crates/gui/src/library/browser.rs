@@ -355,7 +355,7 @@ impl Library {
     }
 
     /// Whether what draws [`Self::note`] is on screen: the details for a World book, else the list,
-    /// which has no room for it in place of rows, except above the regex rules.
+    /// which has no room for it in place of rows, except below the regex rules.
     pub(super) fn draws_note(&self) -> bool {
         let wide = self.layout == Layout::Wide;
         let (list, details) = (wide || !self.detail_view, wide || self.detail_view);

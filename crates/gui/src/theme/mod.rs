@@ -540,7 +540,7 @@ mod tests {
                 ];
                 let stop_button = [c.danger, c.danger_hover, c.danger_active];
                 let (text, mark) = (WCAG_AA_TEXT_CONTRAST, WCAG_NON_TEXT_CONTRAST);
-                let drawn: [(&str, Hsla, f64, &[Hsla]); 7] = [
+                let drawn: [(&str, Hsla, f64, &[Hsla]); 8] = [
                     ("muted text", c.muted_foreground, text, &surfaces),
                     (
                         "hovered session",
@@ -558,6 +558,12 @@ mod tests {
                         &danger_button,
                     ),
                     ("Stop's square", c.danger_foreground, mark, &stop_button),
+                    (
+                        "table heading",
+                        c.table_head_foreground,
+                        text,
+                        &[c.table_head],
+                    ),
                 ];
                 for (name, colour, minimum, fills) in drawn {
                     for fill in fills {

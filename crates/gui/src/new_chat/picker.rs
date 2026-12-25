@@ -8,14 +8,14 @@ use std::sync::Arc;
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    Image, Pixels, Render, Role, SharedString, Subscription, Window, div, prelude::*, px,
+    Image, Pixels, Render, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{
-    DIALOG_MINIMUM_SIZE, UnreadableCards, WIZARD_DETAIL_SELECTOR, WIZARD_FILTER_SELECTOR,
-    WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_NOTE_SELECTOR, new_chat_card_selector,
+    DIALOG_MINIMUM_SIZE, STEP_PADDING, UnreadableCards, WIZARD_DETAIL_SELECTOR,
+    WIZARD_FILTER_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, new_chat_card_selector,
     new_chat_persona_selector,
 };
 use crate::copy_feedback::Confirmation;
@@ -23,11 +23,11 @@ use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape, section_la
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, search_field};
 use crate::library::detail::{DetailText, written};
 use crate::library::grid::{
-    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, picture_request,
-    render_card_grid, request_pictures,
+    Activation, CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions,
+    picture_request, render_card_grid, request_pictures,
 };
 use crate::library::{CardKind, PictureRequest, card_label};
-use crate::portrait::PortraitId;
+use crate::portrait::{Face, PortraitId};
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 /// The panel beside the grid.
@@ -38,8 +38,7 @@ const DETAIL_IDENTITY: IdentityShape = IdentityShape {
     gap: px(10.),
     line_gap: px(0.),
 };
-/// Around the grid and its filter, and between them.
-const PADDING: Pixels = px(16.);
+/// Between the grid and its filter.
 const GAP: Pixels = px(12.);
 const CARD_WIDTH: Pixels = px(104.);
 
@@ -50,7 +49,7 @@ pub(crate) type CardId = Option<PortraitId>;
 pub(super) struct PickerWords {
     pub(super) kind: CardKind,
     /// The filter's name and placeholder.
-    pub(super) search: &'static str,
+    pub(super) filter: &'static str,
     /// Opens the sentence about a card that cannot be read, as in "This card".
     pub(super) this_card: &'static str,
 }
@@ -58,6 +57,9 @@ pub(super) struct PickerWords {
 pub(crate) enum PickerEvent {
     /// The user activated this card, which can be read unless it is already chosen.
     Activated(CardId),
+    /// The user activated a card that cannot be read, for this reason, or with `None` when the
+    /// panel beside the grid gives it.
+    Refused(Option<SharedString>),
     LoadPictures(Vec<PictureRequest>),
 }
 
@@ -75,8 +77,6 @@ pub struct CardPicker {
     detail_text: DetailText,
     /// The code block Copy in the detail panel that confirms the last copy, while it does.
     code_copied: Option<Confirmation<CopiedBlock>>,
-    /// Why the last card activated was not chosen.
-    note: Option<SharedString>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -89,7 +89,7 @@ impl CardPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(words.search));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(words.filter));
         let filtering = cx.subscribe(&filter, |picker, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 picker.refilter(cx);
@@ -114,7 +114,6 @@ impl CardPicker {
             described: None,
             detail_text: DetailText::default(),
             code_copied: None,
-            note: None,
             _subscriptions: [filtering, entering],
         }
     }
@@ -136,17 +135,6 @@ impl CardPicker {
     pub(super) fn show_chosen(&mut self, chosen: Vec<CardId>, cx: &mut Context<Self>) {
         self.chosen = chosen;
         self.describe(cx);
-    }
-
-    /// Says why the last card activated was not chosen, or nothing any more.
-    pub(super) fn show_note(&mut self, note: Option<SharedString>, cx: &mut Context<Self>) {
-        self.note = note;
-        cx.notify();
-    }
-
-    /// Why the last attempt to pick a card did nothing.
-    pub fn note(&self) -> Option<&SharedString> {
-        self.note.as_ref()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -267,8 +255,11 @@ impl CardPicker {
                 .into_any_element()
         });
         let lines = default_mark.into_iter().collect();
-        detail_panel::identity(DETAIL_IDENTITY, &card.name, self.picture_of(card), lines)
-            .into_any_element()
+        let face = match card.id {
+            Some(_) => Face::Of(self.picture_of(card)),
+            None => Face::Nobody,
+        };
+        detail_panel::identity(DETAIL_IDENTITY, &card.name, face, lines, cx).into_any_element()
     }
 
     fn is_default(&self, card: &LibraryEntry<CardId>) -> bool {
@@ -324,7 +315,7 @@ impl CardPicker {
             if let Some(message) = &text.first_message {
                 let picture = self.picture_of(card);
                 contents.push(detail_panel::divider(cx).into_any_element());
-                contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
+                contents.push(section_label("First message", cx).into_any_element());
                 contents.push(
                     detail_panel::first_message(
                         &card.name, picture, message, &code_copy, window, cx,
@@ -382,7 +373,7 @@ impl CardGridHost for CardPicker {
         Some(self.chosen.contains(id))
     }
 
-    fn card_width(&self) -> Pixels {
+    fn card_min_width(&self) -> Pixels {
         CARD_WIDTH
     }
 
@@ -394,7 +385,8 @@ impl CardGridHost for CardPicker {
     fn open_card(
         &mut self,
         position: usize,
-        _: Layout,
+        _: Activation,
+        layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -407,12 +399,12 @@ impl CardGridHost for CardPicker {
         };
         self.set_card_cursor(Some(position), cx);
         window.focus(self.grid.focus(), cx);
-        self.note = match self.problem(&id) {
-            Some(problem) if !self.chosen.contains(&id) => Some(self.refusal(problem)),
-            _ => None,
-        };
-        if self.note.is_none() {
-            cx.emit(PickerEvent::Activated(id));
+        match self.problem(&id) {
+            Some(problem) if !self.chosen.contains(&id) => {
+                let reason = (layout == Layout::Narrow).then(|| self.refusal(problem));
+                cx.emit(PickerEvent::Refused(reason));
+            }
+            _ => cx.emit(PickerEvent::Activated(id)),
         }
     }
 
@@ -434,17 +426,7 @@ impl Render for CardPicker {
             Layout::Wide => DETAIL_WIDTH,
             Layout::Narrow => px(0.),
         };
-        let grid = (content - panel - PADDING * 2. + GRID_RING * 2.).max(px(0.));
-        let note = self.note.clone().map(|note| {
-            div()
-                .id("new-chat-note")
-                .debug_selector(|| WIZARD_NOTE_SELECTOR.to_owned())
-                .role(Role::Status)
-                .flex_shrink_0()
-                .text_size(SUPPORTING_SIZE)
-                .text_color(cx.theme().muted_foreground)
-                .child(note)
-        });
+        let grid = (content - panel - STEP_PADDING * 2. + GRID_RING * 2.).max(px(0.));
         h_flex()
             .size_full()
             .items_start()
@@ -453,7 +435,7 @@ impl Render for CardPicker {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .p(PADDING)
+                    .p(STEP_PADDING)
                     .gap(GAP)
                     .child(
                         div()
@@ -462,7 +444,7 @@ impl Render for CardPicker {
                             .capture_action(cx.listener(|picker, _: &MoveDown, window, cx| {
                                 picker.leave_filter(window, cx);
                             }))
-                            .child(search_field(&self.filter, self.words.search, cx)),
+                            .child(search_field(&self.filter, self.words.filter, cx)),
                     )
                     .child(
                         v_flex()
@@ -470,8 +452,7 @@ impl Render for CardPicker {
                             .min_h_0()
                             .m(-GRID_RING)
                             .child(render_card_grid(self, self.words.kind, grid, layout, cx)),
-                    )
-                    .children(note),
+                    ),
             )
             .when(layout == Layout::Wide, |step| {
                 step.child(self.detail_panel(window, cx))

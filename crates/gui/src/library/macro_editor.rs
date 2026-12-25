@@ -3,22 +3,22 @@
 use adamantine_core::macros::{self, MacroError};
 use adamantine_core::macros::{Macro, check_macro_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, div,
-    prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::room;
-use crate::feedback_line::{Tone, feedback_line, kept_line};
+use crate::dialog_controls::{field_label, result_box, room};
+use crate::feedback_line::{Tone, feedback_line, kept_two_lines};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
-const TEMPLATE_HELP: &str = "{{1}} is the first word after the macro's name, {{2..}} the second and \
-     every one after it, {{}} all of them.";
+/// Short enough to show whole in its two lines in the smallest window.
+const TEMPLATE_HELP: &str =
+    "{{1}} is the first word after the name, {{2..}} the second onwards, {{}} all of them.";
 const EDITOR: &str = "macro-editor";
 const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors =
@@ -143,12 +143,7 @@ impl LibraryEditor for MacroEditor {
             || self.template.read(cx).value(cx) != self.original.stored.template
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         let name = self.head.name(cx);
         let template = self.template.read(cx).value(cx);
         check_macro_name(&name).map_err(|error| Refusal::Name(error.into(), error.to_string()))?;
@@ -172,7 +167,7 @@ impl LibraryEditor for MacroEditor {
 }
 
 impl Render for MacroEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.template_error.as_ref().map(|error| {
             let selector = "macro-editor-template-error";
             feedback_line(selector, "Template", error.to_string(), Tone::Failed)
@@ -187,26 +182,29 @@ impl Render for MacroEditor {
             let selector = "macro-editor-template-help";
             feedback_line(selector, "Template", TEMPLATE_HELP, Tone::Quiet)
         });
-        let preview = Textarea::new(&self.preview_text)
-            .aria_label("Preview")
-            .readonly(true);
+        let result = result_box(&self.preview_text, "Result", |field| field, window, cx);
         let fields = v_flex()
-            .child(self.head.name_field(div()))
+            .child(self.head.name_field())
             .child(
                 v_flex()
                     .gap_1()
                     .child(self.template.clone())
-                    .child(kept_line(Some(about_template))),
+                    .child(kept_two_lines(Some(about_template.two_lines()))),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().child("Try with arguments"))
+                    .child(field_label("Try with arguments"))
                     .child(marked(
                         "macro-editor-arguments",
                         Input::new(&self.arguments).aria_label("Try with arguments"),
-                    ))
-                    .child(marked("macro-editor-preview", preview)),
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label("Result"))
+                    .child(marked("macro-editor-preview", result)),
             );
         editor_page(EDITOR, &self.head, self.head.form(fields), None, None, cx)
     }

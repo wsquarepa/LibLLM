@@ -118,21 +118,32 @@ pub fn acquire(target: &Target) -> Startup {
             })
         }
         Err(error) => {
-            if matches!(error, DataDirError::Lock(WriterLockError::Held { .. })) {
-                match single_instance::request_focus(&target.dir) {
-                    Ok(()) => return Startup::FocusedRunningInstance,
-                    Err(refusal) => {
-                        tracing::info!(error = %error_chain(&refusal), "launch.focus_unavailable");
+            let message = match &error {
+                DataDirError::Lock(WriterLockError::Held { data_dir, pid }) => {
+                    match single_instance::request_focus(&target.dir) {
+                        Ok(()) => return Startup::FocusedRunningInstance,
+                        Err(refusal) => {
+                            tracing::info!(error = %error_chain(&refusal), "launch.focus_unavailable");
+                        }
                     }
+                    held_message(data_dir, *pid)
                 }
-            }
+                error => error_chain(error),
+            };
             let retry = matches!(error, DataDirError::Lock(_)).then(|| target.clone());
-            Startup::Failed(Failure {
-                message: error_chain(&error),
-                retry,
-            })
+            Startup::Failed(Failure { message, retry })
         }
     }
+}
+
+/// What the error screen says while a program other than the app, `pid` when known, holds
+/// `data_dir`.
+fn held_message(data_dir: &Path, pid: Option<u32>) -> String {
+    let process = pid.map_or_else(String::new, |pid| format!(" (process {pid})"));
+    format!(
+        "Another program{process} is using your sessions. Close it, then press Retry.\n\n{}",
+        data_dir.display()
+    )
 }
 
 /// Not being able to listen costs only the focus convenience, so it is logged and the app carries on.
@@ -153,8 +164,8 @@ fn dev_gate_failure() -> Failure {
     }
 }
 
-/// The error screen for a `config.toml` that `adamantine_config::load` refused: the error names
-/// the file, and the fix is added.
+/// The error screen for a `config.toml` that `adamantine_config::load` refused: what is wrong in
+/// which file, and the fix.
 fn config_failure(error: &ConfigError) -> Failure {
     let fix = match error {
         ConfigError::RemovedKeys { .. } => "Edit the file as described, then start the app again.",
@@ -171,9 +182,20 @@ fn config_failure(error: &ConfigError) -> Failure {
         | ConfigError::Write { .. } => "Fix the problem, then start the app again.",
     };
     tracing::error!(error = %error_chain(error), "launch.config");
+    let problem = match error {
+        ConfigError::Parse {
+            path,
+            line,
+            column,
+            message,
+        } => format!(
+            "The settings file has an error at line {line}, column {column}: {message}\n\n{}",
+            path.display()
+        ),
+        error => error_chain(error),
+    };
     Failure::fatal(format!(
-        "{}\n\n{fix} The app has not changed the file.",
-        error_chain(error)
+        "{problem}\n\n{fix} The app has not changed the file."
     ))
 }
 
@@ -330,17 +352,16 @@ mod tests {
     fn a_config_that_does_not_parse_opens_the_error_screen_with_its_position_and_the_fix() {
         let (failure, config_path) = launch_with_config("[api\n");
 
+        let mut parts = failure.message.split("\n\n");
+        let problem = parts.next().unwrap();
         assert!(
-            failure.message.contains(&config_path.display().to_string()),
-            "{}",
-            failure.message
+            problem.starts_with("The settings file has an error at line 1, column ")
+                && problem.contains(": "),
+            "{problem}"
         );
-        assert!(failure.message.contains("line 1"), "{}", failure.message);
-        assert!(
-            failure.message.contains("Correct the file"),
-            "{}",
-            failure.message
-        );
+        assert_eq!(parts.next(), Some(&*config_path.display().to_string()));
+        let advice = parts.next().unwrap();
+        assert!(advice.starts_with("Correct the file"), "{advice}");
     }
 
     #[test]
@@ -415,10 +436,14 @@ mod tests {
         let Startup::Failed(failure) = acquire(&Target::explicit(dir.path())) else {
             panic!("a held directory was opened");
         };
-        assert!(
-            failure
-                .message
-                .contains(&format!("pid {}", std::process::id()))
+        assert_eq!(
+            failure.message,
+            format!(
+                "Another program (process {}) is using your sessions. Close it, then press \
+                 Retry.\n\n{}",
+                std::process::id(),
+                dir.path().display()
+            )
         );
         assert_eq!(failure.retry, Some(Target::explicit(dir.path())));
 

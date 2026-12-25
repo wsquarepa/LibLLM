@@ -22,7 +22,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
 };
@@ -42,8 +42,8 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Image, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px, size,
+    Bounds, Entity, Focusable as _, Image, Modifiers, Pixels, ScaledPixels, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use uuid::Uuid;
@@ -109,7 +109,10 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
     assert!(rendered(&mut visual, LIBRARY_SELECTOR).is_some());
 
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
 
     press_enter(&mut visual);
     visual.run_until_parked();
@@ -128,8 +131,11 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
         }
     }
 
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
+    keys(&mut visual, "escape escape");
+    assert!(
+        !dialog_open(&mut visual),
+        "the first one empties the filter"
+    );
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
     assert!(visual.update(|window, _| composer.is_focused(window)));
@@ -196,7 +202,10 @@ async fn library_rail_switches_kinds_with_arrows_and_shows_an_empty_kind(cx: &mu
     keys(&mut visual, "down down");
     assert_eq!(row_labels(&view, &visual), ["Default"]);
     keys(&mut visual, "down down up up up up up up");
-    assert_eq!(card_labels(&view, &visual), ["Card 000, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Card 000, Used by no sessions"]
+    );
     assert!(rendered(&mut visual, LIBRARY_EMPTY_SELECTOR).is_none());
 }
 
@@ -428,6 +437,58 @@ async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_them
     }
 }
 
+#[gpui::test]
+async fn every_kind_draws_its_detail_actions_alike_with_delete_at_the_far_right(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    write_theme(serde_json::json!({ "name": "Paper", "mode": "light", "colors": {} }));
+    let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    set_theme(cx, &view, ThemeChoice::Dark);
+
+    for (kind, row, acts) in [
+        (
+            Kind::Character,
+            character_card(BOB_NAME),
+            &[Act::Edit, Act::Duplicate, Act::Delete][..],
+        ),
+        (
+            Kind::Theme,
+            "library-theme-row-Paper",
+            &[
+                Act::Edit,
+                Act::Duplicate,
+                Act::Export,
+                Act::ShowInFolder,
+                Act::Delete,
+            ],
+        ),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        click(&mut visual, row);
+        draw_again(&mut visual);
+        let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+        let panel_fill = fill_of(&mut visual, panel).expect("the panel is filled");
+        let top = bounds_of(&mut visual, action(kind, Act::Edit)).top();
+
+        for &act in acts {
+            let button = bounds_of(&mut visual, action(kind, act));
+            assert_eq!(button.top(), top, "{kind:?} {act:?} is on the one line");
+            match act {
+                Act::Edit => assert!(button.size.width > px(32.), "{kind:?} {act:?}"),
+                _ => assert_eq!(button.size.width, px(32.), "{kind:?} {act:?}"),
+            }
+            if act == Act::Delete {
+                assert_eq!(button.right(), panel.right() - px(16.), "{kind:?}");
+            } else {
+                let fill = fill_of(&mut visual, button).expect("the button is filled");
+                assert_ne!(fill, panel_fill, "{kind:?} {act:?}");
+            }
+        }
+    }
+}
+
 /// The top-left corner radii of the focus ring drawn around the card of `name`.
 fn ring_corners_around_card(visual: &mut VisualTestContext, name: &str) -> Vec<ScaledPixels> {
     let card = bounds_of(visual, leak(library_card(Kind::Character, name)));
@@ -520,7 +581,15 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
 
     show_presets(&mut visual);
     let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
-    for selector in preset_actions {
+    // The cursor is on Default, which cannot be deleted, so no Delete is offered.
+    assert_eq!(
+        rendered(&mut visual, action(Kind::SamplingPreset, Act::Delete)),
+        None
+    );
+    for selector in [
+        action(Kind::SamplingPreset, Act::Edit),
+        action(Kind::SamplingPreset, Act::Duplicate),
+    ] {
         let action = bounds_of(&mut visual, selector);
         assert!(detail.contains(&action.center()), "{selector}");
         assert!(
@@ -540,8 +609,156 @@ async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
     let at_cursor = bounds_of(&mut visual, character_card(ADA_NAME));
     let at_rest = bounds_of(&mut visual, character_card(BOB_NAME));
 
-    assert_eq!(at_cursor.size, size(px(92.), px(152.)));
+    assert!(at_cursor.size.width >= px(92.), "{at_cursor:?}");
+    assert_eq!(at_cursor.size.height, px(152.));
     assert_eq!(at_rest.size, at_cursor.size);
+}
+
+#[gpui::test]
+async fn a_card_names_itself_in_a_tooltip_only_where_its_name_is_cut(cx: &mut TestAppContext) {
+    const LONG: &str = "Bartholomew Ansel-Whittington the Younger";
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| {
+        import_card(db, r#"{"name": "Bo"}"#);
+        import_card(db, &format!(r#"{{"name": "{LONG}"}}"#));
+    });
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    // Whether a name was cut is known once a frame has drawn it.
+    draw_next_frame(&mut visual);
+
+    for (name, named) in [(LONG, true), ("Bo", false)] {
+        hover(&mut visual, character_card(name));
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert_eq!(rendered(&mut visual, name).is_some(), named, "{name}");
+    }
+}
+
+#[gpui::test]
+async fn escape_in_the_library_filter_empties_it_before_it_closes_the_library(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let all = card_labels(&view, &visual);
+    type_text(&mut visual, "zzz");
+    assert!(card_labels(&view, &visual).is_empty());
+
+    keys(&mut visual, "escape");
+
+    assert!(dialog_open(&mut visual));
+    assert_eq!(card_labels(&view, &visual), all);
+
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+}
+
+/// Where the focus ring's colour is painted as a border.
+fn ringed(visual: &mut VisualTestContext) -> Vec<Bounds<ScaledPixels>> {
+    draw_again(visual);
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+    let mut ringed: Vec<_> = visual.update(|window, _| {
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring)
+            .map(|quad| quad.bounds)
+            .collect()
+    });
+    ringed.dedup();
+    ringed
+}
+
+fn scaled(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<ScaledPixels> {
+    let bounds = bounds_of(visual, selector);
+    visual.update(|window, _| bounds.scale(window.scale_factor()))
+}
+
+#[gpui::test]
+async fn under_keyboard_focus_the_selected_entry_alone_wears_the_ring(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    store_rules(&[
+        display_rule("one", "1", RuleTarget::User),
+        display_rule("two", "2", RuleTarget::User),
+    ]);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let sampling = leak(rail_selector(Kind::SamplingPreset));
+    let instruct = leak(rail_selector(Kind::InstructPreset));
+
+    click(&mut visual, sampling);
+    assert_eq!(ringed(&mut visual), [], "the pointer shows no ring");
+    let at_rest = bounds_of(&mut visual, instruct);
+    press(&mut visual, "down");
+    let chosen = scaled(&mut visual, instruct);
+    assert_eq!(ringed(&mut visual), [chosen], "the rail's entry");
+    assert_eq!(bounds_of(&mut visual, instruct), at_rest);
+    press(&mut visual, "up");
+
+    let creative_row = leak(object_selector(Kind::SamplingPreset, creative));
+    let default_row = leak(object_selector(
+        Kind::SamplingPreset,
+        DEFAULT_SAMPLING_PRESET_ID,
+    ));
+    click(&mut visual, creative_row);
+    assert_eq!(ringed(&mut visual), []);
+    let rows = [creative_row, default_row].map(|row| bounds_of(&mut visual, row));
+    press(&mut visual, "down");
+    let selected = scaled(&mut visual, default_row);
+    assert_eq!(ringed(&mut visual), [selected], "the selected row");
+    assert_eq!(
+        [creative_row, default_row].map(|row| bounds_of(&mut visual, row)),
+        rows
+    );
+
+    hover(&mut visual, creative_row);
+    let hovered = fill_of(&mut visual, rows[0]).expect("the hovered row is filled");
+    let selected = fill_of(&mut visual, rows[1]).expect("the selected row is filled");
+    assert_ne!(hovered, selected);
+
+    click(&mut visual, leak(rail_selector(Kind::RegexRule)));
+    let labels = row_labels(&view, &visual);
+    let [first, second] =
+        [0, 1].map(|at| leak(adamantine_gui::ordered_list::row_selector(&labels[at])));
+    let first_id = stored_database().list_regex_rules().expect("the rules")[0].id;
+    click(
+        &mut visual,
+        leak(object_selector(Kind::RegexRule, first_id)),
+    );
+    assert_eq!(ringed(&mut visual), []);
+    let at_rest = bounds_of(&mut visual, first);
+    press(&mut visual, "down");
+    let selected = scaled(&mut visual, second);
+    assert_eq!(ringed(&mut visual), [selected], "the selected rule");
+    assert_eq!(bounds_of(&mut visual, first), at_rest);
+}
+
+#[gpui::test]
+async fn the_cards_of_a_full_row_share_its_width(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, _view, mut visual) = open_library(cx, many_characters_startup(20), WIDE_WINDOW);
+    let first = bounds_of(&mut visual, character_card("Card 000"));
+
+    let row_end = (1..20)
+        .filter_map(|index| {
+            rendered(
+                &mut visual,
+                character_card(leak(format!("Card {index:03}"))),
+            )
+        })
+        .filter(|card| card.top() == first.top())
+        .map(|card| card.right())
+        .fold(first.right(), Pixels::max);
+
+    let toolbar_end = bounds_of(&mut visual, LIBRARY_NEW_SELECTOR).right();
+    // Widths are whole pixels, which leaves less than one for each column of the row.
+    assert!(
+        (row_end - toolbar_end).abs() < px(8.),
+        "{row_end:?} against {toolbar_end:?}"
+    );
 }
 
 #[gpui::test]
@@ -551,7 +768,10 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 
     let detail = rendered(&mut visual, LIBRARY_DETAIL_SELECTOR).expect("the detail panel shows");
@@ -571,7 +791,7 @@ async fn library_details_show_the_chat_count_about_and_first_message(cx: &mut Te
     assert!(rendered(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR).is_none());
 
     click(&mut visual, leak(rail_selector(Kind::Persona)));
-    assert_eq!(card_labels(&view, &visual), ["Charles, In 1 session"]);
+    assert_eq!(card_labels(&view, &visual), ["Charles, Used by 1 session"]);
     assert_eq!(
         library(&view, &visual).read_with(&visual, |library, _| library.about()),
         Some("An inventor of engines.".to_owned())
@@ -672,6 +892,73 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
 }
 
 #[gpui::test]
+async fn a_cards_editor_opens_on_a_double_click_or_enter_and_not_on_a_single_click(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let editor = Some(format!("Library / Characters / {ADA_NAME}"));
+
+    click(&mut visual, character_card(ADA_NAME));
+    settle_stored_work(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), editor);
+
+    keys(&mut visual, "escape");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    double_click(&mut visual, character_card(ADA_NAME));
+    assert_eq!(editor_breadcrumb(&view, &visual), editor);
+}
+
+#[gpui::test]
+async fn the_library_filter_has_a_button_that_clears_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    type_text(&mut visual, "bob");
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_none());
+
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+    let clear = point(filter.right() - px(20.), filter.center().y);
+    click_at(&mut visual, clear, 1);
+
+    assert!(rendered(&mut visual, character_card(ADA_NAME)).is_some());
+}
+
+#[gpui::test]
+async fn library_narrow_details_keep_back_in_the_header_beside_the_breadcrumb(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    let close = bounds_of(&mut visual, LIBRARY_CLOSE_SELECTOR);
+
+    click(&mut visual, character_card(ADA_NAME));
+
+    let back = bounds_of(&mut visual, LIBRARY_BACK_SELECTOR);
+    let details = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    assert!(
+        back.bottom() <= details.top(),
+        "Back does not scroll with the details"
+    );
+    assert!(bounds_of(&mut visual, BREADCRUMB_SELECTOR).left() > back.right());
+    assert_eq!(
+        bounds_of(&mut visual, LIBRARY_CLOSE_SELECTOR),
+        close,
+        "the header keeps its height"
+    );
+
+    press(&mut visual, "escape");
+
+    assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_none());
+}
+
+#[gpui::test]
 async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
@@ -725,8 +1012,11 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
         "the filter has focus"
     );
 
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
+    keys(&mut visual, "escape escape");
+    assert!(
+        !dialog_open(&mut visual),
+        "the first one empties the filter"
+    );
 }
 
 #[gpui::test]
@@ -789,7 +1079,10 @@ async fn library_filter_shortcut_works_from_the_grid_and_a_widened_detail_view(
     keys(&mut visual, "tab right");
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ada");
-    assert_eq!(card_labels(&view, &visual), ["Ada Lovelace, In 2 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Ada Lovelace, Used by 2 sessions"]
+    );
 
     click(&mut visual, character_card(ADA_NAME));
     press_enter(&mut visual);
@@ -882,7 +1175,28 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
     click(&mut visual, leak(rail_selector(Kind::Character)));
     click(&mut visual, LIBRARY_FILTER_SELECTOR);
     type_text(&mut visual, "bob");
-    assert_eq!(card_labels(&view, &visual), ["Bob Builder, In 0 sessions"]);
+    assert_eq!(
+        card_labels(&view, &visual),
+        ["Bob Builder, Used by no sessions"]
+    );
+}
+
+#[gpui::test]
+async fn the_second_click_of_a_double_click_on_a_card_does_not_change_its_picture(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    resize(&mut visual, NARROWEST);
+    click(&mut visual, character_card(ADA_NAME));
+    let button = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR).center();
+
+    click_at(&mut visual, button, 2);
+    assert!(!visual.did_prompt_for_paths());
+
+    click_at(&mut visual, button, 1);
+    assert!(visual.did_prompt_for_paths());
 }
 
 #[gpui::test]
@@ -1312,6 +1626,33 @@ fn link_prompt_for_fixture(id: Uuid) {
 }
 
 #[gpui::test]
+async fn a_built_in_prompts_editor_has_no_name_field_and_says_who_a_save_changes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    stored_database()
+        .insert_session("plain", &Session::default(), None)
+        .unwrap();
+    link_prompt_for_fixture(ASSISTANT_SYSTEM_PROMPT_ID);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
+    let row = system_prompt_row(ASSISTANT_SYSTEM_PROMPT_ID);
+    wait_until(&mut visual, |visual| rendered(visual, row).is_some());
+    click(&mut visual, row);
+
+    keys(&mut visual, "f2");
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / System prompts / Assistant")
+    );
+    assert_eq!(rendered(&mut visual, EDITOR_NAME_SELECTOR), None);
+    let usage = bounds_of(&mut visual, PROMPT_USAGE);
+    assert!(usage.bottom() <= bounds_of(&mut visual, "system-prompt-editor-body").top());
+}
+
+#[gpui::test]
 async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     cx: &mut TestAppContext,
 ) {
@@ -1362,7 +1703,10 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete system prompt",
-            body: "Delete \"Alpha\"? Used by 2 sessions; they move to Assistant or Roleplay".into(),
+            body:
+                "Delete the system prompt \"Alpha\"? Used by 2 sessions; they move to Assistant or \
+                   Roleplay. This cannot be undone."
+                    .into(),
         })
     );
     activate_focused(&mut visual);
@@ -1819,7 +2163,9 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
         editor.read(cx).preview(cx)
     });
     assert_eq!(preview.as_deref(), Some(sent));
+    assert!(!outlined(&mut visual, "macro-editor-preview"));
     click(&mut visual, "macro-editor-preview");
+    assert!(outlined(&mut visual, "macro-editor-preview"));
     keys(&mut visual, SELECT_ALL_KEYS);
     keys(&mut visual, COPY_KEYS);
     assert_eq!(
@@ -2038,19 +2384,41 @@ async fn why_a_template_cannot_be_expanded_takes_the_place_of_its_help(cx: &mut 
     click(&mut visual, "library-rail-macro");
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     let below = ["macro-editor-arguments", "macro-editor-preview"];
-    let places = below.map(|field| bounds_of(&mut visual, field));
-    let help = bounds_of(&mut visual, "macro-editor-template-help");
 
-    click(&mut visual, "macro-editor-template");
-    type_text(&mut visual, "Hi {{0}}.");
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        replace_template(&mut visual, "Hi.");
+        let places = below.map(|field| bounds_of(&mut visual, field));
+        let help = bounds_of(&mut visual, "macro-editor-template-help");
+        // Details appears a frame after the line that was found to be cut.
+        draw_next_frame(&mut visual);
+        assert_eq!(
+            rendered(&mut visual, "macro-editor-template-help-details"),
+            None,
+            "{window:?}: the help shows whole"
+        );
 
-    let error = bounds_of(&mut visual, "macro-editor-template-error");
-    assert_eq!(error.origin, help.origin);
-    assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
-    assert!(
-        error.bottom() < places[0].top() - px(16.),
-        "above the next field's label"
-    );
-    assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
-    assert_eq!(below.map(|field| bounds_of(&mut visual, field)), places);
+        replace_template(&mut visual, "Hi {{0}}.");
+
+        let error = bounds_of(&mut visual, "macro-editor-template-error");
+        assert_eq!(error.origin, help.origin, "{window:?}");
+        assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
+        assert!(
+            error.bottom() < places[0].top() - px(16.),
+            "{window:?}: above the next field's label"
+        );
+        assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
+        assert_eq!(
+            below.map(|field| bounds_of(&mut visual, field)),
+            places,
+            "{window:?}"
+        );
+    }
+}
+
+fn replace_template(visual: &mut VisualTestContext, text: &str) {
+    click(visual, "macro-editor-template");
+    keys(visual, SELECT_ALL_KEYS);
+    type_text(visual, text);
 }

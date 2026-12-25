@@ -761,7 +761,9 @@ fn a_reasoning_preset_with_one_of_prefix_and_suffix_warns_that_nothing_will_be_r
         let diagnostics = thinking("One", prefix, suffix).diagnostics();
         assert_eq!(
             diagnostics,
-            [Diagnostic::warning("No thinking block will be recognised.")]
+            [Diagnostic::warning(
+                "Thinking is recognised only with both Prefix and Suffix."
+            )]
         );
         assert!(!blocks_save(&diagnostics));
     }

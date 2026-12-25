@@ -282,7 +282,7 @@ mod tests {
         click_as_listed(&library, visual, listed(&[a]), MouseButton::Left, switch);
 
         let labels = library.read_with(visual, |library, cx| library.row_labels(cx));
-        assert_eq!(labels, ["a, on, No scope · No target"]);
+        assert_eq!(labels, ["a, on, No scope, no target"]);
     }
 
     #[gpui::test]

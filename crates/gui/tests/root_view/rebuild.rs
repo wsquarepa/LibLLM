@@ -258,7 +258,7 @@ async fn cancelling_a_rebuild_saves_nothing(cx: &mut TestAppContext) {
 
     assert_eq!(
         wait_for_rebuild_result(&view, &mut visual),
-        "Rebuild index was cancelled. The index was not changed."
+        "The index rebuild was cancelled. The index was not changed."
     );
     assert_eq!(backup_index_bytes(), old);
     assert!(
@@ -343,7 +343,7 @@ async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_back
     );
     assert!(
         shown.borrow().contains(&FeedbackText::Toast(
-            "Rebuild index was cancelled. The index was not changed.".into()
+            "The index rebuild was cancelled. The index was not changed.".into()
         )),
         "{:?}",
         shown.borrow()
@@ -369,8 +369,8 @@ async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
     open_settings_at(&mut visual, Section::DataSecurity);
     assert_eq!(
         backup_points_status(&view, &visual).as_deref(),
-        Some("Reading the backup points…"),
-        "the read waits for the rebuild"
+        Some("Wait for the index rebuild to finish."),
+        "the read waits for the rebuild, so nothing is being read"
     );
     // A damaged index makes the closing backup fail.
     std::fs::write(backup_index_path(), "not an index").expect("the index is damaged");
@@ -383,7 +383,7 @@ async fn a_closing_backup_that_fails_with_settings_open_settles_its_point_list(
     });
     wait_until(&mut visual, |visual| {
         backup_points_status(&view, visual)
-            .is_some_and(|status| status.starts_with("The backup points could not be read: "))
+            .is_some_and(|status| status.starts_with("The list of backup points is damaged."))
     });
 }
 
@@ -415,8 +415,8 @@ async fn a_rebuild_that_can_use_no_file_asks_with_the_reasons_and_then_starts_an
         body.starts_with(
             "The rebuild found no backup file it can use. Replacing the index starts an empty \
              one, so that new backup points can be taken. The old index, which cannot be read, \
-             stays copied aside.\n\nThese files stay in the backups folder:\nskipping "
-        ) && body.contains(&*name),
+             stays copied aside.\n\nThese files stay in the backups folder:\n"
+        ) && body.contains(&format!("\n{name}: ")),
         "{body}"
     );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);

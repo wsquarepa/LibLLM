@@ -138,7 +138,7 @@ fn markdown_renders_the_branch_path_to_the_head() {
     let file = export(&db, &Config::default(), &id, ExportFormat::Markdown, None);
 
     let markdown = text(&file);
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     assert!(
         markdown.contains(&format!("## User · {SENT_AT}\n\nHello\n")),
         "{markdown}"
@@ -319,7 +319,7 @@ fn the_suggested_name_is_the_title_made_safe_with_the_formats_extension() {
     assert_eq!(suggested(&tea, ExportFormat::Html), "Tea _ Biscuits.html");
     assert_eq!(suggested(&tea, ExportFormat::Markdown), "Tea _ Biscuits.md");
     assert_eq!(suggested(&tea, ExportFormat::Jsonl), "Tea _ Biscuits.jsonl");
-    assert_eq!(suggested(&dots, ExportFormat::Markdown), "Conversation.md");
+    assert_eq!(suggested(&dots, ExportFormat::Markdown), "Session.md");
 }
 
 #[test]
@@ -545,7 +545,7 @@ fn a_session_without_a_card_keeps_its_placeholders_raw_under_neutral_labels() {
 }
 
 #[test]
-fn a_session_with_neither_card_nor_persona_is_a_conversation() {
+fn a_session_with_neither_card_nor_persona_is_a_session() {
     let (_dir, mut db) = database();
     let id = store_session(&mut db, Session::default(), &placeholders());
 
@@ -557,7 +557,7 @@ fn a_session_with_neither_card_nor_persona_is_a_conversation() {
         None,
     ));
 
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     assert!(!markdown.contains("- **Persona:**"), "{markdown}");
     assert!(
         markdown.contains(&format!(
@@ -709,7 +709,7 @@ fn deleted_references_are_left_out_of_the_metadata() {
     let markdown = text(&export(&db, &config, &id, ExportFormat::Markdown, None));
     let jsonl = export(&db, &config, &id, ExportFormat::Jsonl, None);
 
-    assert!(markdown.starts_with("# Conversation\n"), "{markdown}");
+    assert!(markdown.starts_with("# Session\n"), "{markdown}");
     for label in ["Character", "Persona", "Worldbooks"] {
         assert_eq!(markdown_field(&markdown, label), None, "{markdown}");
     }

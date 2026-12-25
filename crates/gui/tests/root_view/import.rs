@@ -12,6 +12,8 @@ use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, Reasoni
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::chat_view::START_CHARACTER_SELECTOR;
 use adamantine_gui::composer_chips::{
     PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, prompt_option_selector,
 };
@@ -28,24 +30,30 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 use adamantine_gui::library::sampling_editor::SamplingEditor;
 use adamantine_gui::library::{
-    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, LIBRARY_SELECTOR, rail_selector,
+    CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, IMPORT_SELECTOR as LIBRARY_IMPORT_SELECTOR, Kind,
+    LIBRARY_SELECTOR, rail_selector,
 };
+use adamantine_gui::new_chat::WIZARD_IMPORT_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::new_chat::{
-    WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
-    new_chat_preset_selector,
+    WIZARD_CREATE_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, new_chat_preset_selector,
 };
 use adamantine_gui::settings_modal::{SETTINGS_SELECTOR, Section};
 #[cfg(unix)]
-use adamantine_gui::sidebar::{LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR};
+use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::ObjectKind;
 use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext, px};
+use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
 use crate::support::*;
 
 const ROW_DETAILS_SELECTOR: &str = "import-row-line-details";
+const DROP_LABEL_SELECTOR: &str = "import-drop-label";
+/// A PNG picture of one pixel, which holds no character card.
+const PLAIN_PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\
+\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cchpP\x00\x00\x02$\x00\xe1\xabYb'\x00\x00\x00\x00IEND\xaeB`\x82";
 
 const CHARACTER_CARD: ImportKind = ImportKind::Object(ObjectKind::Character);
 const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);
@@ -105,6 +113,21 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
     drag_files_over(&mut visual, position, &paths);
     assert!(rendered(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR).is_some());
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
+    let overlay = bounds_of(&mut visual, IMPORT_DROP_OVERLAY_SELECTOR);
+    let label = bounds_of(&mut visual, DROP_LABEL_SELECTOR);
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+    assert!(overlay.contains(&label.center()));
+    assert!(
+        visual.update(|window, _| {
+            let label = label.scale(window.scale_factor());
+            window.painted_quads().into_iter().any(|quad| {
+                quad.bounds == label
+                    && quad.border_widths.top.as_f32() > 0.
+                    && quad.border_color == ring
+            })
+        }),
+        "the label's box has an edge"
+    );
 
     visual.simulate_event(FileDropEvent::Submit { position });
     let rows = import_rows(&view, &mut visual);
@@ -117,7 +140,7 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
             (
                 Some(CHARACTER_CARD),
                 "Grace Hopper",
-                "1 greeting · no picture",
+                "1 greeting",
                 &RowState::Ready
             ),
             (Some(WORLD_BOOK), "Lore", "2 entries", &RowState::Ready),
@@ -198,6 +221,31 @@ async fn files_dropped_while_a_data_operation_runs_are_ignored(cx: &mut TestAppC
     drop(restore);
 }
 
+#[gpui::test]
+async fn an_import_button_held_off_by_a_data_operation_says_why(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let _restore = view
+        .read_with(&visual, |view, _| {
+            view.data_operations().begin(DataOperation::Restore)
+        })
+        .expect("nothing else runs");
+    let reason: &'static str = leak(DataOperation::Restore.wait_note());
+
+    open_wizard(&view, &mut visual);
+    hover(&mut visual, WIZARD_IMPORT_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, reason).is_some(), "in the wizard");
+
+    keys(&mut visual, "escape");
+    press_library_button(&mut visual);
+    hover(&mut visual, LIBRARY_IMPORT_SELECTOR);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, reason).is_some(), "in the Library");
+}
+
 fn in_the_library(visual: &mut VisualTestContext) -> gpui::Point<Pixels> {
     rendered(visual, LIBRARY_SELECTOR)
         .expect("the Library is shown")
@@ -225,7 +273,7 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
         [(
             Some(CHARACTER_CARD),
             "Grace Hopper",
-            "1 greeting · no picture",
+            "1 greeting",
             &RowState::Ready
         )]
     );
@@ -234,7 +282,10 @@ async fn files_dropped_on_the_library_open_the_import_view_in_place_of_the_list(
     assert!(!library_closed(&view, &visual), "Back returns to the list");
     assert_eq!(
         card_labels(&view, &visual),
-        ["Ada Lovelace, In 2 sessions", "Bob Builder, In 0 sessions"]
+        [
+            "Ada Lovelace, Used by 2 sessions",
+            "Bob Builder, Used by no sessions"
+        ]
     );
 }
 
@@ -388,7 +439,7 @@ async fn import_in_characters_reads_each_file_as_what_it_is_and_one_it_cannot_te
             (
                 Some(CHARACTER_CARD),
                 "Bare",
-                "0 greetings · no picture",
+                "0 greetings",
                 &RowState::Ready
             ),
             (
@@ -434,7 +485,7 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
         "0": {"key": ["k"], "content": "c"},
         "1": {"key": ["l"], "content": "d", "disable": true},
         "2": {"key": ["m"], "content": ""}}}"#;
-    const LEFT_OUT: &str = "1 entry · 1 disabled entry left out · 1 empty entry left out";
+    const LEFT_OUT: &str = "1 disabled entry left out, 1 empty entry left out. 1 entry";
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
@@ -480,6 +531,133 @@ async fn a_line_that_does_not_fit_its_row_has_details_whether_or_not_the_row_fai
     // Whether the line was cut is known once a frame has drawn it.
     draw_next_frame(&mut visual);
     assert!(rendered(&mut visual, ROW_DETAILS_SELECTOR).is_some());
+}
+
+const DAMAGED: &str = "This file is damaged: it is not valid JSON";
+
+#[gpui::test]
+async fn a_row_says_plainly_why_a_file_cannot_be_imported_and_keeps_the_rest_for_details(
+    cx: &mut TestAppContext,
+) {
+    for (name, contents, said, in_details, offers_kinds) in [
+        (
+            "plain.png",
+            PLAIN_PICTURE,
+            "This picture has no character card in it",
+            "PNG file does not contain a 'chara' tEXt chunk",
+            false,
+        ),
+        (
+            "broken.json",
+            b"{not json".as_slice(),
+            DAMAGED,
+            "key must be a string at line 1 column 2",
+            false,
+        ),
+        (
+            "Dana.txt",
+            b"A dancer.".as_slice(),
+            "Not a recognised file; choose its kind",
+            "",
+            true,
+        ),
+    ] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = library_startup();
+        let shown = capture_feedback(cx);
+        let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+        let files = tempfile::tempdir().expect("a directory for the file");
+        let path = files.path().join(name);
+        std::fs::write(&path, contents).expect("the file is written");
+
+        import_through_the_dialog(&mut visual, std::slice::from_ref(&path));
+        let rows = import_rows(&view, &mut visual);
+        draw_next_frame(&mut visual);
+
+        assert_eq!(rows[0].state, RowState::Unreadable(said.to_owned()));
+        assert_eq!(
+            rendered(&mut visual, leak(kind_select_selector(0))).is_some(),
+            offers_kinds,
+            "{name}"
+        );
+        if !in_details.is_empty() {
+            click(&mut visual, ROW_DETAILS_SELECTOR);
+            assert_report_text(&shown, "Not imported", &[name, in_details]);
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_footer_counts_the_files_left_out_before_the_import_and_nothing_moves(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    allow_library_reads(&visual);
+    let (_files, paths) = files_to_import(&[
+        ("grace.json", DROPPED_CARD),
+        ("broken.json", "{not json"),
+        ("Dana.txt", "A dancer."),
+    ]);
+    let position = somewhere_in_the_window(&mut visual);
+    drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
+    let smallest = gpui::size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT));
+
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("2 will not be imported")
+    );
+    let mut said = Vec::new();
+    for window in [gpui::size(px(1200.), px(800.)), smallest] {
+        visual.simulate_resize(window);
+        draw_next_frame(&mut visual);
+        said.push((
+            bounds_of(&mut visual, IMPORT_COMMIT_SELECTOR),
+            bounds_of(&mut visual, leak(row_selector(0, 0))),
+        ));
+    }
+
+    visual.simulate_resize(gpui::size(px(1200.), px(800.)));
+    pick(
+        &mut visual,
+        leak(kind_select_selector(2)),
+        kind_option_selector(2, PERSONA),
+    );
+    import_rows(&view, &mut visual);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("1 will not be imported")
+    );
+    commit_import(&view, &mut visual);
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("Imported 2 of 3, 1 failed")
+    );
+
+    let library = in_the_library(&mut visual);
+    click(&mut visual, IMPORT_COMMIT_SELECTOR);
+    drop_files(&mut visual, library, &paths[..1]);
+    import_rows(&view, &mut visual);
+    assert_eq!(import_status(&view, &visual), None);
+    for (window, (button, first_row)) in [gpui::size(px(1200.), px(800.)), smallest]
+        .into_iter()
+        .zip(said)
+    {
+        visual.simulate_resize(window);
+        draw_next_frame(&mut visual);
+        assert_eq!(
+            bounds_of(&mut visual, IMPORT_COMMIT_SELECTOR),
+            button,
+            "{window:?}"
+        );
+        assert_eq!(
+            bounds_of(&mut visual, leak(row_selector(0, 0))),
+            first_row,
+            "{window:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -529,11 +707,14 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
         drop_without_running_tasks(&mut visual, position);
         let rows = |visual: &mut VisualTestContext| -> Vec<_> {
             (0..paths.len())
-                .map(|file| {
-                    [row_selector(file, 0), kind_select_selector(file)]
-                        .map(|selector| bounds_of(visual, leak(selector)))
-                })
+                .map(|file| bounds_of(visual, leak(row_selector(file, 0))))
                 .collect()
+        };
+        // The damaged file, the second, loses its kind select once it is read.
+        let kinds = |visual: &mut VisualTestContext| -> Vec<_> {
+            [0, 2, 3]
+                .map(|file| bounds_of(visual, leak(kind_select_selector(file))))
+                .to_vec()
         };
         assert!(
             import_view(&view, &visual)
@@ -544,9 +725,12 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
                     .all(|row| matches!(row.state, RowState::Reading))),
             "{window:?}: no file is shown as read yet"
         );
-        let reading = rows(&mut visual);
+        let (reading, offered) = (rows(&mut visual), kinds(&mut visual));
         let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
-        for [row, kind] in &reading {
+        for (row, kind) in [&reading[0], &reading[2], &reading[3]]
+            .into_iter()
+            .zip(&offered)
+        {
             assert!(
                 kind.top() > row.center().y || kind.left() - row.left() >= view_width / 2.,
                 "{window:?}: the file has too little room beside {kind:?} in {row:?}"
@@ -555,6 +739,7 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
 
         import_rows(&view, &mut visual);
         assert_eq!(rows(&mut visual), reading, "{window:?}: once read");
+        assert_eq!(kinds(&mut visual), offered, "{window:?}: once read");
         let collision = leak(collision_select_selector(2, 0));
         let choice = bounds_of(&mut visual, collision);
         store_grace_behind_the_import_view();
@@ -576,6 +761,7 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
             "{states:?}"
         );
         assert_eq!(rows(&mut visual), reading, "{window:?}: once stored");
+        assert_eq!(kinds(&mut visual), offered, "{window:?}: once stored");
         assert_eq!(bounds_of(&mut visual, collision), choice, "{window:?}");
     }
 }
@@ -592,12 +778,7 @@ async fn the_finished_page_counts_the_files_that_failed_and_enter_leaves_it(
 
     import_through_the_dialog(&mut visual, &paths);
     let rows = import_rows(&view, &mut visual);
-    assert!(
-        matches!(&rows[1].state, RowState::Unreadable(reason)
-            if reason.starts_with("file is not valid JSON")),
-        "the row says which file it is, so the reason does not repeat its path: {:?}",
-        rows[1].state
-    );
+    assert_eq!(rows[1].state, RowState::Unreadable(DAMAGED.to_owned()));
     commit_import(&view, &mut visual);
 
     assert_eq!(
@@ -647,13 +828,13 @@ async fn a_card_row_says_whether_it_has_a_picture_and_what_importing_drops(
             (
                 Some(CHARACTER_CARD),
                 "Kept",
-                "1 greeting · no picture · drops: tags, creator, character book, fav",
+                "tags, creator, character book, fav left out. 1 greeting",
                 &RowState::Ready
             ),
             (
                 Some(CHARACTER_CARD),
                 "Ada V3",
-                "2 greetings · picture · drops: tags, creator",
+                "tags, creator left out. 2 greetings, picture",
                 &RowState::Ready
             ),
         ]
@@ -1008,7 +1189,8 @@ async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
     let before = stored_sessions().len();
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
-    assert_eq!(stored_sessions().len(), before + 1);
+    assert_eq!(stored_sessions().len(), before);
+    assert_eq!(open_id(&view, &visual), None);
     paste_into_composer(&mut visual, "/macro ");
     assert_eq!(
         drawer_macros(&view, &visual).len(),
@@ -1148,6 +1330,7 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     let data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
+    press_new_chat_button(&mut visual);
     allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
@@ -1157,7 +1340,7 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     drop_files(&mut visual, position, &paths);
     import_rows(&view, &mut visual);
 
-    import_behind_the_read_of(&mut visual, data_dir.path(), NEW_CHAT_SELECTOR);
+    import_behind_the_read_of(&mut visual, data_dir.path(), START_CHARACTER_SELECTOR);
 
     assert!(wizard_is_open(&view, &visual));
     click(&mut visual, leak(new_chat_card("Grace Hopper")));
@@ -2080,6 +2263,11 @@ async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_impor
         RowState::Unreadable(reason) => reason.clone(),
         state => panic!("{:?} is not refused: {state:?}", row.name),
     };
+    assert_eq!(
+        import_status(&view, &visual).as_deref(),
+        Some("2 will not be imported"),
+        "it counts the themes, not their one file"
+    );
     let numbered = reason(&rows[0]);
     assert!(
         numbered.contains("`name` 5"),
@@ -2313,7 +2501,7 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
             (
                 Some(CONTEXT),
                 "Master Story",
-                "story string, 2 variables",
+                "2 variables",
                 &RowState::Ready
             ),
             (

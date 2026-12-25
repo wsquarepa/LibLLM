@@ -107,7 +107,7 @@ async fn a_passing_os_sign_in_opens_straight_into_the_layout(cx: &mut TestAppCon
     let passing = Arc::new(ScriptedAuthenticator::passing());
 
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_eq!(passing.checks(), 1);
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
@@ -162,7 +162,7 @@ fn askpass_after_failed_check(cx: &mut TestAppContext, outcome: OsReauthError) {
 
     let (_window, view, mut visual) =
         relaunch_authenticating(cx, &store, shared(&failing), Some(askpass));
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(60));
 
     assert_eq!(failing.checks(), 1);
@@ -247,7 +247,7 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
     remembered_with_gate(cx, &store, Gate::Ungated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     open_data_and_security(&view, &mut visual);
 
@@ -264,8 +264,8 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
         assert!(
             rendered(
                 &mut visual,
-                "settings-description-Asks polkit before using the remembered key. Stops use of \
-                 this app, not other programs that can read your keyring."
+                "settings-description-Asks you to sign in to your system before using the \
+                 remembered key. Other programs can still read your keyring."
             )
             .is_some()
         );
@@ -285,7 +285,7 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
     let unavailable = unavailable();
     let (_window, view, mut visual) =
         relaunch_authenticating(cx, &store, shared(&unavailable), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     open_data_and_security(&view, &mut visual);
     click_in_settings(&mut visual, OS_SIGN_IN_SELECTOR);
@@ -317,7 +317,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
     remembered_with_gate(cx, &store, Gate::Ungated);
     let cancelled = Arc::new(ScriptedAuthenticator::failing(OsReauthError::Cancelled));
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&cancelled), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     let height = row_height(&mut visual);
 
@@ -347,7 +347,7 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
     remembered_with_gate(cx, &store, Gate::Ungated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
 
     toggle(&view, &mut visual);
@@ -363,7 +363,7 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert_eq!(passing.checks(), 1, "an ungated launch runs no check");
 }
 
@@ -472,7 +472,7 @@ async fn forgetting_the_device_removes_the_os_sign_in_row(cx: &mut TestAppContex
     remembered_with_gate(cx, &store, Gate::Gated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     assert_eq!(row(&view, &visual).gate, Gate::Gated);
 
@@ -610,6 +610,8 @@ async fn a_gated_entry_can_be_switched_off_while_the_check_is_unavailable(cx: &m
 }
 
 const ACTION_MISSING: &str = "the polkit action dev.wsquarepa.Adamantine.unlock is not installed";
+/// What the row says of a missing polkit action.
+const NOT_SET_UP: &str = "OS sign-in is not set up yet";
 
 /// polkit without the action registered, until the scripted installer installs it.
 #[derive(Debug, Default)]
@@ -717,7 +719,7 @@ fn install_setup(
         None,
         Some(shared_installer),
     );
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     InstallSetup {
         _window: window,
@@ -733,7 +735,7 @@ fn unregistered(action: &Arc<UnregisteredAction>) -> Arc<dyn OsAuthenticator> {
     action.clone()
 }
 
-/// Clicks Install polkit action… and lets the install start.
+/// Clicks "Set up OS sign-in…" and lets the install start.
 fn start_install(setup: &mut InstallSetup) {
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
     let installer = setup.installer.clone();
@@ -755,7 +757,7 @@ async fn a_missing_polkit_action_locks_the_row_and_offers_to_install_it(cx: &mut
 
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(NOT_SET_UP)
     );
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR).is_some());
     assert_eq!(
@@ -830,14 +832,12 @@ async fn an_install_polkit_has_not_loaded_yet_says_to_reopen_settings(cx: &mut T
 
     finish_install(&mut setup, Ok(()));
 
-    assert_eq!(
-        row(&setup.view, &setup.visual).problem.as_deref(),
-        Some(POLKIT_NOT_RELOADED)
-    );
+    assert_eq!(row(&setup.view, &setup.visual).problem, None);
     assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(POLKIT_NOT_RELOADED),
+        "it does not also say that nothing is set up"
     );
 
     setup
@@ -879,7 +879,7 @@ async fn a_failed_install_shows_the_exit_status_and_stderr_inline_and_offers_it_
     assert!(says_something(&mut setup.visual));
     assert_eq!(
         locked_reason(&setup.view, &setup.visual).as_deref(),
-        Some(ACTION_MISSING)
+        Some(NOT_SET_UP)
     );
 
     click_in_settings(&mut setup.visual, OS_SIGN_IN_INSTALL_SELECTOR);
@@ -898,7 +898,7 @@ async fn without_pkexec_the_reason_points_to_the_manual_steps(cx: &mut TestAppCo
     finish_install(&mut setup, Err(PolicyInstallError::NoPkexec));
 
     let reason = locked_reason(&setup.view, &setup.visual).expect("the row stays locked");
-    assert!(reason.starts_with(ACTION_MISSING), "{reason}");
+    assert!(reason.starts_with(NOT_SET_UP), "{reason}");
     assert!(reason.contains("pkexec is not on PATH"), "{reason}");
     assert!(reason.contains("manual steps"), "{reason}");
     assert!(rendered(&mut setup.visual, OS_SIGN_IN_MANUAL_STEPS_SELECTOR).is_some());
@@ -918,7 +918,7 @@ async fn without_pkexec_on_path_the_row_points_to_the_manual_steps_on_every_open
 
     for opening in ["first", "reopened"] {
         let reason = locked_reason(&setup.view, &setup.visual).expect("the row is locked");
-        assert!(reason.starts_with(ACTION_MISSING), "{opening}: {reason}");
+        assert!(reason.starts_with(NOT_SET_UP), "{opening}: {reason}");
         assert!(
             reason.contains("pkexec is not on PATH"),
             "{opening}: {reason}"

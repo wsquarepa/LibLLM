@@ -1,5 +1,5 @@
 //! The Regex rules of the Library's list: the rules in the order they run, with an enabled switch
-//! and a drag handle per row, and above the rows why the last change to them was not stored.
+//! and a drag handle per row, and below the rows why the last change to them was not stored.
 
 use adamantine_core::regex_rules::{RegexRule, Scope, StoredRegexRule, Target};
 use gpui::{
@@ -14,7 +14,7 @@ use super::browser::Browser;
 use super::grid::Layout;
 use super::items::{Item, ROW_HEIGHT, RowId};
 use super::request::LibraryRequest;
-use super::row_list::invalid_mark;
+use super::row_list::{invalid_mark, selection_fill};
 use super::{Kind, Library, ToggleItem, object_selector};
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -29,8 +29,8 @@ pub fn regex_rule_switch_selector(id: Uuid) -> String {
 pub(super) fn scope_label(scope: Scope) -> &'static str {
     match scope {
         Scope::Display => "Display",
-        Scope::PromptSend => "Prompt send",
-        Scope::PromptRecv => "Prompt receive",
+        Scope::PromptSend => "Sent to the model",
+        Scope::PromptRecv => "Replies before saving",
         Scope::Export => "Export",
     }
 }
@@ -54,11 +54,16 @@ fn joined<'a>(labels: impl Iterator<Item = &'a str>, none: &'a str) -> String {
     }
 }
 
-/// The rule's scopes, then its targets: "Display, Prompt receive · Assistant".
+/// The rule's scopes, and whose messages they apply to: "Display, Replies before saving for Assistant".
 pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
     let scopes = joined(rule.scopes.iter().copied().map(scope_label), "No scope");
-    let targets = joined(rule.targets.iter().copied().map(target_label), "No target");
-    format!("{scopes} · {targets}")
+    let targets = joined(rule.targets.iter().copied().map(target_label), "no target");
+    let between = if rule.scopes.is_empty() || rule.targets.is_empty() {
+        ", "
+    } else {
+        " for "
+    };
+    format!("{scopes}{between}{targets}")
 }
 
 /// A stored rule, with whether its pattern compiles, worked out once as it is listed, and the
@@ -70,7 +75,7 @@ pub(super) struct ListedRule {
 }
 
 impl ListedRule {
-    /// What a screen reader says for the row: "shout, off, Display · Assistant", ending in
+    /// What a screen reader says for the row: "shout, off, Display for Assistant", ending in
     /// ", invalid pattern" for a pattern that does not compile.
     pub(super) fn label(&self) -> String {
         let rule = &self.stored.rule;
@@ -146,9 +151,9 @@ impl Library {
         }
     }
 
-    /// Withdraws the announcement of a move that was not stored. The list is put right by
-    /// [`Self::show`].
-    pub(crate) fn rule_not_moved(&self, cx: &mut Context<Self>) {
+    /// Withdraws the announcement of the last move: one that was not stored, whose list is put
+    /// right by [`Self::show`], or one made over rows no longer shown.
+    pub(crate) fn forget_rule_move(&self, cx: &mut Context<Self>) {
         self.regex
             .order
             .update(cx, |order, cx| order.clear_status(cx));
@@ -214,7 +219,7 @@ impl Library {
     }
 
     /// `list`, the list box of the rows, as the group that holds `rows`, the rules or what stands
-    /// in their place, with room above for why the last change failed.
+    /// in their place, with room below for why the last change failed.
     pub(super) fn regex_list(
         &self,
         list: Stateful<Div>,
@@ -233,15 +238,16 @@ impl Library {
                 library.toggle_regex_rule(cx);
             }))
             .child(rows);
-        // The error stands above the list rather than in it, which holds only rows.
+        // The error stands under the list rather than in it, which holds only rows, so that the
+        // first rule lines up with the first row of every other kind.
         v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
+            .child(list)
             .child(kept_line(self.note().cloned().map(|error| {
                 feedback_line(REGEX_ERROR_SELECTOR, "Regex rules", error, Tone::Failed)
             })))
-            .child(list)
             .into_any_element()
     }
 
@@ -259,6 +265,7 @@ impl Library {
                 OrderedRow {
                     focus: listed.focus.clone().tab_stop(selected),
                     label: listed.label().into(),
+                    name: listed.stored.rule.name.clone().into(),
                     selected,
                     content: self.regex_row(listed, selected, layout, cx),
                 }
@@ -311,8 +318,7 @@ impl Library {
             .gap_3()
             .rounded(cx.theme().radius)
             .cursor_pointer()
-            .when(selected, |row| row.bg(cx.theme().accent))
-            .hover(|row| row.bg(cx.theme().accent))
+            .map(|row| selection_fill(row, selected, cx.theme().accent))
             .child(switch)
             .child(
                 v_flex()
@@ -368,8 +374,8 @@ mod tests {
                 &[Scope::Export, Scope::Display, Scope::PromptRecv],
                 &[Target::Summary, Target::User],
             )),
-            "Display, Prompt receive, Export · User, Summary"
+            "Display, Replies before saving, Export for User, Summary"
         );
-        assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope · No target");
+        assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope, no target");
     }
 }

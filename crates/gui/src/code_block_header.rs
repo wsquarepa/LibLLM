@@ -1,5 +1,5 @@
-//! The header over each code block of read-only Markdown: the language on its fence, or "Code",
-//! and its Copy button.
+//! The header over each code block of read-only Markdown: its Copy button, and the language on
+//! its fence, if it names one.
 
 use std::sync::Arc;
 
@@ -13,7 +13,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use crate::copy_feedback::{
-    CopyState, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector, copied_status,
+    CopyState, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector, code_block_language_selector,
+    copied_status,
 };
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -27,14 +28,13 @@ const CODE_BLOCK_HEADER_HEIGHT: Rems = rems(1.25);
 const CODE_BLOCK_HEADER_CLEARANCE: Rems = rems(0.375);
 const CODE_BLOCK_HEADER_GAP: Pixels = px(8.);
 const COPY_LABEL: &str = "Copy";
-/// What the header names a block whose fence names no language.
-const NO_LANGUAGE: &str = "Code";
 
 /// Runs when a code block's Copy is pressed, with where the block starts in the rendered
 /// markdown and its code.
 pub(crate) type CopyCodeFn = dyn Fn(usize, SharedString, &mut Window, &mut App) + Send + Sync;
 
-/// The header over each code block: the language on its fence, or "Code", then its Copy button. A
+/// The header over each code block: its Copy button, then the language on its fence, if any,
+/// which the toolkit's placing keeps at the block's right edge whatever the Copy shows. A
 /// Copy shows while its block is hovered or has focus inside it, and whenever the owner shows
 /// them all. What a copy does is the owner's.
 pub(crate) struct CodeBlockHeader {
@@ -88,9 +88,9 @@ impl CodeBlockHeader {
             .text_size(SECONDARY_SIZE)
             .text_color(theme.muted_foreground)
             .child(block_hover(pointer))
-            .child(lang.unwrap_or_else(|| NO_LANGUAGE.into()))
             .child(
-                div()
+                // The announcement goes in here, where no gap of the header's makes room for it.
+                h_flex()
                     .map(|button| {
                         if shown {
                             button.debug_selector(|| SHOWN_CODE_COPY_SELECTOR.to_owned())
@@ -98,11 +98,16 @@ impl CodeBlockHeader {
                             button.opacity(0.)
                         }
                     })
-                    .child(copy),
+                    .child(copy)
+                    .when(copy_state == CopyState::Confirming, |button| {
+                        button.child(copied_status())
+                    }),
             )
-            .when(copy_state == CopyState::Confirming, |header| {
-                header.child(copied_status())
-            })
+            .children(lang.map(|lang| {
+                div()
+                    .debug_selector(|| code_block_language_selector(start))
+                    .child(lang)
+            }))
             .into_any_element()
     }
 }

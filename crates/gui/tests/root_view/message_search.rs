@@ -20,11 +20,12 @@ use adamantine_gui::settings_modal::Section;
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine, snippet_colours};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, UNOPENED_HIT_SELECTOR, hit_row_selector, row_selector,
+    SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP_SELECTOR, UNOPENED_HIT_SELECTOR,
+    hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px,
+    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
@@ -35,14 +36,7 @@ use crate::support::*;
 /// How long the sidebar waits after the last keystroke before it searches the messages.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
-fn hint() -> String {
-    let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+F"
-    } else {
-        "Ctrl+F"
-    };
-    format!("Messages search from 3 characters · {shortcut}")
-}
+const HINT: &str = "Type 3 or more characters to search messages";
 
 /// A plaintext start-up whose database holds one session per entry of `seeds`, oldest first, as
 /// `(name, messages)` with the messages one branch in the order given. Returns the ids in the
@@ -137,7 +131,8 @@ async fn below_three_characters_only_the_hint_shows_and_from_three_the_messages_
 
     search(&mut visual, " li ");
 
-    assert_eq!(messages_note(&view, &visual), Some(hint()));
+    assert_eq!(messages_note(&view, &visual).as_deref(), Some(HINT));
+    assert!(!no_matches(&view, &visual), "no message was searched");
     assert_eq!(messages_heading(&view, &visual), None);
     assert_eq!(rendered(&mut visual, MESSAGES_HEADING_SELECTOR), None);
 
@@ -209,7 +204,7 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     assert_eq!(row.age, "now");
     assert_eq!(
         row.snippet.text,
-        "User: Line one [31m and *the* beacon glows over the bay"
+        "You: Line one [31m and *the* beacon glows over the bay"
     );
     assert_eq!(bold_parts(&row.snippet), ["beacon"]);
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
@@ -278,7 +273,7 @@ async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut
             "Charles: Is the beacon lit?",
             "Summary: They spoke of the beacon.",
             "System: The beacon rules apply.",
-            "User: Is the beacon lit?",
+            "You: Is the beacon lit?",
         ]
     );
 }
@@ -419,16 +414,68 @@ async fn no_matches_shows_when_neither_group_has_a_result(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_search_field_tooltip_names_the_query_syntax(cx: &mut TestAppContext) {
+async fn each_example_in_the_search_tooltip_finds_what_it_names_and_nothing_else(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    assert_eq!(rendered(&mut visual, SEARCH_TOOLTIP), None);
+    let hit = |marker: &str| {
+        (
+            Role::User,
+            format!("{marker} redact the exact phrase"),
+            "2026-01-10",
+        )
+    };
+    let (kept, grace) = (hit("kept"), hit("otherSession"));
+    // Each differs from "kept" in what one example asks for.
+    let ada = [
+        kept,
+        (Role::Assistant, hit("otherRole").1, "2026-01-10"),
+        (Role::User, hit("tooLate").1, "2026-03-01"),
+        (Role::User, hit("tooEarly").1, "2025-12-01"),
+        (
+            Role::User,
+            "otherWords redact the phrase, exact".to_owned(),
+            "2026-01-10",
+        ),
+    ];
+    let session = |messages: &[(Role, String, &str)]| {
+        let mut session = Session::default();
+        let mut parent = None;
+        for (role, text, day) in messages {
+            let mut message = Message::new(*role, text.clone());
+            message.timestamp = format!("{day}T12:00:00Z");
+            parent = Some(session.tree.push(parent, message));
+        }
+        session
+    };
+    let (startup, _) = seeded_sessions(vec![("Ada", session(&ada)), ("Grace", session(&[grace]))]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR), None);
 
     hover(&mut visual, SEARCH_FIELD_SELECTOR);
     visual.executor().advance_clock(Duration::from_secs(1));
     visual.run_until_parked();
 
-    assert!(rendered(&mut visual, SEARCH_TOOLTIP).is_some());
+    assert!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR).is_some());
+    let markers = [
+        "otherRole",
+        "tooLate",
+        "tooEarly",
+        "otherSession",
+        "otherWords",
+    ];
+    for (example, dropped) in SEARCH_EXAMPLES.into_iter().zip(markers) {
+        search(&mut visual, example);
+        let rows = hit_rows(&view, &visual);
+        let found = sorted_lines(&rows);
+        for marker in markers.into_iter().chain(["kept"]) {
+            assert_eq!(
+                found.iter().any(|line| line.contains(marker)),
+                marker != dropped,
+                "{example}: {marker} in {found:?}"
+            );
+        }
+    }
 }
 
 fn query(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
@@ -951,7 +998,7 @@ async fn a_jump_off_the_branch_closes_an_open_editor_unless_its_text_changed(
             assert!(editing);
             assert_eq!(
                 unopened_hit_line(&view, &visual),
-                Some("Save or cancel the open edit first")
+                Some("Save or cancel the edit first")
             );
         }
     }
@@ -1035,7 +1082,7 @@ async fn deleting_a_hits_session_removes_its_hits_without_retyping(cx: &mut Test
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["User: A lighthouse on the coast"]
+        ["You: A lighthouse on the coast"]
     );
 }
 
@@ -1094,7 +1141,7 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["User: Where is the beacon?"]
+        ["You: Where is the beacon?"]
     );
 }
 
@@ -1141,7 +1188,7 @@ async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That session no longer exists")
+        Some("Session no longer exists")
     );
     assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(sidebar_error(&view, &visual), None);
@@ -1191,7 +1238,7 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That message no longer exists")
+        Some("Message no longer exists")
     );
     assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(messages_heading(&view, &visual), None);
@@ -1254,7 +1301,7 @@ async fn a_stale_hit_in_the_open_session_keeps_its_open_edit(cx: &mut TestAppCon
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That message no longer exists")
+        Some("Message no longer exists")
     );
     assert!(
         chat_value(&view, &visual, |chat, _| chat.is_editing()),
@@ -1508,18 +1555,21 @@ async fn saying_why_a_hit_did_not_open_moves_no_hit_row(cx: &mut TestAppContext)
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Half of an answer");
     search(&mut visual, "harbour");
-    let rows_before = [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index))));
+    for window in [size(px(1200.), px(800.)), size(px(520.), px(400.))] {
+        visual.simulate_resize(window);
+        search(&mut visual, "harbour");
+        let rows = |visual: &mut VisualTestContext| {
+            [0, 1].map(|index| bounds_of(visual, leak(hit_row_selector(index))))
+        };
+        let rows_before = rows(&mut visual);
+        let heading = bounds_of(&mut visual, MESSAGES_HEADING_SELECTOR);
 
-    enter_hit_holding(&view, &mut visual, "lighthouse");
+        enter_hit_holding(&view, &mut visual, "lighthouse");
 
-    let line = bounds_of(&mut visual, UNOPENED_HIT_SELECTOR);
-    assert_eq!(
-        [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index)))),
-        rows_before
-    );
-    assert!(line.bottom() <= rows_before[0].top(), "{line:?}");
-    let heading = bounds_of(&mut visual, MESSAGES_HEADING_SELECTOR);
-    assert!(heading.bottom() <= line.top(), "{line:?}");
+        assert_eq!(rows(&mut visual), rows_before, "{window:?}");
+        assert_eq!(bounds_of(&mut visual, UNOPENED_HIT_SELECTOR), heading);
+        assert_eq!(rendered(&mut visual, MESSAGES_HEADING_SELECTOR), None);
+    }
     click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 }
@@ -1611,23 +1661,24 @@ async fn hits_of_a_query_the_field_has_left_are_dimmed_and_inert_until_the_answe
 }
 
 #[gpui::test]
-async fn the_hint_and_no_matches_stay_until_the_first_search_answers(cx: &mut TestAppContext) {
+async fn nothing_is_said_of_the_messages_until_their_search_answers(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded(&[("Harbour", &HARBOUR)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "zz");
-    let hint_line = bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR);
-    let no_matches_line = bounds_of(&mut visual, NO_MATCHES_SELECTOR);
+    assert_eq!(messages_note(&view, &visual).as_deref(), Some(HINT));
+    assert_eq!(rendered(&mut visual, NO_MATCHES_SELECTOR), None);
 
-    type_text(&mut visual, "z");
+    for typed in ["z", "z"] {
+        type_text(&mut visual, typed);
 
-    assert_eq!(messages_note(&view, &visual), Some(hint()));
-    assert_eq!(bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR), hint_line);
-    assert_eq!(bounds_of(&mut visual, NO_MATCHES_SELECTOR), no_matches_line);
+        assert_eq!(messages_note(&view, &visual), None);
+        assert_eq!(rendered(&mut visual, NO_MATCHES_SELECTOR), None);
 
-    visual.executor().advance_clock(SEARCH_DELAY);
-    settle_stored_work(&mut visual);
+        visual.executor().advance_clock(SEARCH_DELAY);
+        settle_stored_work(&mut visual);
 
-    assert_eq!(messages_note(&view, &visual), None);
-    assert!(rendered(&mut visual, NO_MATCHES_SELECTOR).is_some());
+        assert_eq!(messages_note(&view, &visual), None);
+        assert!(rendered(&mut visual, NO_MATCHES_SELECTOR).is_some());
+    }
 }

@@ -48,6 +48,8 @@ fn role_name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) 
     }
 }
 
+const FIX_THE_ERRORS: &str = "Fix the errors to save.";
+
 /// What an editor says about its draft, which `error` kept from being stored.
 pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     let of_a_role =
@@ -57,7 +59,11 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     }
     let stored = match error.downcast_ref() {
         Some(PresetSaveError::Database(error)) => Some(error),
-        Some(PresetSaveError::Blocked { .. }) | None => error.downcast_ref(),
+        // The editor lists the errors; the error's own message is for where nothing does.
+        Some(PresetSaveError::Blocked { .. }) => {
+            return Refusal::Listed(FIX_THE_ERRORS);
+        }
+        None => error.downcast_ref(),
     };
     let reason = format!("{error:#}");
     match stored {
@@ -345,7 +351,11 @@ impl AppView {
                 }
                 LibraryEvent::CloseWindow => view.close_window(window, cx),
                 LibraryEvent::OpenSettings(section) => {
-                    view.open_settings(*section, window, cx);
+                    // A save that leads there can end beneath a question, which Settings would
+                    // take the place of. The Library then stays, on its list.
+                    if view.is_modal_on_top(library.entity_id(), window, cx) {
+                        view.open_settings(*section, window, cx);
+                    }
                 }
                 LibraryEvent::ImportFiles(paths) => {
                     view.import_files(paths.clone(), None, Arrival::List, window, cx);

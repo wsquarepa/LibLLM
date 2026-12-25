@@ -157,7 +157,7 @@ pub struct WritesHold {
     _release: WriteDone,
 }
 
-type Then = Box<dyn FnOnce(&mut AppView, &mut Window, &mut Context<AppView>)>;
+pub(super) type Then = Box<dyn FnOnce(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 /// The reads and writes under way, and what waits for the writes.
 #[derive(Default)]
@@ -180,6 +180,11 @@ impl Work {
     /// Whether a write is under way, or a read whose outcome is stored next.
     pub(super) fn is_writing(&self) -> bool {
         !self.writes.is_empty() || self.reads.keys().any(Read::is_stored_next)
+    }
+
+    /// Whether a read of `key` is under way.
+    pub(super) fn is_reading(&self, key: &Read) -> bool {
+        self.reads.contains_key(key)
     }
 
     /// The last write asked for, which is over only once every write asked for before it is.

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::index::{BackupIndex, generate_backup_id, load_index, save_index};
+pub use adamantine_backup::snapshot::SkippedFile;
 use adamantine_backup::snapshot::{RebuiltFiles, rebuild_index_stepwise};
 use adamantine_core::crypto::{CryptoError, KeySet, write_atomic};
 use adamantine_core::text::error_chain;
@@ -60,8 +61,8 @@ pub enum RebuildEnd {
 #[derive(Debug)]
 pub struct RebuildReport {
     pub end: RebuildEnd,
-    /// One line for every backup file the rebuild could not use.
-    pub warnings: Vec<String>,
+    /// Every backup file the rebuild could not use.
+    pub warnings: Vec<SkippedFile>,
     /// Where the old index was copied, when there was one.
     pub copy: Option<PathBuf>,
     /// Why the old index could not be read, so its points were not counted.
@@ -71,7 +72,7 @@ pub struct RebuildReport {
 impl RebuildReport {
     /// One sentence on how the rebuild ended: "Rebuilt the index with 3 backup points. 1 file
     /// could not be used.", "Kept the old index of 3 backup points; the rebuild found 1." or
-    /// "Rebuild index was cancelled. The index was not changed."
+    /// "The index rebuild was cancelled. The index was not changed."
     pub fn summary(&self) -> String {
         match self.end {
             RebuildEnd::Saved { points } => {
@@ -89,13 +90,13 @@ impl RebuildReport {
                     .unwrap_or_default()
             ),
             RebuildEnd::Cancelled => {
-                "Rebuild index was cancelled. The index was not changed.".to_owned()
+                "The index rebuild was cancelled. The index was not changed.".to_owned()
             }
         }
     }
 
     /// The summary, then where the old index was copied, why it could not be read, and every
-    /// file that could not be used, one per line.
+    /// file that could not be used as [`SkippedFile::listed`] names it, one per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
             .chain(
@@ -109,7 +110,7 @@ impl RebuildReport {
                     error_chain(why)
                 )
             }))
-            .chain(self.warnings.iter().cloned())
+            .chain(self.warnings.iter().map(SkippedFile::listed))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -128,7 +129,7 @@ fn backup_points(count: usize) -> String {
 pub struct RebuiltIndex {
     index: BackupIndex,
     index_path: PathBuf,
-    warnings: Vec<String>,
+    warnings: Vec<SkippedFile>,
     /// The old index, when there was one. A passkey change that was pending is settled in it, so
     /// that a copy of it can be put back.
     old: Option<Vec<u8>>,
@@ -166,9 +167,8 @@ impl RebuiltIndex {
         self.previous.as_ref().err()
     }
 
-    /// One line for every backup file the rebuild could not use, without terminal control
-    /// sequences.
-    pub fn warnings(&self) -> &[String] {
+    /// Every backup file the rebuild could not use.
+    pub fn warnings(&self) -> &[SkippedFile] {
         &self.warnings
     }
 
@@ -459,7 +459,9 @@ mod tests {
             };
             assert!(rebuilt.needs_confirming(), "{case}");
             assert!(
-                rebuilt.warnings()[0].starts_with(&format!("skipping {name}: ")),
+                rebuilt.warnings()[0]
+                    .to_string()
+                    .starts_with(&format!("skipping {name}: ")),
                 "{case}"
             );
             let copy = rebuilt.save().expect("saved").copy;
@@ -589,7 +591,7 @@ mod tests {
         assert_eq!(report.end, RebuildEnd::Cancelled);
         assert_eq!(
             report.summary(),
-            "Rebuild index was cancelled. The index was not changed."
+            "The index rebuild was cancelled. The index was not changed."
         );
         assert_eq!(report.copy, None);
         assert_eq!(index_bytes(dir.path()), old);
@@ -610,7 +612,18 @@ mod tests {
 
         assert_eq!(report.end, RebuildEnd::Saved { points: 1 });
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-        assert!(report.warnings[0].contains("20200101T000000.000Z-base.bak"));
+        let name = "20200101T000000.000Z-base.bak";
+        let line = report.warnings[0].to_string();
+        assert!(
+            line.starts_with(&format!("skipping {name}: ")),
+            "admc's line: {line}"
+        );
+        let details = report.details();
+        let listed = details.lines().last().expect("the file is listed");
+        assert!(
+            listed.starts_with(&format!("{name}: ")),
+            "the app's line: {details}"
+        );
         assert!(
             report.summary().ends_with("1 file could not be used."),
             "{}",

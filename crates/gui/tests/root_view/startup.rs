@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use adamantine_app::backup_points::back_up_now;
 use adamantine_app::chat::system_clock;
-use adamantine_app::data_dir::{DataDirState, classify, set_up_passkey};
+use adamantine_app::data_dir::{DataDirState, classify, cli_command, set_up_passkey};
 use adamantine_app::os_reauth::AppWindowSlot;
 #[cfg(unix)]
 use adamantine_app::remembered_device::CredentialStore;
@@ -28,18 +28,20 @@ use adamantine_gui::launch::{self, Args, Failure, Startup, Target};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, ERROR_TITLE_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR,
-    FIRST_RUN_SELECTOR, QUIT_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR, UNLOCK_SELECTOR,
-    WRONG_PASSKEY_MESSAGE,
+    FIRST_RUN_SELECTOR, QUIT_SELECTOR, SET_PASSKEY_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR,
+    UNLOCK_SELECTOR, USE_PLAINTEXT_SELECTOR, WRONG_PASSKEY_MESSAGE,
 };
 #[cfg(unix)]
-use adamantine_gui::screens::{FINISHING_EARLIER_ATTEMPT, TYPE_PASSKEY_SELECTOR};
+use adamantine_gui::screens::{
+    FINISHING_EARLIER_ATTEMPT, TYPE_PASSKEY_SELECTOR, UNLOCK_BUTTON_SELECTOR,
+};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SETTINGS_SELECTOR;
 use adamantine_gui::startup::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
 };
 use adamantine_storage::db::migrations::rewind::stamp_newer_schema;
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::WindowExt as _;
 #[cfg(unix)]
 use tempfile::TempDir;
@@ -98,7 +100,7 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     );
     assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
@@ -115,7 +117,7 @@ async fn unlocking_leaves_the_keyboard_to_an_open_dialog(cx: &mut TestAppContext
     visual.simulate_keystrokes("enter");
     visual.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(dialog_open(&mut visual));
     assert!(!composer_focused(&view, &mut visual));
@@ -201,7 +203,7 @@ async fn a_passkey_from_askpass_unlocks_straight_into_the_layout(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _tools) = open_with_askpass_script(cx, &format!("echo '{PASSKEY}'"));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
@@ -229,7 +231,7 @@ async fn a_failing_askpass_falls_through_to_the_unlock_screen_with_the_reason(
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 }
 
 #[cfg(unix)]
@@ -261,7 +263,7 @@ async fn a_wrong_askpass_passkey_falls_through_and_says_so(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn first_run_fits_below_the_title_bar_with_the_keyring_warning(cx: &mut TestAppContext) {
+async fn first_run_scrolls_to_its_last_line_in_the_smallest_window(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_window, _view, mut visual) =
         open_with_store(cx, first_run_startup(), &in_memory_store(), None);
@@ -272,14 +274,36 @@ async fn first_run_fits_below_the_title_bar_with_the_keyring_warning(cx: &mut Te
             px(MIN_WINDOW_HEIGHT - frame),
         ));
         visual.run_until_parked();
-
         let screen = bounds_of(&mut visual, FIRST_RUN_SELECTOR);
         let form = bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR);
-        assert!(
-            screen.contains(&form.origin) && screen.contains(&form.bottom_right()),
-            "{form:?} outside {screen:?}"
-        );
+        assert_eq!(form.intersect(&screen).size.width, form.size.width);
+        assert_eq!(form.top(), screen.top());
+
+        let mut scroll_by = |height| {
+            visual.simulate_event(ScrollEvent {
+                position: screen.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), height)),
+                ..ScrollEvent::default()
+            });
+            bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR)
+        };
+        assert_eq!(scroll_by(-screen.size.height).bottom(), screen.bottom());
+        scroll_by(screen.size.height);
     }
+}
+
+#[gpui::test]
+async fn using_no_encryption_stands_apart_from_the_passkey_form(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_visual_app_with(cx, first_run_startup());
+    let form = bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR);
+    let set_passkey = bounds_of(&mut visual, SET_PASSKEY_SELECTOR);
+    let plaintext = bounds_of(&mut visual, USE_PLAINTEXT_SELECTOR);
+    let error = bounds_of(&mut visual, FIRST_RUN_ERROR_SELECTOR);
+
+    assert_eq!(form.size.width, px(380.));
+    assert_eq!(set_passkey.top() - error.bottom(), px(12.));
+    assert_eq!(plaintext.top() - set_passkey.bottom(), px(24.));
 }
 
 #[gpui::test]
@@ -296,7 +320,7 @@ async fn first_run_passkey_setup_creates_an_encrypted_directory_and_opens_the_la
     visual.update(|window, cx| confirmation.focus(window, cx));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let dir = adamantine_config::data_dir();
     assert!(dir.join(".salt").is_file());
@@ -355,7 +379,7 @@ async fn first_run_can_go_without_encryption(cx: &mut TestAppContext) {
         view.read_with(&visual, |view, cx| view.is_busy(cx)),
         "the database is created off the foreground"
     );
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let dir = adamantine_config::data_dir();
     assert!(showing_layout(&view, &visual));
@@ -399,7 +423,7 @@ async fn a_held_directory_shows_the_holder_and_a_retry_succeeds_once_released(
         (screen.message().to_owned(), screen.can_retry())
     });
     assert!(
-        message.contains(&format!("pid {}", std::process::id())),
+        message.contains(&format!("process {}", std::process::id())),
         "{message}"
     );
     assert!(can_retry);
@@ -734,10 +758,18 @@ async fn an_askpass_that_answers_after_the_user_typed_instead_changes_nothing(
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(view.read_with(&visual, |view, cx| view.is_busy(cx)));
+        let places = |visual: &mut VisualTestContext| {
+            [NARROWEST, (1200., 800.)].map(|window| {
+                resize(visual, window);
+                bounds_of(visual, UNLOCK_BUTTON_SELECTOR)
+            })
+        };
+        let waiting = places(&mut visual);
 
         click(&mut visual, TYPE_PASSKEY_SELECTOR);
 
         assert!(is_idle(&view, &mut visual));
+        assert_eq!(places(&mut visual), waiting);
         assert_eq!(rendered(&mut visual, TYPE_PASSKEY_SELECTOR), None);
         let screen = unlock_screen(&view, &visual);
         let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));
@@ -755,7 +787,7 @@ async fn an_askpass_that_answers_after_the_user_typed_instead_changes_nothing(
 
         visual.simulate_input(PASSKEY);
         visual.simulate_keystrokes("enter");
-        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        wait_for_layout(&view, &mut visual);
         assert_unimported_presets_are_named(&mut visual, &feedback);
         close_app(window, view, visual, cx);
     }
@@ -835,7 +867,7 @@ async fn an_unlock_given_up_on_as_it_opens_the_database_reports_once_and_frees_t
             assert_eq!(*feedback.borrow(), []);
             visual.simulate_keystrokes("enter");
         }
-        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        wait_for_layout(&view, &mut visual);
         assert_unimported_presets_are_named(&mut visual, &feedback);
         close_app(window, view, visual, cx);
         WriterLock::acquire(data_dir.path()).expect("the lock is free again");
@@ -955,6 +987,33 @@ async fn a_wrong_passkey_is_announced_without_the_advice_behind_details(cx: &mut
 }
 
 #[gpui::test]
+async fn details_of_a_wrong_passkey_put_each_command_on_a_line_of_its_own(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    let keys = derived_keys(PASSKEY);
+    back_up_now(dir.path(), Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, "a typo");
+
+    click(&mut visual, "unlock-error-line-details");
+
+    let command = cli_command(dir.path());
+    let expected = FeedbackText::Report {
+        title: WRONG_PASSKEY_MESSAGE,
+        body: format!(
+            "Check Caps Lock and the keyboard layout, and whether the passkey was changed.\n\n\
+             If you are sure it is right, the database or its .salt file may be damaged. A \
+             restore replaces your current sessions with those of the backup. To do that, close \
+             this app. The first command shows the backups, the second brings one back:\n\
+             {command} recover list\n{command} recover restore <id>"
+        )
+        .into(),
+    };
+    assert_eq!(shown.borrow().last(), Some(&expected));
+}
+
+#[gpui::test]
 async fn a_damaged_plaintext_database_names_the_way_back(cx: &mut TestAppContext) {
     let dir = isolated_data_dir();
     let startup = plaintext_startup();
@@ -1031,7 +1090,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     let (_window, view, mut visual) =
         open_with_config(cx, remembering_config(), startup, &store, Some(program));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_toast_mentions(
@@ -1053,7 +1112,7 @@ async fn an_unlock_event_that_arrives_while_an_attempt_runs_is_ignored(cx: &mut 
         cx.emit(ScreenEvent::Unlock);
         cx.emit(ScreenEvent::Unlock);
     });
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
@@ -1111,7 +1170,7 @@ async fn unlocking_with_a_passkey_names_the_preset_files_that_were_not_imported(
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
 }
@@ -1130,7 +1189,7 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
     leave_unimportable_presets_for_the_next_open();
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
 }
@@ -1154,7 +1213,7 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
     std::fs::write(&config, table).expect("the config is written");
 
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let saved: Vec<PathBuf> = std::fs::read_dir(&directory)
         .expect("the data directory is listed")
@@ -1201,7 +1260,7 @@ async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_op
     std::fs::write(&config, "[macros]\nlate = \"Say {{1}}\"\n").expect("the config is written");
 
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_eq!(
         std::fs::read_to_string(&config).expect("the config is read"),
@@ -1261,7 +1320,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
     });
 
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
 }
 

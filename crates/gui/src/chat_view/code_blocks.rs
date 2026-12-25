@@ -44,8 +44,8 @@ fn entry_label(number: usize, block: &CodeBlockSource) -> String {
         format!("{lines} lines")
     };
     match &block.lang {
-        Some(lang) => format!("{number} · {lang} · {lines}"),
-        None => format!("{number} · {lines}"),
+        Some(lang) => format!("{number}. {lang}, {lines}"),
+        None => format!("{number}. {lines}"),
     }
 }
 
@@ -235,9 +235,9 @@ mod tests {
     fn a_submenu_entry_names_its_block_by_number_language_and_lines() {
         assert_eq!(
             entry_label(1, &block(Some("py"), "a\nb\nc")),
-            "1 · py · 3 lines"
+            "1. py, 3 lines"
         );
-        assert_eq!(entry_label(2, &block(None, "a")), "2 · 1 line");
-        assert_eq!(entry_label(3, &block(None, "")), "3 · 0 lines");
+        assert_eq!(entry_label(2, &block(None, "a")), "2. 1 line");
+        assert_eq!(entry_label(3, &block(None, "")), "3. 0 lines");
     }
 }

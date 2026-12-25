@@ -4,9 +4,9 @@
 //!
 //! The order is the one the 3.x chat used: rules run on the whole text, thinking markers
 //! included, then the names are filled in, then an assistant message's thinking is split off.
-//! A reply that is still streaming is first rewritten by the prompt receive rules, as storing it
-//! will rewrite it, then goes through the same steps, so it reads the way it will once it is
-//! stored. A file snapshot is never touched by a rule.
+//! A reply that is still streaming is first rewritten by the rules for replies before saving, as
+//! storing it will rewrite it, then goes through the same steps, so it reads the way it will once
+//! it is stored. A file snapshot is never touched by a rule.
 
 use adamantine_core::config::Config;
 use adamantine_core::preset::ReasoningPreset;
@@ -113,9 +113,9 @@ impl DisplaySettings {
     /// An assistant reply that is still arriving, as it will be shown once stored. `reasoning`
     /// and `reply` are the two streams a generation reports; they are put back together the way
     /// the reply is stored, with the thinking markers around the thinking, rewritten by the
-    /// prompt receive rules as storing it will rewrite it, and shown like any stored message. The
-    /// thinking is taken as closed at the end of what has arrived, so a rule that spans the
-    /// markers already applies while the model is still thinking.
+    /// rules for replies before saving as storing it will rewrite it, and shown like any stored
+    /// message. The thinking is taken as closed at the end of what has arrived, so a rule that
+    /// spans the markers already applies while the model is still thinking.
     pub fn shown_draft(
         &self,
         names: Option<&RoleNames>,

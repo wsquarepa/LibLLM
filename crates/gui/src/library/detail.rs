@@ -5,21 +5,22 @@ use adamantine_app::characters::LibraryEntry;
 use adamantine_app::message_header::role_name;
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::session::Role;
-use gpui::{AnyElement, AppContext as _, Context, Div, Entity, Window, div, prelude::*, px};
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui::{
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, Window, div, prelude::*, px,
+};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library,
-    PICTURE_ERROR_SELECTOR, chat_count_label,
+    CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library, PICTURE_ERROR_SELECTOR,
+    usage_label,
 };
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::markdown::prepare;
-use crate::portrait::PortraitId;
+use crate::portrait::{Face, PortraitId};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -33,8 +34,8 @@ impl CardKind {
     /// The heading over the text the detail panel shows of a card, as the card's editor names it.
     pub(crate) fn text_heading(self) -> &'static str {
         match self {
-            Self::Character => "ABOUT",
-            Self::Persona => "DESCRIPTION",
+            Self::Character => "About",
+            Self::Persona => "Description",
         }
     }
 
@@ -117,21 +118,6 @@ impl Library {
         )
     }
 
-    /// The way out of the details shown as a view of their own.
-    pub(super) fn detail_back(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        // The row keeps the button at its own width in a panel that stretches what it stacks.
-        h_flex().child(marked(
-            BACK_SELECTOR,
-            Button::new("library-back")
-                .ghost()
-                .label("Back")
-                .track_focus(&self.back_focus)
-                .on_click(cx.listener(|library, _, window, cx| {
-                    library.close_detail_view(window, cx);
-                })),
-        ))
-    }
-
     /// The details of the card at the cursor, `entry` of `kind`.
     pub(super) fn card_details(
         &self,
@@ -164,7 +150,7 @@ impl Library {
             .into_any_element(),
         );
         if let Some(message) = &self.detail_text.first_message {
-            contents.push(section_label("FIRST MESSAGE", cx).into_any_element());
+            contents.push(section_label("First message", cx).into_any_element());
             contents.push(
                 detail_panel::markdown_text(message, &code_copy, window, cx)
                     .debug_selector(|| FIRST_MESSAGE_SELECTOR.to_owned())
@@ -180,34 +166,29 @@ impl Library {
         let chats = div()
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
-            .child(chat_count_label(entry.chat_count));
-        let theme = cx.theme();
-        // The panel is filled with the secondary button's own colour in the dark theme, so the
-        // button takes the window's background, which stands apart from the panel in both.
-        let fill = ButtonCustomVariant::new(cx)
-            .color(theme.background)
-            .foreground(theme.foreground)
-            .hover(theme.secondary_hover)
-            .active(theme.secondary_active);
+            .child(usage_label(entry.chat_count as usize));
+        let change_picture = labelled_button(
+            CHANGE_PICTURE_SELECTOR,
+            Some(IconName::Image),
+            "Change picture\u{2026}",
+            None,
+        );
         let change_picture = h_flex().child(
-            labelled_button(
-                CHANGE_PICTURE_SELECTOR,
-                Some(IconName::Image),
-                "Change picture",
-                None,
-            )
-            .custom(fill)
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.input)
-            .disabled(self.changing_picture)
-            .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
+            detail_panel::button_look(change_picture, cx)
+                .disabled(self.changing_picture)
+                // The second click of a double click on a card can land here.
+                .on_click(cx.listener(|library, click: &ClickEvent, _, cx| {
+                    if click.click_count() <= 1 {
+                        library.change_picture(cx);
+                    }
+                })),
         );
         detail_panel::identity(
             IDENTITY,
             &entry.name,
-            picture,
+            Face::Of(picture),
             vec![chats.into_any_element(), change_picture.into_any_element()],
+            cx,
         )
         .items_start()
     }

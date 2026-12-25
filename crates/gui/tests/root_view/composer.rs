@@ -1,16 +1,19 @@
 //! The composer card: Send, its hint and placeholder, the writing status line and layout.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_core::config::{Config, ThemeChoice};
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
-    NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_CANCEL_SELECTOR,
+    COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
+    DRAFT_BODY_SELECTOR, MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR,
+    RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNANSWERED_SELECTOR,
+    WRITING_STATUS_SELECTOR, edit_selector, message_selector, previous_selector,
 };
 use adamantine_gui::composer_chips::{
     CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
@@ -18,9 +21,10 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
+use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
-use gpui_component::Theme;
+use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -89,11 +93,11 @@ async fn send_is_disabled_while_the_draft_is_empty_or_only_whitespace(cx: &mut T
     );
 }
 
-const ENTER_SENDS_HINT: &str = "Enter to send \u{b7} Shift+Enter for a new line";
+const ENTER_SENDS_HINT: &str = "Enter to send, Shift+Enter for a new line";
 const MODIFIER_ENTER_SENDS_HINT: &str = if cfg!(target_os = "macos") {
-    "Cmd+Enter to send \u{b7} Enter for a new line"
+    "Cmd+Enter to send, Enter for a new line"
 } else {
-    "Ctrl+Enter to send \u{b7} Enter for a new line"
+    "Ctrl+Enter to send, Enter for a new line"
 };
 
 #[gpui::test]
@@ -123,8 +127,6 @@ async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext
     assert_eq!(send_hint(&view, &visual), MODIFIER_ENTER_SENDS_HINT);
 }
 
-const COMPOSER_HINTS: &str = "   / commands  \u{b7}  @ mention";
-
 #[gpui::test]
 async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -133,7 +135,7 @@ async fn the_composer_placeholder_names_the_sessions_character(cx: &mut TestAppC
 
     assert_eq!(
         composer_placeholder(&view, &visual),
-        format!("Message Ada Lovelace\u{2026}{COMPOSER_HINTS}")
+        "Message Ada Lovelace, or / for commands"
     );
 }
 
@@ -145,7 +147,10 @@ async fn the_composer_placeholder_names_no_one_in_a_chat_without_a_character(
     let (startup, _) = startup_with_roles(&[]);
     let (view, visual) = open_visual_app_with(cx, startup);
 
-    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+    assert_eq!(
+        composer_placeholder(&view, &visual),
+        "Message, or / for commands"
+    );
 }
 
 #[gpui::test]
@@ -158,7 +163,10 @@ async fn the_composer_placeholder_names_no_one_in_a_group_chat(cx: &mut TestAppC
     );
     let (view, visual) = open_visual_app_with(cx, startup);
 
-    assert_eq!(composer_placeholder(&view, &visual), "Message\u{2026}");
+    assert_eq!(
+        composer_placeholder(&view, &visual),
+        "Message, or @ to choose who replies"
+    );
 }
 
 #[gpui::test]
@@ -192,7 +200,7 @@ async fn the_placeholder_ends_inside_the_field_and_its_hints_are_not_the_fields_
 }
 
 #[gpui::test]
-async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_height(
+async fn with_no_session_open_there_are_no_chips_and_the_footer_keeps_its_size(
     cx: &mut TestAppContext,
 ) {
     for (width, height) in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
@@ -201,8 +209,7 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         visual.simulate_resize(size(px(width), px(height)));
         draw_again(&mut visual);
         let around = |visual: &mut VisualTestContext| {
-            [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
-                .map(|selector| bounds_of(visual, selector))
+            [SEND_SELECTOR, SEND_HINT_SELECTOR].map(|selector| bounds_of(visual, selector).size)
         };
         let empty = around(&mut visual);
 
@@ -215,20 +222,12 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         }
         assert_eq!(context_strip(&view, &visual), None);
         assert!(rendered(&mut visual, NO_SESSION_SELECTOR).is_some());
-        new_blank_chat(&mut visual);
+        new_blank_chat(&view, &mut visual);
 
         assert!(context_strip(&view, &visual).is_some());
         assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
         assert_eq!(around(&mut visual), empty);
     }
-
-    let _data_dir = isolated_data_dir();
-    let startup = plaintext_startup();
-    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
-        .expect("config.toml is writable");
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    assert!(rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
 }
 
 /// Opens the chat of a session whose character is Ada, sends a message and leaves the reply
@@ -286,6 +285,12 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
     assert_eq!(
         drawn_writing_status(&view, &visual).as_deref(),
         Some("Ada Lovelace is writing\u{2026} 13s")
+    );
+    visual.executor().advance_clock(Duration::from_secs(112));
+    visual.run_until_parked();
+    assert_eq!(
+        drawn_writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 2m 5s")
     );
 
     visual.simulate_keystrokes("escape");
@@ -396,10 +401,10 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
         for (chip, heading) in [
             (
                 adamantine_gui::chat_view::CHOOSE_CHARACTER_SELECTOR,
-                "CHARACTER",
+                "Character",
             ),
-            (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
-            (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS SESSION"),
+            (SAMPLING_CHIP_SELECTOR, "Sampling preset"),
+            (WORLD_BOOKS_CHIP_SELECTOR, "World books in this session"),
         ] {
             let trigger = rendered(&mut visual, chip).expect("the chip renders");
             click(&mut visual, chip);
@@ -431,7 +436,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
                     "{chip} in {window:?}: {part:?} leaves {menu:?}"
                 );
             }
-            if window.width == px(1200.) && heading != "CHARACTER" {
+            if window.width == px(1200.) && heading != "Character" {
                 // The heading ends one border and one padding inside the menu.
                 // Layout snaps the popover to whole pixels and not the chip under it.
                 let gap = trigger.right() - heading_bounds.right() - px(5.);
@@ -493,6 +498,398 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
     assert_eq!(send.size, size(px(32.), px(32.)));
     assert_eq!(card.right() - send.right(), px(9.));
     assert_eq!(card.bottom() - send.bottom(), px(9.));
+}
+
+#[gpui::test]
+async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take(
+    cx: &mut TestAppContext,
+) {
+    a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(cx, NARROWEST);
+}
+
+fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![
+            phase(&[]),
+            phase(&["plan"]),
+            phase(&["\n</think>\n\n", "Done."]),
+        ],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let config = Config {
+        api_url: Some(stream.api_url.clone()),
+        ..reasoning_config()
+    };
+    adamantine_config::save(&config).expect("config is saved");
+    let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    resize(&mut visual, window);
+    type_message(&mut visual, "Why?");
+    press_enter(&mut visual);
+    let drawn = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, cx| chat.rendered_draft_text(cx)).unwrap_or_default()
+    };
+    wait_until(&mut visual, |visual| {
+        drawn(&view, visual).trim_end() == "..."
+    });
+    let waiting = bounds_of(&mut visual, DRAFT_BODY_SELECTOR).size;
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.reasoning().contains("plan"))
+    });
+    visual.executor().advance_clock(Duration::from_secs(9));
+    visual.run_until_parked();
+
+    assert_eq!(drawn(&view, &visual).trim_matches([' ', '\n']), "\u{a0}");
+    assert_eq!(bounds_of(&mut visual, DRAFT_BODY_SELECTOR).size, waiting);
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is thinking\u{2026} 9s")
+    );
+
+    stream.release();
+    wait_until(&mut visual, |visual| {
+        draft(&view, visual).is_some_and(|text| text.trim() == "Done.")
+    });
+
+    assert_eq!(
+        writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 9s")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
+async fn a_message_left_without_a_reply_offers_retry_over_the_composer(cx: &mut TestAppContext) {
+    a_message_left_without_a_reply_offers_retry_over_the_composer_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_message_left_without_a_reply_offers_retry_over_the_composer_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_message_left_without_a_reply_offers_retry_over_the_composer_at(cx, NARROWEST);
+}
+
+fn a_message_left_without_a_reply_offers_retry_over_the_composer_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    // As a session opened after a restart is.
+    let long = "Words that fill the list. ".repeat(60);
+    let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[(Role::User, &long)]);
+    resize(&mut visual, window);
+    draw_again(&mut visual);
+
+    let line = bounds_of(&mut visual, UNANSWERED_SELECTOR);
+    let text = body_text_bounds(&mut visual, 0);
+    assert_eq!(line.size.height, px(36.));
+    assert!(line.top() >= text.bottom(), "{line:?} covers {text:?}");
+    assert_eq!(rendered(&mut visual, CHAT_ERROR_SELECTOR), None);
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Answered.");
+
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    wait_until(&mut visual, |_| stored_messages(&id).len() == 2);
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_retry_that_is_refused_is_offered_again_beside_the_reason(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[(Role::User, "Hello")]);
+    let path = adamantine_config::config_path();
+    let config = std::fs::read_to_string(&path).expect("config.toml is readable");
+    std::fs::write(&path, "tls_skip_verify = nope\n").expect("config.toml is writable");
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let reason = chat_error(&view, &visual).expect("the reason is shown");
+    assert!(reason.contains("config.toml"), "{reason}");
+    std::fs::write(&path, config).expect("config.toml is writable");
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Answered.");
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+/// The line that says there is no reply stands only where Retry is the thing left to do.
+#[gpui::test]
+async fn the_no_reply_line_gives_way_to_an_edit_the_speaker_question_and_a_branch_move(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let directed = GroupSetup {
+        mode: ChatMode::Directed,
+        ..GroupSetup::default()
+    };
+    let messages = [
+        (Role::User, None, "Hi"),
+        (Role::Assistant, Some(ADA), "Hello"),
+        (Role::User, None, "Go"),
+    ];
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &stream.api_url,
+        directed,
+        &messages,
+        None,
+    );
+    let shown = |visual: &mut VisualTestContext| {
+        draw_again(visual);
+        rendered(visual, UNANSWERED_SELECTOR).is_some()
+    };
+    let asks_who = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, _| chat.who_speaks_next().is_some())
+    };
+    assert!(shown(&mut visual), "to begin with");
+
+    hover(&mut visual, leak(message_selector(2)));
+    click(&mut visual, leak(edit_selector(2)));
+    assert!(!shown(&mut visual), "while the message is edited");
+    click(&mut visual, COMPOSER_EDIT_CANCEL_SELECTOR);
+    assert!(shown(&mut visual), "the edit cancelled");
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_until(&mut visual, |visual| asks_who(&view, visual));
+    assert!(!shown(&mut visual), "while who speaks next is asked");
+    // Typing a message puts the question away.
+    type_message(&mut visual, "Never mind");
+    assert!(!asks_who(&view, &visual));
+    assert!(shown(&mut visual), "the question put away");
+
+    // A second version of the last message, to move between.
+    hover(&mut visual, leak(message_selector(2)));
+    click(&mut visual, leak(edit_selector(2)));
+    type_message(&mut visual, " again");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| asks_who(&view, visual));
+    type_message(&mut visual, " again");
+    assert!(shown(&mut visual), "on the second version");
+
+    let held = hold_write_lock();
+    hover(&mut visual, leak(message_selector(2)));
+    click_unsettled(&mut visual, leak(previous_selector(2)));
+    assert!(!shown(&mut visual), "while the branch moves");
+    store_what_waits(held, &mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.messages()[2].text == "Go")
+    });
+    assert!(shown(&mut visual), "on the branch moved to");
+}
+
+#[gpui::test]
+async fn the_no_reply_line_needs_a_connection(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Chat", 1)]);
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, leak(row_selector(&ids[0])));
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| !chat.messages().is_empty())
+    });
+    draw_again(&mut visual);
+
+    assert!(send_unavailable(&view, &visual).is_some());
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+}
+
+#[gpui::test]
+async fn a_reply_stopped_before_it_said_anything_leaves_retry_behind(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    visual.run_until_parked();
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
+
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
+    draw_again(&mut visual);
+
+    assert!(rendered(&mut visual, UNANSWERED_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn only_a_send_that_works_has_the_primary_fill(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    let fill = |visual: &mut VisualTestContext| {
+        draw_again(visual);
+        let bounds = bounds_of(visual, SEND_SELECTOR);
+        fill_of(visual, bounds)
+    };
+    let (primary, quiet) = visual.update(|_, cx| (cx.theme().button_primary, cx.theme().secondary));
+
+    assert_eq!(fill(&mut visual), Some(quiet.into()));
+
+    type_message(&mut visual, "Hi");
+    assert_eq!(fill(&mut visual), Some(primary.into()));
+}
+
+#[gpui::test]
+async fn the_edit_line_floats_over_the_end_of_the_list_and_moves_no_message(
+    cx: &mut TestAppContext,
+) {
+    let long = "Words that fill the list. ".repeat(60);
+    for window in [NARROWEST, WIDE] {
+        let _data_dir = isolated_data_dir();
+        let messages = [
+            (Role::User, "Hi"),
+            (Role::Assistant, long.as_str()),
+            (Role::User, "Go"),
+        ];
+        let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+        resize(&mut visual, window);
+        draw_again(&mut visual);
+        let places = |visual: &mut VisualTestContext| {
+            draw_again(visual);
+            (
+                bounds_of(visual, MESSAGE_LIST_SELECTOR),
+                body_text_bounds(visual, 1),
+                body_text_bounds(visual, 2),
+            )
+        };
+        hover(&mut visual, leak(message_selector(2)));
+        let before = places(&mut visual);
+
+        click(&mut visual, leak(edit_selector(2)));
+
+        assert_eq!(places(&mut visual), before, "{window:?}");
+        let line = bounds_of(&mut visual, COMPOSER_EDIT_SELECTOR);
+        let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+        let (list, ..) = before;
+        assert!(line.bottom() <= card.top(), "{window:?} {line:?} {card:?}");
+        assert!(line.top() >= list.bottom() - px(24.), "{window:?} {line:?}");
+
+        click(&mut visual, COMPOSER_EDIT_CANCEL_SELECTOR);
+        assert_eq!(places(&mut visual), before, "{window:?} cancelled");
+    }
+}
+
+#[gpui::test]
+async fn the_edit_line_stands_under_the_status_line_and_the_failure_line(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    cx.executor().allow_parking();
+    for window in [NARROWEST, WIDE] {
+        let stream = ScriptedStream::failing(&runtime, vec![phase(&["Once"])]);
+        let _data_dir = isolated_data_dir();
+        let messages = [(Role::User, "Hi"), (Role::Assistant, "Hello")];
+        let (view, mut visual, _) = open_chat(cx, &stream.api_url, &messages);
+        resize(&mut visual, window);
+        type_message(&mut visual, "Go");
+        press_enter(&mut visual);
+        wait_for_draft(&view, &mut visual, "Once");
+        focus_message(&mut visual, 0);
+        click(&mut visual, leak(edit_selector(0)));
+
+        let edit = bounds_of(&mut visual, COMPOSER_EDIT_SELECTOR);
+        let status = bounds_of(&mut visual, WRITING_STATUS_SELECTOR);
+        assert!(
+            status.bottom() <= edit.top(),
+            "{window:?} {status:?} {edit:?}"
+        );
+
+        stream.release();
+        wait_for_idle_chat(&view, &mut visual);
+        draw_again(&mut visual);
+        let edit = bounds_of(&mut visual, COMPOSER_EDIT_SELECTOR);
+        let failure = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+        assert!(
+            failure.bottom() <= edit.top(),
+            "{window:?} {failure:?} {edit:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_clock_starts_again_for_each_speaker_of_a_group(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "A1");
+    visual.executor().advance_clock(Duration::from_secs(11));
+    visual.run_until_parked();
+    assert_eq!(
+        writing_status(&view, &visual),
+        Some(format!("{ADA} is writing\u{2026} 11s"))
+    );
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let _observing = visual.update(|_, cx| {
+        let seen = seen.clone();
+        cx.observe(&chat, move |chat, cx| {
+            seen.borrow_mut().extend(chat.read(cx).writing_status(cx));
+        })
+    });
+    replies.release();
+    wait_for_draft(&view, &mut visual, "B1");
+
+    assert_eq!(
+        writing_status(&view, &visual),
+        Some(format!("{BOB} is writing\u{2026} 0s"))
+    );
+    let choosing: Vec<String> = seen
+        .take()
+        .into_iter()
+        .filter(|status| status.starts_with("Choosing"))
+        .collect();
+    assert!(!choosing.is_empty());
+    assert!(
+        choosing
+            .iter()
+            .all(|status| status == "Choosing who speaks\u{2026} 0s"),
+        "{choosing:?}"
+    );
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 fn caret_drawn(visual: &mut VisualTestContext) -> bool {

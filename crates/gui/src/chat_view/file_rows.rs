@@ -24,9 +24,7 @@ use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// What a "File" row is called, in its label line and to a screen reader.
-pub(super) const FILE_ROW_LABEL: &str = "File";
-/// What separates the parts of a file's description on its thumbnail, its chip and the viewer.
-pub(super) const SEPARATOR: &str = "\u{b7}";
+pub(super) const FILE_ROW_LABEL: &str = "Attachments";
 const CHIP_HEIGHT: Pixels = px(22.);
 const CHIP_PADDING_X: Pixels = px(6.);
 const CHIP_GAP: Pixels = px(4.);
@@ -35,7 +33,7 @@ const CHIP_MAX_WIDTH: Pixels = px(240.);
 
 /// A file of `size` bytes as its thumbnail and the viewer describe it: its size, then `detail`.
 pub(super) fn sized(size: usize, detail: &str) -> String {
-    format!("{} {SEPARATOR} {detail}", format_size(size as u64))
+    format!("{}, {detail}", format_size(size as u64))
 }
 
 /// A file's count of `tokens`, as its thumbnail and the viewer read it.
@@ -46,6 +44,11 @@ pub(crate) fn token_count(tokens: usize) -> String {
 /// Names chip `chip` of message row `index`.
 pub fn attachment_chip_selector(index: usize, chip: usize) -> String {
     format!("chat-message-{index}-file-{chip}")
+}
+
+/// Names the size on chip `chip` of message row `index`.
+pub fn attachment_chip_size_selector(index: usize, chip: usize) -> String {
+    format!("chat-message-{index}-file-{chip}-size")
 }
 
 /// A file attached to a message, as its chip shows it.
@@ -86,13 +89,9 @@ impl AttachedFile {
         })
     }
 
-    /// What its chip reads: the name and the size.
+    /// What a screen reader calls its chip, which shows the two apart: "name, size".
     pub fn label(&self) -> String {
-        format!(
-            "{} {SEPARATOR} {}",
-            self.name,
-            format_size(self.size as u64)
-        )
+        format!("{}, {}", self.name, format_size(self.size as u64))
     }
 }
 
@@ -128,13 +127,6 @@ impl ChatMessage {
     /// Whether this is the "File" row of a run of file snapshots with no user message after it.
     pub fn is_file_row(&self) -> bool {
         self.role == Role::System && !self.attachments.is_empty()
-    }
-
-    /// How many stored messages this row stands for: its file snapshots, and the message itself
-    /// unless it is a "File" row, which is only its snapshots.
-    pub(super) fn stored_count(&self) -> usize {
-        let message = usize::from(!self.is_file_row());
-        self.attachments.len() + message
     }
 }
 
@@ -189,6 +181,8 @@ impl ChatView {
                     }))
                     .h(CHIP_HEIGHT)
                     .max_w(CHIP_MAX_WIDTH)
+                    // Narrower than its name where the row's column is.
+                    .min_w_0()
                     .px(CHIP_PADDING_X)
                     .gap(CHIP_GAP)
                     .items_center()
@@ -197,7 +191,20 @@ impl ChatView {
                     .text_size(SECONDARY_SIZE)
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(IconName::FileText).with_size(CHIP_ICON_SIZE))
-                    .child(div().min_w_0().truncate().child(label))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .child(SharedString::from(file.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .debug_selector(|| attachment_chip_size_selector(index, chip))
+                            .child(format_size(file.size as u64)),
+                    )
             }))
     }
 

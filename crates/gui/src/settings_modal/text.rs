@@ -4,13 +4,16 @@
 use adamantine_app::settings::{
     NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
 };
-use adamantine_core::config::AuthKind;
+use adamantine_core::config::{AuthKind, ChatWidth, ServerTemplateMatch, ThemeChoice};
+use adamantine_core::preset::PresetKind;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString,
     Styled, Subscription, Window, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use uuid::Uuid;
 
+use super::catalog::sentence_case;
 use super::field::Field;
 use super::rows::CONTROL_HEIGHT;
 use super::{Row, SUMMARY_API_URL_SELECTOR, SettingsModal, number_selector, prompt_selector};
@@ -106,10 +109,80 @@ impl TextSetting {
 
 /// Why a change was refused, naming the setting by the title of its row.
 pub(super) fn refusal_text(refusal: &SettingRefusal) -> String {
+    format!("{} {refusal}", refused_title(refusal))
+}
+
+/// The title of the row of the refused setting.
+fn refused_title(refusal: &SettingRefusal) -> &'static str {
     // Only a setting typed as text is ever refused.
-    let setting = TextSetting::all().find(|setting| setting.name() == refusal.field());
-    let title = setting.map_or(refusal.field(), |setting| setting.row().title());
-    format!("{title} {refusal}")
+    setting_title(refusal.field())
+}
+
+/// The title of the row of the setting called `name`, or `name` for one that has no row.
+fn setting_title(name: &'static str) -> &'static str {
+    let typed = TextSetting::all().map(|setting| (setting.name(), setting.row()));
+    let chosen = chosen_settings().map(|(change, row)| (change.field(), row));
+    let mut settings = typed.chain(chosen);
+    let found = settings.find(|(field, _)| *field == name);
+    found.map_or(name, |(_, row)| row.title())
+}
+
+/// Each setting that is switched or picked rather than typed, as a change of it, with its row.
+fn chosen_settings() -> impl Iterator<Item = (SettingChange, Row)> {
+    let presets = [
+        PresetKind::Instruct,
+        PresetKind::Context,
+        PresetKind::Reasoning,
+    ];
+    let presets = presets.map(|kind| {
+        (
+            SettingChange::DefaultPreset(kind, Uuid::nil()),
+            Row::DefaultPreset(kind),
+        )
+    });
+    [
+        (SettingChange::TlsSkipVerify(false), Row::TlsSkipVerify),
+        (SettingChange::AuthKind(AuthKind::None), Row::Authentication),
+        (SettingChange::SendWithEnter(false), Row::SendWithEnter),
+        (SettingChange::ShowThinking(false), Row::ShowThinking),
+        (SettingChange::Theme(ThemeChoice::Default), Row::Theme),
+        (SettingChange::ChatWidth(ChatWidth::Medium), Row::ChatWidth),
+        (SettingChange::DefaultPersona(None), Row::DefaultPersona),
+        (
+            SettingChange::ServerTemplateMatch(ServerTemplateMatch::Ask),
+            Row::ServerTemplateMatch,
+        ),
+        (SettingChange::BackupsEnabled(false), Row::BackupsEnabled),
+        (SettingChange::FilesEnabled(false), Row::FilesEnabled),
+        (
+            SettingChange::CondensingEnabled(false),
+            Row::CondensingEnabled,
+        ),
+    ]
+    .into_iter()
+    .chain(presets)
+}
+
+/// A refused text, as said where the row of its input is in view and where it is not.
+#[derive(Clone)]
+pub(super) struct Refusal {
+    /// With the row's title and the typed text, for where the message stands alone.
+    pub(super) full: SharedString,
+    /// Without either, both of which the row shows beside it.
+    pub(super) in_row: SharedString,
+    /// What the row's line reads out, which does not read the title above it along.
+    pub(super) spoken: SharedString,
+}
+
+impl Refusal {
+    pub(super) fn of(refusal: &SettingRefusal) -> Self {
+        let requirement = refusal.requirement();
+        Self {
+            full: refusal_text(refusal).into(),
+            in_row: sentence_case(&requirement).into(),
+            spoken: format!("{} {requirement}", refused_title(refusal)).into(),
+        }
+    }
 }
 
 /// Why a write of settings left something unsaved, naming each refused setting by its title.
@@ -120,6 +193,34 @@ pub(crate) fn write_failure_text(error: &anyhow::Error) -> String {
             texts.join("; ")
         }
         Some(SettingsWriteError::Config(_)) | None => format!("{error:#}"),
+    }
+}
+
+/// [`write_failure_text`] for where the settings asked for are not on screen: it names each of
+/// `asked` also when the failure is of the whole write.
+pub(crate) fn unsaved_report(asked: &[&'static str], error: &anyhow::Error) -> String {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(_)) => write_failure_text(error),
+        Some(SettingsWriteError::Config(_)) | None => {
+            let names: Vec<_> = asked.iter().map(|name| setting_title(name)).collect();
+            format!("{}: {}", names.join(", "), write_failure_text(error))
+        }
+    }
+}
+
+/// Why a write that failed with `error` keeps the action of `row` from starting, or `None` when
+/// it only refused settings that the action does not read.
+pub(crate) fn blocking_text(error: &anyhow::Error, row: Row) -> Option<String> {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => {
+            let texts: Vec<_> = refusals
+                .iter()
+                .filter(|refusal| row.reads(refusal.field()))
+                .map(refusal_text)
+                .collect();
+            (!texts.is_empty()).then(|| texts.join("; "))
+        }
+        Some(SettingsWriteError::Config(_)) | None => Some(write_failure_text(error)),
     }
 }
 
@@ -139,7 +240,7 @@ pub(super) struct TextEntry {
     /// settings.
     pub(super) typed: bool,
     /// Why the text last committed was refused, until text is committed again.
-    pub(super) refusal: Option<SharedString>,
+    pub(super) refusal: Option<Refusal>,
     _events: Subscription,
 }
 
@@ -155,7 +256,11 @@ impl TextEntry {
             TextSetting::Prompt(_) => {
                 let state = cx.new(|cx| TextareaState::new(window, cx));
                 let events = cx.subscribe(&state, move |view, _, event, cx| match event {
-                    InputEvent::Change => view.entry_mut(setting).typed = true,
+                    InputEvent::Change => {
+                        view.entry_mut(setting).typed = true;
+                        // "Reset to default" is greyed by what the area holds.
+                        cx.notify();
+                    }
                     InputEvent::Blur => view.commit(setting, cx),
                     InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 });

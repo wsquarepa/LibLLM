@@ -68,9 +68,17 @@ pub(crate) fn file_drop_layer(dropped: impl Fn(&mut Window, &mut App) + 'static)
 /// Covers its positioned parent. It has no hitbox, so the drop still reaches what lies under it.
 pub(crate) fn drop_overlay(action: DropAction, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (selector, label) = match action {
-        DropAction::Import => (IMPORT_DROP_OVERLAY_SELECTOR, "Drop to import"),
-        DropAction::Attach => (ATTACH_DROP_OVERLAY_SELECTOR, "Drop to attach"),
+    let (selector, label_selector, label) = match action {
+        DropAction::Import => (
+            IMPORT_DROP_OVERLAY_SELECTOR,
+            "import-drop-label",
+            "Drop to import",
+        ),
+        DropAction::Attach => (
+            ATTACH_DROP_OVERLAY_SELECTOR,
+            "attach-drop-label",
+            "Drop to attach",
+        ),
     };
     div()
         .id(selector)
@@ -87,10 +95,14 @@ pub(crate) fn drop_overlay(action: DropAction, cx: &App) -> Stateful<Div> {
         .border_color(theme.ring)
         .child(
             div()
+                .debug_selector(|| label_selector.to_owned())
                 .px_4()
                 .py_2()
                 .rounded(theme.radius_lg)
                 .bg(theme.background)
+                // The dimmed page behind can have the box's own colour.
+                .border_1()
+                .border_color(theme.ring)
                 .text_size(HEADING_SIZE)
                 .font_semibold()
                 .child(label),

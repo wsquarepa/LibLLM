@@ -6,13 +6,12 @@
 
 use adamantine_app::attachments::Attachment;
 use adamantine_core::files::check_message_total;
+use adamantine_core::text::format_size;
 use gpui::{FocusHandle, SharedString, Task};
 
-use super::file_rows::{AttachedFile, SEPARATOR, sized, token_count};
+use super::file_rows::{AttachedFile, token_count};
 
 const READING: &str = "Reading\u{2026}";
-/// What a thumbnail says in place of the count of a kept file that could not be counted.
-const NOT_COUNTED: &str = "tokens not counted";
 
 /// What a read of one file came to: the attachment, or the refusal to show.
 pub(super) type ReadOutcome = Result<Attachment, String>;
@@ -58,19 +57,23 @@ impl PendingEntry {
         }
     }
 
-    /// What the thumbnail reads: the file's name, then its extracted size and token count, or
-    /// that it is still being read.
+    /// What the thumbnail reads after the name: the file's extracted size and then its token
+    /// count, when that is known, or that the file is still being read.
+    pub(super) fn details(&self) -> (String, Option<String>) {
+        match &self.state {
+            EntryState::Reading { .. } | EntryState::Waiting(_) => (READING.to_owned(), None),
+            EntryState::Read(attachment) => (
+                format_size(attachment.byte_size() as u64),
+                attachment.tokens().map(token_count),
+            ),
+        }
+    }
+
+    /// The name and [`Self::details`] as one line, which the thumbnail is called.
     pub(super) fn label(&self) -> String {
-        let state = match &self.state {
-            EntryState::Reading { .. } | EntryState::Waiting(_) => READING.to_owned(),
-            EntryState::Read(attachment) => {
-                let tokens = attachment
-                    .tokens()
-                    .map_or_else(|| NOT_COUNTED.to_owned(), token_count);
-                sized(attachment.byte_size(), &tokens)
-            }
-        };
-        format!("{} {SEPARATOR} {state}", self.name())
+        let (size, tokens) = self.details();
+        let parts = [Some(self.name().to_owned()), Some(size), tokens];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -199,6 +202,13 @@ impl PendingAttachments {
 
     pub(super) fn clear_refusals(&mut self) {
         self.refusals.clear();
+    }
+
+    /// Drops the refusal at `index`, if there is still one there.
+    pub(super) fn dismiss_refusal(&mut self, index: usize) {
+        if index < self.refusals.len() {
+            self.refusals.remove(index);
+        }
     }
 
     /// Removes `thumbnail`, returning where it was, then decides the files that waited behind

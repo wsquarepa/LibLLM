@@ -18,7 +18,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::export_file::{ExportFile, WriteMode, export_file_name};
-use crate::message_header::MessageAuthors;
+use crate::message_header::{MessageAuthors, role_name};
 use crate::presets::PresetLibrary;
 use crate::prompt::global_worldbook_ids;
 use crate::regex_rules;
@@ -26,7 +26,7 @@ use crate::sessions_store::{SessionStoreError, open_session};
 use crate::worldbooks::applying_ids;
 
 /// The stem of the suggested file name of a Session whose title leaves none.
-const FALLBACK_STEM: &str = "Conversation";
+const FALLBACK_STEM: &str = "Session";
 
 /// A format a conversation is exported in. The menu item the user picks is the format, so no
 /// name is ever parsed into one.
@@ -87,16 +87,17 @@ pub enum ConversationExportError {
 /// Export-scope Regex rules rewrite each message their targets name, file snapshots excepted.
 /// Each message is then named and has its `{{char}}` and `{{user}}` filled exactly as the chat
 /// view names and fills it ([`MessageAuthors`]), so a Session without a Character card keeps its
-/// placeholders raw. The metadata names the live Character, the Persona and the World books that
+/// placeholders raw, except that a user without a Persona is "User" in a file, where the chat
+/// view says "You". The metadata names the live Character, the Persona and the World books that
 /// apply to the Session (the configuration's global ones, then its own), each by its current
 /// name; a group chat names its whole cast in cast order instead of one Character. A deleted
 /// Character, a Persona that no longer exists and a World book that no longer exists are left
-/// out. Each message the chat view draws faint under its "Not sent to the model" divider is
-/// marked condensed, even when the range ends above the last Summary. A reply with no recorded
-/// speaker in a group is the cast member at position 0. It names the instruct preset `config`
-/// chooses as the Template, and the reasoning preset it chooses splits the thinking. The Model is
-/// the Session's own, else `loaded_model`, which the caller passes only for the open Session,
-/// else none.
+/// out. Each message the chat view draws faint above its "Messages above are not sent to the
+/// model" line is marked condensed, even when the range ends above the last Summary. A reply
+/// with no recorded speaker in a group is the cast member at position 0. It names the instruct
+/// preset `config` chooses as the Template, and the reasoning preset it chooses splits the
+/// thinking. The Model is the Session's own, else `loaded_model`, which the caller passes only
+/// for the open Session, else none.
 ///
 /// Errors with [`ConversationExportError::EmptyBranchPath`] when the range holds no message,
 /// `MessageNotFound` for an `end` the Session does not have, and a session store or database
@@ -216,12 +217,13 @@ fn exported(
         Some(names) => names.fill(&ruled),
         None => ruled.into_owned(),
     };
+    let speaker = match (message.role, authors.persona_name()) {
+        (Role::User, None) => role_name(Role::User),
+        (role, _) => authors.author(role, message.speaker.as_ref()).name,
+    };
     ExportMessage {
         role: message.role,
-        speaker: authors
-            .author(message.role, message.speaker.as_ref())
-            .name
-            .to_owned(),
+        speaker: speaker.to_owned(),
         content,
         timestamp: message.timestamp.clone(),
         thought_seconds: message.thought_seconds,

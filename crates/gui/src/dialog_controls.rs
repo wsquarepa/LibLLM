@@ -8,18 +8,21 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, ScrollHandle, SharedString,
-    Size, Styled, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
+    ScrollHandle, SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
+
+use crate::open_dialogs;
+use crate::theme::{self, type_scale::HEADING_SIZE};
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
@@ -33,6 +36,8 @@ const BAR_PADDING_X: Pixels = px(16.);
 /// Centres the controls of a bar in its 56 px.
 const BAR_PADDING_Y: Pixels = px(12.);
 const BAR_GAP: Pixels = px(8.);
+const BAR_BORDER: Pixels = px(1.);
+const CRUMB_GAP: Pixels = px(4.);
 const COLUMN_GAP: Pixels = px(24.);
 const COLUMN_MIN_WIDTH: Pixels = px(340.);
 
@@ -81,10 +86,21 @@ pub(crate) fn dialog_size(minimum: Size<Pixels>, window: &Window, cx: &App) -> S
     )
 }
 
-/// Makes `dialog` the frame of a modal view of its own, `content`, which fills it: the size that
-/// [`dialog_size`] gives for `minimum`, unpadded and centred, shown at once, with no close button
-/// of its own, never closed by a click outside it, and leaving Enter to the focused control instead
-/// of closing.
+/// What dims a modal below another dialog. The toolkit has one dim for the window, which it draws
+/// under every dialog's surface.
+fn dim(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset(-DIALOG_BORDER)
+        .rounded(cx.theme().radius_lg)
+        .bg(cx.theme().overlay)
+}
+
+/// Makes `dialog`, which [`open_dialogs::open_dialog`] is building, the frame of a modal view of
+/// its own, `content`, which fills it: the size that [`dialog_size`] gives for `minimum`,
+/// unpadded and centred, shown at once, with no close button of its own, never closed by a click
+/// outside it, leaving Enter to the focused control instead of closing, and dimmed while another
+/// dialog is over it.
 pub(crate) fn modal_frame(
     dialog: Dialog,
     minimum: Size<Pixels>,
@@ -93,6 +109,8 @@ pub(crate) fn modal_frame(
     cx: &App,
 ) -> Dialog {
     let Size { width, height } = dialog_size(minimum, window, cx);
+    let modal = content.entity_id();
+    open_dialogs::modal_built(modal, cx);
     dialog
         .w(width)
         .h(height)
@@ -102,7 +120,13 @@ pub(crate) fn modal_frame(
         .overlay_closable(false)
         .close_button(false)
         .on_ok(|_, _, _| false)
-        .content(move |body, _, _| body.min_h_0().child(content.clone()))
+        .content(move |body, _, cx| {
+            let covered = open_dialogs::is_covered(modal, cx);
+            body.relative()
+                .min_h_0()
+                .child(content.clone())
+                .when(covered, |body| body.child(dim(cx)))
+        })
 }
 
 /// The room between a dialog's bars for one field or pane, which fills it and scrolls within
@@ -129,6 +153,48 @@ fn bar(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+/// The way back a dialog's view offers, the same in its header as in its footer.
+pub(crate) fn back_button(selector: &'static str) -> Button {
+    labelled_button(selector, Some(IconName::ArrowLeft), "Back", None).ghost()
+}
+
+/// Between the parts of the trail a [`breadcrumb`] shows.
+pub(crate) const TRAIL_SEPARATOR: &str = " / ";
+
+/// A header's title for a view inside a dialog's section: what leads to it, muted and the first
+/// to be cut short, then its own name. Named `selector` for headless tests and read out as one
+/// label.
+pub(crate) fn breadcrumb(
+    selector: &'static str,
+    leading: &[&str],
+    name: SharedString,
+    cx: &App,
+) -> Stateful<Div> {
+    h_flex()
+        .id(selector)
+        .debug_selector(|| selector.to_owned())
+        .role(Role::Label)
+        .aria_label(format!("{}, {name}", leading.join(", ")))
+        .min_w_0()
+        .gap(CRUMB_GAP)
+        .text_size(HEADING_SIZE)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{} /", leading.join(TRAIL_SEPARATOR))),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w_full()
+                .truncate()
+                .font_semibold()
+                .child(name),
+        )
+}
+
 /// The top of a dialog: `title` in the room that `close`, the button at the end, leaves it. A title
 /// too long for that is the one to be cut short.
 pub(crate) fn header_bar(title: impl IntoElement, close: impl IntoElement, cx: &App) -> Div {
@@ -148,6 +214,8 @@ pub(crate) fn footer_bar(
 ) -> Div {
     bar(cx)
         .border_t_1()
+        // As tall with no button as with one.
+        .min_h(CONTROL_SIZE + BAR_PADDING_Y * 2. + BAR_BORDER)
         .children(leading)
         .child(h_flex().flex_1().min_w_0().children(said))
         .children(buttons)
@@ -187,6 +255,25 @@ pub(crate) fn scroll_to(scroll: &ScrollHandle, within: Range<Pixels>) {
 pub(crate) fn scroll_to_drawn(scroll: &ScrollHandle, bounds: Bounds<Pixels>) {
     let top = scroll.bounds().top() + scroll.offset().y;
     scroll_to(scroll, bounds.top() - top..bounds.bottom() - top);
+}
+
+/// `element`, scrolled into view in `scroll` as it is drawn. `done` then has to have it drawn again
+/// at the new position, and without this.
+pub(crate) fn scrolled_into_view(
+    element: impl IntoElement,
+    scroll: &ScrollHandle,
+    done: impl Fn(&mut App) + Clone + 'static,
+) -> Div {
+    let scroll = scroll.clone();
+    v_flex()
+        .on_children_prepainted(move |drawn, window, cx| {
+            if let Some(place) = drawn.first() {
+                scroll_to_drawn(&scroll, *place);
+            }
+            let done = done.clone();
+            window.defer(cx, move |_, cx| done(cx));
+        })
+        .child(element)
 }
 
 /// A square button that holds only `icon`, named `name` for assistive technology. The caller adds
@@ -248,8 +335,51 @@ pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
         .accessibility_label("Close")
 }
 
-/// A search field with its icon, named `label` for a screen reader. The input's state holds the
-/// placeholder.
+/// The button that adds a row to a list of a draft. Its place decides its width, so the caller
+/// puts it in a row, where it is as wide as `label`.
+pub(crate) fn add_button(selector: &'static str, label: &'static str) -> Button {
+    labelled_button(selector, Some(IconName::Plus), label, None)
+}
+
+/// The button that takes a row out of a list of a draft, which only a save stores, so it is not the
+/// red of deleting something stored. `name` says which row to assistive technology.
+pub(crate) fn remove_button(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Button {
+    icon_button(id, IconName::Close, name)
+        .ghost()
+        .tooltip("Remove")
+}
+
+/// What a form worked out from its other fields, as text that takes the focus, to be selected and
+/// scrolled by keyboard, and takes no typing. It is drawn without an input's frame on the fill of
+/// read-only text, so it does not look editable, with the focus ring around it while it has the
+/// focus. `text` styles the field holding `result`, which is as tall as that leaves it.
+pub(crate) fn result_box(
+    result: &Entity<TextareaState>,
+    label: impl Into<SharedString>,
+    text: impl FnOnce(Textarea) -> Textarea,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = result.read(cx).focus_handle(cx).is_focused(window);
+    let field = Textarea::new(result)
+        .aria_label(label)
+        .appearance(false)
+        .readonly(true);
+    theme::focus_ring(div(), focused, cx)
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+        .child(text(field))
+}
+
+/// The label over or beside a field of a form. Every field's label is drawn with it, so fields of
+/// equal rank look alike.
+pub(crate) fn field_label(text: impl Into<SharedString>) -> Div {
+    div().text_sm().child(text.into())
+}
+
+/// A search field with its icon and a button that clears it, named `label` for a screen reader. The
+/// input's state holds the placeholder. Esc in a field that holds text clears it too; an empty
+/// field leaves the key to what is outside it.
 pub(crate) fn search_field<L: Into<SharedString>>(
     state: &Entity<InputState>,
     label: L,
@@ -259,12 +389,23 @@ pub(crate) fn search_field<L: Into<SharedString>>(
         .py_0()
         .text_base()
         .aria_label(label)
+        .cleanable(true)
         .prefix(
             Icon::new(IconName::Search)
                 .with_size(CONTROL_ICON_SIZE)
                 .text_color(cx.theme().muted_foreground),
         );
-    div().w_full().child(Styled::h(search, CONTROL_SIZE))
+    let cleared = state.clone();
+    div()
+        .w_full()
+        .capture_action(move |_: &Escape, window, cx| {
+            if cleared.read(cx).value().is_empty() {
+                return;
+            }
+            cleared.update(cx, |state, cx| state.clean(window, cx));
+            cx.stop_propagation();
+        })
+        .child(Styled::h(search, CONTROL_SIZE))
 }
 
 /// `slider`, which a press of the pointer moves without focusing it. The toolkit rings a focused

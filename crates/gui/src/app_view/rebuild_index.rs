@@ -10,22 +10,21 @@
 use std::path::Path;
 
 use adamantine_app::backup_rebuild::{
-    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex,
+    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex, SkippedFile,
 };
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Window};
-use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
 use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
-use super::closing::CloseProgress;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use super::work::run_blocking;
 use crate::confirm;
+use crate::open_dialogs::close_dialog;
 use crate::settings_modal::Row;
 
 const REBUILD_PROGRESS: &str = "Rebuilding the index";
@@ -90,7 +89,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_progress == CloseProgress::BackingUp {
+        if self.is_backing_up_to_close() {
             let report = rebuilt.keep_old();
             drop(operation);
             self.finish_rebuild(Ok(report), window, cx);
@@ -167,7 +166,7 @@ impl AppView {
             .as_ref()
             .map(|pending| pending.question)
         {
-            window.close_dialog_by_id(question, cx);
+            close_dialog(question, window, cx);
             self.keep_old_index(window, cx);
         }
     }
@@ -208,11 +207,11 @@ impl AppView {
                 }
             }
             Err(error) => RowReport::Failed {
-                title: "Rebuild index failed",
+                title: "Could not rebuild the backup index",
                 reason: format!("{error:#}"),
             },
         };
-        self.finish_row_operation(Place::Row(Row::RebuildIndex), report, window, cx);
+        self.finish_row_operation(Row::RebuildIndex, report, window, cx);
     }
 }
 
@@ -220,7 +219,7 @@ fn toast_title(end: &RebuildEnd) -> &'static str {
     match end {
         RebuildEnd::Saved { .. } => "The backup index was rebuilt",
         RebuildEnd::KeptOld { .. } => "The old backup index was kept",
-        RebuildEnd::Cancelled => "Rebuild index was cancelled",
+        RebuildEnd::Cancelled => "The index rebuild was cancelled",
     }
 }
 
@@ -245,12 +244,13 @@ fn replace_question(rebuilt: &RebuiltIndex) -> String {
              one, so that new backup points can be taken.{unreadable}"
         )
     };
-    if rebuilt.warnings().is_empty() {
+    let skipped: Vec<String> = rebuilt.warnings().iter().map(SkippedFile::listed).collect();
+    if skipped.is_empty() {
         consequence
     } else {
         format!(
             "{consequence}\n\nThese files stay in the backups folder:\n{}",
-            rebuilt.warnings().join("\n")
+            skipped.join("\n")
         )
     }
 }

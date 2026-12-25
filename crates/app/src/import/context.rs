@@ -11,13 +11,9 @@ pub(super) fn signature_matches(file: &FileContent<'_>) -> bool {
         .is_some_and(|object| object.contains_key("story_string"))
 }
 
-/// "story string, N variables", the count of the distinct variables the story
-/// string uses.
+/// "N variables", the count of the distinct variables the story string uses.
 pub(super) fn preview(preset: &ContextPreset) -> String {
-    format!(
-        "story string, {}",
-        counted(preset.variable_names().len(), "variable")
-    )
+    counted(preset.variable_names().len(), "variable")
 }
 
 /// Reads the preset from `object`, a file's top-level object or the master export's member.

@@ -1,6 +1,6 @@
 //! Replacing the live database with a plaintext `SQLite` copy, as Export database or
-//! `admc db dump` writes it (ADR-0003, ADR-0024). `admc db import` and Replace database from
-//! file… in the desktop app both go through [`replace_database`].
+//! `admc db dump` writes it (ADR-0003, ADR-0024). `admc db import` and Replace database in the
+//! desktop app both go through [`replace_database`].
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,33 @@ pub enum DatabaseReplaceError {
         #[source]
         source: io::Error,
     },
+}
+
+/// Why a file that was read is no copy that could replace the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotACopy {
+    /// `SQLite` does not take it for a database without a key: it is encrypted, as the safety
+    /// copy of an encrypted directory is, or it is no database at all.
+    EncryptedOrNoDatabase,
+    /// It opens and has no `schema_version` table.
+    NoSchemaVersion,
+}
+
+impl DatabaseReplaceError {
+    /// What the chosen file was found to be, when it was read and is no copy. `None` for a file
+    /// that could not be read, and for every other error.
+    pub fn not_a_copy(&self) -> Option<NotACopy> {
+        let Self::ReadCopyVersion { source, .. } = self else {
+            return None;
+        };
+        if source.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) {
+            return Some(NotACopy::EncryptedOrNoDatabase);
+        }
+        source
+            .to_string()
+            .contains("no such table: schema_version")
+            .then_some(NotACopy::NoSchemaVersion)
+    }
 }
 
 /// The copy is opened read-only, so a missing file is an error rather than a new empty database.
@@ -244,6 +271,35 @@ mod tests {
             })
             .expect("a persona is stored");
         path
+    }
+
+    #[test]
+    fn a_file_that_was_read_and_is_no_copy_is_told_from_one_that_could_not_be_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let text = dir.path().join("notes.md");
+        std::fs::write(&text, "not a database ".repeat(20)).expect("a text file");
+        let other = dir.path().join("other.db");
+        Connection::open(&other)
+            .and_then(|database| database.execute_batch("CREATE TABLE t (v TEXT);"))
+            .expect("another database");
+        let encrypted = dir.path().join("encrypted.db");
+        Connection::open(&encrypted)
+            .and_then(|database| {
+                database.execute_batch("PRAGMA key = 'secret'; CREATE TABLE t (v TEXT);")
+            })
+            .expect("an encrypted database");
+        let missing = dir.path().join("missing.db");
+
+        for (copy, expected) in [
+            (text, Some(NotACopy::EncryptedOrNoDatabase)),
+            (encrypted, Some(NotACopy::EncryptedOrNoDatabase)),
+            (other, Some(NotACopy::NoSchemaVersion)),
+            (missing, None),
+        ] {
+            let error = check_copy_version(&copy).expect_err("it cannot replace the database");
+
+            assert_eq!(error.not_a_copy(), expected, "{}", error_chain(&error));
+        }
     }
 
     fn replacement_files(data_dir: &Path) -> Vec<PathBuf> {

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Div, Entity, Subscription, Window, prelude::*};
-use gpui_component::button::Button;
+use gpui_component::dialog::DialogId;
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorForm, EditorId, LibraryEditor, Refusal};
@@ -12,16 +12,17 @@ use super::sampling_editor::PresetDraft;
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
 use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
-use crate::dialog_controls::room;
+use crate::dialog_controls::{TRAIL_SEPARATOR, back_button, room};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
+use crate::open_dialogs::is_open;
 use crate::settings_modal::Section;
 
 pub const EDITOR_BACK_SELECTOR: &str = "library-editor-back";
 pub const BREADCRUMB_SELECTOR: &str = "library-breadcrumb";
 
-/// The title of the toast about a draft that was not stored after its editor is gone, which it only
-/// is when the Library was closed under a running save: every way out of an editor waits for one.
+/// The title of the toast about a draft that was not stored after its editor is gone. That goes
+/// under a running save only with the Library, or when the user discards what was changed since.
 pub(crate) const DRAFT_NOT_SAVED: &str = "Could not save the draft";
 
 /// Where the user is going when they leave an editor.
@@ -83,40 +84,48 @@ pub(crate) enum EditorRefused {
     NotStored,
 }
 
-/// What an open editor waits for.
-enum Progress {
-    /// Nothing: the user works on the draft.
-    Editing,
-    /// The unsaved-changes guard, which asks what to do with the changed draft.
-    Asking,
-    /// The answer to a save, until which the editor stays open. The form goes on taking input:
-    /// what it holds beyond what was sent is an unsaved change once the save ends.
-    Saving {
-        /// Where to go once the draft is stored.
-        then: Leave,
-        /// The last way out asked for meanwhile, taken in place of `then`, and through the
-        /// unsaved-changes guard when the form still holds something to lose.
-        leaving: Option<Leave>,
-    },
+/// A save of the open editor's draft, until whose answer the editor stays open. The form goes on
+/// taking input: what it holds beyond what was sent is an unsaved change once the save ends.
+struct Saving {
+    sent: LibraryEvent,
+    /// Where to go once the draft is stored.
+    then: Leave,
+    /// The last way out asked for meanwhile, taken in place of `then`, and through the
+    /// unsaved-changes guard when the form still holds something to lose.
+    leaving: Option<Leave>,
+    /// Whether the user answered the guard already, with Save: what the form still holds is then
+    /// saved in turn on the way out that `leaving` is.
+    saves_rest: bool,
 }
 
 pub(super) struct OpenEditor {
     form: Box<dyn EditorForm>,
     arrival: Arrival,
     on_saved: Option<OnSaved>,
-    progress: Progress,
+    saving: Option<Saving>,
+    /// The last unsaved-changes guard that asked about the draft, which [`is_open`] says is up.
+    guard: Option<DialogId>,
     _subscription: Subscription,
 }
 
 impl OpenEditor {
     pub(super) fn saving(&self) -> bool {
-        matches!(self.progress, Progress::Saving { .. })
+        self.saving.is_some()
+    }
+
+    fn is_guarded(&self, window: &Window, cx: &mut App) -> bool {
+        self.guard.is_some_and(|guard| is_open(guard, window, cx))
     }
 
     /// Where Save, Cancel and Escape lead.
     fn finished(&self) -> Leave {
         self.arrival.finished()
     }
+}
+
+/// What the open editor's breadcrumb reads before the draft's name.
+fn editor_leading(editor: &OpenEditor) -> [&'static str; 2] {
+    ["Library", editor.form.kind().label()]
 }
 
 impl Library {
@@ -133,11 +142,9 @@ impl Library {
     /// The open editor's place in the Library, as its breadcrumb reads.
     pub fn breadcrumb(&self, cx: &App) -> Option<String> {
         let editor = self.editor.as_ref()?;
-        Some(format!(
-            "Library / {} / {}",
-            editor.form.kind().label(),
-            editor.form.head(cx).title()
-        ))
+        let [library, kind] = editor_leading(editor);
+        let title = editor.form.head(cx).title();
+        Some([library, kind, title].join(TRAIL_SEPARATOR))
     }
 
     /// Runs `open`, which a row asked for with [`LibraryEvent::OnceStored`]. An editor or import
@@ -176,7 +183,8 @@ impl Library {
             form: Box::new(form),
             arrival,
             on_saved: None,
-            progress: Progress::Editing,
+            saving: None,
+            guard: None,
             _subscription: subscription,
         });
         cx.notify();
@@ -252,17 +260,62 @@ impl Library {
     /// Whether the window closes once the save that runs has ended, unless that leaves something
     /// to save.
     pub(crate) fn saves_to_close_window(&self) -> bool {
-        self.editor.as_ref().is_some_and(|editor| {
-            matches!(
-                editor.progress,
-                Progress::Saving { then, leaving }
-                    if leaving.unwrap_or(then) == Leave::CloseWindow
-            )
-        })
+        self.editor
+            .as_ref()
+            .and_then(|editor| editor.saving.as_ref())
+            .is_some_and(|saving| saving.leaving.unwrap_or(saving.then) == Leave::CloseWindow)
+    }
+
+    /// Keeps the window open after the save that runs, which then leads where Save leads. Returns
+    /// whether the window was to close.
+    pub(crate) fn stay_open_after_save(&mut self) -> bool {
+        if !self.saves_to_close_window() {
+            return false;
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            let finished = editor.finished();
+            if let Some(saving) = &mut editor.saving {
+                saving.leaving = None;
+                saving.saves_rest = false;
+                if saving.then == Leave::CloseWindow {
+                    saving.then = finished;
+                }
+            }
+        }
+        true
+    }
+
+    /// Has the window close once the save that runs, if one still does, has ended.
+    pub(crate) fn close_window_after_save(&mut self) {
+        if let Some(saving) = self.editor.as_mut().and_then(|open| open.saving.as_mut()) {
+            saving.leaving = Some(Leave::CloseWindow);
+        }
+    }
+
+    /// Whether the unsaved-changes guard now asks about what the form holds beyond what the save
+    /// that runs was sent, which closing the window at once would lose. The window then stays open
+    /// after that save, unless the guard is answered with a way out.
+    pub(crate) fn asks_about_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let Some(saving) = &editor.saving else {
+            return false;
+        };
+        let holds_more = editor.form.waits_for_picture(cx)
+            || !editor
+                .form
+                .request(cx)
+                .is_ok_and(|request| request.stores_same_draft(&saving.sent));
+        if holds_more {
+            self.stay_open_after_save();
+            self.ask_to_leave(Leave::CloseWindow, window, cx);
+        }
+        holds_more
     }
 
     /// Leaves the editor for `leave`, asking first if the draft changed. While a save runs, it
-    /// is left once that ends.
+    /// is left once that ends. Does nothing while the unsaved-changes guard is open.
     pub(crate) fn request_leave(
         &mut self,
         leave: Leave,
@@ -272,28 +325,34 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        match &mut editor.progress {
-            Progress::Editing => {}
-            Progress::Asking => return,
-            Progress::Saving { leaving, .. } => {
-                *leaving = Some(leave);
-                return;
-            }
-        }
-        if !editor.form.is_dirty(cx) {
-            self.leave(leave, window, cx);
+        if editor.is_guarded(window, cx) {
             return;
         }
-        let name = editor.form.head(cx).title().to_owned();
+        if let Some(saving) = &mut editor.saving {
+            saving.leaving = Some(leave);
+            saving.saves_rest = false;
+        } else if editor.form.is_dirty(cx) {
+            self.ask_to_leave(leave, window, cx);
+        } else {
+            self.leave(leave, window, cx);
+        }
+    }
+
+    /// Opens the unsaved-changes guard on the way to `leave`.
+    fn ask_to_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         let library = cx.weak_entity();
-        editor.progress = Progress::Asking;
-        confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let name = editor.form.head(cx).title().to_owned();
+        let guard = confirm::unsaved_changes(&name, window, cx, move |choice, window, cx| {
             library
                 .update(cx, |library, cx| {
                     library.answered(choice, leave, window, cx)
                 })
                 .ok();
         });
+        editor.guard = Some(guard);
     }
 
     fn answered(
@@ -303,13 +362,15 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.editor.as_mut() {
-            editor.progress = Progress::Editing;
-        }
-        match choice {
-            UnsavedChoice::Save => self.save_draft(leave, window, cx),
-            UnsavedChoice::Discard => self.leave(leave, window, cx),
-            UnsavedChoice::Cancel => self.forget_held_import(),
+        let saving = self.editor.as_mut().and_then(|open| open.saving.as_mut());
+        match (choice, saving) {
+            (UnsavedChoice::Save, Some(saving)) => {
+                saving.leaving = Some(leave);
+                saving.saves_rest = true;
+            }
+            (UnsavedChoice::Save, None) => self.save_draft(leave, window, cx),
+            (UnsavedChoice::Discard, _) => self.leave(leave, window, cx),
+            (UnsavedChoice::Cancel, _) => self.forget_held_import(),
         }
     }
 
@@ -320,15 +381,17 @@ impl Library {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        if !matches!(editor.progress, Progress::Editing) {
+        if editor.saving() || editor.is_guarded(window, cx) {
             return;
         }
         match editor.form.save(window, cx) {
             Ok(request) => {
-                editor.progress = Progress::Saving {
+                editor.saving = Some(Saving {
+                    sent: request.clone(),
                     then,
                     leaving: None,
-                };
+                    saves_rest: false,
+                });
                 cx.emit(request);
             }
             Err(refusal) => {
@@ -350,17 +413,23 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((form, (then, leaving))) = self.editor::<E>().zip(self.end_save(editor)) else {
+        let Some((form, saving)) = self.editor::<E>().zip(self.end_save(editor)) else {
             return;
         };
+        let Saving { then, leaving, .. } = saving;
         form.update(cx, |form, cx| {
             form.continue_on(stored);
             cx.notify();
         });
-        if form.read(cx).is_dirty(cx) {
+        let guarded = self
+            .editor
+            .as_ref()
+            .is_some_and(|open| open.is_guarded(window, cx));
+        if guarded || form.read(cx).is_dirty(cx) {
             let finished = self.editor.as_ref().map(OpenEditor::finished);
             let left_by_saving = Some(then).filter(|then| Some(*then) != finished);
-            self.keep_editing(leaving.or(left_by_saving), window, cx);
+            let leaving = leaving.or(left_by_saving);
+            self.keep_editing(leaving, saving.saves_rest, window, cx);
         } else {
             select(self, window, cx);
             self.leave(leaving.unwrap_or(then), window, cx);
@@ -376,21 +445,23 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, leaving)) = self.end_save(editor) else {
+        let Some(saving) = self.end_save(editor) else {
             feedback::failure(DRAFT_NOT_SAVED, refusal.into_reason(), window, cx);
             return;
         };
         if let Some(open) = &self.editor {
             open.form.refuse(refusal, window, cx);
         }
-        self.keep_editing(leaving, window, cx);
+        self.keep_editing(saving.leaving, saving.saves_rest, window, cx);
     }
 
     /// Goes on with the open editor after a save that left something to save. The way out
-    /// `leaving` asked for while the save ran is asked for again.
+    /// `leaving` asked for while the save ran is asked for again, or taken by saving the rest if
+    /// `saves_rest`.
     fn keep_editing(
         &mut self,
         leaving: Option<Leave>,
+        saves_rest: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -398,22 +469,21 @@ impl Library {
         if leaving != Some(Leave::Import) {
             self.forget_held_import();
         }
-        if let Some(leave) = leaving {
-            self.request_leave(leave, window, cx);
+        match leaving {
+            Some(leave) if saves_rest => self.save_draft(leave, window, cx),
+            Some(leave) => self.request_leave(leave, window, cx),
+            None => {}
         }
     }
 
-    /// Ends the save of `editor`, which can then be left or saved again. Returns where the save was
-    /// headed and the way out asked for while it ran, or `None` once that editor is gone.
-    fn end_save(&mut self, editor: EditorId) -> Option<(Leave, Option<Leave>)> {
-        let open = self
-            .editor
+    /// Ends the save of `editor`, which can then be left or saved again. `None` once that editor is
+    /// gone.
+    fn end_save(&mut self, editor: EditorId) -> Option<Saving> {
+        self.editor
             .as_mut()
-            .filter(|open| open.form.id() == editor)?;
-        match std::mem::replace(&mut open.progress, Progress::Editing) {
-            Progress::Saving { then, leaving, .. } => Some((then, leaving)),
-            Progress::Editing | Progress::Asking => None,
-        }
+            .filter(|open| open.form.id() == editor)?
+            .saving
+            .take()
     }
 
     /// Drops the open editor and its draft without leaving it, for a form opened again in its
@@ -474,13 +544,12 @@ impl Library {
     /// The breadcrumb and, when Cancel goes elsewhere, the way to the list.
     pub(super) fn editor_header(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {
         let back = (editor.arrival != Arrival::List).then(|| {
-            Button::new(EDITOR_BACK_SELECTOR)
-                .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
-                .on_click(cx.listener(|library, _, window, cx| {
-                    library.request_leave(Leave::ToList, window, cx);
-                }))
+            back_button(EDITOR_BACK_SELECTOR).on_click(cx.listener(|library, _, window, cx| {
+                library.request_leave(Leave::ToList, window, cx);
+            }))
         });
-        self.breadcrumb_header(back, self.breadcrumb(cx).unwrap_or_default(), cx)
+        let name = editor.form.head(cx).title().to_owned().into();
+        self.breadcrumb_header(back, &editor_leading(editor), name, cx)
     }
 
     pub(super) fn editor_body(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {

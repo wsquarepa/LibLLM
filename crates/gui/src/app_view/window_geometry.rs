@@ -1,11 +1,31 @@
 use std::time::Duration;
 
-use gpui::{Context, Window, WindowBounds};
+use gpui::{Context, Pixels, Size, Window, WindowBounds, size};
+use gpui_component::window_paddings;
 
 use super::AppView;
 
 /// Window moves and resizes arrive continuously; the config is written once they pause.
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// What GPUI calls a Wayland session, where no window learns its position.
+const WAYLAND: &str = "Wayland";
+
+/// Makes `window`, just opened at the saved size, that large without the shadow it draws around
+/// itself. The size a window opens with counts the shadow, which is known by the first frame.
+pub(super) fn add_shadow_to_opened_size(window: &Window) {
+    let opened = window.bounds().size;
+    window.on_next_frame(move |window, _| {
+        let WindowBounds::Windowed(outer) = window.window_bounds() else {
+            return;
+        };
+        let shadow = shadow_size(window);
+        // KWin on X11 adds the shadow itself, and a tiling window manager gives a size of its own.
+        if outer.size == opened && shadow != Size::default() {
+            window.resize(opened + shadow);
+        }
+    });
+}
 
 impl AppView {
     pub(super) fn window_bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -24,19 +44,31 @@ impl AppView {
         self.save_window_now(cx);
     }
 
-    /// Copies the window's restored geometry into the settings. Maximised and fullscreen windows
-    /// are skipped so they do not overwrite the size to restore to. Returns whether it changed.
+    /// Copies the window's restored geometry into the settings: its size without its shadow, and the
+    /// corner of the shadow, which is where a window opens. Maximised and fullscreen windows are
+    /// skipped so they do not overwrite the size to restore to. Returns whether it changed.
     fn record_geometry(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let WindowBounds::Windowed(bounds) = window.window_bounds() else {
+        let WindowBounds::Windowed(outer) = window.window_bounds() else {
             return false;
         };
+        let size = outer.size - shadow_size(window);
+        let placed = cx.compositor_name() != WAYLAND;
         self.settings.update(cx, |settings, _| {
             settings.edit_window(|saved| {
-                saved.width = bounds.size.width.as_f32().round();
-                saved.height = bounds.size.height.as_f32().round();
-                saved.x = Some(bounds.origin.x.as_f32().round());
-                saved.y = Some(bounds.origin.y.as_f32().round());
+                saved.width = size.width.as_f32().round();
+                saved.height = size.height.as_f32().round();
+                if placed {
+                    saved.x = Some(outer.origin.x.as_f32().round());
+                    saved.y = Some(outer.origin.y.as_f32().round());
+                }
             })
         })
     }
+}
+
+/// How much larger `window` is than what is seen of it. Only sides that are not tiled have a
+/// shadow.
+fn shadow_size(window: &Window) -> Size<Pixels> {
+    let shadow = window_paddings(window);
+    size(shadow.left + shadow.right, shadow.top + shadow.bottom)
 }

@@ -10,7 +10,10 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::sidebar::{NEW_CHAT_SELECTOR, SidebarEvent, row_selector};
-use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    TestAppContext, VisualTestContext,
+};
 use tokio::runtime::Runtime;
 
 use crate::message_edits::two_chats;
@@ -192,6 +195,59 @@ async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut Tes
         click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     }
+}
+
+#[gpui::test]
+async fn text_typed_after_the_user_discards_a_message_is_asked_about_before_it_is_lost(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "Not sent");
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    feedback.borrow_mut().clear();
+
+    // Not a helper's click, which would let the closing backup end before more is typed.
+    let discard = bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR).center();
+    let composer = bounds_of(&mut visual, COMPOSER_SELECTOR).center();
+    dispatch_click(&mut visual, discard);
+    wait_for_the_closing_backup_to_begin(&view, &mut visual);
+    dispatch_click(&mut visual, composer);
+    visual.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("!").expect("the key parses"), cx);
+    });
+    wait_until(&mut visual, |_| !last_question(&feedback).is_empty());
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert_eq!(composer_text(&view, &visual), "Not sent!");
+}
+
+/// Clicks at `position` without letting any other work run.
+fn dispatch_click(visual: &mut VisualTestContext, position: Point<Pixels>) {
+    visual.update(|window, cx| {
+        let button = MouseButton::Left;
+        let down = MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
 }
 
 #[gpui::test]

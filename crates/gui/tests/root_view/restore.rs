@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::Duration;
 
-use adamantine_app::backup_points::back_up_now;
+use adamantine_app::backup_points::{back_up_now, listed_when_label};
 use adamantine_app::data_dir::{read_salt, set_up_passkey};
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::display::DisplaySettings;
@@ -145,6 +145,7 @@ async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_l
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let startup = plaintext_startup();
     take_points(3);
     let points = indexed_points_newest_first();
@@ -158,7 +159,7 @@ async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_l
     let settings = settings_modal(&view, &visual);
     visual.update(|_, cx| {
         cx.subscribe(&settings, move |_, event, _| {
-            if let SettingsEvent::Restore(point) = event {
+            if let SettingsEvent::Restore { point, .. } = event {
                 *seen.borrow_mut() = Some(point.id.clone());
             }
         })
@@ -174,6 +175,17 @@ async fn up_and_down_pick_a_backup_point_whose_menu_outlasts_a_new_read_of_the_l
 
     assert_eq!(asked.borrow().as_ref(), Some(&points[1]));
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
+    let taken = settings.read_with(&visual, |settings, _| {
+        let read = settings.backup_points().and_then(|read| read.as_ref().ok());
+        let listed = read.expect("the points are listed");
+        let position = listed.iter().position(|point| point.id == points[1]);
+        listed_when_label(listed, position.expect("the point is listed"))
+    });
+    let (_, body) = last_question(&shown);
+    assert!(
+        body.starts_with(&format!("Restore your data from {taken}? ")),
+        "{body}"
+    );
 }
 
 #[gpui::test]

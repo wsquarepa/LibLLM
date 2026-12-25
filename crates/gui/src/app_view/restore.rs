@@ -47,12 +47,11 @@ pub(super) struct PendingDiscard {
 /// restore went.
 type Restored = (String, Option<KeySet>, Result<(), RestoreError>);
 
-/// What the question says about restoring `point`.
-fn consequence(point: &BackupPoint) -> String {
+/// What the question says about restoring the point `taken` then.
+fn consequence(taken: &str) -> String {
     format!(
-        "Restore your data from {}? Your current data is replaced and kept as a safety copy until \
-         the next restore.",
-        point.when_label()
+        "Restore your data from {taken}? Your current data is replaced and kept as a safety copy until \
+         the next restore."
     )
 }
 
@@ -176,6 +175,7 @@ impl AppView {
     pub(super) fn ask_to_restore(
         &self,
         point: BackupPoint,
+        taken: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -184,7 +184,7 @@ impl AppView {
             return;
         }
         let this = cx.weak_entity();
-        let body = consequence(&point);
+        let body = consequence(taken);
         let is_archived = point.key_status.is_archived();
         let confirmed = move |question: Reported, window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {

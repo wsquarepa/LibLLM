@@ -94,6 +94,15 @@ impl VerifyFinding {
     }
 }
 
+/// A chain that only an earlier passkey opens.
+#[derive(Debug)]
+pub struct ArchivedChain {
+    /// Its full backup.
+    pub root: BackupPoint,
+    /// When that was taken, as the backup point list shows it.
+    pub taken: String,
+}
+
 /// What a check found.
 #[derive(Debug)]
 pub struct VerifyReport {
@@ -103,8 +112,8 @@ pub struct VerifyReport {
     pub total: usize,
     /// Every problem found.
     pub errors: Vec<VerifyFinding>,
-    /// The base point of every archived chain a Full check left out.
-    pub not_replayed: Vec<BackupPoint>,
+    /// Every archived chain a Full check left out.
+    pub not_replayed: Vec<ArchivedChain>,
     /// Whether the check was cancelled before it checked every point.
     pub cancelled: bool,
 }
@@ -139,13 +148,16 @@ impl VerifyReport {
     /// indented.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
-            .chain(self.not_replayed.iter().map(|root| {
-                format!(
-                    "Backup from {}, {}: {NOT_REPLAYED}",
-                    root.when_label(),
-                    root.key_status_label()
-                )
-            }))
+            .chain(
+                self.not_replayed
+                    .iter()
+                    .map(|ArchivedChain { root, taken }| {
+                        format!(
+                            "Backup from {taken}, {}: {NOT_REPLAYED}",
+                            root.key_status_label()
+                        )
+                    }),
+            )
             .chain(self.errors.iter().map(VerifyFinding::report_lines))
             .collect::<Vec<_>>()
             .join("\n")
@@ -194,11 +206,15 @@ pub fn verify_backups(
         (scope == VerifyScope::Full && !archived(entry)).then_some(kek)
     });
     if scope == VerifyScope::Full {
+        let taken = TakenLabels::of(&index);
         report.not_replayed = index
             .entries
             .iter()
             .filter(|entry| std::ptr::eq(chain_root(&index, entry), *entry) && archived(entry))
-            .map(|root| backup_point(&index, root, current.as_deref()))
+            .map(|root| ArchivedChain {
+                root: backup_point(&index, root, current.as_deref()),
+                taken: taken.of_entry(root),
+            })
             .collect();
     }
     Ok(report)
@@ -275,6 +291,28 @@ fn open_backup_index(data_dir: &Path, keys: Option<&KeySet>) -> Result<BackupInd
     open_index(&backups_dir(data_dir).join("index.json"), keys)
 }
 
+/// When each point of one index was taken, as the backup point list shows it, by the point's id.
+struct TakenLabels(HashMap<String, String>);
+
+impl TakenLabels {
+    fn of(index: &BackupIndex) -> Self {
+        let listed = newest_first(index, None);
+        let labels = listed
+            .iter()
+            .enumerate()
+            .map(|(position, point)| (point.id.clone(), listed_when_label(&listed, position)));
+        Self(labels.collect())
+    }
+
+    /// Panics when `entry` is not of the index these are of.
+    fn of_entry(&self, entry: &BackupEntry) -> String {
+        self.0
+            .get(&entry.id)
+            .expect("the list holds every point of its index")
+            .clone()
+    }
+}
+
 /// Checks `points` of `index`, the full backups before the points that need them, and otherwise in
 /// order: each file, then, when `replay` gives a key for the point (`Some(None)` for an
 /// unencrypted chain), the point. One that needs a file found damaged is not replayed and has no
@@ -296,14 +334,9 @@ fn check_points<'k>(
         not_replayed: Vec::new(),
         cancelled: false,
     };
-    let listed = newest_first(index, None);
-    let taken: HashMap<&str, String> = listed
-        .iter()
-        .enumerate()
-        .map(|(position, point)| (point.id.as_str(), listed_when_label(&listed, position)))
-        .collect();
+    let taken = TakenLabels::of(index);
     let finding = |entry: &BackupEntry, problem: VerifyProblem| VerifyFinding {
-        taken: taken[entry.id.as_str()].clone(),
+        taken: taken.of_entry(entry),
         filename: entry.filename.clone(),
         problem,
         also_lost: String::new(),
@@ -355,8 +388,8 @@ mod tests {
     use adamantine_backup::verify::VerifyError;
 
     use super::{
-        ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope, archived_chain_keys,
-        check_archived_chain, verify_backups,
+        ArchivedChain, ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope,
+        archived_chain_keys, check_archived_chain, verify_backups,
     };
     use crate::backup_points::{KeyStatus, back_up_now, list_backup_points, listed_when_label};
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
@@ -481,15 +514,15 @@ mod tests {
             format!(
                 "Checked 2 backup points. Found 1 error.\n\
                  The backup point from {} is damaged: {}",
-                listed_label(dir.path(), &index.entries[1].id),
+                listed_label(dir.path(), None, &index.entries[1].id),
                 index.entries[1].filename
             )
         );
     }
 
     /// When the point `id` was taken, as the backup point list shows it.
-    fn listed_label(dir: &Path, id: &str) -> String {
-        let listed = list_backup_points(dir, None).expect("the points are listed");
+    fn listed_label(dir: &Path, keys: Option<&KeySet>, id: &str) -> String {
+        let listed = list_backup_points(dir, keys).expect("the points are listed");
         let position = listed
             .iter()
             .position(|point| point.id == id)
@@ -519,7 +552,7 @@ mod tests {
         let line = |at: usize, state: &str| {
             format!(
                 "The backup point from {} {state}: {}",
-                listed_label(dir.path(), &index.entries[at].id),
+                listed_label(dir.path(), None, &index.entries[at].id),
                 index.entries[at].filename
             )
         };
@@ -571,7 +604,7 @@ mod tests {
                     format!(
                         "Checked {count} backup points. Found 1 error.\n\
                          The backup point from {} {state}{lost}: {}",
-                        listed_label(dir.path(), &base.id),
+                        listed_label(dir.path(), None, &base.id),
                         base.filename
                     )
                 };
@@ -690,18 +723,19 @@ mod tests {
         assert!(
             matches!(
                 full.not_replayed.as_slice(),
-                [root] if root.id == index.entries[0].id
+                [ArchivedChain { root, .. }] if root.id == index.entries[0].id
                     && matches!(root.key_status, KeyStatus::Archived(_))
             ),
             "{:?}",
             full.not_replayed
         );
-        let archived_line = full.details().lines().nth(1).map(str::to_owned);
+        let details = full.details();
+        let archived_line = details.lines().nth(1).expect("a line about the chain");
+        let taken = listed_label(dir.path(), Some(&keys), &index.entries[0].id);
         assert!(
-            archived_line.as_deref().is_some_and(
-                |line| line.starts_with("Backup from ") && line.ends_with(super::NOT_REPLAYED)
-            ),
-            "{archived_line:?}"
+            archived_line.starts_with(&format!("Backup from {taken}, Earlier passkey"))
+                && archived_line.ends_with(super::NOT_REPLAYED),
+            "{archived_line}"
         );
     }
 

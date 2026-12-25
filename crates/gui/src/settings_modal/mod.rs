@@ -399,8 +399,11 @@ pub enum SettingsEvent {
     ReplaceDatabase,
     /// Export database's Export…, before its destination is chosen.
     ExportDatabase,
-    /// Restore… on this backup point.
-    Restore(BackupPoint),
+    /// Restore… on this backup point, which the list says was taken at `taken`.
+    Restore {
+        point: BackupPoint,
+        taken: String,
+    },
     /// "Check with its passkey…" on the backup point with this id.
     CheckWithPasskey(String),
 }

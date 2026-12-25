@@ -125,13 +125,6 @@ impl PointAction {
             PointAction::CheckWithPasskey => point.key_status.is_archived(),
         }
     }
-
-    fn event(self, point: &BackupPoint) -> SettingsEvent {
-        match self {
-            PointAction::Restore => SettingsEvent::Restore(point.clone()),
-            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(point.id.clone()),
-        }
-    }
 }
 
 /// The actions `point` offers, in the order [`PointAction::ALL`] gives.
@@ -347,6 +340,25 @@ impl SettingsModal {
         }
     }
 
+    /// The event that asks for `action` on `point`, which a question about it names as the list
+    /// does.
+    fn point_event(&self, action: PointAction, point: &BackupPoint) -> SettingsEvent {
+        match action {
+            PointAction::Restore => {
+                let listed = self.backups.listed();
+                let position = listed.iter().position(|other| other.id == point.id);
+                SettingsEvent::Restore {
+                    point: point.clone(),
+                    taken: position.map_or_else(
+                        || point.when_label(),
+                        |position| listed_when_label(listed, position),
+                    ),
+                }
+            }
+            PointAction::CheckWithPasskey => SettingsEvent::CheckWithPasskey(point.id.clone()),
+        }
+    }
+
     /// Opens the context menu of the point at `position` in the list at `at`, in window
     /// coordinates, with the point's actions. A point with none opens no menu.
     fn open_point_menu(
@@ -371,7 +383,9 @@ impl SettingsModal {
                 let point = point.clone();
                 PopupMenuItem::new(action.label()).on_click(move |_, _, cx| {
                     // A Settings that is gone has no point left to act on.
-                    modal.update(cx, |_, cx| cx.emit(action.event(&point))).ok();
+                    modal
+                        .update(cx, |modal, cx| cx.emit(modal.point_event(action, &point)))
+                        .ok();
                 })
             })
             .collect();
@@ -561,7 +575,7 @@ impl SettingsModal {
         let blocked = self.backups.actions_blocked();
         let buttons = point_actions(point).map(|action| {
             let selector = action.selector(&point.id);
-            let event = action.event(point);
+            let point = point.clone();
             let button = Button::new(SharedString::from(selector.clone()));
             div()
                 .debug_selector({
@@ -580,7 +594,9 @@ impl SettingsModal {
                             .tooltip(action.label()),
                     }
                     .disabled(blocked)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone()))),
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.emit(view.point_event(action, &point));
+                    })),
                 )
         });
         h_flex().flex_shrink_0().gap(COLUMN_GAP).children(buttons)

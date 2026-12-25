@@ -2485,7 +2485,7 @@ async fn reset_all_colours_requires_confirmation_and_discard_restores_the_config
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Reset all colours",
-            body: "Reset all colours in \"Paper\"? Colours you changed go back to those worked out from the theme's base colours. The theme file changes when you save.".into(),
+            body: "Reset all colours in \"Paper\"? Every colour in this editor, the base colours included, goes back to its default for the theme's mode. The theme file changes when you save.".into(),
         }),
     );
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
@@ -2907,7 +2907,7 @@ async fn save_after_keep_editing_writes_every_colour_the_form_shows_including_al
                 "popover.foreground": "#2468ac"
             }
         }),
-        "the form's All colours replace the hand edit's, and a colour the form shows as derived \
+        "the colours the form holds replace the hand edit's, and a colour the form shows as derived \
          loses the key the hand edit set"
     );
 }

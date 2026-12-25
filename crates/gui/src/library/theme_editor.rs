@@ -387,7 +387,7 @@ impl ThemeEditor {
         confirm::destructive(
             RESET_COLOURS,
             format!(
-                "Reset all colours in {name:?}? Colours you changed go back to those worked out from the theme's base colours. The theme file changes when you save."
+                "Reset all colours in {name:?}? Every colour in this editor, the base colours included, goes back to its default for the theme's mode. The theme file changes when you save."
             ),
             RESET_COLOURS,
             window,

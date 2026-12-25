@@ -384,6 +384,20 @@ pub(crate) enum LibraryEvent {
     TurnPromptPreview(PreviewWanted),
 }
 
+impl LibraryEvent {
+    /// Whether this and `other` ask for the same draft to be stored.
+    fn stores_same_draft(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Change(request), Self::Change(other)) => request == other,
+            (
+                Self::ThemeDraft(ThemeDraftRequest::Save(_, draft)),
+                Self::ThemeDraft(ThemeDraftRequest::Save(_, other)),
+            ) => draft == other,
+            _ => false,
+        }
+    }
+}
+
 impl From<LibraryRequest> for LibraryEvent {
     fn from(request: LibraryRequest) -> Self {
         Self::Change(request)

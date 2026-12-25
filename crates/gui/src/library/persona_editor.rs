@@ -157,6 +157,10 @@ impl LibraryEditor for PersonaEditor {
             || self.picture.is_changed()
     }
 
+    fn waits_for_picture(&self) -> bool {
+        self.picture.is_being_chosen()
+    }
+
     fn save(
         &mut self,
         editor: EditorId,

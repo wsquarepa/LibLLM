@@ -48,7 +48,7 @@ use adamantine_gui::library::row_list::{
     GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, LIST_NOTE_SELECTOR, RENAME_ERROR_SELECTOR,
 };
 use adamantine_gui::library::sampling_editor::{
-    EDITOR_RESET_SELECTOR, SamplingEditor, slider_selector,
+    EDITOR_RESET_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
 use adamantine_gui::library::turn_prompt_preview::{
     PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TurnPromptPreviewPane,
@@ -590,6 +590,63 @@ async fn a_message_is_asked_about_by_a_second_close_while_a_draft_is_saved(
             assert_eq!(cx.update(|cx| cx.windows().len()), 1);
             assert_eq!(last_question(&feedback), "");
             visual.update(|window, _| window.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
+async fn what_is_typed_while_a_closing_save_runs_is_asked_about_by_the_next_close(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    for (answer, stored) in [
+        (UNSAVED_SAVE_SELECTOR, 0.7),
+        (UNSAVED_DISCARD_SELECTOR, 0.1),
+        (UNSAVED_CANCEL_SELECTOR, 0.1),
+    ] {
+        for ends_first in [false, true] {
+            let case = format!("{answer}, the save ends first: {ends_first}");
+            let _data_dir = isolated_data_dir();
+            let (startup, _, creative) = startup_with_preset();
+            let (view, mut visual) = open_visual_app_with(cx, startup);
+            press_library_button(&mut visual);
+            show_presets(&mut visual);
+            edit_from_list(&mut visual, creative);
+            set_parameter(&mut visual, Parameter::Temperature, "0.1");
+            assert!(!visual.simulate_close());
+            visual.run_until_parked();
+            let mut held = Some(hold_write_lock());
+            click_unsettled(&mut visual, UNSAVED_SAVE_SELECTOR);
+            click_unsettled(&mut visual, parameter_selector(Parameter::Temperature));
+            press_unsettled(&mut visual, SELECT_ALL_KEYS);
+            type_into_focus(&mut visual, "0.7");
+
+            assert!(!visual.simulate_close(), "{case}: 0.7 would be lost");
+            visual.run_until_parked();
+            if ends_first && let Some(held) = held.take() {
+                store_what_waits(held, &mut visual);
+            }
+            assert!(guard_open(&mut visual), "{case}");
+            click_unsettled(&mut visual, answer);
+            if let Some(held) = held {
+                store_what_waits(held, &mut visual);
+            }
+
+            if answer == UNSAVED_CANCEL_SELECTOR {
+                settle_stored_work(&mut visual);
+                assert_eq!(
+                    editor_value(&view, &visual, Parameter::Temperature),
+                    "0.7",
+                    "{case}"
+                );
+                assert!(!visual.simulate_close(), "{case}: 0.7 is not stored");
+                visual.run_until_parked();
+                assert!(guard_open(&mut visual), "{case}");
+                visual.update(|window, _| window.remove_window());
+            } else {
+                wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+            }
+            assert_eq!(stored_preset(creative).params.temperature, stored, "{case}");
         }
     }
 }

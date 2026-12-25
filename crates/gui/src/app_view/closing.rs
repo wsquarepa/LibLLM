@@ -103,14 +103,16 @@ impl AppView {
     /// A changed Library draft comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
     /// the request again. A request while a save runs waits for its answer, and a further one
-    /// closes at once, so a save that never ends does not hold the app open. A guard already open
+    /// closes at once, so a save that never ends does not hold the app open, unless the draft holds
+    /// more than that save was sent: the guard then asks about the rest. A guard already open
     /// for another way out keeps its own destination, so the close has to be asked for again
     /// afterwards. A close that waited asks the same before it ends, so a draft changed while it
     /// waited is never discarded, and one that waited for the writes is held instead when the
     /// database went on loan meanwhile.
     ///
     /// A request that closes at once waits for nothing, but it too stores the note, what was typed
-    /// in Settings and the reply, and asks about what would be lost.
+    /// in Settings and the reply, and asks about what would be lost, which is all that is neither
+    /// stored nor sent to be: a message, an edit, and what a Library draft holds since its save.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -137,7 +139,7 @@ impl AppView {
             && self
                 .library()
                 .is_some_and(|library| library.read(cx).saves_to_close_window());
-        if interactive && !ends_with_save && self.asks_before_closing(window, cx) {
+        if interactive && self.asks_before_closing(ends_with_save, window, cx) {
             return false;
         }
         if let Some(availability) = &self.focus_availability {
@@ -201,9 +203,19 @@ impl AppView {
     }
 
     /// Whether the unsaved-changes guard now asks about a Library draft, for which the window stays
-    /// open.
-    fn asks_before_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let asks = self.asks_before(Leave::CloseWindow, window, cx);
+    /// open. When a save of the draft that is to close the window runs already, which
+    /// `ends_with_save` says, that is only about what was changed since.
+    fn asks_before_closing(
+        &mut self,
+        ends_with_save: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let asks = if ends_with_save {
+            self.asks_about_rest(window, cx)
+        } else {
+            self.asks_before(Leave::CloseWindow, window, cx)
+        };
         if asks {
             self.stay_open(cx);
         }
@@ -513,7 +525,8 @@ impl AppView {
             self.finish_after_writes(cx);
             return;
         }
-        if self.closing.request == CloseRequest::Interactive && self.asks_before_closing(window, cx)
+        if self.closing.request == CloseRequest::Interactive
+            && self.asks_before_closing(false, window, cx)
         {
             return;
         }

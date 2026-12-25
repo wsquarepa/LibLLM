@@ -655,6 +655,10 @@ impl LibraryEditor for CharacterEditor {
         self.picture.is_changed() || self.card(cx).map_or(true, |card| card != self.original)
     }
 
+    fn waits_for_picture(&self) -> bool {
+        self.picture.is_being_chosen()
+    }
+
     fn save(
         &mut self,
         editor: EditorId,

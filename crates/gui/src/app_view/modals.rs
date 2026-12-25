@@ -234,6 +234,17 @@ impl AppView {
         }
     }
 
+    /// Whether the unsaved-changes guard asks about what a Library draft holds beyond what the save
+    /// that runs was sent.
+    pub(super) fn asks_about_rest(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.library()
+            .cloned()
+            .filter(|_| !self.holds_screen(cx))
+            .is_some_and(|library| {
+                library.update(cx, |library, cx| library.asks_about_rest(window, cx))
+            })
+    }
+
     /// Closes what is open for `newcomer` to take its place, except the wizard that the Library
     /// opens over, and returns what gets the focus back when that one closes. `None`, with nothing
     /// closed, while [`Self::holds_screen`].

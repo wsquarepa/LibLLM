@@ -303,6 +303,11 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
     /// opened on or was last stored as, or waits for a picture being chosen.
     fn is_dirty(&self, cx: &App) -> bool;
 
+    /// Whether a picture is being chosen for the draft, which no request to store it holds yet.
+    fn waits_for_picture(&self) -> bool {
+        false
+    }
+
     /// The request that stores what the form spells for `editor`, which is this one, or why that
     /// cannot be stored.
     fn save(
@@ -355,6 +360,7 @@ pub(super) trait EditorForm {
     fn view(&self) -> AnyView;
     fn head<'a>(&self, cx: &'a App) -> &'a DraftHead;
     fn is_dirty(&self, cx: &App) -> bool;
+    fn waits_for_picture(&self, cx: &App) -> bool;
     /// What [`LibraryEditor::save`] returns for this editor.
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal>;
     /// Says in the form why its draft was not stored, with the focus in the Name field when it was
@@ -382,6 +388,10 @@ impl<E: LibraryEditor> EditorForm for Entity<E> {
 
     fn is_dirty(&self, cx: &App) -> bool {
         self.read(cx).is_dirty(cx)
+    }
+
+    fn waits_for_picture(&self, cx: &App) -> bool {
+        self.read(cx).waits_for_picture()
     }
 
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal> {

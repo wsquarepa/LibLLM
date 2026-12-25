@@ -416,7 +416,13 @@ async fn what_ends_beneath_the_question_about_a_message_leaves_it_to_be_answered
 
 #[gpui::test]
 async fn what_ends_beneath_the_guard_of_a_draft_leaves_it_to_be_answered(cx: &mut TestAppContext) {
-    let ending = [Ends::OtherWrite, Ends::ClosingBackup, Ends::DataOperation];
+    let ending = [
+        Ends::Save,
+        Ends::RefusedSave,
+        Ends::OtherWrite,
+        Ends::ClosingBackup,
+        Ends::DataOperation,
+    ];
     assert_dismissed_over_what_ends(cx, Asks::Draft, ending);
 }
 
@@ -454,4 +460,33 @@ async fn a_save_that_returns_to_settings_leaves_the_question_over_the_library(
     click(&mut app.visual, CONFIRM_CANCEL_SELECTOR);
     assert!(app.library_open());
     assert_eq!(app.draft_name(), None);
+}
+
+#[gpui::test]
+async fn a_draft_corrected_while_its_refused_save_runs_is_stored_on_closing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::RefusedSave);
+    let running = app.ask_over(Asks::Draft, Ends::RefusedSave);
+    click_unsettled(&mut app.visual, UNSAVED_CANCEL_SELECTOR);
+    app.name_draft("Corrected");
+    app.close();
+    app.close();
+    click_unsettled(&mut app.visual, UNSAVED_SAVE_SELECTOR);
+
+    app.close();
+    assert!(
+        guard_open(&mut app.visual),
+        "the correction is still not sent"
+    );
+    click_unsettled(&mut app.visual, UNSAVED_SAVE_SELECTOR);
+    let Running::Write(held) = running else {
+        panic!("a save runs");
+    };
+    store_what_waits(held, &mut app.visual);
+    wait_until(&mut app.visual, |visual| visual.windows().is_empty());
+
+    assert!(stored_preset_names().contains(&"Corrected".to_owned()));
 }

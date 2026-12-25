@@ -119,6 +119,10 @@ impl DraftPicture {
         self.choosing || self.chosen.is_some()
     }
 
+    pub(super) fn is_being_chosen(&self) -> bool {
+        self.choosing
+    }
+
     /// Takes `png`, which a save stored, for the stored picture. `None` left that as it was.
     pub(super) fn continue_on(&mut self, png: Option<Vec<u8>>) {
         let Some(png) = png else {

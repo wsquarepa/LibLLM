@@ -14,7 +14,7 @@ use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm::{self, Reported, Weight};
 use crate::settings_modal::Row;
 
@@ -204,6 +204,6 @@ impl AppView {
                 reason: format!("{error:#}"),
             },
         };
-        self.finish_row_operation(Place::Row(Row::Verify), report, window, cx);
+        self.finish_row_operation(Row::Verify, report, window, cx);
     }
 }

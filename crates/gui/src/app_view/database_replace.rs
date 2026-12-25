@@ -15,12 +15,14 @@ use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use adamantine_config::ConfigError;
 use adamantine_core::text::error_chain;
 use gpui::{Context, PathPromptOptions, Window};
+use gpui_component::notification::NotificationType as Level;
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm;
 use crate::file_dialog::after_dialog;
+use crate::settings_modal::Row;
 use crate::tokio_bridge::{self, TokioBridgeError};
 
 const REPLACE_TITLE: &str = "Replace database";
@@ -44,8 +46,8 @@ enum ReplaceError {
 /// What the confirmation says about replacing the database with the copy at `copy`.
 fn consequence(copy: &Path) -> String {
     format!(
-        "Replace your data with the copy in {}? Your current data is replaced, after a backup \
-         point of it is taken.",
+        "Replace your data with the copy in {}? A backup point of your current data is taken \
+         first.",
         copy.display()
     )
 }
@@ -57,6 +59,15 @@ fn refusal(error: &DatabaseReplaceError) -> String {
             "That copy has schema version {found}, and this version of the app uses {expected}. \
              Only a copy of the same version can replace the database."
         ),
+        // The reason leads, and the path the error names goes below it.
+        DatabaseReplaceError::ReadCopyVersion { .. } => {
+            let summary = if error.is_not_a_copy() {
+                "That file is not a copy of an Adamantine database"
+            } else {
+                "That file could not be read"
+            };
+            format!("{summary}\n{}", error_chain(error))
+        }
         other => format!(
             "That file cannot replace the database: {}",
             error_chain(other)
@@ -65,6 +76,16 @@ fn refusal(error: &DatabaseReplaceError) -> String {
 }
 
 impl AppView {
+    /// Says why the database was not replaced, in the "Replace database" row.
+    fn report_replace_problem(&self, reason: String, window: &mut Window, cx: &mut Context<Self>) {
+        let report = RowReport::Reported {
+            level: Level::Error,
+            title: PROBLEM_TITLE,
+            report: reason,
+        };
+        self.finish_row_operation(Row::ReplaceDatabase, report, window, cx);
+    }
+
     /// Asks for the copy to replace the database with in the platform's open dialog, or says
     /// inline why the database cannot be replaced now.
     pub(super) fn choose_replacement_database(
@@ -73,7 +94,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(note) = self.loan_refusal(STREAMING_NOTE, cx) {
-            self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
+            self.report_replace_problem(note, window, cx);
             return;
         }
         let chosen = cx.prompt_for_paths(PathPromptOptions {
@@ -89,7 +110,7 @@ impl AppView {
             |view, error, window, cx| {
                 tracing::error!(error = %error_chain(error.as_ref()), "app_view.replace_database_dialog");
                 let message = format!("The file dialog did not open: {error:#}");
-                view.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+                view.report_replace_problem(message, window, cx);
             },
             |view, paths, window, cx| {
                 if let Some(copy) = paths.into_iter().next() {
@@ -136,7 +157,7 @@ impl AppView {
         };
         if let Some(problem) = problem {
             tracing::info!(copy = %copy.display(), problem = %problem, result = "refused", "app_view.replace_database");
-            self.report_loan_problem(PROBLEM_TITLE, problem, window, cx);
+            self.report_replace_problem(problem, window, cx);
             return;
         }
         let this = cx.weak_entity();
@@ -168,13 +189,13 @@ impl AppView {
         let operation = match self.begin_loan(DataOperation::DatabaseReplace, STREAMING_NOTE, cx) {
             Ok(operation) => operation,
             Err(note) => {
-                self.report_loan_problem(PROBLEM_TITLE, note, window, cx);
+                self.report_replace_problem(note, window, cx);
                 return;
             }
         };
         tracing::info!(copy = %copy.display(), "app_view.replace_database");
         let config_path = self.config_path(cx);
-        self.begin_row(Place::Header, cx);
+        self.begin_row(Row::ReplaceDatabase, cx);
         self.lend_database(
             operation,
             REPLACE_PROGRESS,
@@ -199,7 +220,7 @@ impl AppView {
             Ok(()) => {
                 tracing::info!(result = "replaced", "app_view.replace_database");
                 self.finish_row_operation(
-                    Place::Header,
+                    Row::ReplaceDatabase,
                     RowReport::Said(REPLACED.to_owned()),
                     window,
                     cx,
@@ -213,8 +234,10 @@ impl AppView {
                     self.set_backup_index_unavailable(Some(unavailable.clone()), cx);
                 }
                 let message = error_chain(&error);
-                self.report_loan_problem(PROBLEM_TITLE, message, window, cx);
+                self.report_replace_problem(message, window, cx);
             }
         }
+        // The point taken first is new in the list, also when the replacement failed after it.
+        self.load_backup_points(cx);
     }
 }

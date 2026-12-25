@@ -28,7 +28,10 @@ use adamantine_gui::confirm::{
 use adamantine_gui::launch::{self, Startup, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
-use adamantine_gui::settings_modal::{CLOSE_SELECTOR, NOTICE_SELECTOR};
+use adamantine_gui::settings_modal::{
+    BACKUPS_ENABLED_SELECTOR, CLOSE_SELECTOR, NOTICE_SELECTOR, Row, section_selector,
+    settings_row_selector, settings_status_selector,
+};
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, SettingsEvent,
     backup_point_date_selector, backup_point_selector, backup_point_status_selector,
@@ -43,7 +46,7 @@ use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_sche
 use adamantine_storage::db::{CURRENT_VERSION, Database};
 #[cfg(unix)]
 use gpui::Modifiers;
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -197,24 +200,17 @@ async fn a_restore_by_keyboard_brings_the_point_back_and_keeps_the_open_session_
 
     let (title, body) = last_question(&shown);
     assert_eq!(title, RESTORE_QUESTION);
-    let listed = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
-        settings
-            .backup_points()
-            .cloned()
-            .expect("read")
-            .expect("listed")[0]
-            .clone()
+    let taken = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
+        let listed = settings.backup_points().and_then(|read| read.as_ref().ok());
+        listed.expect("listed")[0].when_label()
     });
-    for named in [
-        listed.when_label(),
-        listed.kind_label().to_owned(),
-        listed.size_label(),
-        listed.key_status_label(),
-        "replaced".to_owned(),
-        "safety copy until the next restore".to_owned(),
-    ] {
-        assert!(body.contains(&named), "{named:?} is not named in {body:?}");
-    }
+    assert_eq!(
+        body,
+        format!(
+            "Restore your data from {taken}? Your current data is replaced and kept as a safety \
+             copy until the next restore."
+        )
+    );
     assert_eq!(rendered(&mut visual, CONFIRM_PASSKEY_SELECTOR), None);
     activate_focused(&mut visual);
     assert_eq!(
@@ -466,7 +462,11 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
         rendered(&mut visual, leak(backup_point_selector(&archived))).expect("the row is drawn");
     right_click_at(&mut visual, row.center());
     choose_from_menu(&mut visual, 2);
-    assert!(last_question(&shown).1.contains("Earlier passkey ("));
+    assert!(
+        last_question(&shown)
+            .1
+            .contains("Enter the passkey this backup was made with.")
+    );
 
     submit_passkey_question(&mut visual);
     assert_eq!(
@@ -649,7 +649,7 @@ async fn a_backup_from_a_newer_build_is_refused_inline_and_the_database_stays_op
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let message = settings_error(&view, &visual).expect("the row says why");
+    let message = restore_result(&view, &visual).expect("the row says why");
     assert!(
         message.contains("update the app to restore it"),
         "{message}"
@@ -679,7 +679,7 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        restore_result(&view, &visual).as_deref(),
         Some("The restore did not run: Wait for the index rebuild to finish, then try again.")
     );
     assert_eq!(safety_copies(), 0);
@@ -705,7 +705,7 @@ async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext
 
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        restore_result(&view, &visual).as_deref(),
         Some(
             "The restore did not run: Wait for the reply to finish before restoring a backup point."
         )
@@ -852,7 +852,7 @@ async fn a_restore_confirmed_after_another_operation_began_is_refused_both_times
     let rebuilding = begin_rebuild(&visual);
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        restore_result(&view, &visual).as_deref(),
         Some(format!("The restore did not run: {refused}").as_str())
     );
 
@@ -963,13 +963,13 @@ async fn an_open_edit_holds_back_a_restore_and_a_database_replace_and_an_unsaved
     click(&mut visual, leak(restore_selector(&point)));
     assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        restore_result(&view, &visual).as_deref(),
         Some("The restore did not run: Save or cancel the open edit first.")
     );
     click_in_settings(&mut visual, REPLACE_DATABASE_SELECTOR);
     assert!(!visual.did_prompt_for_paths(), "no file is asked for");
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        replace_result(&view, &visual).as_deref(),
         Some("Save or cancel the open edit first.")
     );
 
@@ -993,14 +993,14 @@ async fn a_file_dialog_that_fails_says_so_in_settings_and_a_cancelled_one_says_n
     click(&mut visual, REPLACE_DATABASE_SELECTOR);
     visual.simulate_path_prompt_response(|_| None);
     settle_stored_work(&mut visual);
-    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(replace_result(&view, &visual), None);
 
     click(&mut visual, REPLACE_DATABASE_SELECTOR);
     fail_path_prompt(&mut visual);
     wait_until(&mut visual, |visual| {
-        settings_error(&view, visual).is_some()
+        replace_result(&view, visual).is_some()
     });
-    let error = settings_error(&view, &visual).expect("the failure is shown");
+    let error = replace_result(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("The file dialog did not open: "),
         "{error}"
@@ -1026,7 +1026,7 @@ async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
     click(&mut visual, REPLACE_DATABASE_SELECTOR);
     assert!(!visual.did_prompt_for_paths(), "no file is asked for");
     assert_eq!(
-        settings_error(&view, &visual).as_deref(),
+        replace_result(&view, &visual).as_deref(),
         Some("Wait for the reply to finish before replacing the database.")
     );
 
@@ -1116,9 +1116,14 @@ async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the
     ask_to_replace_with(&mut visual, &copy);
     let (title, body) = last_question(&shown);
     assert_eq!(title, REPLACE_QUESTION);
-    for named in [copy.display().to_string(), "replaced".to_owned()] {
-        assert!(body.contains(&named), "{named:?} is not named in {body:?}");
-    }
+    assert_eq!(
+        body,
+        format!(
+            "Replace your data with the copy in {}? A backup point of your current data is \
+             taken first.",
+            copy.display()
+        )
+    );
     activate_focused(&mut visual);
     assert_eq!(
         rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
@@ -1156,7 +1161,10 @@ async fn replacing_the_database_from_a_file_backs_up_first_and_reloads_under_the
         })
         .expect("the point holds one named session");
     assert_eq!(name, "Before");
-    assert_eq!(restore_result(&view, &visual).as_deref(), Some(REPLACED));
+    assert_eq!(replace_result(&view, &visual).as_deref(), Some(REPLACED));
+    wait_until(&mut visual, |visual| {
+        listed_points(&view, visual).len() == 1
+    });
 }
 
 #[gpui::test]
@@ -1199,6 +1207,14 @@ async fn a_replace_whose_sessions_cannot_be_listed_says_so_and_lists_none_of_the
     assert!(error.contains("sessions"), "{error}");
     assert_eq!(sidebar_session_ids(&view, &visual), Vec::<String>::new());
     assert_eq!(open_id(&view, &visual), None);
+
+    keys(&mut visual, "escape");
+    open_settings_at(&mut visual, Section::DataSecurity);
+    assert_eq!(
+        sidebar_error(&view, &visual),
+        Some(error),
+        "Settings clears only what it said itself"
+    );
 }
 
 #[gpui::test]
@@ -1222,10 +1238,10 @@ async fn a_copy_of_another_schema_version_is_refused_inline_before_anything_happ
 
     choose_replacement_file(&mut visual, &copy);
     wait_until(&mut visual, |visual| {
-        settings_error(&view, visual).is_some()
+        replace_result(&view, visual).is_some()
     });
 
-    let error = settings_error(&view, &visual).expect("the refusal is shown");
+    let error = replace_result(&view, &visual).expect("the refusal is shown");
     assert!(error.contains("schema version 999"), "{error}");
     assert_eq!(questions_asked(&shown, REPLACE_QUESTION), 0);
     assert!(!backup_index_exists(), "no backup is taken");
@@ -1239,19 +1255,15 @@ async fn a_copy_of_another_schema_version_is_refused_inline_before_anything_happ
 }
 
 #[gpui::test]
-async fn the_header_message_fits_beside_the_close_button_in_the_smallest_window(
+async fn the_header_message_fits_beside_the_close_button_and_goes_with_the_section(
     cx: &mut TestAppContext,
 ) {
     let _data_dir = isolated_data_dir();
-    let (startup, ids) = seeded_startup(&[("kept", 1)]);
-    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::DataSecurity);
-    ask_to_replace_with(&mut visual, &copy);
-    // A file where the backups directory belongs makes the backup fail.
-    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("the file is written");
-    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    wait_for_restore(&view, &mut visual);
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+    click_in_settings(&mut visual, BACKUPS_ENABLED_SELECTOR);
+    assert!(settings_error(&view, &visual).is_some());
 
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     // The line learns that it is cut while it is drawn, and shows Details on the next frame.
@@ -1263,6 +1275,116 @@ async fn the_header_message_fits_beside_the_close_button_in_the_smallest_window(
     assert!(details.size.width > px(0.), "{details:?}");
     assert!(details.right() <= notice.right(), "{details:?} {notice:?}");
     assert!(notice.right() <= close.left(), "{notice:?} {close:?}");
+
+    click(&mut visual, section_selector(Section::Appearance));
+
+    assert_eq!(settings_error(&view, &visual), None);
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+}
+
+/// Refuses a copy of another schema version in a window of `window`, and checks that what the
+/// "Replace database" row then says moves no row.
+fn a_refused_copy_moves_no_row(cx: &mut TestAppContext, window: Size<Pixels>) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("kept", 1)]);
+    let copy_dir = tempfile::tempdir().expect("temp dir");
+    let copy = copy_dir.path().join("newer.db");
+    rusqlite::Connection::open(&copy)
+        .expect("the copy is created")
+        .execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL);
+             INSERT INTO schema_version (version) VALUES (999);",
+        )
+        .expect("the copy is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(window);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    scroll_settings_to(&mut visual, REPLACE_DATABASE_SELECTOR);
+    let rows = |visual: &mut VisualTestContext| {
+        [Row::RebuildIndex, Row::ReplaceDatabase, Row::ExportDatabase]
+            .map(|row| bounds_of(visual, leak(settings_row_selector(row))))
+    };
+    let before = rows(&mut visual);
+
+    choose_replacement_file(&mut visual, &copy);
+    wait_until(&mut visual, |visual| {
+        replace_result(&view, visual).is_some()
+    });
+    draw_next_frame(&mut visual);
+
+    let said = leak(settings_status_selector(Row::ReplaceDatabase));
+    assert!(rendered(&mut visual, said).is_some());
+    assert_eq!(rendered(&mut visual, NOTICE_SELECTOR), None);
+    assert_eq!(rows(&mut visual), before);
+}
+
+#[gpui::test]
+async fn a_refused_copy_is_said_in_its_row_and_moves_no_row(cx: &mut TestAppContext) {
+    a_refused_copy_moves_no_row(cx, size(px(1200.), px(800.)));
+}
+
+#[gpui::test]
+async fn a_refused_copy_moves_no_row_at_the_smallest_window(cx: &mut TestAppContext) {
+    a_refused_copy_moves_no_row(cx, size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+}
+
+#[gpui::test]
+async fn a_file_that_is_no_database_copy_is_said_to_be_none_and_a_missing_one_unreadable(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("kept", 1)]);
+    let (files, paths) = files_on_disk(&[("notes.md", "some notes, which are no database ")]);
+    let missing = files.path().join("missing.db");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+
+    for (path, summary) in [
+        (
+            &paths[0],
+            "That file is not a copy of an Adamantine database",
+        ),
+        (&missing, "That file could not be read"),
+    ] {
+        choose_replacement_file(&mut visual, path);
+        wait_until(&mut visual, |visual| {
+            replace_result(&view, visual).is_some_and(|said| said.starts_with(summary))
+        });
+        let said = replace_result(&view, &visual).expect("the refusal is shown");
+        let (first, rest) = said.split_once('\n').expect("the reason is under Details");
+        assert_eq!(first, summary);
+        assert!(rest.contains(&path.display().to_string()), "{rest}");
+    }
+}
+
+#[gpui::test]
+async fn a_restore_from_a_damaged_file_says_so_before_its_path(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    drop(database);
+    back_up_now(&dir, Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let point = indexed_points_newest_first().remove(0);
+    let file = point_file(0);
+    let mut sealed = std::fs::read(&file).expect("the backup file reads");
+    // The key still opens from the file's start, so only its content no longer does.
+    *sealed.last_mut().expect("the file is not empty") ^= 1;
+    std::fs::write(&file, sealed).expect("the backup file is damaged");
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 1);
+
+    click(&mut visual, leak(restore_selector(&point)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    let said = restore_result(&view, &visual).expect("the failure is shown");
+    let (first, rest) = said.split_once('\n').expect("the reason is under Details");
+    assert_eq!(first, "The restore did not run: a backup file is damaged");
+    assert!(rest.contains(&file.display().to_string()), "{rest}");
 }
 
 #[gpui::test]
@@ -1281,7 +1403,7 @@ async fn a_failed_backup_leaves_the_database_untouched_and_says_why_inline(
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_for_restore(&view, &mut visual);
 
-    let error = settings_error(&view, &visual).expect("the failure is shown");
+    let error = replace_result(&view, &visual).expect("the failure is shown");
     assert!(
         error.starts_with("The database was not replaced: the mandatory backup failed: "),
         "{error}"

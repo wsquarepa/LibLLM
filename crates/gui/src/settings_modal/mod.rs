@@ -566,10 +566,10 @@ pub struct SettingsModal {
     results: Vec<(Row, RowResult)>,
     /// The row whose action a refused setting or a failed write kept from starting, and why.
     not_started: Option<(Row, SharedString)>,
-    /// What no row owns: how a restore or a database replace ended, or why something else did not
-    /// happen. The header, which every page shows, says it until a newer one takes its place or
-    /// a write of settings ends it.
-    notice: Option<RowStatus>,
+    /// Why something that no row owns did not happen. The header, which every page shows, says
+    /// it until another section is chosen, a newer one takes its place or a write of settings
+    /// ends it.
+    notice: Option<SharedString>,
     /// The long data operation that runs, shown in the row that started it.
     operation: Option<RowOperation>,
     /// An input for each of [`TextSetting::all`], in its order.
@@ -728,6 +728,8 @@ impl SettingsModal {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.section = section;
+        // What it said is about something that the new section does not show.
+        self.notice = None;
         self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
@@ -842,23 +844,14 @@ impl SettingsModal {
         &self.test
     }
 
-    /// What the header says, when it is why something did not happen.
+    /// What the header says: why something that belongs to no section did not happen, else why
+    /// the presets could not be read.
     pub fn error(&self) -> Option<String> {
-        let shown = self.header_message()?;
-        (shown.tone == Tone::Failed).then_some(shown.text)
+        self.header_message().map(|shown| shown.to_string())
     }
 
-    /// What the header says of how an operation without a row of its own ended, unless it failed.
-    pub fn notice(&self) -> Option<String> {
-        let shown = self.header_message()?;
-        (shown.tone != Tone::Failed).then_some(shown.text)
-    }
-
-    /// What the header says, in either tone: [`Self::notice`], else why the presets could not be
-    /// read.
-    fn header_message(&self) -> Option<RowStatus> {
-        let unread = self.presets.unread.as_ref();
-        (self.notice.clone()).or_else(|| Some(RowStatus::failed(unread?.as_str())))
+    fn header_message(&self) -> Option<SharedString> {
+        self.notice.clone().or_else(|| self.presets.unread.clone())
     }
 
     pub fn is_masked(&self, field: Field, cx: &App) -> bool {
@@ -1186,7 +1179,7 @@ impl SettingsModal {
 
     /// Shows why something other than a change of a text setting did not happen.
     pub(crate) fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.notice = Some(RowStatus::failed(message));
+        self.notice = Some(message.into().into());
         cx.notify();
     }
 
@@ -1232,7 +1225,7 @@ impl SettingsModal {
             Err(error) => match error.downcast_ref() {
                 Some(SettingsWriteError::Refused(refusals)) => refusals,
                 Some(SettingsWriteError::Config(_)) | None => {
-                    self.notice = Some(RowStatus::failed(write_failure_text(error)));
+                    self.notice = Some(write_failure_text(error).into());
                     return;
                 }
             },
@@ -1251,10 +1244,7 @@ impl SettingsModal {
                 }
             }
             if let Some(refusal) = refusal {
-                self.notice = Some(RowStatus::failed(format!(
-                    "Not saved: {}",
-                    refusal_text(refusal)
-                )));
+                self.notice = Some(format!("Not saved: {}", refusal_text(refusal)).into());
             }
         }
     }

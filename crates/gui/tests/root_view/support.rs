@@ -3779,8 +3779,20 @@ pub(crate) fn refusal(
 }
 
 /// What the header says of the last restore or database replace that went through.
+/// What the backup points' heading says of the last restore.
 pub(crate) fn restore_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
-    settings_modal(view, visual).read_with(visual, |settings, _| settings.notice())
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.result_text(Row::BackupPoints).map(str::to_owned)
+    })
+}
+
+/// What the "Replace database" row says of the last replacement.
+pub(crate) fn replace_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings
+            .result_text(Row::ReplaceDatabase)
+            .map(str::to_owned)
+    })
 }
 
 pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
@@ -3804,8 +3816,8 @@ pub(crate) fn show_listed_points(
     let last = settings_modal(view, visual).read_with(visual, |settings, _| {
         let points = settings
             .backup_points()
-            .cloned()
             .expect("read")
+            .as_ref()
             .expect("listed");
         points.last().expect("a point is listed").id.clone()
     });

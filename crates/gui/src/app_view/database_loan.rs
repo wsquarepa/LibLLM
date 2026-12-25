@@ -21,7 +21,7 @@ use gpui_component::dialog::DialogEntrance;
 
 use super::unlock::{OpenedDatabase, fatal_failure};
 use super::work::in_window;
-use super::{AppView, OpenDirectory, feedback};
+use super::{AppView, OpenDirectory};
 use crate::chat_view::EDIT_IS_OPEN;
 use crate::launch::Failure;
 use crate::library::request::StoredList;
@@ -68,21 +68,6 @@ impl AppView {
                 .data_operations
                 .begin(operation)
                 .map_err(|busy| busy.to_string()),
-        }
-    }
-
-    /// Says why an operation that lends the database did not start or failed: in Settings
-    /// while it is open, else as a failure toast titled `title`.
-    pub(super) fn report_loan_problem(
-        &self,
-        title: &'static str,
-        message: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.settings_modal() {
-            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
-            None => feedback::failure(title, message, window, cx),
         }
     }
 

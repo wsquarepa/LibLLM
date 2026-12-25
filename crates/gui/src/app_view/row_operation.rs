@@ -1,9 +1,9 @@
-//! Operations started from a row of Settings › Data & security: "Check backups", the index rebuild after
-//! it, Export database, Back up now and Restore. The long ones run on the tokio runtime's
-//! blocking pool, show their progress and Cancel in the row that started them (see
-//! [`RowOperation`]), keep running when Settings closes with a spinner beside the gear, and hand
-//! their outcome back to the foreground. Every one says how it ended through
-//! [`AppView::finish_row_operation`].
+//! Operations started from a row of Settings › Data & security: "Check backups", the index
+//! rebuild after it, Export database, Back up now, Restore and Replace database. The long ones of
+//! the first three run on the tokio runtime's blocking pool, show their progress and Cancel in
+//! the row that started them (see [`RowOperation`]), keep running when Settings closes with a
+//! spinner beside the gear, and hand their outcome back to the foreground. Every one says how it
+//! ended through [`AppView::finish_row_operation`].
 
 use std::path::PathBuf;
 
@@ -17,17 +17,8 @@ use crate::feedback_line::Tone;
 use crate::settings_modal::{Row, RowOperation, RowResult, RowStatus};
 use gpui_component::notification::NotificationType as Level;
 
-/// Where Settings says how an operation ended.
-#[derive(Clone, Copy)]
-pub(super) enum Place {
-    /// In the row that started it.
-    Row(Row),
-    /// In the header, for an operation that has no row of its own.
-    Header,
-}
-
-/// How an operation of Settings ended, said in Settings while it shows the place for it, and as
-/// a toast when it does not.
+/// How an operation of Settings ended, said in Settings while it shows the operation's row, and
+/// as a toast when it does not.
 pub(super) enum RowReport {
     /// One line that says it all.
     Said(String),
@@ -136,7 +127,7 @@ impl AppView {
                 }
             }
         });
-        self.begin_row(Place::Row(row), cx);
+        self.begin_row(row, cx);
         self.row_operation = Some(RunningRowOperation {
             shown: RowOperation {
                 row,
@@ -160,23 +151,19 @@ impl AppView {
         .detach();
     }
 
-    /// Clears how the last operation that reports in `place` ended from the open Settings, if
-    /// any.
-    pub(super) fn begin_row(&self, place: Place, cx: &mut Context<Self>) {
+    /// Clears how the last operation of `row` ended from the open Settings, if any.
+    pub(super) fn begin_row(&self, row: Row, cx: &mut Context<Self>) {
         if let Some(modal) = self.settings_modal() {
-            modal.update(cx, |modal, cx| match place {
-                Place::Row(row) => modal.begin_row(row, cx),
-                Place::Header => modal.begin_notice(cx),
-            });
+            modal.update(cx, |modal, cx| modal.begin_row(row, cx));
         }
     }
 
-    /// Says how an operation ended: in Settings while it is open and shows the `place`, since a
-    /// toast would be drawn under it, and as a toast when Settings is closed or shows another
-    /// page, so that a result nobody sees is not lost.
+    /// Says how the operation of `row` ended: in Settings while it is open and shows the row,
+    /// since a toast would be drawn under it, and as a toast when Settings is closed or shows
+    /// another page, so that a result nobody sees is not lost.
     pub(super) fn finish_row_operation(
         &self,
-        place: Place,
+        row: Row,
         report: RowReport,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -186,13 +173,7 @@ impl AppView {
             return;
         };
         let result = report.result();
-        let seen = modal.update(cx, |modal, cx| match place {
-            Place::Row(row) => modal.show_result(row, result, cx),
-            Place::Header => {
-                modal.say(result.status, cx);
-                true
-            }
-        });
+        let seen = modal.update(cx, |modal, cx| modal.show_result(row, result, cx));
         if !seen {
             report.toast(window, cx);
         }

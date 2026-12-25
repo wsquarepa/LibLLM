@@ -134,7 +134,7 @@ fn show_in_folder(file: &Path) -> AnyElement {
         .into_any_element()
 }
 
-fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
+pub(super) fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
     let RowStatus { text, tone } = status;
     feedback_line(settings_status_selector(row), row.title(), text, tone)
 }
@@ -692,13 +692,13 @@ impl SettingsModal {
             // Why OS sign-in is locked is read after Settings opens, so it is said here too.
             Row::OsSignIn => self.os_sign_in_status(),
             Row::Passkey => in_place.map(RowStatus::quiet),
+            // Why nothing was replaced stays, also when it is the index that now locks the row.
+            Row::ReplaceDatabase => self.operation_status(row),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
-            Row::BackUpNow
-            | Row::Verify
-            | Row::RebuildIndex
-            | Row::ReplaceDatabase
-            | Row::ExportDatabase => self.operation_status(row),
+            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ExportDatabase => {
+                self.operation_status(row)
+            }
             Row::TestConnection => self
                 .not_started_status(row)
                 .or_else(|| self.connection_status()),

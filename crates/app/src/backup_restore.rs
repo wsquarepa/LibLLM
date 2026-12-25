@@ -7,7 +7,8 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-use adamantine_backup::BackupError;
+/// The kinds of failure a restore or a read of the index meets, for a caller to tell apart.
+pub use adamantine_backup::BackupError;
 use adamantine_backup::restore::{ReplayedPoint, replay_point};
 use adamantine_core::crypto::{DerivedKey, KeySet};
 use adamantine_storage::DbError;

@@ -6,10 +6,10 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 use super::rows::Divider;
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
-    Row, RowStatus, SettingsModal,
+    Row, SettingsModal,
 };
 use crate::dialog_controls::{CONTROL_SIZE, breadcrumb, close_button, header_bar, page};
-use crate::feedback_line::{beside, feedback_line};
+use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
 /// Names the line of the header for what no row owns.
@@ -41,13 +41,18 @@ impl SettingsModal {
             .px(PAGE_PADDING_X)
             .border_b_0()
             // In the room below the breadcrumb, beside the close button, so that the page stays.
-            .children(self.header_message().map(|RowStatus { text, tone }| {
+            .children(self.header_message().map(|text| {
                 div()
                     .absolute()
                     .bottom_0()
                     .left(PAGE_PADDING_X)
                     .right(PAGE_PADDING_X + CONTROL_SIZE + HEADER_GAP)
-                    .child(feedback_line(NOTICE_SELECTOR, "Settings", text, tone))
+                    .child(feedback_line(
+                        NOTICE_SELECTOR,
+                        "Settings",
+                        text,
+                        Tone::Failed,
+                    ))
             }))
     }
 
@@ -61,8 +66,12 @@ impl SettingsModal {
                 .line_height(BASE_LINE_HEIGHT)
                 .font_semibold()
                 .child(heading);
-            // Said once for the rows below that it disables.
-            beside(title, self.index_notice_line(heading))
+            // That the index cannot open is said once for the rows below that it disables, and
+            // comes before how the last restore ended.
+            let said = self
+                .index_notice_line(heading)
+                .or_else(|| self.restore_line(heading));
+            beside(title, said)
         });
         let last = rows.len() - 1;
         let rows = rows

@@ -8,7 +8,9 @@
 //! until that question is answered; they are never stored, remembered or written to config.
 
 use adamantine_app::backup_points::BackupPoint;
-use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, restore_backup};
+use adamantine_app::backup_restore::{
+    BackupError, NewerDataLoss, PredatedRows, RestoreError, restore_backup,
+};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
@@ -16,8 +18,9 @@ use gpui::{App, Context, Window};
 
 use super::AppView;
 use super::closing::CloseProgress;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::confirm::{self, Reported, Weight};
+use crate::settings_modal::Row;
 
 const RESTORE_PROGRESS: &str =
     "Restoring the backup point… The window takes input again when it is done.";
@@ -46,19 +49,39 @@ type Restored = (String, Option<KeySet>, Result<(), RestoreError>);
 /// What the question says about restoring `point`.
 fn consequence(point: &BackupPoint) -> String {
     format!(
-        "Restore the backup point from {} ({}, {}, {})? Your current data is replaced, and kept \
-         as a safety copy until the next restore.",
-        point.when_label(),
-        point.kind_label(),
-        point.size_label(),
-        point.key_status_label(),
+        "Restore your data from {}? Your current data is replaced and kept as a safety copy until \
+         the next restore.",
+        point.when_label()
     )
 }
 
+/// What went wrong, without the path that the error's own text leads with, or `None` for an error
+/// whose text says it first.
+fn plain_reason(error: &RestoreError) -> Option<String> {
+    let RestoreError::Backup(error) = error else {
+        return None;
+    };
+    match error {
+        BackupError::DamagedFile { .. } => Some("a backup file is damaged".to_owned()),
+        BackupError::Io { action, source, .. } => Some(format!("{action}: {source}")),
+        BackupError::Write { action, .. } => Some((*action).to_owned()),
+        BackupError::IndexRead { .. } | BackupError::IndexParse { .. } => {
+            Some("the list of backup points could not be read".to_owned())
+        }
+        BackupError::SaltMissing { .. } => Some("the salt file is missing".to_owned()),
+        _ => None,
+    }
+}
+
 /// The title and the reason for a restore that ended in `error`: the restore did not run, or it
-/// ran and then could not be made safe on disk.
+/// ran and then could not be made safe on disk. A reason whose first line is not the whole error
+/// has the whole below it.
 fn failure_notice(error: &RestoreError) -> (&'static str, String) {
-    let reason = error_chain(error);
+    let chain = error_chain(error);
+    let reason = match plain_reason(error) {
+        Some(plain) => format!("{plain}\n{chain}"),
+        None => chain,
+    };
     if error.is_restored() {
         ("The backup was restored with a warning", reason)
     } else {
@@ -90,7 +113,7 @@ fn unreadable_rows(labels: &[&str], reason: &str) -> String {
 }
 
 impl AppView {
-    /// Says why a restore did not start or failed, under `title`.
+    /// Says why a restore did not start or failed, under `title`, beside the backup points.
     fn report_restore_problem(
         &self,
         title: &'static str,
@@ -99,7 +122,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let report = RowReport::Failed { title, reason };
-        self.finish_row_operation(Place::Header, report, window, cx);
+        self.finish_row_operation(Row::BackupPoints, report, window, cx);
     }
 
     /// Asks whether to restore `point`, over Settings, or says inline why it cannot be restored
@@ -185,7 +208,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_row(Place::Header, cx);
+        self.begin_row(Row::BackupPoints, cx);
         self.lend_database(
             operation,
             RESTORE_PROGRESS,
@@ -211,7 +234,7 @@ impl AppView {
             Ok(()) => {
                 tracing::info!(point_id = %point_id, result = "restored", "app_view.restore");
                 let report = RowReport::Said(RESTORED.to_owned());
-                self.finish_row_operation(Place::Header, report, window, cx);
+                self.finish_row_operation(Row::BackupPoints, report, window, cx);
                 return;
             }
             Err(RestoreError::WouldDiscardNewerData { predated }) => discarded_rows(&predated),

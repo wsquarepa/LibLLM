@@ -73,6 +73,19 @@ pub enum DatabaseReplaceError {
     },
 }
 
+impl DatabaseReplaceError {
+    /// Whether the chosen file was read and found to be no copy of a database: not a `SQLite`
+    /// database, or one without the `schema_version` table. `false` for a file that could not be
+    /// read, and for every other error.
+    pub fn is_not_a_copy(&self) -> bool {
+        let Self::ReadCopyVersion { source, .. } = self else {
+            return false;
+        };
+        source.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+            || source.to_string().contains("no such table: schema_version")
+    }
+}
+
 /// The copy is opened read-only, so a missing file is an error rather than a new empty database.
 fn copy_schema_version(copy: &Path) -> Result<i64, DatabaseReplaceError> {
     let unreadable = |source| DatabaseReplaceError::ReadCopyVersion {
@@ -244,6 +257,24 @@ mod tests {
             })
             .expect("a persona is stored");
         path
+    }
+
+    #[test]
+    fn only_a_file_that_was_read_and_is_no_database_copy_is_said_to_be_none() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let text = dir.path().join("notes.md");
+        std::fs::write(&text, "not a database ".repeat(20)).expect("a text file");
+        let other = dir.path().join("other.db");
+        Connection::open(&other)
+            .and_then(|database| database.execute_batch("CREATE TABLE t (v TEXT);"))
+            .expect("another database");
+        let missing = dir.path().join("missing.db");
+
+        for (copy, expected) in [(text, true), (other, true), (missing, false)] {
+            let error = check_copy_version(&copy).expect_err("it cannot replace the database");
+
+            assert_eq!(error.is_not_a_copy(), expected, "{}", error_chain(&error));
+        }
     }
 
     fn replacement_files(data_dir: &Path) -> Vec<PathBuf> {

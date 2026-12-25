@@ -13,7 +13,7 @@ use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
 use super::AppView;
-use super::row_operation::{Place, RowReport};
+use super::row_operation::RowReport;
 use crate::settings_modal::Row;
 
 /// What a read of the backup points found.
@@ -109,7 +109,7 @@ impl AppView {
                 return;
             }
         };
-        self.begin_row(Place::Row(Row::BackUpNow), cx);
+        self.begin_row(Row::BackUpNow, cx);
         self.back_up_in_background(
             (directory, self.keys().cloned()),
             operation,
@@ -190,7 +190,7 @@ impl AppView {
                 }
             }
         };
-        self.finish_row_operation(Place::Row(Row::BackUpNow), report, window, cx);
+        self.finish_row_operation(Row::BackUpNow, report, window, cx);
         self.load_backup_points(cx);
     }
 }

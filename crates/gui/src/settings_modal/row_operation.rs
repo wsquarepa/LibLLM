@@ -4,8 +4,9 @@
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! "Check backups", Rebuild index and Export database use it. Back up now and Restore say how they
-//! ended in the same way.
+//! "Check backups", Rebuild index and Export database use it. Back up now, Restore and Replace
+//! database say how they ended in the same way; a restore says it beside the backup points'
+//! heading, whose list has no description to say it over.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +16,10 @@ use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
 use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 
-use super::rows::RowStatus;
+use super::catalog::BACKUP_POINTS_HEADING;
+use super::rows::{RowStatus, status_line};
 use super::{Row, SettingsEvent, SettingsModal};
+use crate::feedback_line::FeedbackLine;
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
@@ -109,21 +112,18 @@ impl SettingsModal {
             .any(|(_, rows)| rows.contains(&row))
     }
 
-    /// An operation that reports in the header is about to start: what it said before goes.
-    pub(crate) fn begin_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
-        cx.notify();
-    }
-
-    /// Says how an operation that has no row of its own ended, in the header.
-    pub(crate) fn say(&mut self, notice: RowStatus, cx: &mut Context<Self>) {
-        self.notice = Some(notice);
-        cx.notify();
-    }
-
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.
     pub fn result_text(&self, row: Row) -> Option<&str> {
         self.result(row).map(|result| result.status.text.as_str())
+    }
+
+    /// How the last restore ended, for beside `heading` when it is the backup points'.
+    pub(super) fn restore_line(&self, heading: &'static str) -> Option<FeedbackLine> {
+        if heading != BACKUP_POINTS_HEADING {
+            return None;
+        }
+        let status = self.result(Row::BackupPoints)?.status.clone();
+        Some(status_line(Row::BackupPoints, status))
     }
 
     fn result(&self, row: Row) -> Option<&RowResult> {

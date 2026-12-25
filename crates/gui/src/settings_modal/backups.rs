@@ -14,6 +14,7 @@ use std::rc::Rc;
 use adamantine_app::backup_points::{
     BackupPoint, IndexUnavailable, ListBackupPointsError, listed_when_label,
 };
+use adamantine_app::backup_restore::BackupError;
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -29,9 +30,9 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
-use super::rows::narrow_below;
+use super::rows::{RowStatus, narrow_below};
 use super::{SettingsEvent, SettingsModal};
-use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
+use crate::feedback_line::{FeedbackLine, Tone, feedback_line, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
     SETTINGS_BACKUPS_CONTEXT, cursor_index,
@@ -43,6 +44,7 @@ use crate::tooltip::tooltipped;
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
 const BACKUP_POINTS_STATUS_ID: &str = "settings-backup-points-status";
+const BACKUP_POINTS_FAILURE_SELECTOR: &str = "settings-backup-points-failure";
 /// Names why the backup index cannot open and the steps that fix it.
 pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
 
@@ -144,7 +146,7 @@ pub(super) struct Backups {
     /// Why the backup index cannot open, while it cannot.
     unavailable: Option<IndexUnavailable>,
     /// `None` until the backup points have been read.
-    points: Option<Result<Vec<BackupPoint>, String>>,
+    points: Option<Result<Vec<BackupPoint>, ListBackupPointsError>>,
     /// The selected row.
     cursor: Option<usize>,
     /// Set by [`Self::fit`].
@@ -225,23 +227,35 @@ impl Backups {
         }
     }
 
-    fn status(&self) -> Option<SharedString> {
+    /// What stands in place of the points while there are none to list.
+    fn status(&self) -> Option<RowStatus> {
         match &self.points {
             Some(Ok(points)) if !points.is_empty() => None,
-            _ if self.unavailable.is_some() => Some(INDEX_UNAVAILABLE_NOTE.into()),
+            _ if self.unavailable.is_some() => Some(RowStatus::quiet(INDEX_UNAVAILABLE_NOTE)),
             // A data operation puts the read off, so that nothing is being read.
-            None => Some(
+            None => Some(RowStatus::quiet(
                 self.running()
                     .filter(|&running| running != DataOperation::BackupIndexRead)
                     .map_or_else(
-                        || "Reading the backup points…".into(),
-                        |running| running.wait_note().into(),
+                        || "Reading the backup points…".to_owned(),
+                        DataOperation::wait_note,
                     ),
-            ),
+            )),
             Some(Err(error)) => {
-                Some(format!("The backup points could not be read: {error}").into())
+                // Only a file that was read and does not parse is known to be repaired by a
+                // rebuild.
+                let summary = match error {
+                    ListBackupPointsError::Index(BackupError::IndexParse { .. }) => {
+                        "The list of backup points is damaged. Use Rebuild index to repair it.\n"
+                    }
+                    _ => "The backup points could not be read: ",
+                };
+                Some(RowStatus::failed(format!(
+                    "{summary}{}",
+                    error_chain(error)
+                )))
             }
-            Some(Ok(_)) => Some("No backup points yet".into()),
+            Some(Ok(_)) => Some(RowStatus::quiet("No backup points yet")),
         }
     }
 }
@@ -249,7 +263,7 @@ impl Backups {
 impl SettingsModal {
     /// The backup points, newest first: `None` until they have been read, and why they could
     /// not be read if that failed.
-    pub fn backup_points(&self) -> Option<&Result<Vec<BackupPoint>, String>> {
+    pub fn backup_points(&self) -> Option<&Result<Vec<BackupPoint>, ListBackupPointsError>> {
         self.backups.points.as_ref()
     }
 
@@ -257,7 +271,7 @@ impl SettingsModal {
     /// the read waits for, why they could not be or that the backup index cannot open, or that
     /// there are none.
     pub fn backup_points_status(&self) -> Option<SharedString> {
-        self.backups.status()
+        self.backups.status().map(|status| status.text.into())
     }
 
     /// Why the backup index cannot open and the steps that fix it, while it cannot.
@@ -312,7 +326,7 @@ impl SettingsModal {
         if unopened && !self.backups.listed().is_empty() {
             return;
         }
-        self.backups.points = Some(points.map_err(|error| error_chain(&error)));
+        self.backups.points = Some(points);
         let count = self.backups.listed().len();
         self.backups.cursor = self
             .backups
@@ -412,18 +426,28 @@ impl SettingsModal {
                     view.open_point_menu(position, at, window, cx);
                 }
             }));
-        if let Some(status) = self.backups.status() {
-            return list.child(
-                v_flex()
-                    .id(BACKUP_POINTS_STATUS_ID)
-                    .debug_selector(|| BACKUP_POINTS_STATUS_ID.to_owned())
-                    .role(Role::Status)
-                    .px(POINT_ROW_PADDING)
-                    .py_2()
-                    .text_size(SECONDARY_SIZE)
-                    .text_color(cx.theme().muted_foreground)
-                    .children(status.lines().map(|line| div().child(line.to_owned()))),
-            );
+        if let Some(RowStatus { text, tone }) = self.backups.status() {
+            let said = v_flex()
+                .id(BACKUP_POINTS_STATUS_ID)
+                .debug_selector(|| BACKUP_POINTS_STATUS_ID.to_owned())
+                .role(Role::Status)
+                .px(POINT_ROW_PADDING)
+                .py_2()
+                .text_size(SECONDARY_SIZE)
+                .text_color(cx.theme().muted_foreground);
+            return list.child(match tone {
+                // Two lines, so that what to do about it shows in the smallest window.
+                Tone::Failed => said.child(
+                    feedback_line(
+                        BACKUP_POINTS_FAILURE_SELECTOR,
+                        BACKUP_POINTS_HEADING,
+                        text,
+                        tone,
+                    )
+                    .two_lines(),
+                ),
+                Tone::Quiet => said.child(text),
+            });
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);

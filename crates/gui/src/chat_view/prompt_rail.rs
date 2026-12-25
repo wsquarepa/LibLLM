@@ -14,8 +14,8 @@ use std::ops::Range;
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _,
     IntoElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
-    prelude::FluentBuilder as _, px, relative,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window, anchored, deferred, div,
+    point, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -324,20 +324,22 @@ fn preview_card(group: Option<String>, text: &str, cx: &mut Context<ChatView>) -
                             .text_color(colors.muted_foreground)
                             .child(line)
                     }))
-                    .child(
-                        div()
-                            .debug_selector(|| text.clone())
-                            .line_clamp(PREVIEW_LINES)
-                            .child(text),
-                    ),
+                    .child(preview_lines(StyledText::new(text.clone())).debug_selector(|| text)),
             ),
     )
     .with_priority(PREVIEW_DRAW_PRIORITY)
     .into_any_element()
 }
 
+/// The text of a preview, cut to its first lines.
+fn preview_lines(text: StyledText) -> Div {
+    div().line_clamp(PREVIEW_LINES).text_ellipsis().child(text)
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, size};
+
     use super::*;
 
     fn rail(prompts: &[usize], messages: usize, height: f32, at: usize) -> RailLayout {
@@ -430,5 +432,21 @@ mod tests {
         let preview = preview_text(&long);
         assert!(preview.ends_with('\u{2026}'));
         assert!(preview.chars().count() <= PREVIEW_CHARS + 1);
+    }
+
+    #[gpui::test]
+    fn a_preview_too_long_for_its_lines_ends_in_an_ellipsis(cx: &mut TestAppContext) {
+        let prompt = "word ".repeat(60);
+        let text = StyledText::new(prompt.clone());
+        let layout = text.layout().clone();
+
+        cx.add_empty_window()
+            .draw(point(px(0.), px(0.)), size(px(260.), px(400.)), |_, _| {
+                preview_lines(text)
+            });
+
+        let drawn = layout.text();
+        assert!(drawn.ends_with('\u{2026}'), "{drawn}");
+        assert!(drawn.len() < prompt.len(), "{drawn}");
     }
 }

@@ -168,6 +168,7 @@ impl ListedTheme {
                         .text_xs()
                         .text_color(cx.theme().danger)
                         .line_clamp(3)
+                        .text_ellipsis()
                         .child(error_chain(error.as_ref())),
                 ),
             Self::Valid { preview, .. } => {

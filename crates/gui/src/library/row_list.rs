@@ -24,6 +24,8 @@ use crate::theme;
 
 /// Why the name typed into the row being renamed was refused.
 pub const RENAME_ERROR_SELECTOR: &str = "library-rename-error";
+/// Why the last change to the kind on show was not stored, under its rows.
+pub const LIST_NOTE_SELECTOR: &str = "library-note";
 pub const GLOBAL_PRESET_RESTORE_DELETED_SELECTOR: &str = "library-global-preset-restore-deleted";
 
 impl Library {
@@ -174,15 +176,21 @@ impl Library {
             let rows = status.unwrap_or_else(|| self.regex_rows(layout, cx));
             return self.regex_list(list, rows, cx);
         }
-        let followed = |list: Stateful<Div>, restore: Option<Div>| match restore {
-            None => list.into_any_element(),
-            Some(restore) => v_flex()
+        // The World book's note stands at its switch, in the details.
+        let note = self
+            .note()
+            .filter(|_| self.browser.kind != Kind::WorldBook)
+            .cloned()
+            .map(|note| feedback_line(LIST_NOTE_SELECTOR, "Library", note, Tone::Quiet));
+        let followed = |list: Stateful<Div>, restore: Option<Div>| {
+            v_flex()
                 .w_full()
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .child(restore)
-                .into_any_element(),
+                .children(restore)
+                .child(kept_line(note))
+                .into_any_element()
         };
         if let Some(status) = status {
             return followed(list.child(status), restore);
@@ -204,11 +212,6 @@ impl Library {
             },
         )
         .track_scroll(&self.browser.scroll);
-        // The World book's note stands at its switch, in the details.
-        let note = self
-            .note()
-            .filter(|_| self.browser.kind != Kind::WorldBook)
-            .cloned();
         let rows = match restore {
             Some(_) => div()
                 .h(rows_height)
@@ -217,15 +220,7 @@ impl Library {
                 .into_any_element(),
             None => rows.into_any_element(),
         };
-        let list = list.child(rows).children(note.map(|note| {
-            div()
-                .id("library-note")
-                .role(Role::Status)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(note)
-        }));
-        followed(list, restore)
+        followed(list.child(rows), restore)
     }
 
     /// The list box option of the object at `position`.

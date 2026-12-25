@@ -43,7 +43,7 @@ use adamantine_gui::library::reasoning_editor::{
     REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor,
 };
 use adamantine_gui::library::row_list::{
-    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, RENAME_ERROR_SELECTOR,
+    GLOBAL_PRESET_RESTORE_DELETED_SELECTOR, LIST_NOTE_SELECTOR, RENAME_ERROR_SELECTOR,
 };
 use adamantine_gui::library::sampling_editor::{
     EDITOR_RESET_SELECTOR, SamplingEditor, slider_selector,
@@ -2043,12 +2043,17 @@ async fn restore_deleted_built_ins_reports_each_refusal_and_stays_while_one_is_m
             .unwrap();
         preset_store::create(db, &squatter()).unwrap();
     });
+    let button = bounds_of(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
 
     click(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR);
     wait_for_global_presets(&view, &mut visual);
 
     assert_eq!(list_note(&view, &visual).as_deref(), Some(CHATML_TAKEN));
-    assert!(rendered(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR).is_some());
+    assert_eq!(
+        bounds_of(&mut visual, GLOBAL_PRESET_RESTORE_DELETED_SELECTOR),
+        button
+    );
+    assert!(bounds_of(&mut visual, LIST_NOTE_SELECTOR).top() >= button.bottom());
     assert!(
         stored_database()
             .get_preset::<InstructPreset>(chatml_id())

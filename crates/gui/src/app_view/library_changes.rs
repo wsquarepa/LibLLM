@@ -769,7 +769,7 @@ impl AppView {
     }
 
     /// Says why `request` was not stored where it was asked for: in the question that `reported`
-    /// answers, in its editor or its row, at the switch or above the list, or in a toast once that
+    /// answers, in its editor or its row, at the switch or below the list, or in a toast once that
     /// is off the screen.
     fn library_change_failed(
         &mut self,

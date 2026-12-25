@@ -852,7 +852,7 @@ struct Open {
     /// floating over the composer until they type or send.
     note: Option<Note>,
     /// Why Enter last did nothing, while the hint under the composer reads it and so says it in
-    /// place of a note.
+    /// place of a note, until they type.
     refused: Option<SharedString>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
@@ -2183,6 +2183,7 @@ impl ChatView {
 
     fn draft_changed(&mut self, cx: &mut Context<Self>) {
         self.open.note = None;
+        self.open.refused = None;
         self.drop_stale_paste_offer(cx);
         // Whether Send is enabled follows the text.
         self.list_drawer(Beneath::Typed, cx);

@@ -190,6 +190,8 @@ async fn while_a_reply_streams_and_is_stored_enter_keeps_the_text_and_says_what_
     wait_for_draft(&view, &mut visual, "Once");
     for typed in ["", "And then?", "/continue"] {
         type_anew(&mut visual, typed);
+        let alerts = spoken(&mut visual, "Alert");
+        assert!(alerts.is_empty(), "typing ends the alert: {alerts:?}");
         assert_refused(&view, &mut visual, REPLYING);
     }
 

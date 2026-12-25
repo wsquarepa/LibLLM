@@ -5,12 +5,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adamantine_core::config::Config;
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
-    DOCK_SELECTOR, DRAFT_BODY_SELECTOR, NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, RETRY_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, UNANSWERED_SELECTOR, WRITING_STATUS_SELECTOR,
+    CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR, DRAFT_BODY_SELECTOR, NO_SESSION_SELECTOR,
+    PLACEHOLDER_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
+    UNANSWERED_SELECTOR, WRITING_STATUS_SELECTOR, edit_selector, message_selector,
+    previous_selector,
 };
 use adamantine_gui::composer_chips::{
     CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
@@ -18,6 +21,7 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
+use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use tokio::runtime::Runtime;
@@ -628,6 +632,93 @@ async fn a_retry_that_is_refused_is_offered_again_beside_the_reason(cx: &mut Tes
     wait_for_draft(&view, &mut visual, "Answered.");
     stream.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+/// The line that says there is no reply stands only where Retry is the thing left to do.
+#[gpui::test]
+async fn the_no_reply_line_gives_way_to_an_edit_the_speaker_question_and_a_branch_move(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let directed = GroupSetup {
+        mode: ChatMode::Directed,
+        ..GroupSetup::default()
+    };
+    let messages = [
+        (Role::User, None, "Hi"),
+        (Role::Assistant, Some(ADA), "Hello"),
+        (Role::User, None, "Go"),
+    ];
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &stream.api_url,
+        directed,
+        &messages,
+        None,
+    );
+    let shown = |visual: &mut VisualTestContext| {
+        draw_again(visual);
+        rendered(visual, UNANSWERED_SELECTOR).is_some()
+    };
+    let asks_who = |view: &Entity<AppView>, visual: &VisualTestContext| {
+        chat_value(view, visual, |chat, _| chat.who_speaks_next().is_some())
+    };
+    assert!(shown(&mut visual), "to begin with");
+
+    hover(&mut visual, leak(message_selector(2)));
+    click(&mut visual, leak(edit_selector(2)));
+    assert!(!shown(&mut visual), "while the message is edited");
+    click(&mut visual, COMPOSER_EDIT_CANCEL_SELECTOR);
+    assert!(shown(&mut visual), "the edit cancelled");
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_until(&mut visual, |visual| asks_who(&view, visual));
+    assert!(!shown(&mut visual), "while who speaks next is asked");
+    // Typing a message puts the question away.
+    type_message(&mut visual, "Never mind");
+    assert!(!asks_who(&view, &visual));
+    assert!(shown(&mut visual), "the question put away");
+
+    // A second version of the last message, to move between.
+    hover(&mut visual, leak(message_selector(2)));
+    click(&mut visual, leak(edit_selector(2)));
+    type_message(&mut visual, " again");
+    press_enter(&mut visual);
+    wait_until(&mut visual, |visual| asks_who(&view, visual));
+    type_message(&mut visual, " again");
+    assert!(shown(&mut visual), "on the second version");
+
+    let held = hold_write_lock();
+    hover(&mut visual, leak(message_selector(2)));
+    click_unsettled(&mut visual, leak(previous_selector(2)));
+    assert!(!shown(&mut visual), "while the branch moves");
+    store_what_waits(held, &mut visual);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.messages()[2].text == "Go")
+    });
+    assert!(shown(&mut visual), "on the branch moved to");
+}
+
+#[gpui::test]
+async fn the_no_reply_line_needs_a_connection(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Chat", 1)]);
+    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+        .expect("config.toml is writable");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, leak(row_selector(&ids[0])));
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| !chat.messages().is_empty())
+    });
+    draw_again(&mut visual);
+
+    assert!(send_unavailable(&view, &visual).is_some());
+    assert_eq!(rendered(&mut visual, UNANSWERED_SELECTOR), None);
 }
 
 #[gpui::test]

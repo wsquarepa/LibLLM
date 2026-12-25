@@ -21,7 +21,7 @@ use super::{
     Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
     PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SAVE_UNSAVED_SELECTOR,
-    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought,
     WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
@@ -189,9 +189,13 @@ impl ChatView {
         }
         let authors = &self.shown()?.authors;
         let writer = authors.author(Role::Assistant, self.draft_speaker());
+        let thinking = running.draft.as_ref().is_some_and(|draft| {
+            matches!(draft.thought, Thought::Thinking) && !draft.reasoning.is_empty()
+        });
+        let doing = if thinking { "thinking" } else { "writing" };
         Some([
             writer.name.to_owned(),
-            format!(" is writing\u{2026} {waited}"),
+            format!(" is {doing}\u{2026} {waited}"),
         ])
     }
 

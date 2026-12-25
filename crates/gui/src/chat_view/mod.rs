@@ -304,6 +304,8 @@ const DOCKED_ROWS: (usize, usize) = (1, 8);
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
+/// Keeps the line of a reply's text once its thinking shows that it is under way.
+const LINE_FOR_THE_TEXT: &str = "\u{a0}";
 /// Fractional scroll offsets and sub-pixel layout leave the viewport a hair short of the end.
 const BOTTOM_TOLERANCE_PX: f32 = 2.0;
 
@@ -2407,10 +2409,10 @@ impl ChatView {
         }
         if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
             let shown = draft.show(session.as_ref(), &self.display);
-            let text = if shown.text.is_empty() {
-                WAITING_FOR_REPLY
-            } else {
-                &shown.text
+            let text = match (shown.text.is_empty(), draft.reasoning.is_empty()) {
+                (false, _) => &shown.text,
+                (true, true) => WAITING_FOR_REPLY,
+                (true, false) => LINE_FOR_THE_TEXT,
             };
             row.body.show(text, cx);
             draft.shown = Some(shown);

@@ -16,7 +16,7 @@ use crate::line_breaks::keep_line_breaks;
 use crate::links::open_link;
 use crate::theme;
 
-// The leading element decides whether the block stays with gpui-base 0.11's HTML renderer.
+// The leading element decides whether the block stays with gpui-base 1.1's HTML renderer.
 // Ceiling: elements nested inside such a block are not checked against this list, so an
 // unsupported one follows that renderer's rules and is not shown literally. A toolkit fallback
 // that draws unsupported elements within HTML blocks as written would remove the limit.
@@ -69,11 +69,11 @@ const NATIVE_HTML_BLOCK_ELEMENTS: &[&str] = &[
     "ul",
 ];
 
-/// The inline elements gpui-base 0.11 draws as formatting when their tags pair up.
+/// The inline elements gpui-base 1.1 draws as formatting when their tags pair up.
 const TOOLKIT_INLINE_MARKS: &[&str] =
     &["b", "del", "em", "i", "mark", "s", "strike", "strong", "u"];
 
-/// An inline tag as gpui-base 0.11 reads it to pair formatting marks: whether it closes, and its
+/// An inline tag as gpui-base 1.1 reads it to pair formatting marks: whether it closes, and its
 /// name, lowercased.
 struct ToolkitTag {
     closing: bool,
@@ -287,7 +287,7 @@ fn collect_sibling_html(siblings: &[Node], spans: &mut Vec<Range<usize>>) {
 }
 
 /// The position of the tag among `siblings` that closes the formatting mark opened at `open`,
-/// paired as gpui-base 0.11 pairs it: the first closing tag of the same name not taken by a
+/// paired as gpui-base 1.1 pairs it: the first closing tag of the same name not taken by a
 /// nested one. `None` when `open` opens no formatting mark or nothing closes it.
 fn paired_mark_close(siblings: &[Node], open: usize) -> Option<usize> {
     let opening = toolkit_tag(&siblings[open]).filter(|tag| !tag.closing)?;
@@ -308,7 +308,7 @@ fn paired_mark_close(siblings: &[Node], open: usize) -> Option<usize> {
     None
 }
 
-/// Reads `node` as gpui-base 0.11's `inline_html_tag` does. `None` for a node that is not an
+/// Reads `node` as gpui-base 1.1's `inline_html_tag` does. `None` for a node that is not an
 /// inline tag, a self-closing tag, or a tag without a name.
 fn toolkit_tag(node: &Node) -> Option<ToolkitTag> {
     let Node::Html(html) = node else {

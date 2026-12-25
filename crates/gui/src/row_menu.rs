@@ -13,13 +13,11 @@ use gpui::{
     Styled as _, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
     px,
 };
+use gpui_base::{POPUP_PRIORITY, layer_priority};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 pub const ROW_MENU_SELECTOR: &str = "row-menu";
 
-/// gpui-component draws its own popups at this priority (`gpui_base::POPUP_PRIORITY`, which it
-/// does not re-export).
-const MENU_DRAW_PRIORITY: usize = 100;
 const WINDOW_MARGIN: Pixels = px(8.);
 
 const EXPORT_AS_LABEL: &str = "Export as";
@@ -180,7 +178,8 @@ impl Render for RowMenu {
                                 ),
                             ),
                     )
-                    .with_priority(MENU_DRAW_PRIORITY),
+                    // Above the dialog the menu is in, if any, as the toolkit draws its own popups.
+                    .with_priority(layer_priority(POPUP_PRIORITY)),
                 )
             })
     }

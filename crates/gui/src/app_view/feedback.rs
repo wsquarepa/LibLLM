@@ -309,8 +309,7 @@ impl Toast {
 
     /// What the toast shows, over the whole of the toolkit's card, border included. It keeps the
     /// pointer from that card, which would show a second close button while it is pointed at, and
-    /// so closes on a middle click itself. A screen reader still finds the toolkit's hidden button,
-    /// which no setting of the toolkit removes.
+    /// so closes on a middle click itself. A screen reader still finds the toolkit's hidden button.
     fn card(
         &self,
         hovered: Rc<Cell<bool>>,

@@ -4,10 +4,10 @@
 //!
 //! [`language_name`], [`find_syntax`], [`semantic_name`] and [`resolve_styles`] are faithful
 //! copies of gpui-component's `highlighter/language_name.rs` and `highlighter/syntect_backend.rs`
-//! at the pinned gpui-kit revision, which are private to the toolkit; only paths were adjusted.
+//! at the pinned release, which are private to the toolkit; only paths were adjusted.
 //! [`parse`] is that file's `parse` with a parse state to resume from. The copies must be synced
 //! again whenever the gpui-component pin changes;
-//! `gpui_component_resolves_to_the_copied_gpui_kit_revision` fails when it does, as a reminder.
+//! `gpui_component_resolves_to_the_copied_release` fails when it does, as a reminder.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -562,21 +562,19 @@ mod tests {
     }
 
     #[test]
-    fn gpui_component_resolves_to_the_copied_gpui_kit_revision() {
+    fn gpui_component_resolves_to_the_copied_release() {
         let lock = include_str!("../../../Cargo.lock");
         // `lines` also ends a line at "\r\n", which a CRLF checkout has.
         let mut lines = lock.lines();
-        let source = lines
+        let version = lines
             .find(|line| *line == "name = \"gpui-component\"")
-            .and_then(|_| lines.nth(1));
+            .and_then(|_| lines.next());
         assert_eq!(
-            source,
-            Some(
-                "source = \"git+https://github.com/longbridge/gpui-kit?rev=38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f#38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f\""
-            ),
-            "gpui-component no longer resolves to the gpui-kit revision this module copies: copy \
-             the language lookup and scope mapping from the new source into this module, then \
-             update this source"
+            version,
+            Some("version = \"1.1.0\""),
+            "gpui-component no longer resolves to the release this module copies: copy the \
+             language lookup and scope mapping from the new source into this module, then update \
+             this version"
         );
     }
 

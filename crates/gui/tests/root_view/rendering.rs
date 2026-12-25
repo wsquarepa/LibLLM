@@ -1209,6 +1209,38 @@ async fn a_click_opens_a_web_link_and_never_a_file_link(cx: &mut TestAppContext)
     );
 }
 
+/// Every link is a Tab stop, so the key must open no more than a click does.
+#[gpui::test]
+async fn the_keyboard_opens_a_web_link_and_never_a_file_link(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat_showing(
+        cx,
+        &server,
+        Config::default(),
+        &[
+            (Role::User, "Which site?"),
+            (
+                Role::Assistant,
+                "[local](file:///etc/passwd) [site](https://example.com/page)",
+            ),
+        ],
+    );
+    focus_message(&mut visual, 1);
+    tab(&mut visual, REPLY_ACTION_STOPS + 1);
+    activate_focused(&mut visual);
+    assert_eq!(visual.opened_url(), None);
+    tab(&mut visual, 1);
+    activate_focused(&mut visual);
+
+    assert_eq!(
+        visual.opened_url().as_deref(),
+        Some("https://example.com/page")
+    );
+}
+
 #[gpui::test]
 async fn a_streaming_reply_is_shown_the_way_it_will_be_once_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");

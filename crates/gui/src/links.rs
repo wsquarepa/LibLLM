@@ -3,7 +3,7 @@
 //! Messages come from a model or from imported chats, so a link in one is untrusted. The
 //! component would hand any scheme to the operating system's opener, which for `file:`,
 //! `smb:` or an application's own scheme can start something the user never meant to open.
-//! Only web and mail links are opened, and only on a click.
+//! Only web and mail links are opened, and only on a click or a key press.
 
 use gpui::{App, ClickEvent, MouseButton, SharedString, Window};
 
@@ -20,7 +20,8 @@ pub fn scheme_of(url: &str) -> Option<&str> {
     valid.then_some(scheme)
 }
 
-/// Whether a click on `url` may open it: its scheme is http, https or mailto, in any case.
+/// Whether a click or a key press on `url` may open it: its scheme is http, https or mailto, in
+/// any case.
 pub fn is_openable(url: &str) -> bool {
     scheme_of(url).is_some_and(|scheme| {
         OPENABLE_SCHEMES

@@ -43,12 +43,12 @@ dialoguer = "0.12"
 dirs = "6.0.0"
 futures-util = "0.3"
 gpui = "=0.3.0"
-# gpui-component, gpui-base and gpui-kit-assets come from a gpui-kit revision until a crates.io
-# release is built on official gpui (ADR-0006). gpui-base, syntect and two-face are pinned to what
-# that revision resolves, with its feature sets, for the GUI's own code-block highlighter (ADR-0017).
-gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f" }
-gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f", features = ["syntect"] }
-gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f" }
+# gpui-base, gpui-component and gpui-kit-assets are one release, built on this gpui (ADR-0006).
+# syntect and two-face are pinned to what that release resolves, with its feature sets, for the
+# GUI's own code-block highlighter (ADR-0017).
+gpui-base = "=1.1.0"
+gpui-component = { version = "=1.1.0", features = ["syntect"] }
+gpui-kit-assets = "=1.1.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 gpui_renderer_wgpu = { version = "=0.3.0", features = ["font-kit"] }
 hkdf = "0.13"

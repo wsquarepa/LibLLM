@@ -299,6 +299,27 @@ async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAp
     assert_eq!(window_colour(&mut visual), configured);
 }
 
+#[gpui::test]
+async fn a_toasts_button_works_over_a_modal_opened_after_others(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});
+    allow_library_reads(&visual);
+    for _ in 0..3 {
+        press(&mut visual, OPEN_SETTINGS_KEYS);
+        assert!(dialog_open(&mut visual));
+        press(&mut visual, "escape");
+        assert!(!dialog_open(&mut visual));
+    }
+    press_library_button(&mut visual);
+    assert!(view.read_with(&visual, |view, _| view.library().is_some()));
+
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+
+    assert!(view.read_with(&visual, |view, _| {
+        view.settings_modal().is_some() && view.library().is_none()
+    }));
+}
+
 /// Opens one modal, or one over another, from the sidebar row that has the focus.
 struct Opened {
     name: &'static str,
@@ -400,11 +421,10 @@ fn open_settings_instead(visual: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) {
-    // The headless toast takes a click only over the first modal, so Settings comes first.
     let ways: [(&str, Leave); 3] = [
-        ("Settings in its place", open_settings_instead),
         ("its close button", click_close),
         ("Escape", press_escape),
+        ("Settings in its place", open_settings_instead),
     ];
     for Opened {
         name,

@@ -41,7 +41,7 @@ const INHERITED_KEYS: [&str; 8] = [
 /// The toolkit colour keys read with the background grammar: a colour or a two-stop
 /// `linear-gradient`. The toolkit reads every other colour key with the plain colour grammar and
 /// drops a gradient there without a word. Copied from the `apply_background_color!` calls in
-/// gpui-component 0.11's `theme/schema.rs`; a toolkit bump must check this list again.
+/// gpui-component 1.1's `theme/schema.rs`; a toolkit bump must check this list again.
 const BACKGROUND_KEYS: [&str; 78] = [
     "background",
     "muted.background",
@@ -393,7 +393,7 @@ pub(super) fn install(theme: &BuiltTheme, cx: &mut App) {
     Theme::update(cx, |active| {
         // `apply_config` writes these only when the theme sets them, so each starts from the
         // toolkit default rather than from the theme shown before. They are the settings of
-        // gpui-component 0.11's `Theme::apply_config` that are not colours, pinned to that
+        // gpui-component 1.1's `Theme::apply_config` that are not colours, pinned to that
         // release (ADR-0006); re-check this list against its `theme/schema.rs` on any bump.
         let toolkit = Theme::default();
         active.font_family = toolkit.font_family;

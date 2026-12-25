@@ -139,7 +139,7 @@ impl Library {
     /// Whether a drop on the Library imports now: no data operation runs, no commit is still
     /// showing its progress, and no question or other dialog is open over the Library.
     ///
-    /// Ceiling: a dialog over the Library is told by the focus it holds. gpui-component 0.11
+    /// Ceiling: a dialog over the Library is told by the focus it holds. gpui-component 1.1
     /// does not say whether another dialog sits over the Library, and GPUI's hit test reports
     /// the Library's drop layer under such a dialog as hovered. A toolkit query for the topmost
     /// dialog would replace the focus test.

@@ -305,6 +305,25 @@ async fn a_cards_menu_opened_by_key_opens_at_the_cards_corner(cx: &mut TestAppCo
     );
 }
 
+/// A menu drawn under the Library would still take clicks, so what is painted is checked.
+#[gpui::test]
+async fn a_cards_menu_is_painted_over_the_library(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+
+    right_click(&mut visual, ada_card());
+
+    let menu = bounds_of(&mut visual, ROW_MENU_SELECTOR);
+    let (menu, covering) = visual.update(|window, _| {
+        let menu = menu.scale(window.scale_factor());
+        let quads = window.painted_quads().into_iter().map(|quad| quad.bounds);
+        let covering: Vec<_> = quads.filter(|quad| quad.union(&menu) == *quad).collect();
+        (menu, covering)
+    });
+    assert_eq!(covering.last(), Some(&menu), "{covering:?}");
+}
+
 #[gpui::test]
 async fn an_empty_or_taken_name_is_refused_at_the_name_field(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

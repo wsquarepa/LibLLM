@@ -181,7 +181,20 @@ impl ChatView {
             && self
                 .list_bounds
                 .zip(self.drawn_row(row))
-                .is_some_and(|(list, row)| row.top() >= list.top() && row.bottom() <= list.bottom())
+                .is_some_and(|(list, row)| self.past_edge(row, list).is_none())
+    }
+
+    /// The edge that cuts off some of what was drawn at `drawn`, its focus ring included, in the
+    /// message list at `list`: the top one if both do.
+    fn past_edge(&self, drawn: Bounds<Pixels>, list: Bounds<Pixels>) -> Option<Edge> {
+        let view = self.list.viewport(list);
+        if drawn.top() < view.top() - EDGE_TOLERANCE {
+            Some(Edge::Top)
+        } else if drawn.bottom() > view.bottom() + EDGE_TOLERANCE {
+            Some(Edge::Bottom)
+        } else {
+            None
+        }
     }
 
     /// How far under the top edge of the list row `row` starts, as last drawn.
@@ -260,10 +273,10 @@ impl ChatView {
             window,
             cx,
         };
-        let revealed = match reveal {
-            Some(Some((row, edge))) => rows.offset_revealing(row, edge),
-            Some(None) | None => None,
-        };
+        let revealed = reveal.flatten().and_then(|(row, edge)| {
+            let offset = rows.offset_revealing(row, edge);
+            rows.are_parsed_at(offset).then_some(offset)
+        });
         if revealed.is_some() || matches!(reveal, Some(None)) {
             self.open.reveal = None;
             self.open.place = Place::Scrolled;
@@ -316,13 +329,7 @@ impl ChatView {
         let Some((drawn, list)) = self.drawn_row(row).zip(self.list_bounds) else {
             return Some((row, if above { Edge::Top } else { Edge::Bottom }));
         };
-        if drawn.top() < list.top() {
-            Some((row, Edge::Top))
-        } else if drawn.bottom() > list.bottom() {
-            Some((row, Edge::Bottom))
-        } else {
-            None
-        }
+        self.past_edge(drawn, list).map(|edge| (row, edge))
     }
 
     /// Moves the row held in place, once the list is laid out, as little as brings the line
@@ -437,15 +444,23 @@ impl Rows<'_, '_> {
         }
     }
 
-    /// Where the list is scrolled for row `row` to be at `edge`, or `None` while a text that would
-    /// then be in view is still parsed.
-    fn offset_revealing(&mut self, row: usize, edge: Edge) -> Option<ListOffset> {
+    /// The lowest place of a row `height` high that shows the whole of it, or its top when it is
+    /// higher than the list.
+    fn lowest_top(&self, height: Pixels) -> Pixels {
+        let ring = self.view.list.ring;
+        (self.list.size.height - ring - height).max(ring)
+    }
+
+    /// Where the list is scrolled for row `row` to be at `edge`.
+    fn offset_revealing(&mut self, row: usize, edge: Edge) -> ListOffset {
         let top = match edge {
             Edge::Top => self.view.list.ring,
-            Edge::Bottom => (self.list.size.height - self.row_height(row)).max(self.view.list.ring),
+            Edge::Bottom => {
+                let height = self.row_height(row);
+                self.lowest_top(height)
+            }
         };
-        let offset = self.offset_with_row_at(row, top);
-        self.are_parsed_at(offset).then_some(offset)
+        self.offset_with_row_at(row, top)
     }
 
     /// Whether every text in view with the list scrolled to `offset` is parsed. The parsing of
@@ -473,8 +488,7 @@ impl Rows<'_, '_> {
             // The same part of its text stays at the edge.
             held.top * (height / held.height)
         } else {
-            let lowest = self.list.size.height - height;
-            held.top.min(lowest.max(self.view.list.ring))
+            held.top.min(self.lowest_top(height))
         };
         self.offset_with_row_at(held.row, top)
     }

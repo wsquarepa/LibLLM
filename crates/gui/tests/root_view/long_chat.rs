@@ -341,6 +341,22 @@ async fn down_brings_a_long_message_not_yet_read_to_the_top(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn down_brings_a_message_into_view_with_its_whole_focus_ring(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_messages(cx, NO_SERVER, 40);
+    focus_message(&mut visual, 0);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    for index in 1..30 {
+        keys(&mut visual, "down");
+        let bottom = bounds_of(&mut visual, leak(message_selector(index))).bottom();
+        assert!(
+            bottom <= list.bottom() - px(2.),
+            "message {index}: {bottom:?} {list:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn a_message_at_the_top_edge_stays_there_under_a_sliver_of_the_one_above(
     cx: &mut TestAppContext,
 ) {

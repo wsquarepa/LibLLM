@@ -175,11 +175,8 @@ impl WorldBookEditor {
                         .flex_1()
                         .min_w_0(),
                     )
-                    .child(marked(
-                        NEW_ENTRY_SELECTOR,
-                        add_button(NEW_ENTRY_SELECTOR, "New entry").on_click(
-                            cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
-                        ),
+                    .child(add_button(NEW_ENTRY_SELECTOR, "New entry").on_click(
+                        cx.listener(|editor, _, window, cx| editor.new_entry(window, cx)),
                     )),
             )
             // Every row is built on each draw: a book of a few hundred entries is the ceiling the

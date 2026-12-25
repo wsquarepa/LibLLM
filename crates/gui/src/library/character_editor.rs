@@ -557,7 +557,7 @@ impl CharacterEditor {
                 &self.greeting_scroll,
                 cx,
             )))
-            .child(h_flex().child(marked(CHARACTER_EDITOR_ADD_GREETING_SELECTOR, add)))
+            .child(h_flex().child(add))
     }
 
     fn note_placement(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

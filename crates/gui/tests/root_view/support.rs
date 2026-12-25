@@ -1697,6 +1697,13 @@ pub(crate) fn scroll_settings_to(visual: &mut VisualTestContext, selector: &'sta
     panic!("{selector} cannot be scrolled into Settings");
 }
 
+/// Whether all of what is named `selector` is drawn below Settings' header and inside the dialog.
+pub(crate) fn in_settings_view(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    let dialog = rendered(visual, SETTINGS_SELECTOR).expect("Settings is open");
+    let drawn = rendered(visual, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+    drawn.top() >= dialog.top() + SETTINGS_HEADER_HEIGHT && drawn.bottom() <= dialog.bottom()
+}
+
 /// Clicks the input named `selector` in Settings and replaces its text with `text`, leaving the
 /// field focused with the text not yet committed.
 ///

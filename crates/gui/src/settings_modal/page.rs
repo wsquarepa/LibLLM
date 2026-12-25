@@ -71,7 +71,12 @@ impl SettingsModal {
             let said = self
                 .index_notice_line(heading)
                 .or_else(|| self.restore_line(heading));
-            beside(title, said)
+            let line = beside(title, said);
+            // The points' result stands beside their heading, not in their row.
+            match rows[0] {
+                Row::BackupPoints => self.revealed(rows[0], line, cx),
+                _ => line.into_any_element(),
+            }
         });
         let last = rows.len() - 1;
         let rows = rows

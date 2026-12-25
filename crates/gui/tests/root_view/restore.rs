@@ -1387,6 +1387,58 @@ async fn a_restore_from_a_damaged_file_says_so_before_its_path(cx: &mut TestAppC
     assert!(rest.contains(&file.display().to_string()), "{rest}");
 }
 
+/// Restores the oldest of six points from the bottom of the page in the smallest window, where the
+/// backup points' heading is scrolled out above, and gives what the restore said once it ended,
+/// after checking that this is in view.
+fn said_of_a_restore_from_far_down_the_list(cx: &mut TestAppContext, damage: bool) -> String {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(6);
+    let oldest = indexed_points_newest_first()
+        .pop()
+        .expect("six points are indexed");
+    let file = point_file(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 6);
+    if damage {
+        std::fs::remove_file(file).expect("the backup file is removed");
+    }
+    scroll_settings_to(&mut visual, leak(restore_selector(&oldest)));
+    assert!(
+        !in_settings_view(&mut visual, "settings-heading-Backup points"),
+        "the heading is scrolled out"
+    );
+
+    click(&mut visual, leak(restore_selector(&oldest)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+    draw_next_frame(&mut visual);
+
+    let said = leak(settings_status_selector(Row::BackupPoints));
+    assert!(
+        in_settings_view(&mut visual, said),
+        "the outcome is in view"
+    );
+    restore_result(&view, &visual).expect("the restore said how it ended")
+}
+
+#[gpui::test]
+async fn a_failed_restore_from_far_down_the_list_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let said = said_of_a_restore_from_far_down_the_list(cx, true);
+
+    assert!(said.starts_with("The restore did not run: "), "{said}");
+}
+
+#[gpui::test]
+async fn a_restore_from_far_down_the_list_says_in_view_that_it_is_done(cx: &mut TestAppContext) {
+    assert_eq!(
+        said_of_a_restore_from_far_down_the_list(cx, false),
+        RESTORED
+    );
+}
+
 #[gpui::test]
 async fn a_failed_backup_leaves_the_database_untouched_and_says_why_inline(
     cx: &mut TestAppContext,

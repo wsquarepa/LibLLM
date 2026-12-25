@@ -17,12 +17,16 @@ use adamantine_gui::launch::{self, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::CANCEL_OPERATION_SELECTOR;
 use adamantine_gui::settings_modal::{
-    FULL_CHECK_SELECTOR, Row, SETTINGS_SELECTOR, Section, SettingsEvent, VERIFY_SELECTOR,
-    backup_point_selector, check_with_passkey_selector, number_selector,
-    settings_status_details_selector, settings_status_selector,
+    FULL_CHECK_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, Row, SETTINGS_SELECTOR, Section,
+    SettingsEvent, VERIFY_SELECTOR, backup_point_selector, check_with_passkey_selector,
+    number_selector, settings_status_details_selector, settings_status_selector,
 };
 use adamantine_gui::sidebar::SETTINGS_SPINNER_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext};
+#[cfg(unix)]
+use gpui::{px, size};
 
 use crate::support::*;
 
@@ -318,6 +322,73 @@ async fn verify_shows_its_progress_again_in_a_reopened_settings_and_cancel_stops
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_check_that_ends_while_its_row_is_scrolled_out_brings_the_row_into_view(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(6);
+    let oldest = indexed_points_newest_first()
+        .pop()
+        .expect("six points are indexed");
+    let mut held = HeldFile::new(point_file(0));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click_in_settings(&mut visual, VERIFY_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).is_some()
+    });
+    wait_until(&mut visual, |visual| {
+        rendered(visual, leak(backup_point_selector(&oldest))).is_some()
+    });
+    scroll_settings_to(&mut visual, leak(backup_point_selector(&oldest)));
+    let said = leak(settings_status_selector(Row::Verify));
+    assert!(
+        !in_settings_view(&mut visual, said),
+        "the row is scrolled out"
+    );
+
+    held.release();
+    wait_for_verify_result(&view, &mut visual);
+    draw_next_frame(&mut visual);
+
+    assert!(
+        in_settings_view(&mut visual, said),
+        "the outcome is in view"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_check_that_ends_behind_the_passkey_form_is_a_toast(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let dir = adamantine_config::data_dir();
+    let (database, keys) =
+        set_up_passkey(&dir, passkey(PASSKEY)).expect("encrypted database is created");
+    drop(database);
+    back_up_now(&dir, Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    let mut held = HeldFile::new(point_file(0));
+    let startup = launch::acquire(&Target::explicit(&dir));
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    click_in_settings(&mut visual, VERIFY_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        operation_progress(&view, visual).is_some()
+    });
+    click_in_settings(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
+    assert_eq!(*shown.borrow(), []);
+
+    held.release();
+    wait_for_verify_result(&view, &mut visual);
+
+    assert_eq!(shown.borrow().len(), 1, "{:?}", shown.borrow());
 }
 
 #[cfg(unix)]

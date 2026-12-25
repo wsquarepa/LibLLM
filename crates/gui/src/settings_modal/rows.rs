@@ -733,10 +733,10 @@ impl SettingsModal {
             }
             _ => None,
         };
-        line(title, description, status, extra, control, divider, cx)
+        let drawn = line(title, description, status, extra, control, divider, cx)
             .children(area)
-            .debug_selector(move || settings_row_selector(row))
-            .into_any_element()
+            .debug_selector(move || settings_row_selector(row));
+        self.revealed(row, drawn, cx)
     }
 
     /// The input of `setting`, `width` wide.

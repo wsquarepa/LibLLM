@@ -564,6 +564,8 @@ pub struct SettingsModal {
     full_check: bool,
     /// How the last operation of each of the rows that run one ended.
     results: Vec<(Row, RowResult)>,
+    /// The row whose result has just been said, which the next frame scrolls into view.
+    reveal: Option<Row>,
     /// The row whose action a refused setting or a failed write kept from starting, and why.
     not_started: Option<(Row, SharedString)>,
     /// Why something that no row owns did not happen. The header, which every page shows, says
@@ -704,6 +706,7 @@ impl SettingsModal {
             full_check: false,
             notice: None,
             results: Vec::new(),
+            reveal: None,
             not_started: None,
             operation: None,
             texts,

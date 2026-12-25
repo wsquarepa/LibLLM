@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
-use gpui_component::Disableable as _;
 use gpui_component::button::Button;
+use gpui_component::{Disableable as _, v_flex};
 
 use super::catalog::BACKUP_POINTS_HEADING;
 use super::rows::{RowStatus, status_line};
 use super::{Row, SettingsEvent, SettingsModal};
+use crate::dialog_controls::scroll_to_drawn;
 use crate::feedback_line::FeedbackLine;
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
@@ -97,8 +98,9 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// Shows how the operation of `row` ended, in place of the result before. Gives whether
-    /// the row is on screen, which a result that nobody sees needs a toast for.
+    /// Shows how the operation of `row` ended, in place of the result before, and scrolls it into
+    /// view. Gives whether the page shows the row, which a result that nobody sees needs a toast
+    /// for.
     pub(crate) fn show_result(
         &mut self,
         row: Row,
@@ -107,9 +109,44 @@ impl SettingsModal {
     ) -> bool {
         self.begin_row(row, cx);
         self.results.push((row, result));
-        self.visible_rows(cx)
-            .iter()
-            .any(|(_, rows)| rows.contains(&row))
+        let shown = self.passkey_form.is_none()
+            && self
+                .visible_rows(cx)
+                .iter()
+                .any(|(_, rows)| rows.contains(&row));
+        self.reveal = shown.then_some(row);
+        shown
+    }
+
+    /// `element`, which says how the operation of `row` ended, scrolled into view as it is drawn
+    /// if that has just been said.
+    pub(super) fn revealed(
+        &self,
+        row: Row,
+        element: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if self.reveal != Some(row) {
+            return element.into_any_element();
+        }
+        let view = cx.entity();
+        let scroll = self.scroll.clone();
+        v_flex()
+            .on_children_prepainted(move |drawn, window, cx| {
+                if let Some(place) = drawn.first() {
+                    scroll_to_drawn(&scroll, *place);
+                }
+                let view = view.clone();
+                // Drawn again at the new position.
+                window.defer(cx, move |_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.reveal = None;
+                        cx.notify();
+                    });
+                });
+            })
+            .child(element)
+            .into_any_element()
     }
 
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.

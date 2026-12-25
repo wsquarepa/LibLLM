@@ -107,6 +107,8 @@ impl AppView {
     /// afterwards. A close that waited asks the same before it ends, so a draft changed while it
     /// waited is never discarded, and one that waited for the writes is held instead when the
     /// database went on loan meanwhile.
+    ///
+    /// A request that closes at once waits for nothing, but it too asks about what would be lost.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -127,15 +129,13 @@ impl AppView {
             self.closing.question = None;
             window.close_dialog_by_id(question, cx);
         }
-        if request == CloseRequest::Interactive {
-            let library = self.library();
-            if library.is_some_and(|library| library.read(cx).saves_to_close_window()) {
-                tracing::warn!(result = "abandoned", "app_view.close_library_save");
-                return true;
-            }
-            if self.asks_before_closing(window, cx) {
-                return false;
-            }
+        let interactive = request == CloseRequest::Interactive;
+        let ends_with_save = interactive
+            && self
+                .library()
+                .is_some_and(|library| library.read(cx).saves_to_close_window());
+        if interactive && !ends_with_save && self.asks_before_closing(window, cx) {
+            return false;
         }
         if let Some(availability) = &self.focus_availability {
             availability.pause();
@@ -146,10 +146,11 @@ impl AppView {
         }
         // What is being written may be what is not stored yet, so that is waited for first. So is
         // the database, since the window takes no answer while it is lent.
-        let begins = matches!(
-            self.closing.progress,
-            CloseProgress::NotStarted | CloseProgress::BackupAttempted
-        );
+        let begins = !ends_with_save
+            && matches!(
+                self.closing.progress,
+                CloseProgress::NotStarted | CloseProgress::BackupAttempted
+            );
         if !(self.input_blocked() || begins && self.work.is_writing())
             && let Some(unkept) = self.unkept(cx)
         {
@@ -157,7 +158,7 @@ impl AppView {
             return false;
         }
         match self.closing.progress {
-            CloseProgress::NotStarted if self.unlocked() => {
+            CloseProgress::NotStarted if !ends_with_save && self.unlocked() => {
                 self.start_close_backup(window, cx);
                 false
             }
@@ -165,6 +166,10 @@ impl AppView {
                 tracing::info!(request = ?request, result = "held", "app_view.close");
                 self.closing.held = true;
                 false
+            }
+            _ if ends_with_save => {
+                tracing::warn!(result = "abandoned", "app_view.close_library_save");
+                true
             }
             CloseProgress::BackingUp => {
                 tracing::warn!(result = "abandoned", "app_view.close_backup");
@@ -239,16 +244,24 @@ impl AppView {
         (!unkept.is_within(&self.closing.given_up)).then_some(unkept)
     }
 
-    /// Keeps the window open and asks whether to close all the same.
+    /// Keeps the window open and asks whether to close all the same. A Library save the close
+    /// waited for no longer closes the window, unless the user discards.
     fn ask_to_discard(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         self.stay_open(cx);
+        let ended_with_save = self
+            .library()
+            .cloned()
+            .filter(|library| library.update(cx, |library, _| library.stay_open_after_save()));
         let question = self.what_closing_discards(&unkept, cx);
         let this = cx.weak_entity();
         let discard = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
                 view.closing.question = None;
                 view.closing.given_up = unkept.clone();
+                if let Some(library) = &ended_with_save {
+                    library.update(cx, |library, _| library.close_window_after_save());
+                }
                 view.close_window(window, cx);
             })
             .ok();

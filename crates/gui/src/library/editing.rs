@@ -265,6 +265,33 @@ impl Library {
         })
     }
 
+    /// Keeps the window open after the save that runs, which then leads where Save leads. Returns
+    /// whether the window was to close.
+    pub(crate) fn stay_open_after_save(&mut self) -> bool {
+        if !self.saves_to_close_window() {
+            return false;
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            let finished = editor.finished();
+            if let Progress::Saving { then, leaving } = &mut editor.progress {
+                *leaving = None;
+                if *then == Leave::CloseWindow {
+                    *then = finished;
+                }
+            }
+        }
+        true
+    }
+
+    /// Has the window close once the save that runs, if one still does, has ended.
+    pub(crate) fn close_window_after_save(&mut self) {
+        if let Some(editor) = self.editor.as_mut()
+            && let Progress::Saving { leaving, .. } = &mut editor.progress
+        {
+            *leaving = Some(Leave::CloseWindow);
+        }
+    }
+
     /// Leaves the editor for `leave`, asking first if the draft changed. While a save runs, it
     /// is left once that ends.
     pub(crate) fn request_leave(

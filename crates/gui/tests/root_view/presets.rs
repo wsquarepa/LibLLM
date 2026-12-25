@@ -549,6 +549,52 @@ async fn a_draft_kept_on_closing_takes_back_the_discard_of_a_message(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_message_is_asked_about_by_a_second_close_while_a_draft_is_saved(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for discards in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (startup, _, creative) = startup_with_preset();
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        type_message(&mut visual, "Not sent");
+        press_library_button(&mut visual);
+        show_presets(&mut visual);
+        edit_from_list(&mut visual, creative);
+        set_parameter(&mut visual, Parameter::Temperature, "0.1");
+        assert!(!visual.simulate_close());
+        visual.run_until_parked();
+        let held = hold_write_lock();
+        click_unsettled(&mut visual, UNSAVED_SAVE_SELECTOR);
+        feedback.borrow_mut().clear();
+
+        assert!(!visual.simulate_close(), "the window would lose a message");
+        visual.run_until_parked();
+        assert!(last_question(&feedback).starts_with("The message"));
+        if discards {
+            click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+            assert!(cx.update(|cx| cx.windows().is_empty()));
+        } else {
+            click_unsettled(&mut visual, CONFIRM_CANCEL_SELECTOR);
+        }
+        feedback.borrow_mut().clear();
+        store_what_waits(held, &mut visual);
+
+        wait_until(&mut visual, |_| {
+            stored_preset(creative).params.temperature == 0.1
+        });
+        if !discards {
+            wait_for_the_closing_backup_to_end(&view, &mut visual);
+            visual.run_until_parked();
+            assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+            assert_eq!(last_question(&feedback), "");
+            visual.update(|window, _| window.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
 async fn deleting_a_preset_in_use_names_the_sessions_that_move_to_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

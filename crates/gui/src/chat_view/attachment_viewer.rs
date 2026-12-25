@@ -242,7 +242,9 @@ impl AttachmentViewer {
 
     /// The room for the summary, `None` where none can come.
     fn summary_room(&self, cx: &App) -> Option<Div> {
-        self.summary_source()?;
+        if self.connection.is_none() || self.target.is_none() {
+            return None;
+        }
         let room = div().h(SUMMARY_HEIGHT).flex_shrink_0();
         Some(match self.summary.text() {
             Some(text) => room.child(self.summary_shown(text, cx)),

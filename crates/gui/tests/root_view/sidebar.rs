@@ -25,7 +25,7 @@ use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
-    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, age_selector,
+    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar, age_selector,
     member_portrait_selector, more_members_selector, portrait_selector, preview_selector,
     row_selector, title_selector,
 };
@@ -1519,4 +1519,54 @@ async fn deleting_from_the_keyboard_moves_it_to_the_neighbouring_row_then_the_se
 
     assert!(listed_names(&view, &visual).is_empty());
     assert!(typing_goes_to_the_search_field(&view, &mut visual));
+}
+
+/// Swaps in an empty sidebar behind the window's back, which only a sidebar drawn again shows.
+fn empty_undrawn_sidebar(sidebar: &Entity<Sidebar>, visual: &mut VisualTestContext) {
+    sidebar.update_in(visual, |sidebar, window, cx| {
+        *sidebar = Sidebar::new(window, cx);
+    });
+}
+
+#[gpui::test]
+async fn a_change_in_the_chat_alone_does_not_draw_the_sidebar_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let row = leak(row_selector(&ids[0]));
+    let (chat, sidebar) = view.read_with(&visual, |view, _| {
+        (view.chat().clone(), view.sidebar().clone())
+    });
+    empty_undrawn_sidebar(&sidebar, &mut visual);
+
+    chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, row).is_some());
+
+    sidebar.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, row).is_none());
+}
+
+#[gpui::test]
+async fn a_screen_reader_keeps_the_session_rows_while_only_the_chat_changes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1), ("Beta", 1)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_accessibility_activation();
+    draw_again(&mut visual);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+
+    chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+
+    let spoken = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    assert!(
+        spoken.contains("Alpha") && spoken.contains("Beta"),
+        "{spoken}"
+    );
 }

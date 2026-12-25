@@ -741,6 +741,29 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
 }
 
 #[gpui::test]
+async fn a_cards_editor_opens_on_a_double_click_or_enter_and_not_on_a_single_click(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let editor = Some(format!("Library / Characters / {ADA_NAME}"));
+
+    click(&mut visual, character_card(ADA_NAME));
+    settle_stored_work(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), editor);
+
+    keys(&mut visual, "escape");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    double_click(&mut visual, character_card(ADA_NAME));
+    assert_eq!(editor_breadcrumb(&view, &visual), editor);
+}
+
+#[gpui::test]
 async fn the_library_filter_has_a_button_that_clears_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

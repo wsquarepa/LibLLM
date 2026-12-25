@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use adamantine_app::characters::LibraryEntry;
 use gpui::{
-    App, Context, FocusHandle, Image, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
-    ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
+    App, ClickEvent, Context, FocusHandle, Image, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, Role, ScrollStrategy, SharedString, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::{ActiveTheme as _, VirtualListScrollHandle, h_flex, v_virtual_list};
 
@@ -203,6 +203,15 @@ impl CardGrid {
     }
 }
 
+/// How the user activated a card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activation {
+    /// A single click, or the key that picks.
+    Click,
+    /// Enter, or the second click of a double click.
+    Open,
+}
+
 /// A view that shows a [`CardGrid`] over its own entries.
 pub(crate) trait CardGridHost: Render {
     /// The id of the objects the grid shows, which names the portrait a card draws,
@@ -243,11 +252,11 @@ pub(crate) trait CardGridHost: Render {
 
     fn set_card_cursor(&mut self, cursor: Option<usize>, cx: &mut Context<Self>);
 
-    /// The user activated the card at `position`, with Enter or a click, in a grid drawn in
-    /// `layout`.
+    /// The user activated the card at `position` in a grid drawn in `layout`.
     fn open_card(
         &mut self,
         position: usize,
+        activation: Activation,
         layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -368,7 +377,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         }))
         .on_action(cx.listener(move |host: &mut H, _: &OpenCard, window, cx| {
             let position = host.card_grid().cursor.unwrap_or(0);
-            host.open_card(position, layout, window, cx);
+            host.open_card(position, Activation::Open, layout, window, cx);
         }))
         .on_action(
             cx.listener(move |host: &mut H, _: &ShowItemMenu, window, cx| {
@@ -380,7 +389,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
         )
         .on_action(cx.listener(move |host: &mut H, _: &PickCard, window, cx| {
             if let Some(position) = host.card_grid().cursor {
-                host.open_card(position, layout, window, cx);
+                host.open_card(position, Activation::Click, layout, window, cx);
             } else {
                 move_cursor(host, CardMove::Down, columns, cx);
             }
@@ -478,11 +487,18 @@ fn card<H: CardGridHost>(
             .role(Role::GridCell)
             .aria_label(host.card_label(entry))
             .aria_selected(mark.unwrap_or(at_cursor))
-            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                if let Some(position) = host.listed_position(&clicked) {
-                    host.open_card(position, layout, window, cx);
-                }
-            }))
+            .on_click(
+                cx.listener(move |host: &mut H, event: &ClickEvent, window, cx| {
+                    let activation = if event.click_count() == 2 {
+                        Activation::Open
+                    } else {
+                        Activation::Click
+                    };
+                    if let Some(position) = host.listed_position(&clicked) {
+                        host.open_card(position, activation, layout, window, cx);
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |host: &mut H, event: &MouseDownEvent, window, cx| {

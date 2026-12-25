@@ -69,7 +69,8 @@ use self::detail::DetailText;
 use self::editing::{Arrival, BREADCRUMB_SELECTOR, Leave, OpenEditor};
 use self::editor::EditorId;
 use self::grid::{
-    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, render_card_grid,
+    Activation, CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions,
+    render_card_grid,
 };
 use self::importing::{HeldImport, OpenImport};
 use self::regex_editor::RegexDraft;
@@ -996,10 +997,12 @@ impl CardGridHost for Library {
         self.set_cursor(cursor, cx);
     }
 
-    /// Selects the card, and in the narrow layout shows its details.
+    /// Selects the card. The narrow layout shows its details, and opening it in the wide one,
+    /// where they are on screen already, edits it.
     fn open_card(
         &mut self,
         position: usize,
+        activation: Activation,
         layout: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1013,7 +1016,12 @@ impl CardGridHost for Library {
                 self.detail_view = true;
                 window.focus(&self.back_focus, cx);
             }
-            Layout::Wide => window.focus(self.grid.focus(), cx),
+            Layout::Wide => {
+                window.focus(self.grid.focus(), cx);
+                if activation == Activation::Open {
+                    self.edit_selected(window, cx);
+                }
+            }
         }
         cx.notify();
     }

@@ -195,6 +195,26 @@ async fn a_kind_with_no_rules_says_so_and_offers_new_but_no_import(cx: &mut Test
 }
 
 #[gpui::test]
+async fn a_double_click_opens_a_rules_editor_but_not_on_its_switch_or_drag_handle(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
+
+    double_click(&mut visual, leak(regex_rule_switch_selector(ids[0])));
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    double_click(&mut visual, leak(ordered_handle_selector(0)));
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    double_click(&mut visual, rule_row(ids[0]));
+
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Regex rules / american-spelling")
+    );
+}
+
+#[gpui::test]
 async fn space_turns_the_focused_rule_on_and_off_and_the_chat_shows_it_at_once(
     cx: &mut TestAppContext,
 ) {

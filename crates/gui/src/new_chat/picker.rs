@@ -23,8 +23,8 @@ use crate::detail_panel::{self, CodeCopy, CopiedBlock, IdentityShape, section_la
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, search_field};
 use crate::library::detail::{DetailText, written};
 use crate::library::grid::{
-    CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions, picture_request,
-    render_card_grid, request_pictures,
+    Activation, CardGrid, CardGridHost, Layout, RING as GRID_RING, matching_positions,
+    picture_request, render_card_grid, request_pictures,
 };
 use crate::library::{CardKind, PictureRequest, card_label};
 use crate::portrait::PortraitId;
@@ -394,6 +394,7 @@ impl CardGridHost for CardPicker {
     fn open_card(
         &mut self,
         position: usize,
+        _: Activation,
         _: Layout,
         window: &mut Window,
         cx: &mut Context<Self>,

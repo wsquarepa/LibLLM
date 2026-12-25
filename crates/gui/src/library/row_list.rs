@@ -42,25 +42,27 @@ impl Library {
     }
 
     /// Enter on the list, or the click that does as much: the details where they are not on screen
-    /// already, else the editor, for a kind that opens it so.
+    /// already, else the editor.
     fn open_row(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         if self.browser.is_renaming() || self.browser.selected().is_none() {
             return;
         }
-        match (layout, self.browser.kind) {
-            (Layout::Narrow, _) => {
+        match layout {
+            Layout::Narrow => {
                 self.detail_view = true;
                 window.focus(&self.back_focus, cx);
                 cx.notify();
             }
-            (Layout::Wide, Kind::RegexRule | Kind::Theme) => {}
-            (Layout::Wide, _) => {
-                if let Some(edit) = self.action(Act::Edit)
-                    && edit.refused.is_none()
-                {
-                    self.perform(&edit, window, cx);
-                }
-            }
+            Layout::Wide => self.edit_selected(window, cx),
+        }
+    }
+
+    /// Opens the editor of what is selected, for what can be edited.
+    pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.action(Act::Edit)
+            && edit.refused.is_none()
+        {
+            self.perform(&edit, window, cx);
         }
     }
 

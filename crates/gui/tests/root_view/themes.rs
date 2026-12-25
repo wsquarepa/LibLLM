@@ -1818,6 +1818,28 @@ fn set_theme_name(visual: &mut VisualTestContext, name: &str) {
     type_text(visual, name);
 }
 
+#[gpui::test]
+async fn a_double_click_opens_a_custom_themes_editor_and_leaves_a_built_in(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_with_themes(
+        cx,
+        Config::default(),
+        [json!({ "name": "Paper", "mode": "light" })],
+    );
+    show_themes(&mut visual);
+
+    double_click(&mut visual, "library-theme-row-Dark");
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+
+    double_click(&mut visual, "library-theme-row-Paper");
+    assert_eq!(
+        editor_breadcrumb(&view, &visual).as_deref(),
+        Some("Library / Themes / Paper")
+    );
+}
+
 /// Opens Library › Themes and the editor of the theme called `name`.
 fn edit_theme(visual: &mut VisualTestContext, name: &str) {
     show_themes(visual);

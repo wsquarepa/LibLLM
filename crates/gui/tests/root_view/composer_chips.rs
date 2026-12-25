@@ -42,6 +42,7 @@ use gpui_component::{Root, window_paddings};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::message_edits::two_chats;
 use crate::support::*;
 
 #[gpui::test]
@@ -1935,6 +1936,58 @@ async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) 
         assert!(visual.windows().is_empty(), "nothing is asked again");
         assert_eq!(stored_note(&id).text, "");
     }
+}
+
+#[gpui::test]
+async fn closing_names_every_session_whose_note_was_refused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, ids) = two_chats();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    stored_database()
+        .execute_batch(REFUSE_NOTES)
+        .expect("the trigger is created");
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    press(&mut visual, "escape");
+    click_row(&mut visual, &ids[0]);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, "Another note");
+
+    assert_eq!(
+        close_and_wait_for_the_question(&mut visual, &shown),
+        "The author's note in \"Open\" is not saved. The author's note in \"Other\" is not saved. \
+         Closing discards them."
+    );
+    click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+    settle_stored_work(&mut visual);
+    for (id, note) in [(&ids[1], NOTE_TEXT), (&ids[0], "Another note")] {
+        click_row(&mut visual, id);
+        click(&mut visual, PROMPT_CHIP_SELECTOR);
+        assert_eq!(input_text(&mut visual, PROMPT_NOTE_SELECTOR), note);
+        press(&mut visual, "escape");
+    }
+}
+
+#[gpui::test]
+async fn the_refused_note_of_a_deleted_session_goes_with_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    stored_database()
+        .execute_batch(REFUSE_NOTES)
+        .expect("the trigger is created");
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    write_note(&mut visual, NOTE_TEXT);
+    press(&mut visual, "escape");
+    ask_to_delete(&view, &mut visual, &ids[1]);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+
+    assert_eq!(close_and_wait_for_the_question(&mut visual, &shown), "");
+    assert!(visual.windows().is_empty());
 }
 
 #[gpui::test]

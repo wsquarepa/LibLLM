@@ -86,8 +86,8 @@ impl AppView {
         note: AuthorNote,
         cx: &mut Context<Self>,
     ) {
-        let stored = session_id.clone();
-        let unstored = (session_id.clone(), note.clone());
+        let stored = (session_id.clone(), note.clone());
+        let unstored = stored.clone();
         self.write_sessions(
             "set_author_note",
             SessionWrite::SetAuthorNote {
@@ -96,15 +96,21 @@ impl AppView {
             },
             move |db| db.set_session_author_note(&session_id, &note),
             move |view, (), _, cx| {
-                view.note_stored(&stored);
+                let (session_id, note) = stored;
+                view.forget_refused_note(&session_id);
+                view.composer_chips(cx)
+                    .update(cx, |chips, _| chips.note_stored(&session_id, &note));
                 view.chip_change_stored(cx);
                 view.publish_prompt_chip(cx);
             },
             move |view, message, _, cx| {
                 let (session_id, note) = unstored;
-                view.composer_chips(cx)
+                let is_wanted = view
+                    .composer_chips(cx)
                     .update(cx, |chips, _| chips.note_not_stored(&session_id, &note));
-                view.note_refused(session_id, note);
+                if is_wanted {
+                    view.note_refused(session_id, note);
+                }
                 view.report_chip_failure(format!("The author's note was not saved: {message}"), cx);
             },
             cx,

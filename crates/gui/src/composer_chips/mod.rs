@@ -272,7 +272,7 @@ struct SessionPrompt {
 struct PendingNote {
     session_id: String,
     note: AuthorNote,
-    /// Whether storing it failed, so that the menu hands it over again.
+    /// Whether storing it failed, so that the menu, or closing the window, hands it over again.
     failed: bool,
 }
 
@@ -310,7 +310,8 @@ pub struct ComposerChips {
     /// The open session's Active entries, in injection order.
     active: Vec<Activation>,
     prompt: Loadable<SessionPrompt>,
-    pending_note: Option<PendingNote>,
+    /// The last note handed over for each session, in the order of handing over.
+    pending_notes: Vec<PendingNote>,
     /// Why the last change asked for from a chip was refused, until [`Self::forget_refusal`] or a
     /// reading that fails.
     refused: Option<SharedString>,
@@ -338,7 +339,7 @@ impl ComposerChips {
             world_books: Loadable::Loading { failed: None },
             active: Vec::new(),
             prompt: Loadable::Loading { failed: None },
-            pending_note: None,
+            pending_notes: Vec::new(),
             refused: None,
             menu: None,
             chip_tops: Default::default(),
@@ -482,11 +483,9 @@ impl ComposerChips {
     ) {
         self.prompt = match listed {
             Ok(choices) => {
-                if self.pending_note.as_ref().is_some_and(|pending| {
-                    pending.session_id == session_id && pending.note == choices.note
-                }) {
-                    self.pending_note = None;
-                }
+                self.pending_notes.retain(|pending| {
+                    pending.session_id != session_id || pending.note != choices.note
+                });
                 Loadable::Loaded(SessionPrompt {
                     session_id,
                     choices,
@@ -595,9 +594,9 @@ impl ComposerChips {
             .filter(|_| target == MenuTarget::Chip(ChipKind::Prompt))
             .map(|prompt| {
                 let pending = self
-                    .pending_note
-                    .as_ref()
-                    .filter(|pending| pending.session_id == prompt.session_id);
+                    .pending_notes
+                    .iter()
+                    .find(|pending| pending.session_id == prompt.session_id);
                 let note = pending.map_or(&prompt.choices.note, |pending| &pending.note);
                 let mut editor = NoteEditor::new(prompt.session_id.clone(), note, window, cx);
                 editor.retry = pending.is_some_and(|pending| pending.failed);

@@ -156,7 +156,8 @@ impl ComposerChips {
         editor.handed = note.clone();
         editor.retry = false;
         let session_id = editor.session_id.clone();
-        self.pending_note = Some(PendingNote {
+        self.forget_note(&session_id);
+        self.pending_notes.push(PendingNote {
             session_id: session_id.clone(),
             note: note.clone(),
             failed: false,
@@ -164,14 +165,37 @@ impl ComposerChips {
         Some((session_id, note))
     }
 
-    /// [`Self::take_unstored_note`] for a window that closes, which also takes a note that could not
-    /// be stored once its menu is gone: no menu may open again to hand it over.
-    pub(crate) fn take_note_to_close(&mut self, cx: &App) -> Option<(String, AuthorNote)> {
-        self.take_unstored_note(cx).or_else(|| {
-            let pending = self.pending_note.as_mut()?;
-            std::mem::take(&mut pending.failed)
-                .then(|| (pending.session_id.clone(), pending.note.clone()))
-        })
+    /// [`Self::take_unstored_note`] for a window that closes, which also takes every note that could
+    /// not be stored and whose menu is gone: no menu may open again to hand it over.
+    pub(crate) fn take_notes_to_close(&mut self, cx: &App) -> Vec<(String, AuthorNote)> {
+        let typed = self.take_unstored_note(cx);
+        let failed = self
+            .pending_notes
+            .iter_mut()
+            .filter_map(|pending| std::mem::take(&mut pending.failed).then_some(&*pending));
+        failed
+            .map(|pending| (pending.session_id.clone(), pending.note.clone()))
+            .chain(typed)
+            .collect()
+    }
+
+    /// Drops the note handed over for the session `session_id`, which is deleted.
+    pub(crate) fn forget_note(&mut self, session_id: &str) {
+        self.pending_notes
+            .retain(|pending| pending.session_id != session_id);
+    }
+
+    /// Takes in that `note`, handed over for the session `session_id`, was stored. The chip's
+    /// listing of the open session does not show it yet, so that one goes with the next listing.
+    pub(crate) fn note_stored(&mut self, session_id: &str, note: &AuthorNote) {
+        let listed = self
+            .prompt
+            .loaded()
+            .is_some_and(|prompt| prompt.session_id == session_id);
+        if !listed {
+            self.pending_notes
+                .retain(|pending| pending.session_id != session_id || pending.note != *note);
+        }
     }
 
     /// Whether the open menu's fields hold a note the owner was not handed yet. One it was handed
@@ -184,12 +208,15 @@ impl ComposerChips {
     }
 
     /// Records that `note`, handed over for the session `session_id`, was not stored, so that the
-    /// next blur or close of a menu still editing it hands it over again.
-    pub fn note_not_stored(&mut self, session_id: &str, note: &AuthorNote) {
-        if let Some(pending) = self.pending_note.as_mut()
-            && pending.session_id == session_id
-            && pending.note == *note
-        {
+    /// next blur or close of a menu still editing it hands it over again. Returns whether it is
+    /// still wanted: a later note of the session or the session's deletion takes its place.
+    pub fn note_not_stored(&mut self, session_id: &str, note: &AuthorNote) -> bool {
+        let pending = self
+            .pending_notes
+            .iter_mut()
+            .find(|pending| pending.session_id == session_id && pending.note == *note);
+        let is_wanted = pending.is_some();
+        if let Some(pending) = pending {
             pending.failed = true;
         }
         if let Some(editor) = self.menu.as_mut().and_then(|menu| menu.note.as_mut())
@@ -198,6 +225,7 @@ impl ComposerChips {
         {
             editor.retry = true;
         }
+        is_wanted
     }
 
     /// Reports the note the fields hold as [`ChipEvent::AuthorNote`] unless the owner was handed

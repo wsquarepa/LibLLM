@@ -251,12 +251,12 @@ impl AppView {
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
     /// called next waits for it. The reply under way is stopped, and what arrived of it is stored.
-    /// The note typed in the open Prompt menu is stored too, or one that could not be stored
+    /// The note typed in the open Prompt menu is stored too, with those that could not be stored
     /// before, and so is what was typed in Settings, which are otherwise stored on blur or when the
     /// menu or Settings closes: none of the ways out of the app moves focus first. Without a
     /// database to write to, the note is left in the menu.
     fn hand_over_unstored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hand_over_note(cx);
+        self.hand_over_notes(cx);
         if let Some(settings) = self.settings_modal().cloned() {
             self.save_typed_settings(&settings, window, cx);
         }
@@ -296,18 +296,15 @@ impl AppView {
         (!unkept.is_within(&self.closing.given_up)).then_some(unkept)
     }
 
-    /// Takes in that the author's note of `session` was stored.
-    pub(super) fn note_stored(&mut self, session: &str) {
+    /// Has no close ask about the author's note of `session`, which was stored or went with it.
+    pub(super) fn forget_refused_note(&mut self, session: &str) {
         self.closing.refused.forget_note(session);
     }
 
     /// Has the close under way, if there is one, ask about `note`, which could not be stored for
-    /// `session`. A later write of that session's note answers for it instead.
+    /// `session`.
     pub(super) fn note_refused(&mut self, session: String, note: AuthorNote) {
-        let written_again = self.work.asked().any(
-            |asked| matches!(asked, SessionWrite::SetAuthorNote { session: later, .. } if *later == session),
-        );
-        if self.is_closing() && !written_again {
+        if self.is_closing() {
             self.closing.refused.add_note(session, note);
         }
     }
@@ -496,14 +493,14 @@ impl AppView {
         self.closing.question = Some(dialog);
     }
 
-    fn hand_over_note(&mut self, cx: &mut Context<Self>) {
+    fn hand_over_notes(&mut self, cx: &mut Context<Self>) {
         if self.session.open.is_none() {
             return;
         }
         let unstored = self
             .composer_chips(cx)
-            .update(cx, |chips, cx| chips.take_note_to_close(cx));
-        if let Some((session_id, note)) = unstored {
+            .update(cx, |chips, cx| chips.take_notes_to_close(cx));
+        for (session_id, note) in unstored {
             self.set_session_author_note(session_id, note, cx);
         }
     }
@@ -572,7 +569,7 @@ impl AppView {
                 "app_view.close_backup"
             );
         }
-        self.hand_over_note(cx);
+        self.hand_over_notes(cx);
         self.write_typed_settings(cx);
         let turn = self.chat.update(cx, |chat, _| chat.finish_for_quit());
         // A close asked for before has handed the reply over to a write that waits for it.

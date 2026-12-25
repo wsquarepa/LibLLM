@@ -5,9 +5,10 @@ use gpui::{
     Context, InteractiveElement as _, ObjectFit, ParentElement as _, Pixels, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui_component::ActiveTheme as _;
 
 use super::ChatView;
+use crate::dialog_controls::open_dialog;
 
 /// Names the picture the viewer shows.
 pub const PORTRAIT_VIEWER_SELECTOR: &str = "portrait-viewer";
@@ -74,7 +75,7 @@ impl ChatView {
         let name = SharedString::from(header.name);
         let radius = cx.theme().radius;
         window.focus(&return_focus, cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        open_dialog(window, cx, move |dialog, _, _| {
             dialog
                 .title(name.clone())
                 .w(shown.width + DIALOG_CHROME_WIDTH)

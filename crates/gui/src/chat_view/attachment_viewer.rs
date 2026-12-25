@@ -24,13 +24,14 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::input::{Editor, EditorState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::ChatView;
 use super::attach::{NOT_CONNECTED, read_context};
 use super::file_rows::{AttachedFile, sized, token_count};
 use super::viewer_summary::{self, Holding, Requested, SummaryState, SummaryTarget};
 use crate::copy_feedback::CopyTextButton;
+use crate::dialog_controls::open_dialog;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::theme::type_scale::SECONDARY_SIZE;
 use crate::tokio_bridge;
@@ -421,7 +422,7 @@ impl ChatView {
         let shown = viewer.clone();
         let name = SharedString::from(viewer.read(cx).file.name.clone());
         let copy = cx.new(|_| CopyTextButton::new(ATTACHMENT_VIEWER_COPY_SELECTOR, copied));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        open_dialog(window, cx, move |dialog, _, cx| {
             let shown = shown.clone();
             let action = shown.read(cx).summary_action().map(|label| {
                 let viewer = shown.clone();

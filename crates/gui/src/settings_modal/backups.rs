@@ -489,7 +489,7 @@ impl SettingsModal {
             age.clone(),
             Some(point.kind_label().to_owned()),
             Some(point.size_label()),
-            Some(point.key_status_label().to_owned()),
+            Some(point.key_status_label()),
         ];
         let label = SharedString::from(said.into_iter().flatten().collect::<Vec<_>>().join(", "));
         let taken = h_flex()

@@ -24,6 +24,7 @@ use gpui_component::{
 
 use super::AppView;
 use crate::copy_feedback::CopyTextButton;
+use crate::dialog_controls::open_dialog;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause};
 
@@ -611,7 +612,7 @@ fn open_report(
         body: report.clone(),
     });
     let copy = cx.new(|_| CopyTextButton::new(FEEDBACK_REPORT_COPY_SELECTOR, report.clone()));
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_dialog(window, cx, move |dialog, _, _| {
         let answer = answer.clone().map(|answer| {
             div()
                 .debug_selector(move || answer.selector.to_owned())

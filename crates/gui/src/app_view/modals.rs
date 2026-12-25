@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::AppView;
 use super::work::Read;
-use crate::dialog_controls::modal_frame;
+use crate::dialog_controls::{modal_frame, open_dialog};
 use crate::library::Library;
 use crate::library::editing::Leave;
 use crate::new_chat::NewChatWizard;
@@ -146,7 +146,7 @@ impl AppView {
         let id = modal.id();
         let shown = modal.clone();
         let this = cx.weak_entity();
-        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = open_dialog(window, cx, move |dialog, window, cx| {
             let leaving = shown.clone();
             let closed = this.clone();
             shown

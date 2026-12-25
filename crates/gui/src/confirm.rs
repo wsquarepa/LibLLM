@@ -24,6 +24,7 @@ use gpui_component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
 use crate::app_view::feedback;
+use crate::dialog_controls::open_dialog;
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::keyboard::CONFIRMATION_CONTEXT;
 use crate::screens::{passkey_input, take_text};
@@ -434,7 +435,7 @@ fn ask(
             })
             .detach();
     }
-    let dialog = window.open_dialog(cx, move |dialog, _, _| {
+    let dialog = open_dialog(window, cx, move |dialog, _, _| {
         let escaped = question.clone();
         frame(dialog, title, &body, &scroll)
             .on_cancel(move |_, window, cx| escape(&escaped, window, cx))

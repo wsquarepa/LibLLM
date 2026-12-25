@@ -27,7 +27,11 @@ use adamantine_gui::settings_modal::{
     check_with_passkey_selector, restore_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{ClipboardItem, Entity, FocusHandle, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Background, Bounds, ClipboardItem, Entity, FocusHandle, Hsla, Pixels, TestAppContext,
+    VisualTestContext, px, size,
+};
+use gpui_component::ActiveTheme as _;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -644,4 +648,48 @@ async fn the_passkey_forms_submit_on_enter_and_refuse_an_empty_field_in_place(
     );
     keys(&mut visual, "escape");
     assert_eq!(rendered(&mut visual, PASSKEY_DIALOG_ERROR_SELECTOR), None);
+}
+
+/// Where among the quads drawn, from the lowest up, the last one is that fills `area` with `fill`.
+fn drawn_at(visual: &mut VisualTestContext, area: Bounds<Pixels>, fill: Hsla) -> Option<usize> {
+    draw_again(visual);
+    visual.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        let fill = Background::from(fill);
+        window
+            .painted_quads()
+            .into_iter()
+            .rposition(|quad| quad.bounds == area && quad.background == fill)
+    })
+}
+
+#[gpui::test]
+async fn a_question_over_the_library_dims_it_and_moves_nothing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    visual.update(|_, cx| cx.set_reduce_motion(true));
+    let (surface, dim) = visual.update(|_, cx| (cx.theme().background, cx.theme().overlay));
+    click(&mut visual, leak(library_card(Kind::Character, ADA_NAME)));
+
+    for window in [size(px(1200.), px(800.)), size(px(520.), px(400.))] {
+        visual.simulate_resize(window);
+        let library = bounds_of(&mut visual, "dialog-0");
+        assert_eq!(drawn_at(&mut visual, library, dim), None);
+
+        press(&mut visual, "delete");
+
+        assert_eq!(bounds_of(&mut visual, "dialog-0"), library);
+        let below = drawn_at(&mut visual, library, surface).expect("the Library is drawn");
+        let dimmed = drawn_at(&mut visual, library, dim).expect("the Library is dimmed");
+        let question = bounds_of(&mut visual, "dialog-1");
+        let above = drawn_at(&mut visual, question, surface).expect("the question is drawn");
+        assert!(
+            below < dimmed && dimmed < above,
+            "{below} {dimmed} {above} in {window:?}"
+        );
+
+        press(&mut visual, "escape");
+        assert_eq!(drawn_at(&mut visual, library, dim), None);
+    }
 }

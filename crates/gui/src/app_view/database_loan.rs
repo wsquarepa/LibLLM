@@ -23,6 +23,7 @@ use super::unlock::{OpenedDatabase, fatal_failure};
 use super::work::in_window;
 use super::{AppView, OpenDirectory};
 use crate::chat_view::EDIT_IS_OPEN;
+use crate::dialog_controls::open_dialog;
 use crate::launch::Failure;
 use crate::library::request::StoredList;
 use crate::tokio_bridge;
@@ -209,7 +210,7 @@ impl AppView {
 
     /// Covers the window with a dialog that names `progress` and that nothing dismisses.
     fn block_input(&mut self, progress: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = window.open_dialog(cx, move |dialog, _, _| {
+        let shown = open_dialog(window, cx, move |dialog, _, _| {
             dialog
                 .w(BLOCKING_DIALOG_WIDTH)
                 .entrance(DialogEntrance::None)

@@ -1195,6 +1195,38 @@ fn writer_rechecks_incomplete_initialization_after_acquiring_lock() {
     let _guard = WriterLock::acquire(dir.path()).unwrap();
 }
 
+/// Without `--data`, `--passkey` is refused and `ADAMANTINE_PASSKEY` is ignored, so the advice to use
+/// either has to give the directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_missing_passkey_of_the_default_directory_names_the_data_flag() {
+    let base = common::temp_dir();
+    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
+    std::fs::create_dir(&data_dir).unwrap();
+    let key = common::test_key(&data_dir);
+    drop(Database::open(&data_dir.join("data.db"), Some(&key)).unwrap());
+
+    let output = Command::new(client_bin())
+        .args(["search", "x"])
+        .env("HOME", base.path())
+        .env("XDG_DATA_HOME", base.path())
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env_remove("ADAMANTINE_PASSKEY")
+        .env_remove("ADAMANTINE_ASKPASS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let advice = format!(
+        "data directory is encrypted but no passkey was provided; pass --data '{}' with --passkey \
+         or ADAMANTINE_PASSKEY, or set ADAMANTINE_ASKPASS",
+        data_dir.display()
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&advice), "{stderr}");
+}
+
 #[test]
 fn pre_rename_passkey_variable_is_not_read() {
     let dir = common::temp_dir();

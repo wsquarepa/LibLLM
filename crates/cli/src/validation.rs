@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use adamantine_app::askpass::{self, ARCHIVED_PASSKEY_PROMPT, PASSKEY_PROMPT};
-use adamantine_app::data_dir::{DataDirState, UnlockError, classify, read_salt};
+use adamantine_app::data_dir::{DataDirState, UnlockError, classify, data_flag, read_salt};
 use adamantine_app::data_dir_validation::require_salt;
 use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
@@ -42,35 +42,40 @@ pub(crate) fn validate_passkey_argument(
 
 /// Which passkey is wanted, which decides the prompt text.
 #[derive(Clone, Copy)]
-pub(crate) enum PasskeyKind {
-    Current,
+pub(crate) enum PasskeyKind<'a> {
+    /// The passkey that `data_dir` is encrypted with now.
+    Current {
+        data_dir: &'a Path,
+    },
     Archived,
 }
 
-impl PasskeyKind {
+impl PasskeyKind<'_> {
     fn name(self) -> &'static str {
         match self {
-            Self::Current => "passkey",
+            Self::Current { .. } => "passkey",
             Self::Archived => "earlier passkey",
         }
     }
 
-    fn missing_message(self) -> &'static str {
+    /// What to do when nobody gave the passkey. For the current one it names `--data`, without which
+    /// `--passkey` is refused and `ADAMANTINE_PASSKEY` ignored (see [`validate_passkey_argument`]).
+    fn missing_message(self) -> String {
         match self {
-            Self::Current => {
-                "data directory is encrypted but no passkey was provided; \
-                 pass --passkey or set ADAMANTINE_PASSKEY or ADAMANTINE_ASKPASS"
-            }
-            Self::Archived => {
-                "no earlier passkey was provided; pass --archived-passkey or set \
+            Self::Current { data_dir } => format!(
+                "data directory is encrypted but no passkey was provided; pass {} with --passkey \
+                 or ADAMANTINE_PASSKEY, or set ADAMANTINE_ASKPASS",
+                data_flag(data_dir)
+            ),
+            Self::Archived => "no earlier passkey was provided; pass --archived-passkey or set \
                  ADAMANTINE_ARCHIVED_PASSKEY or ADAMANTINE_ASKPASS"
-            }
+                .to_owned(),
         }
     }
 
     fn askpass_prompt(self) -> &'static str {
         match self {
-            Self::Current => PASSKEY_PROMPT,
+            Self::Current { .. } => PASSKEY_PROMPT,
             Self::Archived => ARCHIVED_PASSKEY_PROMPT,
         }
     }
@@ -120,11 +125,11 @@ impl<'a> UnlockSources<'a> {
         self.stdin_is_terminal && self.stderr_is_terminal
     }
 
-    /// Asks for the current passkey through these sources' askpass program, else the terminal
-    /// prompt when [`Self::interactive`]. Errors as [`read_passkey`] does.
-    pub(crate) fn read_current_passkey(&self) -> Result<Zeroizing<String>> {
+    /// Asks for the current passkey of `data_dir` through these sources' askpass program, else the
+    /// terminal prompt when [`Self::interactive`]. Errors as [`read_passkey`] does.
+    pub(crate) fn read_current_passkey(&self, data_dir: &Path) -> Result<Zeroizing<String>> {
         read_passkey(
-            PasskeyKind::Current,
+            PasskeyKind::Current { data_dir },
             self.askpass_program,
             self.interactive(),
         )
@@ -136,7 +141,7 @@ impl<'a> UnlockSources<'a> {
 /// program, errors when `interactive` is false: the prompt reads the controlling terminal
 /// whatever stdin is, so a script would wait on a terminal nobody is watching.
 pub(crate) fn read_passkey(
-    kind: PasskeyKind,
+    kind: PasskeyKind<'_>,
     askpass_program: Option<&Path>,
     interactive: bool,
 ) -> Result<Zeroizing<String>> {
@@ -156,7 +161,7 @@ pub(crate) fn read_passkey(
         anyhow::bail!(kind.missing_message());
     }
     let label = match kind {
-        PasskeyKind::Current => "Passkey: ",
+        PasskeyKind::Current { .. } => "Passkey: ",
         PasskeyKind::Archived => "Earlier passkey: ",
     };
     eprint!("{label}");
@@ -334,7 +339,7 @@ pub(crate) fn automatic_keys(
     if sources.askpass_program.is_none() {
         return Ok(None);
     }
-    let passkey = sources.read_current_passkey()?;
+    let passkey = sources.read_current_passkey(data_dir)?;
     derive_keys(data_dir, passkey).map(|keys| {
         Some(ResolvedKeys {
             keys,
@@ -357,7 +362,9 @@ fn find_key_source(
     }
     match remembered_keys(sources, data_dir, key_use)? {
         Some(resolved) => Ok(KeySource::Remembered(resolved)),
-        None => sources.read_current_passkey().map(KeySource::Passkey),
+        None => sources
+            .read_current_passkey(data_dir)
+            .map(KeySource::Passkey),
     }
 }
 
@@ -542,7 +549,13 @@ mod tests {
         };
 
         assert_eq!(authenticator.checks(), 0);
-        assert_eq!(error.to_string(), PasskeyKind::Current.missing_message());
+        assert_eq!(
+            error.to_string(),
+            PasskeyKind::Current {
+                data_dir: dir.path()
+            }
+            .missing_message()
+        );
     }
 
     #[test]
@@ -711,7 +724,13 @@ mod tests {
                 keys.db_key().as_bytes(),
                 "{outcome:?}"
             );
-            assert_eq!(error.to_string(), PasskeyKind::Current.missing_message());
+            assert_eq!(
+                error.to_string(),
+                PasskeyKind::Current {
+                    data_dir: dir.path()
+                }
+                .missing_message()
+            );
             assert_eq!(authenticator.checks(), 2);
         }
     }

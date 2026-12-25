@@ -59,7 +59,9 @@ pub async fn check_and_run_migration(
 
     if !no_encrypt && passkey.is_none() && askpass_program.is_some() {
         *passkey = Some(validation::read_passkey(
-            PasskeyKind::Current,
+            PasskeyKind::Current {
+                data_dir: &data_dir,
+            },
             askpass_program,
             crate::interactive::is_interactive(),
         )?);

@@ -600,10 +600,10 @@ fn resolve_edit_db(
     }
 
     let resolved =
-        validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::WriteDatabase)?;
+        validation::resolve_database_key(sources, &data_dir, passkey, KeyUse::WriteDatabase)?;
     match resolved.database {
         Some(database) => Ok(database),
-        None => open_database(&data_dir, Some(resolved.keys.db_key())),
+        None => open_database(&data_dir, Some(&resolved.key)),
     }
 }
 

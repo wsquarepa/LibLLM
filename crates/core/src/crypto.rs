@@ -243,16 +243,37 @@ fn derive_backup_key(
     let hash = hasher.finalize();
     let mut derived_salt = [0u8; SALT_LEN];
     derived_salt.copy_from_slice(&hash.as_bytes()[..SALT_LEN]);
-    let argon2 = Argon2::new(
-        argon2::Algorithm::Argon2id,
-        argon2::Version::V0x13,
-        argon2_params(),
-    );
-    let mut key = Zeroizing::new([0u8; 32]);
-    argon2
-        .hash_password_into(passkey.as_bytes(), &derived_salt, key.as_mut())
-        .map_err(CryptoError::KeyDerivation)?;
-    Ok(key)
+    argon2id(passkey, &derived_salt, "backup")
+}
+
+/// One Argon2id run with [`argon2_params`], logged as `crypto.derive` with the key's `purpose`.
+fn argon2id(
+    passkey: &str,
+    salt: &[u8; SALT_LEN],
+    purpose: &'static str,
+) -> Result<Zeroizing<[u8; ARGON2_OUTPUT_LEN]>, CryptoError> {
+    crate::timed_result!(
+        tracing::Level::INFO,
+        "crypto.derive",
+        purpose = purpose,
+        mem_kib = ARGON2_MEM_KIB,
+        iterations = ARGON2_ITERATIONS,
+        parallelism = ARGON2_PARALLELISM,
+        output_bytes = ARGON2_OUTPUT_LEN,
+        salt_bytes = SALT_LEN
+        ; {
+            let argon2 = Argon2::new(
+                argon2::Algorithm::Argon2id,
+                argon2::Version::V0x13,
+                argon2_params(),
+            );
+            let mut output = Zeroizing::new([0u8; ARGON2_OUTPUT_LEN]);
+            argon2
+                .hash_password_into(passkey.as_bytes(), salt, output.as_mut())
+                .map_err(CryptoError::KeyDerivation)?;
+            Ok(output)
+        }
+    )
 }
 
 impl DerivedKey {
@@ -406,29 +427,8 @@ fn read_salt_file(path: &Path) -> Result<Option<[u8; SALT_LEN]>, CryptoError> {
 ///
 /// Parameters come from [`argon2_params`]; see its docs for production vs. test values.
 pub fn derive_key(passkey: &str, salt: &[u8; SALT_LEN]) -> Result<DerivedKey, CryptoError> {
-    crate::timed_result!(
-        tracing::Level::INFO,
-        "crypto.derive",
-        mem_kib = ARGON2_MEM_KIB,
-        iterations = ARGON2_ITERATIONS,
-        parallelism = ARGON2_PARALLELISM,
-        output_bytes = ARGON2_OUTPUT_LEN,
-        salt_bytes = SALT_LEN
-        ; {
-            let argon2 = Argon2::new(
-                argon2::Algorithm::Argon2id,
-                argon2::Version::V0x13,
-                argon2_params(),
-            );
-
-            let mut key_bytes = [0u8; 32];
-            argon2
-                .hash_password_into(passkey.as_bytes(), salt, &mut key_bytes)
-                .map_err(CryptoError::KeyDerivation)?;
-
-            Ok(DerivedKey { bytes: key_bytes })
-        }
-    )
+    let bytes = argon2id(passkey, salt, "database")?;
+    Ok(DerivedKey { bytes: *bytes })
 }
 
 fn temp_write_path(path: &Path) -> Result<PathBuf, CryptoError> {

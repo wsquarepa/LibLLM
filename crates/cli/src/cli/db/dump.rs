@@ -19,9 +19,13 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
         }
     }
 
-    let key = ctx.keys.as_ref().map(|keys| keys.db_key());
-    export_database(&ctx.db_path, key, path, &ExportCancel::default())
-        .map_err(|error| head_with_the_way_back(&ctx.data_dir, error.into()))?;
+    export_database(
+        &ctx.db_path,
+        ctx.key.as_ref(),
+        path,
+        &ExportCancel::default(),
+    )
+    .map_err(|error| head_with_the_way_back(&ctx.data_dir, error.into()))?;
     eprintln!("Wrote decrypted database to {}", path.display());
     Ok(())
 }

@@ -164,7 +164,7 @@ The secret from which the key set is derived.
 _Avoid_: password, passphrase
 
 **Key set**:
-The database key and the backup key derived from the passkey and salt. Unlocking yields a key set; the passkey itself is discarded.
+The database key and the backup key derived from the passkey and salt. Unlocking yields a key set, or only its database key in an `admc` command that touches no backup; the passkey itself is discarded.
 
 **Askpass program**:
 An executable named by `ADAMANTINE_ASKPASS` that prints the passkey, used instead of a prompt.

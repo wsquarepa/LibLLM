@@ -11,7 +11,7 @@ use adamantine_app::os_reauth::OsAuthenticator;
 use adamantine_app::passkey_sources::{key_sources, obtain_passkey};
 use adamantine_app::remembered_device::{self, CredentialStore, RememberedDeviceError};
 use adamantine_core::crypto;
-use adamantine_core::crypto::{KeySet, derive_key_set};
+use adamantine_core::crypto::{DerivedKey, KeySet, derive_key, derive_key_set};
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
@@ -177,6 +177,18 @@ pub(crate) struct ResolvedKeys {
     pub(crate) database: Option<Database>,
 }
 
+/// The key of a command that only opens the database, which has no use for the backup key.
+pub(crate) struct ResolvedDatabaseKey {
+    pub(crate) key: DerivedKey,
+    /// The database, when the remembered device already opened it for the requested use.
+    pub(crate) database: Option<Database>,
+}
+
+enum KeySource {
+    Passkey(Zeroizing<String>),
+    Remembered(ResolvedKeys),
+}
+
 /// What the remembered device gave for a directory.
 enum Remembered {
     Keys(ResolvedKeys),
@@ -300,6 +312,15 @@ pub(crate) fn derive_keys(data_dir: &Path, passkey: Zeroizing<String>) -> Result
     Ok(derive_key_set(passkey, &salt)?)
 }
 
+/// [`derive_keys`] without the backup key, which costs a second Argon2id run.
+pub(crate) fn derive_database_key(
+    data_dir: &Path,
+    passkey: Zeroizing<String>,
+) -> Result<DerivedKey> {
+    let salt = crypto::load_or_create_salt(&data_dir.join(".salt"))?;
+    Ok(derive_key(&passkey, &salt)?)
+}
+
 /// Resolves keys without a terminal prompt. Returns an open database when the remembered device
 /// already opened it for the requested use.
 pub(crate) fn automatic_keys(
@@ -322,28 +343,57 @@ pub(crate) fn automatic_keys(
     })
 }
 
-/// Resolves a supplied passkey, a remembered device, askpass or a terminal prompt, in that order.
-/// Returns an open database when the remembered device already opened it for the requested use.
+/// Finds a supplied passkey, a remembered device, askpass or a terminal prompt, in that order.
 /// Errors without asking for anything when the directory has a database and no `.salt`.
-pub(crate) fn resolve_derived_key(
+fn find_key_source(
     sources: UnlockSources<'_>,
     data_dir: &Path,
     passkey: Option<Zeroizing<String>>,
     key_use: KeyUse,
-) -> Result<ResolvedKeys> {
+) -> Result<KeySource> {
     require_salt(data_dir)?;
-    let passkey = match passkey {
-        Some(passkey) => passkey,
-        None => match remembered_keys(sources, data_dir, key_use)? {
-            Some(resolved) => return Ok(resolved),
-            None => sources.read_current_passkey()?,
+    if let Some(passkey) = passkey {
+        return Ok(KeySource::Passkey(passkey));
+    }
+    match remembered_keys(sources, data_dir, key_use)? {
+        Some(resolved) => Ok(KeySource::Remembered(resolved)),
+        None => sources.read_current_passkey().map(KeySource::Passkey),
+    }
+}
+
+/// Resolves the database key alone, from the first source [`find_key_source`] finds. Errors as it
+/// does, or when the key cannot be derived.
+pub(crate) fn resolve_database_key(
+    sources: UnlockSources<'_>,
+    data_dir: &Path,
+    passkey: Option<Zeroizing<String>>,
+    key_use: KeyUse,
+) -> Result<ResolvedDatabaseKey> {
+    Ok(
+        match find_key_source(sources, data_dir, passkey, key_use)? {
+            KeySource::Passkey(passkey) => ResolvedDatabaseKey {
+                key: derive_database_key(data_dir, passkey)?,
+                database: None,
+            },
+            KeySource::Remembered(ResolvedKeys { keys, database }) => ResolvedDatabaseKey {
+                key: keys.db_key().clone(),
+                database,
+            },
         },
-    };
-    let keys = derive_keys(data_dir, passkey)?;
-    Ok(ResolvedKeys {
-        keys,
-        database: None,
-    })
+    )
+}
+
+/// Resolves the database and backup keys without opening the database, from the first source
+/// [`find_key_source`] finds. Errors as it does, or when the keys cannot be derived.
+pub(crate) fn resolve_key_set(
+    sources: UnlockSources<'_>,
+    data_dir: &Path,
+    passkey: Option<Zeroizing<String>>,
+) -> Result<KeySet> {
+    match find_key_source(sources, data_dir, passkey, KeyUse::KeysOnly)? {
+        KeySource::Passkey(passkey) => derive_keys(data_dir, passkey),
+        KeySource::Remembered(resolved) => Ok(resolved.keys),
+    }
 }
 
 #[cfg(test)]
@@ -408,7 +458,7 @@ mod tests {
         let unrelated = tempfile::tempdir().unwrap();
         adamantine_config::set_data_dir(unrelated.path().to_path_buf()).unwrap();
 
-        let unlocked = resolve_derived_key(
+        let unlocked = resolve_database_key(
             sources(&store, &authenticator),
             dir.path(),
             None,
@@ -416,7 +466,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert_eq!(unlocked.key.as_bytes(), keys.db_key().as_bytes());
         assert!(
             unlocked
                 .database
@@ -425,7 +475,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let unlocked = resolve_derived_key(
+        let unlocked = resolve_database_key(
             sources(&store, &authenticator),
             dir.path(),
             None,
@@ -486,7 +536,7 @@ mod tests {
             ..sources(&store, &authenticator)
         };
 
-        let Err(error) = resolve_derived_key(sources, dir.path(), None, KeyUse::WriteDatabase)
+        let Err(error) = resolve_database_key(sources, dir.path(), None, KeyUse::WriteDatabase)
         else {
             panic!("the gated remembered device unlocked without a terminal");
         };
@@ -579,7 +629,7 @@ mod tests {
         stamp_newer_schema(&connection).unwrap();
         drop(connection);
         let resolve = |key_use| {
-            resolve_derived_key(sources(&store, &authenticator), dir.path(), None, key_use)
+            resolve_database_key(sources(&store, &authenticator), dir.path(), None, key_use)
         };
 
         for key_use in [KeyUse::WriteDatabase, KeyUse::ReadDatabase] {
@@ -590,7 +640,13 @@ mod tests {
             );
         }
         assert_eq!(
-            resolve(KeyUse::KeysOnly).unwrap().keys.to_bytes(),
+            resolve(KeyUse::KeysOnly).unwrap().key.as_bytes(),
+            keys.db_key().as_bytes()
+        );
+        assert_eq!(
+            resolve_key_set(sources(&store, &authenticator), dir.path(), None)
+                .unwrap()
+                .to_bytes(),
             keys.to_bytes()
         );
     }
@@ -639,8 +695,9 @@ mod tests {
             };
 
             let unlocked =
-                resolve_derived_key(with_askpass, dir.path(), None, KeyUse::WriteDatabase).unwrap();
-            let Err(error) = resolve_derived_key(
+                resolve_database_key(with_askpass, dir.path(), None, KeyUse::WriteDatabase)
+                    .unwrap();
+            let Err(error) = resolve_database_key(
                 sources(&store, &authenticator),
                 dir.path(),
                 None,
@@ -649,7 +706,11 @@ mod tests {
                 panic!("unlocked without askpass or a passkey after {outcome:?}");
             };
 
-            assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes(), "{outcome:?}");
+            assert_eq!(
+                unlocked.key.as_bytes(),
+                keys.db_key().as_bytes(),
+                "{outcome:?}"
+            );
             assert_eq!(error.to_string(), PasskeyKind::Current.missing_message());
             assert_eq!(authenticator.checks(), 2);
         }
@@ -661,7 +722,7 @@ mod tests {
         let authenticator = ScriptedAuthenticator::passing();
         let (dir, keys) = opted_in_directory(&store, Gate::Gated);
 
-        let unlocked = resolve_derived_key(
+        let unlocked = resolve_database_key(
             sources(&store, &authenticator),
             dir.path(),
             Some(Zeroizing::new(PASSKEY.to_owned())),
@@ -669,7 +730,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(unlocked.keys.to_bytes(), keys.to_bytes());
+        assert_eq!(unlocked.key.as_bytes(), keys.db_key().as_bytes());
         assert_eq!(authenticator.checks(), 0);
     }
 

@@ -188,25 +188,14 @@ fn preview_line(text: &str) -> Option<String> {
 }
 
 /// `text` read as GitHub-flavoured Markdown, as the chat reads it, with the formatting marks
-/// dropped and each block on a line of its own. Text the parser cannot read is logged and kept
-/// as written, as the chat shows it.
-fn without_markdown(text: &str) -> String {
-    let parsed = std::panic::catch_unwind(|| to_mdast(text, &ParseOptions::gfm()));
-    match parsed {
-        Ok(Ok(root)) => {
-            let mut plain = String::new();
-            push_blocks(&root, &mut plain);
-            plain
-        }
-        Ok(Err(error)) => {
-            tracing::warn!(rule_id = %error.rule_id, "sessions_store.preview_unparsed");
-            text.to_owned()
-        }
-        Err(_) => {
-            tracing::warn!(failure = "panic", "sessions_store.preview_unparsed");
-            text.to_owned()
-        }
-    }
+/// dropped and each block on a line of its own. The error names why the parser cannot read it.
+fn without_markdown(text: &str) -> Result<String, String> {
+    let root = std::panic::catch_unwind(|| to_mdast(text, &ParseOptions::gfm()))
+        .map_err(|_| "panic".to_owned())?
+        .map_err(|error| error.rule_id.to_string())?;
+    let mut plain = String::new();
+    push_blocks(&root, &mut plain);
+    Ok(plain)
 }
 
 /// Appends the text of each block under `container`, each followed by a line break.
@@ -249,6 +238,32 @@ fn push_children(node: &Node, plain: &mut String) {
     }
 }
 
+/// The first line of `text` as the chat shows it, cut at [`PREVIEW_CHARS`].
+///
+/// Parsing whole messages is most of a listing's time, so only the text up to the first blank
+/// line after some text is parsed. The whole text is parsed when it may hold a link or footnote
+/// definition (`]:`), which can change a line above it, or when the opening shows nothing or the
+/// parser cannot read it alone. A whole text the parser cannot read is logged and kept as written,
+/// as the chat shows it.
+fn shown_line(text: &str) -> Option<String> {
+    const BLANK_LINE: &str = "\n\n";
+    let start = text.len() - text.trim_start().len();
+    let opening = text[start..]
+        .find(BLANK_LINE)
+        .filter(|_| !text.contains("]:"))
+        // The parser reads a last line without its line break differently, so the cut keeps it.
+        .map(|end| &text[..start + end + BLANK_LINE.len()]);
+    opening
+        .and_then(|opening| preview_line(&without_markdown(opening).ok()?))
+        .or_else(|| {
+            let plain = without_markdown(text).unwrap_or_else(|failure| {
+                tracing::warn!(%failure, "sessions_store.preview_unparsed");
+                text.to_owned()
+            });
+            preview_line(&plain)
+        })
+}
+
 /// The preview of `message`, said by `author` when it is a reply: the name of the session's
 /// character, or of a group reply's speaker, if there is one.
 fn preview_of(
@@ -258,7 +273,7 @@ fn preview_of(
     display: &DisplaySettings,
 ) -> Option<String> {
     let shown = display.shown(message.role, &message.content, names).text;
-    let line = preview_line(&without_markdown(&shown))?;
+    let line = shown_line(&shown)?;
     let speaker = match message.role {
         Role::User => USER_SPEAKER,
         Role::Assistant => author.unwrap_or(ASSISTANT_SPEAKER),
@@ -1400,6 +1415,27 @@ mod tests {
         };
 
         assert_eq!(preview_of(&message, None, None, &plain()), None);
+    }
+
+    #[test]
+    fn the_shown_line_is_the_first_one_of_the_whole_text() {
+        for (text, shown) in [
+            (
+                "See [the log][1].\n\n[1]: https://example.com",
+                "See the log.",
+            ),
+            ("Noted[^1] here.\n\n[^1]: A note.", "Noted here."),
+            ("```\n\nlet a = 1;\n```", "let a = 1;"),
+            ("***\n\nThe *lamp* flickers.", "The lamp flickers."),
+            ("Title\n===\n\nBody", "Title"),
+            ("- one\n\n- two", "one"),
+            ("\n\n    *code*\n\nBody", "*code*"),
+            ("*She stares\nat it.*\n\nBody", "She stares"),
+            // The parser panics on this text's opening alone.
+            ("\n\n+ ```\n1. \n\n+ ===\n", "==="),
+        ] {
+            assert_eq!(shown_line(text).as_deref(), Some(shown), "{text:?}");
+        }
     }
 
     #[test]

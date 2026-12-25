@@ -42,8 +42,8 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px, size,
+    Entity, Focusable as _, Image, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use uuid::Uuid;
@@ -916,16 +916,18 @@ fn library_picture(
     })
 }
 
-fn chip_picture(
+/// The portrait the open session has of one of its messages' authors.
+fn chat_picture(
     view: &Entity<AppView>,
     visual: &VisualTestContext,
     kind: Kind,
     slug: &str,
-) -> Option<Vec<u8>> {
-    chips_value(view, visual, |chips| {
-        chips
-            .picture(&card_portrait(kind, slug))
-            .map(|image| image.bytes.clone())
+) -> Option<Arc<Image>> {
+    chat_value(view, visual, |chat, _| {
+        chat.shown()?
+            .portraits
+            .get(&card_portrait(kind, slug))
+            .cloned()
     })
 }
 
@@ -990,8 +992,8 @@ async fn library_change_picture_updates_every_portrait_of_a_character(cx: &mut T
             Some(&png)
         );
         assert_eq!(
-            chip_picture(&view, &visual, Kind::Character, ADA_NAME).as_ref(),
-            Some(&png)
+            chat_picture(&view, &visual, Kind::Character, ADA_NAME).map(|it| it.bytes.clone()),
+            Some(png.clone())
         );
         assert_eq!(selected_card(&view, &visual).as_deref(), Some(ADA_NAME));
         previous = Some(png);
@@ -1056,7 +1058,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
     cx: &mut TestAppContext,
 ) {
     let data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     click(&mut visual, leak(rail_selector(Kind::Persona)));
     click(&mut visual, leak(library_card(Kind::Persona, CHARLES_NAME)));
@@ -1090,7 +1092,7 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
         stored
     );
     assert_eq!(
-        chip_picture(&view, &visual, Kind::Persona, CHARLES_NAME),
+        chat_picture(&view, &visual, Kind::Persona, CHARLES_NAME).map(|it| it.bytes.clone()),
         stored
     );
 
@@ -1105,26 +1107,21 @@ async fn library_change_picture_stores_a_persona_picture_that_is_shown_again(
 #[gpui::test]
 async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = library_startup();
+    let (startup, _) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
+    let db = stored_database();
+    db.set_character_picture(&character_id(ADA_NAME), picture)
+        .expect("the character picture is stored");
+    db.set_persona_picture(&persona_id(CHARLES_NAME), picture)
+        .expect("the persona picture is stored");
     let (window, view) = open_app_with(cx, Config::default(), startup);
     cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    view.read_with(&visual, |view, _| {
-        let db = view.database().expect("the database is open");
-        db.set_character_picture(&character_id(ADA_NAME), picture)
-            .expect("the character picture is stored");
-        db.set_persona_picture(&persona_id(CHARLES_NAME), picture)
-            .expect("the persona picture is stored");
-    });
-    new_blank_chat(&mut visual);
-    let chip_pictures =
+    let chat_pictures =
         [(Kind::Character, ADA_NAME), (Kind::Persona, CHARLES_NAME)].map(|(kind, slug)| {
-            let shown = chips_value(&view, &visual, |chips| {
-                chips.picture(&card_portrait(kind, slug)).cloned()
-            })
-            .expect("the chips have the picture");
+            let shown =
+                chat_picture(&view, &visual, kind, slug).expect("the open session has the picture");
             (kind, slug, shown)
         });
     // Bytes that change under the same content key show up only if they are read again.
@@ -1139,7 +1136,7 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     focus_composer(&mut visual);
     press_library_button(&mut visual);
 
-    for (kind, slug, chip_picture) in chip_pictures {
+    for (kind, slug, chat_picture) in chat_pictures {
         click(&mut visual, leak(rail_selector(kind)));
         wait_until(&mut visual, |visual| {
             library_picture(&view, visual, kind, slug).is_some()
@@ -1148,7 +1145,7 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
             library.picture(&card_portrait(kind, slug)).cloned()
         });
         assert!(
-            shown.is_some_and(|shown| Arc::ptr_eq(&shown, &chip_picture)),
+            shown.is_some_and(|shown| Arc::ptr_eq(&shown, &chat_picture)),
             "{slug}"
         );
     }

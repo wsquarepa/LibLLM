@@ -58,9 +58,8 @@ pub(super) type DatabaseLocation = (PathBuf, Option<DerivedKey>);
 pub(super) enum Read {
     /// The sidebar's sessions and the open one.
     Sessions,
-    /// The characters and personas behind the message portraits and the picker that replaces a
-    /// deleted character.
-    Roles,
+    /// The characters that may replace the open session's deleted one.
+    Replacements,
     MessageSearch,
     SamplingChip,
     PromptChip,

@@ -1,6 +1,6 @@
 //! Shared portraits for characters and personas.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use adamantine_app::message_header::PortraitOf;
@@ -101,12 +101,11 @@ impl PortraitCache {
         self.images.get(key).and_then(Weak::upgrade)
     }
 
-    /// The content keys that some view still holds an image for.
-    pub(crate) fn live_keys(&self) -> HashSet<String> {
+    /// The images that some view still holds, by content key.
+    pub(crate) fn live(&self) -> HashMap<String, Arc<Image>> {
         self.images
             .iter()
-            .filter(|(_, image)| image.strong_count() > 0)
-            .map(|(key, _)| key.clone())
+            .filter_map(|(key, image)| Some((key.clone(), image.upgrade()?)))
             .collect()
     }
 

@@ -30,7 +30,6 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
-use adamantine_gui::library::Kind;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
@@ -42,70 +41,90 @@ use gpui_component::window_paddings;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
-use crate::library::card_portrait;
 use crate::support::*;
 
 #[gpui::test]
-async fn the_chips_have_the_stored_pictures_of_characters_and_personas(cx: &mut TestAppContext) {
+async fn message_headers_have_the_stored_pictures_of_the_sessions_authors(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    view.read_with(&visual, |view, _| {
-        let db = view.database().expect("the database is open");
-        db.set_character_picture(&character_id("Ada Lovelace"), picture)
+    // Bob is no longer among the session's characters.
+    let (startup, _) = store_cast_session(
+        &[ADA_NAME],
+        Some(CHARLES_NAME),
+        &[
+            (Role::User, None),
+            (Role::Assistant, None),
+            (Role::Assistant, Some(BOB_NAME)),
+        ],
+    );
+    let db = stored_database();
+    // Ada and Charles share one picture, whose bytes are read once.
+    db.set_persona_picture(&persona_id(CHARLES_NAME), b"shared")
+        .expect("the persona picture is stored");
+    for (name, picture) in [(ADA_NAME, b"shared"), (BOB_NAME, b"builds")] {
+        db.set_character_picture(&character_id(name), picture)
             .expect("the character picture is stored");
-        db.set_persona_picture(&persona_id("Charles"), picture)
-            .expect("the persona picture is stored");
-    });
-
-    new_blank_chat(&mut visual);
-
-    for (kind, name, expected) in [
-        (Kind::Character, "Ada Lovelace", true),
-        (Kind::Character, "Bob Builder", false),
-        (Kind::Persona, "Charles", true),
-    ] {
-        assert_eq!(
-            chips_value(&view, &visual, |chips| chips
-                .picture(&card_portrait(kind, name))
-                .is_some()),
-            expected,
-            "{name}"
-        );
     }
+
+    let (view, visual) = open_visual_app_with(cx, startup);
+
+    let pictures = [0, 1, 2].map(|index| {
+        chat_value(&view, &visual, |chat, cx| chat.message_header(index, cx))
+            .and_then(|header| header.picture)
+            .map(|picture| picture.bytes.clone())
+    });
+    assert_eq!(
+        pictures,
+        [b"shared", b"shared", b"builds"].map(|bytes| Some(bytes.to_vec()))
+    );
 }
 
 #[gpui::test]
 async fn an_unchanged_persona_picture_is_not_read_again(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = startup_with_roles(&[]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let (startup, id) =
+        startup_with_chosen_roles(&[(Role::User, "Hello")], None, Some(CHARLES_NAME));
     let picture = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
-    view.read_with(&visual, |view, _| {
-        let db = view.database().expect("the database is open");
-        db.set_persona_picture(&persona_id("Charles"), picture)
-            .expect("the persona picture is stored");
-    });
-    let shown = |view: &Entity<AppView>, visual: &VisualTestContext| {
-        chips_value(view, visual, |chips| {
-            chips
-                .picture(&card_portrait(Kind::Persona, "Charles"))
-                .cloned()
-        })
-        .expect("the chips have the persona picture")
+    stored_database()
+        .set_persona_picture(&persona_id(CHARLES_NAME), picture)
+        .expect("the persona picture is stored");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let shown = |visual: &VisualTestContext| {
+        chat_value(&view, visual, |chat, cx| chat.message_header(0, cx))
+            .and_then(|header| header.picture)
+            .expect("the message has the persona picture")
     };
-    new_blank_chat(&mut visual);
-    let first = shown(&view, &visual);
+    let first = shown(&visual);
     // Bytes that change under the same content key show up only if they are read again.
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
         .execute("UPDATE personas SET picture_png = x'00'", [])
         .expect("the bytes are replaced");
 
-    new_blank_chat(&mut visual);
+    click_row(&mut visual, &id);
 
-    assert!(Arc::ptr_eq(&first, &shown(&view, &visual)));
+    assert!(Arc::ptr_eq(&first, &shown(&visual)));
+}
+
+#[gpui::test]
+async fn the_characters_are_listed_only_while_a_deleted_one_can_be_replaced(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, id) = startup_with_deleted_character(&[], None);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let listed = |visual: &VisualTestContext| {
+        chips_value(&view, visual, |chips| {
+            let names = chips.characters().iter().map(|entry| entry.name.clone());
+            names.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(&visual), [BOB_NAME]);
+
+    new_blank_chat(&mut visual);
+    assert_eq!(listed(&visual), [""; 0]);
+
+    click_row(&mut visual, &id);
+    assert_eq!(listed(&visual), [BOB_NAME]);
 }
 
 #[gpui::test]
@@ -373,7 +392,11 @@ async fn when_the_characters_cannot_be_listed_the_open_session_explains_its_role
     click_row(&mut visual, &first);
 
     assert_eq!(open_id(&view, &visual), Some(first.clone()));
-    assert!(roles_error(&view, &visual).is_some());
+    assert_eq!(
+        roles_error(&view, &visual),
+        None,
+        "the banner alone says it: no list of characters is on offer"
+    );
     let banner = rendered(&mut visual, DOCKED_BANNER_SELECTOR).unwrap();
     let composer = rendered(&mut visual, COMPOSER_SELECTOR).unwrap();
     assert!(banner.bottom() <= composer.top());
@@ -388,8 +411,6 @@ async fn when_the_characters_cannot_be_listed_the_open_session_explains_its_role
     draw_again(&mut visual);
     assert_eq!(open_id(&view, &visual), Some(second));
     assert_eq!(rendered(&mut visual, REVIEW_SESSION_ROLES_SELECTOR), None);
-
-    assert!(roles_error(&view, &visual).is_some());
 }
 
 #[gpui::test]

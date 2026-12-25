@@ -292,11 +292,14 @@ pub fn branch_indicator_selector(index: usize) -> String {
 pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
+/// How many lines of why nothing can be sent are in view. The half says that there is more.
+const UNAVAILABLE_LINES: f32 = 3.5;
 const NO_SESSION: &str = "What should we chat about today?";
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
 const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
-const COMPOSER_MAX_ROWS: usize = 8;
+/// The fewest and the most lines the docked composer grows between.
+const DOCKED_ROWS: (usize, usize) = (1, 8);
 const RAW_MAX_ROWS: usize = 30;
 /// Shown in place of a reply that has not produced any text yet.
 const WAITING_FOR_REPLY: &str = "...";
@@ -889,7 +892,8 @@ pub struct ChatView {
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
     composer: Entity<TextareaState>,
-    composer_max_rows: usize,
+    /// The fewest and the most lines the composer's field shows.
+    composer_rows: (usize, usize),
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
     /// How much of the pane the message column and the dock take.
@@ -927,9 +931,6 @@ pub struct ChatView {
     opening: bool,
     /// Until the first listing succeeds or fails, neither composer position is known.
     listing_received: bool,
-    /// Whether the chat ever had a connection. Losing it for a while, as during a restore, leaves
-    /// the start screen where it is.
-    was_connected: bool,
     /// The turns, and the database reads of counts, which go on after their task is dropped.
     in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -946,6 +947,10 @@ pub struct ChatView {
     paste_row_focus: FocusHandle,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
+    /// The place of the files on the start screen, which scroll there.
+    files_scroll: ScrollHandle,
+    /// The file last scrolled into view, so that it is done once as it gets the focus.
+    revealed_file: Option<FocusHandle>,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
     files: FilesConfig,
     _subscriptions: Vec<Subscription>,
@@ -963,7 +968,8 @@ impl ChatView {
     /// A chat showing messages the way `display` says. The reply streaming in is shown through
     /// the same display rules as the stored messages.
     pub fn new(display: Arc<DisplaySettings>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, COMPOSER_MAX_ROWS));
+        let composer =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(DOCKED_ROWS.0, DOCKED_ROWS.1));
         let subscription = cx.subscribe_in(
             &composer,
             window,
@@ -1008,7 +1014,7 @@ impl ChatView {
             start_draft_for: None,
             close_refused_for: Vec::new(),
             composer,
-            composer_max_rows: COMPOSER_MAX_ROWS,
+            composer_rows: DOCKED_ROWS,
             send_with_enter: true,
             chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
@@ -1023,7 +1029,6 @@ impl ChatView {
             branch_moved: false,
             opening: false,
             listing_received: false,
-            was_connected: false,
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1031,6 +1036,8 @@ impl ChatView {
             paste_focus: cx.focus_handle().tab_stop(true),
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
+            files_scroll: ScrollHandle::new(),
+            revealed_file: None,
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, changed, chips_changed],
         }
@@ -1156,7 +1163,7 @@ impl ChatView {
             .map(|failure| failure.reason.as_ref())
     }
 
-    /// Why sending is unavailable, shown under the messages until the settings load.
+    /// Why sending is unavailable, shown over the composer until the settings load.
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
     }
@@ -1329,14 +1336,13 @@ impl ChatView {
 
     /// Where replies are requested from. Without one nothing can be sent.
     pub fn connect(&mut self, connection: Option<ChatConnection>, cx: &mut Context<Self>) {
-        self.was_connected |= connection.is_some();
         self.connection = connection;
         self.unavailable = None;
         self.recount_prompt(cx);
         cx.notify();
     }
 
-    /// Takes the connection away and shows `reason` under the messages until the next
+    /// Takes the connection away and shows `reason` over the composer until the next
     /// [`ChatView::connect`].
     pub fn disconnect(&mut self, reason: String, cx: &mut Context<Self>) {
         self.connection = None;
@@ -2401,17 +2407,17 @@ impl ChatView {
         }
     }
 
-    /// Whether no session is open in a chat that could take a message. One that never could says
-    /// why over the composer at the bottom.
     fn on_start_screen(&self) -> bool {
-        self.open.session.is_none() && self.was_connected
+        self.open.session.is_none()
     }
 }
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.listing_received {
-            return v_flex().size_full();
+            // The composer has the focus already, and keys reach the app only through a place in
+            // the tree.
+            return v_flex().size_full().track_focus(&self.composer_focus(cx));
         }
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
@@ -2502,16 +2508,19 @@ impl Render for ChatView {
             .when(self.on_start_screen(), |list| {
                 list.flex_none()
                     .h(gpui::relative(0.5))
-                    .mb(-composer::empty_card_height() / 2.)
+                    .mb(-composer::start_card_height(window) / 2.)
             });
 
         let unavailable = self.unavailable.clone().map(|reason| {
-            div().pb_2().child(
-                div()
-                    .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
-                    .text_color(cx.theme().danger)
-                    .child(reason),
-            )
+            div()
+                .id(UNAVAILABLE_SELECTOR)
+                .debug_selector(|| UNAVAILABLE_SELECTOR.to_owned())
+                .mb_2()
+                .min_h_0()
+                .max_h(window.line_height() * UNAVAILABLE_LINES)
+                .overflow_y_scroll()
+                .text_color(cx.theme().danger)
+                .child(reason)
         });
         let docked = self.docked_element(window, cx);
 

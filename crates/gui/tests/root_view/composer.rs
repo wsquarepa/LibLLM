@@ -10,7 +10,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR, DOCK_SELECTOR,
     NO_SESSION_SELECTOR, PLACEHOLDER_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR,
-    UNAVAILABLE_SELECTOR, WRITING_STATUS_SELECTOR,
+    WRITING_STATUS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
     CHIP_MENU_SELECTOR, PROMPT_CHIP_SELECTOR, SAMPLING_CHIP_SELECTOR, SAMPLING_NEW_SELECTOR,
@@ -191,7 +191,7 @@ async fn the_placeholder_ends_inside_the_field_and_its_hints_are_not_the_fields_
 }
 
 #[gpui::test]
-async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_height(
+async fn with_no_session_open_there_are_no_chips_and_the_footer_keeps_its_size(
     cx: &mut TestAppContext,
 ) {
     for (width, height) in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
@@ -200,8 +200,7 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         visual.simulate_resize(size(px(width), px(height)));
         draw_again(&mut visual);
         let around = |visual: &mut VisualTestContext| {
-            [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
-                .map(|selector| bounds_of(visual, selector).size)
+            [SEND_SELECTOR, SEND_HINT_SELECTOR].map(|selector| bounds_of(visual, selector).size)
         };
         let empty = around(&mut visual);
 
@@ -220,14 +219,6 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
         assert_eq!(around(&mut visual), empty);
     }
-
-    let _data_dir = isolated_data_dir();
-    let startup = plaintext_startup();
-    std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
-        .expect("config.toml is writable");
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    assert!(rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some());
-    assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
 }
 
 /// Opens the chat of a session whose character is Ada, sends a message and leaves the reply

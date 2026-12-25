@@ -9,7 +9,7 @@ use adamantine_app::chat::{ChatConnection, ChatContext};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
-    AnyElement, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, Bounds, Context, Div, FocusHandle, InteractiveElement as _, IntoElement as _,
     ParentElement as _, PathPromptOptions, Pixels, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -21,6 +21,7 @@ use super::file_rows::AttachedFile;
 use super::pending_attachments::{PendingEntry, ReadOutcome};
 use super::viewer_summary::Holding;
 use super::{ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, ChatView};
+use crate::dialog_controls::scroll_to_drawn;
 use crate::file_dialog::after_dialog;
 use crate::keyboard::{ATTACHMENT_CONTEXT, RemoveChip};
 use crate::theme;
@@ -382,6 +383,7 @@ impl ChatView {
                 .when(!thumbnails.is_empty(), |area| {
                     area.child(
                         h_flex()
+                            .on_children_prepainted(self.reveal_focused_file(cx))
                             .id("chat-attachment-list")
                             .role(gpui::Role::List)
                             .aria_label(ATTACHMENT_LIST_LABEL)
@@ -392,6 +394,35 @@ impl ChatView {
                 })
                 .children(refusal_lines),
         )
+    }
+
+    /// Scrolls the file that got the focus into view, given where the files are drawn. Only the start
+    /// screen's card has a height that they can exceed.
+    fn reveal_focused_file(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let view = cx.entity();
+        let files = self.attachments.thumbnails();
+        let revealed = self.revealed_file.clone();
+        let scroll = self.files_scroll.clone();
+        move |drawn, window, cx| {
+            let focused = files.iter().position(|file| file.is_focused(window));
+            let file = focused.map(|index| files[index].clone());
+            if file == revealed {
+                return;
+            }
+            if let Some(place) = focused.and_then(|index| drawn.get(index)) {
+                scroll_to_drawn(&scroll, *place);
+            }
+            let view = view.clone();
+            window.defer(cx, move |_, cx| {
+                view.update(cx, |view, cx| {
+                    view.revealed_file = file;
+                    cx.notify();
+                });
+            });
+        }
     }
 
     fn thumbnail(&self, index: usize, entry: &PendingEntry, cx: &mut Context<Self>) -> AnyElement {

@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
-    InteractiveElement as _, MouseButton, ParentElement as _, Pixels,
+    InteractiveElement as _, MouseButton, ParentElement as _, Pixels, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -18,8 +18,8 @@ use gpui_kit_assets::IconName;
 
 use super::dock::{CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
 use super::{
-    Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_MAX_ROWS, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, NO_SESSION, NO_SESSION_SELECTOR,
+    Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
+    CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
     PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
     SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
     WRITING_STATUS_SELECTOR,
@@ -40,12 +40,12 @@ const BODY_PADDING_X: Pixels = px(16.);
 /// The text field's size, whose own padding the body's padding makes up to the design's.
 const FIELD_SIZE: Size = Size::Small;
 const TYPED_LINE_HEIGHT: Pixels = px(21.);
-/// What the smallest window has room for between the centred card and the hint under it.
+/// How many lines high the text of the start screen's card is in the smallest window, which has
+/// room for no more.
 const START_MIN_ROWS: usize = 3;
-/// All but the first of these lines stand empty between the card and the hint until typed in, so
-/// more of them would set the two apart.
+/// The same in a window with room to spare.
 const START_MAX_ROWS: usize = 5;
-/// What the files of a draft take of its lines on the start screen.
+/// How many of those lines the files of a draft take.
 const START_FILE_ROWS: usize = 2;
 const FOOTER_MIN_HEIGHT: Pixels = px(40.);
 const FOOTER_PADDING: Pixels = px(8.);
@@ -82,16 +82,17 @@ const UNCOUNTED: &str = "\u{2026}";
 /// What the placeholder says after naming the character.
 const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
 
-pub(super) fn empty_card_height() -> Pixels {
+/// The height of the start screen's card, whatever it holds.
+pub(super) fn start_card_height(window: &Window) -> Pixels {
     BODY_PADDING_TOP
-        + TYPED_LINE_HEIGHT
+        + start_rows(window) * TYPED_LINE_HEIGHT
         + BODY_PADDING_BOTTOM
         + FOOTER_MIN_HEIGHT
         + CARD_BORDER * 2.
 }
 
-/// How many lines the draft grows to on the start screen before it scrolls. Half of any window
-/// height over the minimum is below the centre, where the draft can use it.
+/// How many lines high the text of the start screen's card is. Half of any window height over the
+/// minimum is below the centre, and a line is added for each that fits there.
 fn start_rows(window: &Window) -> usize {
     let extra = (window.viewport_size().height - px(MIN_WINDOW_HEIGHT)).max(px(0.)) / 2.;
     let additional = (extra / TYPED_LINE_HEIGHT).floor() as usize;
@@ -260,20 +261,22 @@ impl ChatView {
     /// docked banner; otherwise the "Who speaks next?" banner floats over them, where the list keeps
     /// room for it under the last message. The note floats on top of either.
     ///
-    /// On the start screen the headline stands on the card and everything said over the card floats
-    /// on the headline. The card grows down inside a slot of fixed height, so that the strip and the
-    /// character button under it stay in place.
+    /// On the start screen the headline stands on the card, and everything said over the card floats
+    /// on the headline, up to the chat pane's top.
     pub(super) fn composer_area(
         &mut self,
-        mut unavailable: Option<Div>,
+        mut unavailable: Option<Stateful<Div>>,
         docked: Option<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let start = self.on_start_screen().then(|| start_rows(window));
+        let start = self.on_start_screen();
+        let list = self.list_bounds;
+        let room_over_card = list
+            .zip(self.card_top.get())
+            .map(|(list, card_top)| card_top - list.top());
         let status = self.writer_and_activity(cx);
         self.drawn_status = status.as_ref().map(|parts| parts.concat());
-        let list = self.list_bounds;
         let background = cx.theme().background;
         // A docked banner can leave the list less than the line's height, as the list was last
         // painted. The line then covers the top of the banner, not the title bar.
@@ -291,20 +294,18 @@ impl ChatView {
             .map(|note| note_element(note.text.clone(), cx));
         let over_card = self.drawer_element(cx).map(|drawer| {
             // The drawer takes the banner's place and reaches up to the chat pane's top.
-            let room = list.zip(self.card_top.get());
             floating_layer()
-                .when_some(room, |layer, (list, card_top)| {
-                    layer.max_h(card_top - list.top())
-                })
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
                 .children(note.take())
                 .child(drawer)
         });
-        let (over_messages, failure) = if start.is_some() {
+        let (over_messages, failure) = if start {
             let layer = floating_layer()
-                .children(note)
-                .children(failure)
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
+                .children(note.map(|note| note.flex_shrink_0()))
+                .children(failure.map(|failure| failure.flex_shrink_0()))
                 .children(unavailable.take())
-                .child(headline());
+                .child(headline().flex_shrink_0());
             (Some(layer), None)
         } else {
             let banner = over_card
@@ -327,9 +328,6 @@ impl ChatView {
             .child(
                 v_flex()
                     .relative()
-                    .when_some(start, |slot, rows| {
-                        slot.h(empty_card_height() + (rows - 1) * TYPED_LINE_HEIGHT)
-                    })
                     .children(over_messages)
                     .children(unavailable)
                     .children(docked)
@@ -342,12 +340,12 @@ impl ChatView {
                             .on_children_prepainted(move |bounds, _, _| {
                                 card_top.set(bounds.first().map(|bounds| bounds.top()));
                             })
-                            .child(self.composer_card(start, cx))
+                            .child(self.composer_card(window, cx))
                             .children(over_card),
                     ),
             )
             .child(self.context_strip_row(window, cx))
-            .when(start.is_some(), |area| area.child(choose_character(cx)))
+            .when(start, |area| area.child(choose_character(cx)))
     }
 
     /// The height of the line over the composer, which the banner and the note stand clear of.
@@ -366,16 +364,23 @@ impl ChatView {
         self.file_drag_over_composer
     }
 
-    fn composer_card(&mut self, start: Option<usize>, cx: &mut Context<Self>) -> Div {
+    /// The docked card grows with what it holds. The start screen's has one height, where the text
+    /// and the files scroll.
+    fn composer_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let start = self.on_start_screen();
         let paste = self.paste_row(cx);
         let attachments = self.attachment_area(cx);
-        let files = start.is_some() && (paste.is_some() || attachments.is_some());
-        let file_rows = if files { START_FILE_ROWS } else { 0 };
-        let rows = start.unwrap_or(COMPOSER_MAX_ROWS) - file_rows;
-        if self.composer_max_rows != rows {
-            self.composer_max_rows = rows;
+        let rows = if !start {
+            DOCKED_ROWS
+        } else {
+            let holds_files = paste.is_some() || attachments.is_some();
+            let rows = start_rows(window) - if holds_files { START_FILE_ROWS } else { 0 };
+            (rows, rows)
+        };
+        if self.composer_rows != rows {
+            self.composer_rows = rows;
             self.composer
-                .update(cx, |input, cx| input.set_auto_grow(1, rows, cx));
+                .update(cx, |input, cx| input.set_auto_grow(rows.0, rows.1, cx));
         }
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
@@ -393,6 +398,7 @@ impl ChatView {
             .rounded(CARD_RADIUS)
             .overflow_hidden()
             .shadow(vec![shadow])
+            .when(start, |card| card.h(start_card_height(window)))
             // Escape from anywhere in the card, the text or a file, cancels an edit open in it.
             .on_action(cx.listener(|view, _: &Escape, window, cx| {
                 if view.is_editing_in_composer() {
@@ -411,14 +417,16 @@ impl ChatView {
                     }
                 }),
             )
-            .child(self.composer_body(cx))
+            .child(self.composer_body(cx).when(start, |body| body.flex_1()))
             .map(|card| {
-                if files {
+                if start {
                     card.child(
                         v_flex()
                             .id("start-files")
+                            .flex_shrink_0()
                             .max_h(START_FILE_ROWS * TYPED_LINE_HEIGHT)
                             .overflow_y_scroll()
+                            .track_scroll(&self.files_scroll)
                             .children(paste)
                             .children(attachments),
                     )

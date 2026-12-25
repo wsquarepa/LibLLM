@@ -7,23 +7,24 @@ use adamantine_core::files::build_snapshot_body;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::regex_rules::{RegexRule, Target as RuleTarget};
 use adamantine_core::session::{Message, MessageTree, Role, Session, generate_session_id};
-use adamantine_gui::app_view::AppView;
+use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS, TOGGLE_SIDEBAR_KEYS};
 use adamantine_gui::chat_view::{
     ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, CHAT_ERROR_SELECTOR, COMMAND_NOTE_SELECTOR,
-    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR,
-    EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    START_CHARACTER_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    attachment_chip_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, drawer_row_selector, edit_selector, header_portrait_selector,
-    message_selector, shown_actions_selector,
+    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
+    DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR,
+    UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector, author_selector,
+    body_selector, display_rules_badge_selector, drawer_name_selector, drawer_row_selector,
+    edit_selector, header_portrait_selector, message_selector, shown_actions_selector,
+    thumbnail_selector,
 };
-use adamantine_gui::launch::{self, Target};
+use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SESSION_LIST_SELECTOR, row_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
-    size,
+    Bounds, Entity, Keystroke, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use tokio::runtime::Runtime;
 
@@ -433,37 +434,64 @@ async fn the_start_screen_centres_the_composer_under_the_headline(cx: &mut TestA
     }
 }
 
+/// Opens the app in a window of size `window` and stops at its first frame with the panes, before
+/// the sessions are listed.
+fn start_before_the_first_listing(
+    cx: &mut TestAppContext,
+    startup: Startup,
+    window: (f32, f32),
+) -> (Entity<AppView>, VisualTestContext) {
+    let mut config = Config::default();
+    (config.window.width, config.window.height) = window;
+    let inputs = TestInputs {
+        askpass: None,
+        environment: Default::default(),
+        store: None,
+        authenticator: no_os_check(),
+        policy_installer: None,
+    };
+    let (handle, view) = start_app(cx, config, startup, dev_update_check(), inputs);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    for _ in 0..WAIT_STEPS {
+        if showing_layout(&view, &visual) {
+            break;
+        }
+        if !visual.executor().tick() {
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    (view, visual)
+}
+
+#[gpui::test]
+async fn app_shortcuts_work_before_the_first_listing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = start_before_the_first_listing(cx, plaintext_startup(), WIDE);
+    assert_eq!(rendered(&mut visual, COMPOSER_CARD_SELECTOR), None);
+    let collapsed =
+        |visual: &VisualTestContext| view.read_with(visual, |view, cx| view.sidebar_collapsed(cx));
+
+    visual.update(|window, cx| {
+        let key = Keystroke::parse(TOGGLE_SIDEBAR_KEYS).expect("the key parses");
+        window.dispatch_keystroke(key, cx);
+    });
+
+    assert!(collapsed(&visual));
+    settle_stored_work(&mut visual);
+    draw_again(&mut visual);
+    assert!(composer_focused(&view, &mut visual));
+    visual.simulate_input("Hello");
+    assert_eq!(composer_text(&view, &visual), "Hello");
+}
+
 #[gpui::test]
 async fn the_start_screen_waits_for_the_first_listing(cx: &mut TestAppContext) {
     for window in [WIDE, NARROWEST] {
         for seeds in [&[][..], &[("Alpha", 1), ("Beta", 1)]] {
             let _data_dir = isolated_data_dir();
             let (startup, ids) = seeded_startup(seeds);
-            let mut config = Config::default();
-            (config.window.width, config.window.height) = window;
-            let (handle, view) = start_app(
-                cx,
-                config,
-                startup,
-                dev_update_check(),
-                TestInputs {
-                    askpass: None,
-                    environment: Default::default(),
-                    store: None,
-                    authenticator: no_os_check(),
-                    policy_installer: None,
-                },
-            );
-            let mut visual = VisualTestContext::from_window(handle.into(), cx);
-            for _ in 0..WAIT_STEPS {
-                if showing_layout(&view, &visual) {
-                    break;
-                }
-                if !visual.executor().tick() {
-                    std::thread::sleep(WAIT_STEP);
-                }
-            }
-            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let (view, mut visual) = start_before_the_first_listing(cx, startup, window);
             let search = bounds_of(&mut visual, SEARCH_FIELD_SELECTOR);
             let list = bounds_of(&mut visual, SESSION_LIST_SELECTOR);
             assert_eq!(rendered(&mut visual, NO_SESSION_SELECTOR), None);
@@ -500,33 +528,40 @@ async fn the_start_screen_waits_for_the_first_listing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_failed_first_listing_only_offers_the_start_screen_when_messages_can_be_sent(
-    cx: &mut TestAppContext,
-) {
-    for available in [true, false] {
+async fn a_failed_first_listing_shows_the_start_screen(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Unreadable", 0)]);
+    stored_database()
+        .execute_batch("UPDATE sessions SET custom_name = x'ff'")
+        .expect("the stored name becomes unreadable");
+
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+
+    assert!(sidebar_error(&view, &visual).is_some());
+    start_places(&mut visual);
+}
+
+#[gpui::test]
+async fn settings_that_become_readable_move_nothing_on_the_start_screen(cx: &mut TestAppContext) {
+    for window in [WIDE, NARROWEST] {
         let _data_dir = isolated_data_dir();
-        let (startup, _) = seeded_startup(&[("Unreadable", 0)]);
-        stored_database()
-            .execute_batch("UPDATE sessions SET custom_name = x'ff'")
-            .expect("the stored name becomes unreadable");
-        if !available {
-            std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
-                .expect("the config becomes unreadable");
-        }
-        let (view, mut visual) = open_visual_app_with(cx, startup);
-        assert!(sidebar_error(&view, &visual).is_some());
-        assert_eq!(
-            rendered(&mut visual, NO_SESSION_SELECTOR).is_some(),
-            available
-        );
-        assert_eq!(
-            rendered(&mut visual, START_CHARACTER_SELECTOR).is_some(),
-            available
-        );
-        assert_eq!(
-            rendered(&mut visual, UNAVAILABLE_SELECTOR).is_some(),
-            !available
-        );
+        let startup = plaintext_startup();
+        std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
+            .expect("the config becomes unreadable");
+        let (_view, mut visual) = open_visual_app_with(cx, startup);
+        resize(&mut visual, window);
+        let places = start_places(&mut visual);
+        let reason = bounds_of(&mut visual, UNAVAILABLE_SELECTOR);
+        assert!(reason.bottom() <= places[0].top(), "{reason:?} {places:?}");
+        assert!(reason.top() >= bounds_of(&mut visual, CHAT_SELECTOR).top());
+
+        std::fs::write(adamantine_config::config_path(), "").expect("the config is repaired");
+        press(&mut visual, OPEN_SETTINGS_KEYS);
+        settle_stored_work(&mut visual);
+        press(&mut visual, "escape");
+
+        assert_eq!(rendered(&mut visual, UNAVAILABLE_SELECTOR), None);
+        assert_eq!(start_places(&mut visual), places);
     }
 }
 
@@ -565,26 +600,26 @@ async fn a_draft_keeps_its_files_focus_and_undo_when_a_character_is_chosen(
     assert_eq!(composer_text(&view, &visual), "");
 }
 
-fn start_places(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 4] {
+/// Where the start screen's parts are: the headline, the count, the hint, the character button and
+/// the card, which stand in their order without a gap to notice.
+fn start_places(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 5] {
     draw_again(visual);
     let fixed = [
         NO_SESSION_SELECTOR,
         CONTEXT_STRIP_SELECTOR,
         SEND_HINT_SELECTOR,
         START_CHARACTER_SELECTOR,
+        COMPOSER_CARD_SELECTOR,
     ]
     .map(|selector| bounds_of(visual, selector));
-    let [headline, count, hint, choose] = fixed;
+    let [headline, count, hint, choose, card] = fixed;
     let chat = bounds_of(visual, CHAT_SELECTOR);
-    let card = bounds_of(visual, COMPOSER_CARD_SELECTOR);
     assert!(
         headline.top() >= chat.top() && headline.bottom() <= card.top(),
-        "{fixed:?} {card:?}"
+        "{fixed:?}"
     );
-    assert!(
-        card.bottom() <= count.top() && card.bottom() <= hint.top(),
-        "{fixed:?} {card:?}"
-    );
+    let gap = count.top() - card.bottom();
+    assert!(gap >= px(0.) && gap <= px(8.), "{fixed:?}");
     assert!(
         hint.bottom() <= choose.top() && choose.bottom() <= chat.bottom(),
         "{fixed:?} {chat:?}"
@@ -594,7 +629,7 @@ fn start_places(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 4] {
 }
 
 #[gpui::test]
-async fn the_start_screen_grows_down_into_reserved_room_and_keeps_a_failed_draft(
+async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draft(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
@@ -604,18 +639,13 @@ async fn the_start_screen_grows_down_into_reserved_room_and_keeps_a_failed_draft
         let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
         resize(&mut visual, window);
         let fixed = start_places(&mut visual);
-        let empty = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
         submit(&mut visual, "/zzz");
         assert_eq!(start_places(&mut visual), fixed);
         assert!(bounds_of(&mut visual, COMMAND_NOTE_SELECTOR).bottom() <= fixed[0].top());
-        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), empty);
         select_all_and_clear(&mut visual);
         let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten";
         paste_into_composer(&mut visual, text);
         assert_eq!(start_places(&mut visual), fixed);
-        let long = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
-        assert_eq!(long.top(), empty.top());
-        assert!(long.bottom() > empty.bottom(), "{long:?} {empty:?}");
 
         let (_files, paths) = files_on_disk(&[("notes.txt", "For later")]);
         attach(&mut visual, &paths);
@@ -630,10 +660,8 @@ async fn the_start_screen_grows_down_into_reserved_room_and_keeps_a_failed_draft
             })
         });
         assert_eq!(start_places(&mut visual), fixed);
-        let attached = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
         let files = thumbnails(&view, &visual);
         assert!(files[0].starts_with("notes.txt"));
-        assert_eq!(attached.top(), empty.top());
         assert!(
             bounds_of(&mut visual, ATTACHMENTS_SELECTOR).bottom()
                 <= bounds_of(&mut visual, SEND_SELECTOR).top()
@@ -649,10 +677,9 @@ async fn the_start_screen_grows_down_into_reserved_room_and_keeps_a_failed_draft
         press_enter(&mut visual);
         wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
         assert_eq!(start_places(&mut visual), fixed);
-        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), attached);
         let error = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
         assert!(
-            !error.intersects(&fixed[0]) && !error.intersects(&attached),
+            !error.intersects(&fixed[0]) && !error.intersects(&fixed[4]),
             "{error:?} {fixed:?}"
         );
         assert_eq!(composer_text(&view, &visual), text);
@@ -663,30 +690,72 @@ async fn the_start_screen_grows_down_into_reserved_room_and_keeps_a_failed_draft
 }
 
 #[gpui::test]
+async fn a_focused_file_on_a_later_row_of_the_start_card_scrolls_into_view(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+    resize(&mut visual, NARROWEST);
+    let names: Vec<String> = (0..8).map(|index| format!("notes-{index}.txt")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), "Later")).collect();
+    let (_files, paths) = files_on_disk(&files);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| {
+            (0..names.len()).all(|index| chat.thumbnail_read(index))
+        })
+    });
+    let last = names.len() - 1;
+    let first = bounds_of(&mut visual, leak(thumbnail_selector(0)));
+    assert!(bounds_of(&mut visual, leak(thumbnail_selector(last))).top() > first.bottom());
+
+    focus_composer(&mut visual);
+    for index in 0..names.len() {
+        press(&mut visual, "tab");
+        draw_again(&mut visual);
+        assert!(thumbnail_focused(&view, &mut visual, index), "{index}");
+        let file = bounds_of(&mut visual, leak(thumbnail_selector(index)));
+        assert!(
+            file.top() >= bounds_of(&mut visual, COMPOSER_SELECTOR).bottom()
+                && file.bottom() <= bounds_of(&mut visual, SEND_SELECTOR).top(),
+            "{index}: {file:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn losing_the_connection_moves_nothing_on_the_start_screen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     for window in [WIDE, NARROWEST] {
         resize(&mut visual, window);
         let fixed = start_places(&mut visual);
-        let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
 
         // As a restore, a passkey change and settings that cannot be read do.
-        visual.update(|_, cx| {
-            let chat = view.read(cx).chat().clone();
-            chat.update(cx, |chat, cx| chat.disconnect("Offline".to_owned(), cx));
-        });
+        for reason in ["Offline".to_owned(), "A long reason. ".repeat(100)] {
+            visual.update(|_, cx| {
+                let chat = view.read(cx).chat().clone();
+                chat.update(cx, |chat, cx| chat.disconnect(reason, cx));
+            });
 
-        assert_eq!(start_places(&mut visual), fixed);
-        assert_eq!(bounds_of(&mut visual, COMPOSER_CARD_SELECTOR), card);
-        assert!(bounds_of(&mut visual, UNAVAILABLE_SELECTOR).bottom() <= fixed[0].top());
+            assert_eq!(start_places(&mut visual), fixed);
+            let said = bounds_of(&mut visual, UNAVAILABLE_SELECTOR);
+            assert!(said.bottom() <= fixed[0].top(), "{said:?} {fixed:?}");
+            assert!(said.top() >= bounds_of(&mut visual, CHAT_SELECTOR).top());
+        }
     }
 }
 
-/// The footer controls in the card's coordinates, independent of where it sits.
-fn footer_places(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
+/// The footer controls as seen from the card's lower left corner, independent of where it sits, and
+/// how far the status line is under it.
+fn footer_places(visual: &mut VisualTestContext) -> ([Bounds<Pixels>; 2], Pixels) {
     let card = bounds_of(visual, COMPOSER_CARD_SELECTOR);
-    [ATTACH_SELECTOR, SEND_SELECTOR].map(|selector| bounds_of(visual, selector) - card.origin)
+    let controls = [ATTACH_SELECTOR, SEND_SELECTOR]
+        .map(|selector| bounds_of(visual, selector) - card.bottom_left());
+    let strip = bounds_of(visual, CONTEXT_STRIP_SELECTOR);
+    (controls, strip.top() - card.bottom())
 }
 
 #[gpui::test]

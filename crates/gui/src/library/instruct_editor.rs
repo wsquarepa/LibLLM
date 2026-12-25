@@ -296,7 +296,6 @@ impl InstructEditor {
             .or_else(|| self.stops.last())
             .map_or_else(|| self.add_stop_focus.clone(), |row| row.focus.clone());
         window.focus(&next, cx);
-        self.stop_list.update(cx, |list, cx| list.clear_status(cx));
         self.changed(cx);
     }
 

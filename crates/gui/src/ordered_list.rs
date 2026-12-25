@@ -1,5 +1,6 @@
 //! Drag and keyboard reordering for lists whose rows and order belong to a host view.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -50,7 +51,23 @@ pub fn handle_selector(position: usize) -> String {
 
 #[derive(Default)]
 pub(crate) struct OrderedList {
-    status: SharedString,
+    moved: Option<Moved>,
+}
+
+/// The announcement of the last move, and the rows it was made over. It speaks of positions among
+/// those rows, so it goes once a row is added or removed.
+struct Moved {
+    announcement: SharedString,
+    rows: HashSet<ElementId>,
+}
+
+impl Moved {
+    /// What to announce while the list shows the rows `ids`: nothing unless they are the rows the
+    /// move was made over.
+    fn over(&self, ids: &[ElementId]) -> Option<SharedString> {
+        (ids.len() == self.rows.len() && ids.iter().all(|id| self.rows.contains(id)))
+            .then(|| self.announcement.clone())
+    }
 }
 
 impl EventEmitter<RowMoved> for OrderedList {}
@@ -70,7 +87,8 @@ impl Render for DragPreview {
 
 impl OrderedList {
     /// Wraps the host's row content in rows that scroll in `scroll`, whose items are the supplied
-    /// rows in order, and renders the move announcement below them. Each row needs a distinct
+    /// rows in order. The last move is announced to assistive technology and not drawn, so it
+    /// takes no room. Each row needs a distinct
     /// focus handle that follows it through moves; its tab stop is the host's to set, so a list
     /// with a keyboard cursor can make only the cursor's row one. The row element that takes the
     /// focus carries the row's label and selected state, since a list item's name is not built
@@ -91,6 +109,12 @@ impl OrderedList {
         let rows: Vec<_> = rows.into_iter().collect();
         let ids: Rc<[_]> = rows.iter().map(|row| ElementId::from(&row.focus)).collect();
         let list_id = list.entity_id();
+        let announced = list
+            .read(cx)
+            .moved
+            .as_ref()
+            .and_then(|moved| moved.over(&ids))
+            .unwrap_or_default();
         let items = rows.into_iter().enumerate().map(|(index, row)| {
             let OrderedRow {
                 focus,
@@ -125,6 +149,8 @@ impl OrderedList {
                 let list = list.clone();
                 let ids = ids.clone();
                 let len = ids.len();
+                let previous = ids.clone();
+                let next = ids.clone();
                 row.key_context(ORDERED_LIST_ROW_CONTEXT)
                     .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
                     .child(handle)
@@ -133,7 +159,7 @@ impl OrderedList {
                         move |_: &MoveRowUp, _, cx| {
                             if let Some(to) = adjacent_target(len, index, CursorDirection::Previous)
                             {
-                                report_move(&list, len, index, to, cx);
+                                report_move(&list, &previous, index, to, cx);
                             }
                         }
                     })
@@ -141,7 +167,7 @@ impl OrderedList {
                         let list = list.clone();
                         move |_: &MoveRowDown, _, cx| {
                             if let Some(to) = adjacent_target(len, index, CursorDirection::Next) {
-                                report_move(&list, len, index, to, cx);
+                                report_move(&list, &next, index, to, cx);
                             }
                         }
                     })
@@ -150,18 +176,21 @@ impl OrderedList {
                             && let Some(from) = ids.iter().position(|id| *id == drag.row)
                             && let Some(to) = drop_target(len, from, index)
                         {
-                            report_move(&list, len, from, to, cx);
+                            report_move(&list, &ids, from, to, cx);
                         }
                     })
             });
             row.child(content)
         });
-        let text = list.read(cx).status.clone();
         let status = div()
             .id("status")
             .role(Role::Status)
-            .flex_shrink_0()
-            .debug_selector(|| text.to_string());
+            .aria_label(announced.clone())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+            .debug_selector(move || announced.to_string());
         v_flex()
             .id(("ordered-list", list_id))
             .flex_1()
@@ -176,14 +205,14 @@ impl OrderedList {
                     .track_scroll(scroll)
                     .children(items),
             )
-            .child(status.child(text))
+            .child(status)
     }
 }
 
 impl OrderedList {
     /// Withdraws the move announcement, for a move the host could not keep.
     pub(crate) fn clear_status(&mut self, cx: &mut Context<Self>) {
-        self.status = SharedString::default();
+        self.moved = None;
         cx.notify();
     }
 }
@@ -211,9 +240,18 @@ fn announcement(len: usize, to: usize) -> String {
     format!("Moved to position {} of {len}", to + 1)
 }
 
-fn report_move(list: &Entity<OrderedList>, len: usize, from: usize, to: usize, cx: &mut App) {
+fn report_move(
+    list: &Entity<OrderedList>,
+    ids: &[ElementId],
+    from: usize,
+    to: usize,
+    cx: &mut App,
+) {
     list.update(cx, |list, cx| {
-        list.status = announcement(len, to).into();
+        list.moved = Some(Moved {
+            announcement: announcement(ids.len(), to).into(),
+            rows: ids.iter().cloned().collect(),
+        });
         cx.emit(RowMoved(from, to));
         cx.notify();
     });
@@ -221,7 +259,9 @@ fn report_move(list: &Entity<OrderedList>, len: usize, from: usize, to: usize, c
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, MouseButton, Subscription, TestAppContext, point, px};
+    use gpui::{
+        Modifiers, MouseButton, Subscription, TestAppContext, VisualTestContext, point, px,
+    };
 
     use super::*;
     use crate::keyboard::{CursorDirection::*, bind_keys};
@@ -241,6 +281,9 @@ mod tests {
         assert_eq!(drop_target(3, 3, 1), None);
         assert_eq!(announcement(3, 1), "Moved to position 2 of 3");
     }
+
+    /// What follows the list in the host's page.
+    const AFTER: &str = "after-the-list";
 
     struct Host {
         list: Entity<OrderedList>,
@@ -288,7 +331,15 @@ mod tests {
                     selected: false,
                     content: div().debug_selector(|| name.to_string()).child(*name),
                 });
-            OrderedList::render(&self.list, rows, self.filtering, &self.scroll, cx)
+            div()
+                .child(OrderedList::render(
+                    &self.list,
+                    rows,
+                    self.filtering,
+                    &self.scroll,
+                    cx,
+                ))
+                .child(div().debug_selector(|| AFTER.to_owned()).child("After"))
         }
     }
 
@@ -321,6 +372,40 @@ mod tests {
             host.read_with(visual, |host, _| host.moves.clone()),
             [RowMoved(0, 1), RowMoved(1, 0)]
         );
+    }
+
+    #[gpui::test]
+    fn the_announcement_takes_no_room_and_goes_when_a_row_is_added_or_removed(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        let third = leak(row_selector("Third row"));
+        let under_the_rows = |visual: &mut VisualTestContext| {
+            let rows_end = visual.debug_bounds(third).expect("the row").bottom();
+            visual.debug_bounds(AFTER).expect("what follows").top() - rows_end
+        };
+        assert_eq!(under_the_rows(visual), px(0.));
+
+        visual.simulate_keystrokes("alt-down");
+        assert!(visual.debug_bounds("Moved to position 2 of 3").is_some());
+        assert_eq!(under_the_rows(visual), px(0.));
+
+        let removed = host.update(visual, |host, cx| {
+            cx.notify();
+            host.rows.remove(0)
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("Moved to position 2 of 3").is_none());
+
+        host.update(visual, |host, cx| {
+            host.rows.insert(0, removed);
+            host.rows.push((cx.focus_handle().tab_stop(true), "Fourth"));
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("Moved to position 2 of 3").is_none());
     }
 
     #[gpui::test]

@@ -2,6 +2,7 @@
 //! and delete.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -335,6 +336,44 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
             (Some("You: message 1".to_owned()), "now".to_owned())
         ]
     );
+}
+
+#[gpui::test]
+async fn an_age_moves_on_within_a_minute_while_nothing_else_redraws_the_window(
+    cx: &mut TestAppContext,
+) {
+    const UNTIL_THE_CARET_RESTS: u32 = 15;
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    activate_window(&mut visual);
+    wait_seconds(&visual, UNTIL_THE_CARET_RESTS);
+    view.read_with(&visual, |view, _| {
+        view.database()
+            .expect("the database is open")
+            .execute_batch(
+                "UPDATE sessions SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-52 seconds')",
+            )
+            .expect("the session is aged");
+    });
+    let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+    sidebar.update(&mut visual, |sidebar, cx| {
+        sidebar.show(stored_sessions(), None, HashMap::new(), cx);
+    });
+    visual.run_until_parked();
+    let age = leak(age_selector(&ids[0]));
+    let drawn_as_now = bounds_of(&mut visual, age).size.width;
+    // Ages follow the real clock, which the test's own does not move.
+    wait_until(&mut visual, |visual| {
+        sidebar.read_with(visual, |sidebar, _| {
+            sidebar.sessions()[0].age_label() == "1m"
+        })
+    });
+    assert_eq!(bounds_of(&mut visual, age).size.width, drawn_as_now);
+
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    assert_ne!(bounds_of(&mut visual, age).size.width, drawn_as_now);
 }
 
 #[gpui::test]

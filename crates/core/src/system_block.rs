@@ -4,6 +4,7 @@
 use crate::character::CharacterCard;
 use crate::preset::{ContextPreset, ContextVars};
 use crate::segmented_text::SegmentedText;
+use crate::template::apply_template_vars;
 
 /// The text in a card's system prompt that stands for the linked prompt's body.
 const ORIGINAL: &str = "{{original}}";
@@ -76,7 +77,11 @@ impl SystemSlot {
 ///
 /// Returns `None` when the story string renders empty and no system block is sent. The story
 /// string's literals are marked as the preset's and everything that fills it as content.
-/// `{{char}}` and `{{user}}` are left for the turn prompt's single substitution pass.
+///
+/// In a group, `{{char}}` in a member's fields is filled with that member's name, so the block
+/// describes each member the same way whoever speaks and the server can keep the prompt it has
+/// evaluated. Every other `{{char}}` and every `{{user}}` is left for the turn prompt's
+/// substitution pass, which knows the speaker and the Persona.
 pub fn render_system_block(
     context: &ContextPreset,
     inputs: &SystemBlockInputs<'_>,
@@ -165,11 +170,12 @@ fn join_labeled(
     })
 }
 
-/// What `entry` gives for each of `members`, one per line, empty entries left out.
+/// What `entry` gives for each of `members` with `{{char}}` filled with that member's name, one
+/// per line, empty entries left out.
 fn join_fields(members: &[CharacterCard], entry: impl Fn(&CharacterCard) -> String) -> String {
     members
         .iter()
-        .map(entry)
+        .map(|card| apply_template_vars(&entry(card), &card.name, "{{user}}"))
         .filter(|entry| !entry.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
@@ -282,6 +288,29 @@ mod tests {
              |Hi!\nGood evening.\nHm.\n\
              |Bob|Alice, Carol"
         );
+    }
+
+    #[test]
+    fn a_members_card_names_that_member_whoever_speaks() {
+        let members = ["Alice", "Bob"].map(|name| {
+            member(
+                name,
+                "{{char}} knows {{user}}.",
+                "{{char}} is calm.",
+                "{{char}}: Hi.",
+            )
+        });
+
+        let [alice, bob] = [0, 1].map(|speaker| group_block(&members, speaker, Some("{{char}}.")));
+
+        let cast = "[Description for Alice]\nAlice knows {{user}}.\n\
+                    [Description for Bob]\nBob knows {{user}}.\n\
+                    |[Personality for Alice]\nAlice is calm.\n\
+                    [Personality for Bob]\nBob is calm.\n\
+                    |[Scenario]\n{{char}}.\n\
+                    |Alice: Hi.\nBob: Hi.\n";
+        assert_eq!(alice, format!("{cast}|Alice|Bob"));
+        assert_eq!(bob, format!("{cast}|Bob|Alice"));
     }
 
     #[test]

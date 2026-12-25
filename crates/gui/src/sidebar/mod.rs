@@ -44,12 +44,12 @@ const ERROR_SELECTOR: &str = "sidebar-error";
 const UNSAVED_SETTING: &str = "Setting not saved";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const SEARCH_TOOLTIP_SELECTOR: &str = "sidebar-search-tooltip";
-/// What the search field's tooltip shows that a query can hold, each beside a word to find.
+/// The queries the search field's tooltip shows. A filter finds nothing without a word beside it.
 pub const SEARCH_EXAMPLES: [&str; 5] = [
-    "role:user",
-    "before:2026-01-31",
-    "after:2026-01-01",
-    "session:Ada",
+    "role:user redact",
+    "before:2026-01-31 redact",
+    "after:2026-01-01 redact",
+    "session:Ada redact",
     "\"exact phrase\"",
 ];
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";

@@ -201,7 +201,7 @@ A `.txt` file always needs `--type`, and names the persona or system prompt by i
 admc search "redact pii"
 admc search "role:user redact" --limit 50
 admc search "\"exact phrase\"" --json
-admc search "after:2025-12-01 before:2026-01-15" --full
+admc search "after:2025-12-01 before:2026-01-15 redact" --full
 ```
 
 Prints at most `--limit` results (default `200`), as a JSON array with `--json`, and with the whole message instead of a snippet with `--full`. The query syntax is the one of [search in the app](usage.md#search).

@@ -414,9 +414,41 @@ async fn no_matches_shows_when_neither_group_has_a_result(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_search_field_tooltip_shows_examples_the_search_takes(cx: &mut TestAppContext) {
+async fn each_example_in_the_search_tooltip_finds_what_it_names_and_nothing_else(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
-    let (startup, _) = seeded(&[("Ada", &HARBOUR)]);
+    let hit = |marker: &str| {
+        (
+            Role::User,
+            format!("{marker} redact the exact phrase"),
+            "2026-01-10",
+        )
+    };
+    let (kept, grace) = (hit("kept"), hit("otherSession"));
+    // Each differs from "kept" in what one example asks for.
+    let ada = [
+        kept,
+        (Role::Assistant, hit("otherRole").1, "2026-01-10"),
+        (Role::User, hit("tooLate").1, "2026-03-01"),
+        (Role::User, hit("tooEarly").1, "2025-12-01"),
+        (
+            Role::User,
+            "otherWords redact the phrase, exact".to_owned(),
+            "2026-01-10",
+        ),
+    ];
+    let session = |messages: &[(Role, String, &str)]| {
+        let mut session = Session::default();
+        let mut parent = None;
+        for (role, text, day) in messages {
+            let mut message = Message::new(*role, text.clone());
+            message.timestamp = format!("{day}T12:00:00Z");
+            parent = Some(session.tree.push(parent, message));
+        }
+        session
+    };
+    let (startup, _) = seeded_sessions(vec![("Ada", session(&ada)), ("Grace", session(&[grace]))]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     assert_eq!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR), None);
 
@@ -425,9 +457,24 @@ async fn the_search_field_tooltip_shows_examples_the_search_takes(cx: &mut TestA
     visual.run_until_parked();
 
     assert!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR).is_some());
-    for example in SEARCH_EXAMPLES {
-        search(&mut visual, &format!("lighthouse {example}"));
-        assert_eq!(messages_note(&view, &visual), None, "{example}");
+    let markers = [
+        "otherRole",
+        "tooLate",
+        "tooEarly",
+        "otherSession",
+        "otherWords",
+    ];
+    for (example, dropped) in SEARCH_EXAMPLES.into_iter().zip(markers) {
+        search(&mut visual, example);
+        let rows = hit_rows(&view, &visual);
+        let found = sorted_lines(&rows);
+        for marker in markers.into_iter().chain(["kept"]) {
+            assert_eq!(
+                found.iter().any(|line| line.contains(marker)),
+                marker != dropped,
+                "{example}: {marker} in {found:?}"
+            );
+        }
     }
 }
 

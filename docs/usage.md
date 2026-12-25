@@ -280,9 +280,11 @@ The sidebar's search field and `admc search` take the same queries:
 | Terms, each matched as a prefix | `redact pii` |
 | Phrase | `"redact pii"` |
 | Role filter | `role:user redact` |
-| Date before | `before:2026-01-15` |
-| Date after | `after:2025-12-01` |
-| Session name | `session:feature` |
+| Date before | `before:2026-01-15 redact` |
+| Date after | `after:2025-12-01 redact` |
+| Session name | `session:feature redact` |
 | Raw FTS5 | `m:redact OR pii` |
+
+A filter needs a term or a phrase beside it.
 
 A date such as `before:2026-01-15` means midnight UTC at the start of that day. A date and time with an offset, such as `before:2026-01-15T12:00:00+02:00`, means that instant. `before:` finds messages strictly earlier than its bound and `after:` those at or later.

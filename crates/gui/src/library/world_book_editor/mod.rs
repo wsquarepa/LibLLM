@@ -277,11 +277,6 @@ impl WorldBookEditor {
         self.form.keys.read(cx).labels()
     }
 
-    /// What the selected entry's secondary key chips announce.
-    pub fn secondary_key_labels(&self, cx: &App) -> Vec<String> {
-        self.form.secondary.read(cx).labels()
-    }
-
     /// The non-blocking hint that the selected entry never activates.
     pub fn hint(&self) -> Option<String> {
         never_activates_hint(self.selected_data()?)

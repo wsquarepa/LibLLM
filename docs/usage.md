@@ -112,7 +112,7 @@ Over a message you are writing, Ctrl+K lists every command but `/macro`. Choosin
 
 ### Attachments
 
-Attach text files and PDFs with the paperclip, Ctrl+O, a drop on the composer or a paste. Pasting the path of a file offers **Attach** or **Paste as text**. Each file is read straight away into a thumbnail under the draft with its name, size and token count. A file that cannot be attached is refused there, with the reason. Send waits until every file is read.
+Attach text files and PDFs with the paperclip, Ctrl+O, a drop on the composer or a paste. Pasting the path of a file offers **Attach** or **Paste as text**. Each file is read straight away into a thumbnail under the draft with its name, size and token count. A file that cannot be attached is refused with the reason, there or, on the start screen, above the headline. Send waits until every file is read.
 
 The text of each file is stored ahead of the message, so Retry and branches reuse it even after the file changes or is deleted. In the session, a message's files show as chips in its header and under **Attachments** in its menu. Enter or a click on a thumbnail or a chip shows the text exactly as the model receives it.
 

@@ -16,7 +16,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use super::dock::{CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
+use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
 use super::{
     Answerer, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
@@ -299,47 +299,47 @@ impl ChatView {
                 .children(note.take())
                 .child(drawer)
         });
-        let (over_messages, failure) = if start {
-            let said: Vec<AnyElement> = note
-                .map(|note| note.flex_shrink_0().into_any_element())
-                .into_iter()
-                .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
-                .chain(
-                    self.refusal_lines(cx)
+        let (over_messages, failure) =
+            if start {
+                let said: Vec<AnyElement> =
+                    note.map(|note| note.flex_shrink_0().into_any_element())
                         .into_iter()
-                        .map(|line| line.flex_shrink_0().into_any_element()),
+                        .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
+                        .chain(self.refusal_lines(cx).into_iter().map(|line| {
+                            line.flex_shrink_0().px(STATUS_PADDING_X).into_any_element()
+                        }))
+                        .collect();
+                let layer = floating_layer()
+                    .when_some(room_over_card, |layer, room| layer.max_h(room))
+                    .when(!said.is_empty(), |layer| {
+                        // In a short pane these scroll, so the headline keeps its place on the card.
+                        layer.child(
+                            v_flex()
+                                .id("start-said")
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .gap(BANNER_GAP)
+                                .children(said),
+                        )
+                    })
+                    .children(unavailable.take())
+                    .child(headline().flex_shrink_0());
+                (Some(layer), None)
+            } else {
+                let banner = over_card
+                    .is_none()
+                    .then(|| self.who_speaks_next_banner(cx))
+                    .flatten();
+                let shown = note.is_some() || banner.is_some();
+                let layer = floating_layer()
+                    .mb(self.floating_line_height())
+                    .children(note)
+                    .children(banner);
+                (
+                    shown.then_some(layer),
+                    failure.map(|line| over_list(line, FAILURE_HEIGHT)),
                 )
-                .collect();
-            let layer = floating_layer()
-                .when_some(room_over_card, |layer, room| layer.max_h(room))
-                .when(!said.is_empty(), |layer| {
-                    // In a short pane these scroll, so the headline keeps its place on the card.
-                    layer.child(
-                        v_flex()
-                            .id("start-said")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(said),
-                    )
-                })
-                .children(unavailable.take())
-                .child(headline().flex_shrink_0());
-            (Some(layer), None)
-        } else {
-            let banner = over_card
-                .is_none()
-                .then(|| self.who_speaks_next_banner(cx))
-                .flatten();
-            let shown = note.is_some() || banner.is_some();
-            let layer = floating_layer()
-                .mb(self.floating_line_height())
-                .children(note)
-                .children(banner);
-            (
-                shown.then_some(layer),
-                failure.map(|line| over_list(line, FAILURE_HEIGHT)),
-            )
-        };
+            };
         let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)

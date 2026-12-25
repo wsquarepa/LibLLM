@@ -162,7 +162,8 @@ pub const SEND_HINT_SELECTOR: &str = "chat-send-hint";
 pub const COMPOSER_CARD_SELECTOR: &str = "chat-composer-card";
 /// Names the paperclip that attaches files to the draft.
 pub const ATTACH_SELECTOR: &str = "chat-attach";
-/// Names the area of the composer card that holds the thumbnails and the refusals.
+/// Names the area of the composer card that holds the thumbnails and, in a session, the
+/// refusals.
 pub const ATTACHMENTS_SELECTOR: &str = "chat-attachments";
 /// Names the prompt over the composer card while files are dragged over it.
 pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
@@ -170,7 +171,7 @@ pub const DROP_TO_ATTACH_SELECTOR: &str = "chat-drop-to-attach";
 pub const PASTE_AS_TEXT_SELECTOR: &str = "chat-paste-as-text";
 /// Names the paste row's button that attaches the pasted path's file.
 pub const PASTE_ATTACH_SELECTOR: &str = "chat-paste-attach";
-/// Names each refusal line of the attachment area.
+/// Names each line that says why a file was refused.
 pub const ATTACH_REFUSAL_SELECTOR: &str = "chat-attach-refusal";
 /// Names the line over the composer card while a reply generates.
 pub const WRITING_STATUS_SELECTOR: &str = "chat-writing-status";

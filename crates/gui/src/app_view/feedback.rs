@@ -25,9 +25,11 @@ use gpui_component::{
 use super::AppView;
 use crate::copy_feedback::CopyTextButton;
 use crate::open_dialogs::{close_top_dialog, open_dialog};
+use crate::panes::CHAT_MIN_WIDTH;
 use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause};
 
+pub const FEEDBACK_TOAST_SELECTOR: &str = "feedback-toast";
 pub const FEEDBACK_CLOSE_SELECTOR: &str = "feedback-close";
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
@@ -108,10 +110,12 @@ pub(crate) fn asked_and_failed(cx: &App, title: &'static str, body: &SharedStrin
     });
 }
 
+/// Places the toasts top right, as wide as fits over the chat at its narrowest, so that they never
+/// cover the sidebar.
 pub(crate) fn configure(cx: &mut App) {
     let settings = &mut Theme::global_mut(cx).notification;
     settings.placement = Anchor::TopRight;
-    settings.width = px(360.);
+    settings.width = px(CHAT_MIN_WIDTH) - settings.margins.right * 2.;
 }
 
 pub(super) const THEMES_NOT_LOADED: &str = "themes-not-loaded";
@@ -333,6 +337,7 @@ impl Toast {
             .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx)));
         h_flex()
             .id("toast")
+            .debug_selector(|| FEEDBACK_TOAST_SELECTOR.to_owned())
             .track_focus(focus)
             .on_hover(move |inside, _, _| hovered.set(*inside))
             .on_aux_click(cx.listener(|toast, click: &ClickEvent, window, cx| {
@@ -359,9 +364,12 @@ impl Toast {
                         self.heading
                             .map(|heading| div().font_semibold().child(heading)),
                     )
-                    .child(self.message.clone()),
+                    .child(self.message.clone())
+                    .children(
+                        (self.action.as_ref())
+                            .map(|action| h_flex().pt_2().child(action.button().small())),
+                    ),
             )
-            .children(self.action.as_ref().map(|action| action.button().small()))
             .child(div().absolute().top_1().right_1().child(close))
     }
 

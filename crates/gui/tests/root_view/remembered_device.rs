@@ -302,7 +302,7 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
             Theme::global(cx).notification.width,
         )
     });
-    assert_eq!(toast_width, px(360.));
+    assert_eq!(toast_width, px(288.));
     assert!(condition.left() > window_width - toast_width);
     assert!(failure.left() > window_width - toast_width);
     assert!(condition.bottom() <= failure.top() || failure.bottom() <= condition.top());

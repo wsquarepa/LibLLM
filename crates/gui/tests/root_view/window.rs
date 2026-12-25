@@ -4,20 +4,23 @@
 use std::ops::ControlFlow;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
+use std::time::Duration;
 
 use adamantine_app::data_operation::DataOperation;
+use adamantine_app::sessions_store::create_session;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
-    BackendState, ModelStatus, Quit, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar,
-    WORDMARK_SELECTOR,
+    BackendState, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_TOAST_SELECTOR, ModelStatus, Quit,
+    REMEMBERED_DEVICE_SETTINGS_SELECTOR, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR,
+    ToggleSidebar, WORDMARK_SELECTOR,
 };
 use adamantine_gui::chat_view::{SEND_SELECTOR, START_CHARACTER_SELECTOR};
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::sidebar::{
-    LIBRARY_BUTTON_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR,
 };
 #[cfg(target_os = "linux")]
 use adamantine_gui::startup::init;
@@ -35,6 +38,7 @@ use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
 
+use crate::late_answers::open_app_with_settings_toast;
 use crate::support::*;
 
 #[gpui::test]
@@ -173,6 +177,33 @@ async fn the_narrowest_window_keeps_the_chat_and_send_on_screen(cx: &mut TestApp
 
     let sidebar = rendered(&mut visual, SIDEBAR_SELECTOR).expect("the sidebar renders");
     assert_eq!(sidebar.size.width, px(260.), "the saved width comes back");
+}
+
+#[gpui::test]
+async fn a_notification_leaves_the_sidebar_free_in_a_narrow_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_app_with_settings_toast(cx, |db| {
+        create_session(db).expect("a session is created");
+    });
+    let session = open_id(&view, &visual).expect("a session is open");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    for window in [NARROWEST, (600., MIN_WINDOW_HEIGHT)] {
+        resize(&mut visual, window);
+        click_row(&mut visual, &session);
+        assert_eq!(open_id(&view, &visual).as_ref(), Some(&session));
+
+        let chat = bounds_of(&mut visual, CHAT_SELECTOR);
+        for button in [FEEDBACK_CLOSE_SELECTOR, REMEMBERED_DEVICE_SETTINGS_SELECTOR] {
+            let button = bounds_of(&mut visual, button);
+            assert_eq!(button.intersect(&chat), button, "{chat:?}");
+        }
+        let card = bounds_of(&mut visual, FEEDBACK_TOAST_SELECTOR);
+        let new_chat = bounds_of(&mut visual, NEW_CHAT_SELECTOR);
+        assert!(!card.intersects(&new_chat), "{card:?}, {new_chat:?}");
+        click(&mut visual, NEW_CHAT_SELECTOR);
+        assert_eq!(open_id(&view, &visual), None, "the start screen opens");
+    }
 }
 
 #[gpui::test]

@@ -1469,6 +1469,11 @@ impl ChatView {
             let is_new = !shown.contains(&message.node_id);
             if is_new && message.role == Role::Summary && index < self.open.rows.len() {
                 self.open.rows.insert(index, Row::new(cx));
+                if let Place::Held(hold) = &mut self.open.place
+                    && index <= hold.row
+                {
+                    hold.row += 1;
+                }
             }
         }
     }

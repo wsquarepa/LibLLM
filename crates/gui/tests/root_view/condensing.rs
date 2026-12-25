@@ -11,9 +11,9 @@ use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
     DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, EDIT_SAVE_WAITS,
-    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, body_selector, copy_selector,
-    edit_selector, message_selector, summary_failure_selector, summary_regenerate_selector,
-    summary_toggle_selector,
+    NOT_SENT_DIVIDER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, author_selector,
+    body_selector, copy_selector, edit_selector, message_selector, raw_toggle_selector,
+    summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -211,6 +211,39 @@ async fn a_summary_put_in_as_the_list_changes_size_scrolls_it_nowhere(cx: &mut T
 
     let now_first = bounds_of(&mut visual, leak(message_selector(0))).top();
     assert_eq!(now_first, first);
+}
+
+#[gpui::test]
+async fn a_message_changed_before_a_summary_is_put_in_above_it_stays_in_place(
+    cx: &mut TestAppContext,
+) {
+    let WaitingSend {
+        runtime: _runtime,
+        held,
+        view,
+        mut visual,
+        _data_dir,
+        ..
+    } = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&view, &mut visual);
+    visual.simulate_resize(size(px(700.), px(500.)));
+    let asked = 2;
+    let place = |visual: &mut VisualTestContext, index| {
+        bounds_of(visual, leak(author_selector(index))).top()
+    };
+    focus_message(&mut visual, asked);
+    click(&mut visual, leak(raw_toggle_selector(asked)));
+    draw_again(&mut visual);
+    let before = place(&mut visual, asked);
+
+    held.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.unsent_count() > 0)
+    });
+    draw_again(&mut visual);
+
+    assert_eq!(shown_texts(&view, &visual)[asked + 1], "Tell me a story");
+    assert_eq!(place(&mut visual, asked + 1), before);
 }
 
 #[gpui::test]

@@ -461,6 +461,7 @@ async fn a_draft_of_the_start_screen_waits_there_with_its_files(cx: &mut TestApp
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
     press_new_chat_button(&mut visual);
     type_message(&mut visual, "For a new session");

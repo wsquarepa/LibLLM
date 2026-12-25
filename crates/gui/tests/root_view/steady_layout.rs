@@ -752,6 +752,7 @@ async fn a_draft_keeps_its_files_focus_and_undo_when_a_character_is_chosen(
         import_card(db, BOB_CARD);
     });
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.txt", "For later")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -813,6 +814,7 @@ async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draf
     for window in [WIDE, NARROWEST] {
         let _data_dir = isolated_data_dir();
         let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+        wait_for_backend_probe(&view, &mut visual);
         resize(&mut visual, window);
         let fixed = start_places(&mut visual);
         submit(&mut visual, "/zzz");
@@ -881,6 +883,7 @@ async fn a_focused_file_on_a_later_row_of_the_start_card_scrolls_into_view(
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+    wait_for_backend_probe(&view, &mut visual);
     resize(&mut visual, NARROWEST);
     let names: Vec<String> = (0..8).map(|index| format!("notes-{index}.txt")).collect();
     let files: Vec<_> = names.iter().map(|name| (name.as_str(), "Later")).collect();

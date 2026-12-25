@@ -382,13 +382,7 @@ impl ChatView {
         let retry = div()
             .flex_shrink_0()
             .debug_selector(|| RETRY_SELECTOR.to_owned())
-            .child(
-                Button::new(RETRY_SELECTOR)
-                    .label("Retry")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.begin(Asked::LastReply, window, cx);
-                    })),
-            );
+            .child(Self::last_reply_button(cx));
         Some(
             h_flex()
                 .debug_selector(|| UNANSWERED_SELECTOR.to_owned())
@@ -408,9 +402,24 @@ impl ChatView {
         )
     }
 
+    /// The Retry that asks for the reply to the last message.
+    fn last_reply_button(cx: &mut Context<Self>) -> Button {
+        Button::new(RETRY_SELECTOR)
+            .label("Retry")
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.begin(Asked::LastReply, window, cx);
+            }))
+    }
+
+    /// Whether the line that says there is no reply is the one over the composer. A failure's line
+    /// stands there instead.
     fn is_unanswered(&self, cx: &App) -> bool {
+        self.open.failure.is_none() && self.awaits_reply(cx)
+    }
+
+    /// Whether the last message is the user's and nothing is going to answer it.
+    fn awaits_reply(&self, cx: &App) -> bool {
         matches!(self.open.turn, TurnState::Idle)
-            && self.open.failure.is_none()
             && self.composer_edit.is_none()
             && self.who_speaks_next().is_none()
             && self
@@ -676,8 +685,9 @@ impl ChatView {
             .child(button)
     }
 
-    /// Why the last request gave no whole reply, with a Retry when the reply can be asked for
-    /// again. While the reply on screen is not saved, its Save stands there instead: a new reply
+    /// Why the last request gave no whole reply, or what the user did failed, with a Retry when a
+    /// reply can be asked for: the one that failed, else the one the last message still waits
+    /// for. While the reply on screen is not saved, its Save stands there instead: a new reply
     /// would take that one's place.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.open.failure.as_ref()?;
@@ -687,13 +697,14 @@ impl ChatView {
                 .disabled(self.open.turn.is_saving_reply() || self.open.condensing.is_some())
                 .on_click(cx.listener(|view, _, _, cx| view.save_unsaved_reply(cx)));
             Some((SAVE_UNSAVED_SELECTOR, save))
+        } else if failure.retry.is_some() {
+            let retry = Button::new(RETRY_SELECTOR)
+                .label("Retry")
+                .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx)));
+            Some((RETRY_SELECTOR, retry))
         } else {
-            failure.retry.as_ref().map(|_| {
-                let retry = Button::new(RETRY_SELECTOR)
-                    .label("Retry")
-                    .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx)));
-                (RETRY_SELECTOR, retry)
-            })
+            self.awaits_reply(cx)
+                .then(|| (RETRY_SELECTOR, Self::last_reply_button(cx)))
         };
         let button = button.map(|(selector, button)| {
             div()

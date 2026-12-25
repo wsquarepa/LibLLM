@@ -608,6 +608,29 @@ fn a_message_left_without_a_reply_offers_retry_over_the_composer_at(
 }
 
 #[gpui::test]
+async fn a_retry_that_is_refused_is_offered_again_beside_the_reason(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[(Role::User, "Hello")]);
+    let path = adamantine_config::config_path();
+    let config = std::fs::read_to_string(&path).expect("config.toml is readable");
+    std::fs::write(&path, "tls_skip_verify = nope\n").expect("config.toml is writable");
+
+    click(&mut visual, RETRY_SELECTOR);
+    wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
+
+    let reason = chat_error(&view, &visual).expect("the reason is shown");
+    assert!(reason.contains("config.toml"), "{reason}");
+    std::fs::write(&path, config).expect("config.toml is writable");
+    click(&mut visual, RETRY_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Answered.");
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
+#[gpui::test]
 async fn a_reply_stopped_before_it_said_anything_leaves_retry_behind(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);

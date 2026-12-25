@@ -115,7 +115,7 @@ mod tests {
                 base = (id, plaintext);
                 (BackupFileKind::Base, plaintext.to_vec())
             } else {
-                let patch = compute_diff(base.1, plaintext).unwrap();
+                let patch = compute_diff(base.1, plaintext);
                 (BackupFileKind::UnnamedBaseDiff, patch)
             };
             let stored = encrypt_payload(&compress(&payload).unwrap(), file_key).unwrap();

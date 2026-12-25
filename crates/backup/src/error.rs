@@ -212,6 +212,11 @@ pub enum BackupError {
     #[error("the backup holds more than {}, the most that can be restored", format_size(*cap))]
     DecompressTooLarge { cap: u64 },
 
+    /// A new diff does not rebuild the database it was made from. A snapshot logs this and stores
+    /// a base instead.
+    #[error("the changes since the last full backup do not rebuild the database")]
+    DiffMismatch,
+
     /// XChaCha20-Poly1305 encryption failed.
     #[error("encryption failed")]
     Encrypt(chacha20poly1305::Error),

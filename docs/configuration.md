@@ -199,7 +199,7 @@ rebase_hard_ceiling = 10
 
 Every point younger than `keep_all_days` is kept, then the newest of each day until `keep_daily_days`, the newest of each week until `keep_weekly_days`, and the newest of each month after that.
 
-A point holds the whole database or only what changed since the last full backup. The next point is a full one once the changes reach `rebase_threshold_percent` of the last full backup's size, or after `rebase_hard_ceiling` points of changes.
+A point holds the whole database or only what changed since the last full backup. The next point is a full one once the changes reach `rebase_threshold_percent` of the last full backup's size, or after `rebase_hard_ceiling` points of changes. It is also a full one when the changes alone could not be restored.
 
 Settings › Data & security edits these values and lists and restores the points. `admc recover` does the same from a terminal; see the [CLI Reference](cli.md#recover).
 

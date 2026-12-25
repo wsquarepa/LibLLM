@@ -245,12 +245,7 @@ impl LibraryEditor for SamplingEditor {
             || parameters_changed(&self.original.params, &self.texts(cx))
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
             .map(|draft| LibraryRequest::save(editor, Draft::SamplingPreset(draft)).into())
             .map_err(|error| Refusal::Form(error_chain(&error)))

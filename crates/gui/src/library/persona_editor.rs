@@ -161,12 +161,7 @@ impl LibraryEditor for PersonaEditor {
         self.picture.is_being_chosen()
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         let draft = Draft::Persona(self.draft(cx));
         Ok(LibraryRequest::save(editor, draft).into())
     }

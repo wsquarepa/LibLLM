@@ -466,12 +466,7 @@ impl LibraryEditor for RegexEditor {
         self.rule(cx) != self.original.rule
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         self.draft(cx)
             .map(|draft| LibraryRequest::save(editor, Draft::RegexRule(draft)).into())
             .map_err(|error| match error {

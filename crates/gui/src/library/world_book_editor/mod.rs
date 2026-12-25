@@ -351,38 +351,55 @@ impl WorldBookEditor {
             .collect()
     }
 
-    /// What the form spells, after making typed keys chips, or why its numbers cannot be saved,
-    /// naming the first entry holding a number that is not one, which is then selected with the
-    /// focus in that number's field.
-    fn draft(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<WorldBookDraft, String> {
-        self.commit_pending(window, cx);
-        if let Some((index, error)) = self
-            .entries
+    /// The first entry holding a number that is not one, and which number that is.
+    fn unparsed(&self) -> Option<(usize, DraftError)> {
+        self.entries
             .iter()
             .enumerate()
             .find_map(|(index, entry)| Some((index, entry.unparsed.error()?)))
-        {
-            self.select(Some(index), window, cx);
-            self.collapse(window, cx);
-            self.half = Half::Form;
-            let field = match error {
-                DraftError::Depth => &self.form.depth,
-                DraftError::Order => &self.form.order,
-            };
-            field.update(cx, |field, cx| field.focus(window, cx));
-            self.form.reveal = Some(error);
-            let entry = &self.entries[index].data;
+    }
+
+    /// Selects the entry at `index` with the focus in the field of the number `error` is about.
+    fn show_unparsed(
+        &mut self,
+        index: usize,
+        error: DraftError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(Some(index), window, cx);
+        self.collapse(window, cx);
+        self.half = Half::Form;
+        let field = match error {
+            DraftError::Depth => &self.form.depth,
+            DraftError::Order => &self.form.order,
+        };
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.form.reveal = Some(error);
+    }
+
+    /// What the form spells, with the typed keys that are not chips yet, or why its numbers cannot
+    /// be saved, naming the entry of [`Self::unparsed`].
+    fn draft(&self, cx: &App) -> Result<WorldBookDraft, String> {
+        let mut entries = self.entries();
+        if let Some(entry) = self.selected.and_then(|index| entries.get_mut(index)) {
+            for (field, keys) in [
+                (&self.form.keys, &mut entry.keys),
+                (&self.form.secondary, &mut entry.secondary_keys),
+            ] {
+                let pending = field.read(cx).pending(cx);
+                keys.extend((!pending.is_empty()).then_some(pending));
+            }
+        }
+        if let Some((index, error)) = self.unparsed() {
+            let entry = &entries[index];
             let name = entry_name(&entry.title, &entry.keys);
             return Err(format!("{name}: {error}"));
         }
         Ok(WorldBookDraft {
             id: self.original.id,
             name: self.head.name(cx),
-            entries: self.entries(),
+            entries,
         })
     }
 
@@ -589,7 +606,15 @@ impl LibraryEditor for WorldBookEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        self.draft(window, cx)
+        self.commit_pending(window, cx);
+        if let Some((index, error)) = self.unparsed() {
+            self.show_unparsed(index, error, window, cx);
+        }
+        self.request(editor, cx)
+    }
+
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
+        self.draft(cx)
             .map(|draft| LibraryRequest::save(editor, Draft::WorldBook(draft)).into())
             .map_err(Refusal::Form)
     }

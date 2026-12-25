@@ -307,7 +307,7 @@ impl Library {
         let holds_more = editor.form.waits_for_picture(cx)
             || !editor
                 .form
-                .save(window, cx)
+                .request(cx)
                 .is_ok_and(|request| request.stores_same_draft(&saving.sent));
         if holds_more {
             self.stay_open_after_save();

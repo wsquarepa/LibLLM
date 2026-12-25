@@ -123,12 +123,7 @@ impl<E: PresetEditor> LibraryEditor for E {
         self.preset(cx) != self.form().original.preset
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         let id = self.form().original.id;
         let preset = self.preset(cx);
         Ok(LibraryRequest::save(editor, E::DRAFT(GlobalDraft { id, preset })).into())

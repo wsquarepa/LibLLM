@@ -310,12 +310,17 @@ pub(crate) trait LibraryEditor: Render + EventEmitter<EditorEvent> + Sized {
 
     /// The request that stores what the form spells for `editor`, which is this one, or why that
     /// cannot be stored.
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal>;
+
+    /// [`Self::request`] for a user who asked to save, whom a refusal leads to what it is about.
     fn save(
         &mut self,
         editor: EditorId,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal>;
+    ) -> Result<LibraryEvent, Refusal> {
+        self.request(editor, cx)
+    }
 
     /// Takes `stored` for the draft the form is compared with and the next save overwrites. What
     /// the form shows stays as it is.
@@ -361,6 +366,8 @@ pub(super) trait EditorForm {
     fn head<'a>(&self, cx: &'a App) -> &'a DraftHead;
     fn is_dirty(&self, cx: &App) -> bool;
     fn waits_for_picture(&self, cx: &App) -> bool;
+    /// What [`LibraryEditor::request`] returns for this editor.
+    fn request(&self, cx: &App) -> Result<LibraryEvent, Refusal>;
     /// What [`LibraryEditor::save`] returns for this editor.
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal>;
     /// Says in the form why its draft was not stored, with the focus in the Name field when it was
@@ -392,6 +399,10 @@ impl<E: LibraryEditor> EditorForm for Entity<E> {
 
     fn waits_for_picture(&self, cx: &App) -> bool {
         self.read(cx).waits_for_picture()
+    }
+
+    fn request(&self, cx: &App) -> Result<LibraryEvent, Refusal> {
+        self.read(cx).request(EditorForm::id(self), cx)
     }
 
     fn save(&self, window: &mut Window, cx: &mut App) -> Result<LibraryEvent, Refusal> {

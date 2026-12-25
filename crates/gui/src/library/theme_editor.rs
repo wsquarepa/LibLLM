@@ -541,9 +541,11 @@ impl LibraryEditor for ThemeEditor {
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
         // The fields of the colours that cannot be read say so even when the name is refused.
-        let unreadable = self
-            .colours
-            .update(cx, |colours, cx| colours.invalid_count(cx));
+        self.colours.update(cx, |colours, cx| colours.check(cx));
+        self.request(editor, cx)
+    }
+
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         if self.typed_name(cx).is_empty() {
             return Err(Refusal::Name(
                 BadName::Missing,
@@ -553,7 +555,7 @@ impl LibraryEditor for ThemeEditor {
         if let Some(clash) = self.name_clash(cx) {
             return Err(Refusal::Name(BadName::Taken, clash));
         }
-        match unreadable {
+        match self.colours.read(cx).invalid_count(cx) {
             0 => {
                 let draft = ThemeDraft {
                     stored: self.stored_draft(),

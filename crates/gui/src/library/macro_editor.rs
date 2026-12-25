@@ -143,12 +143,7 @@ impl LibraryEditor for MacroEditor {
             || self.template.read(cx).value(cx) != self.original.stored.template
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         let name = self.head.name(cx);
         let template = self.template.read(cx).value(cx);
         check_macro_name(&name).map_err(|error| Refusal::Name(error.into(), error.to_string()))?;

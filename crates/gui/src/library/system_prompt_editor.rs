@@ -126,12 +126,7 @@ impl LibraryEditor for SystemPromptEditor {
             || self.body.read(cx).value(cx) != self.original.content
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
         let draft = SystemPromptDraft {
             id: self.original.id,
             name: self.head.name(cx),

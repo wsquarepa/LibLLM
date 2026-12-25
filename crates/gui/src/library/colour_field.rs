@@ -149,9 +149,8 @@ impl ColourField {
         value.is_empty() || check_colour(self.colour.key, &value).is_ok()
     }
 
-    /// Shows why the input cannot be read, or withdraws the reason once it can. Returns whether
-    /// it can.
-    pub(super) fn check(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Shows why the input cannot be read, or withdraws the reason once it can.
+    pub(super) fn check(&mut self, cx: &mut Context<Self>) {
         let value = self.value(cx);
         let error = if value.is_empty() {
             None
@@ -160,12 +159,10 @@ impl ColourField {
                 .err()
                 .map(|_| SharedString::from(format!("{value:?} is not a colour")))
         };
-        let valid = error.is_none();
         if self.error != error {
             self.error = error;
             cx.notify();
         }
-        valid
     }
 
     /// Follows a change to the input: the picker takes the colour typed, or the resolved one

@@ -592,17 +592,15 @@ impl CharacterEditor {
             .children(error.map(|error| div().whitespace_nowrap().child(error)))
     }
 
-    /// Puts the focus in the depth field, the last of the page, and returns why its text refuses
-    /// a save.
-    fn refuse_depth(
-        &mut self,
-        error: &InvalidNoteDepth,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Refusal {
+    /// Puts the focus in the depth field, the last of the page.
+    fn show_depth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         LibraryEditor::collapse(self, window, cx);
         self.head.scroll_to_end();
         self.depth.update(cx, |depth, cx| depth.focus(window, cx));
+    }
+
+    /// Why the text of the depth field refuses a save.
+    fn depth_refusal(error: &InvalidNoteDepth) -> Refusal {
         // The error is worded to stand by its field, so the footer names the field before it.
         let reason = error.to_string();
         let mut letters = reason.chars();
@@ -659,22 +657,26 @@ impl LibraryEditor for CharacterEditor {
         self.picture.is_being_chosen()
     }
 
-    fn save(
-        &mut self,
-        editor: EditorId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<LibraryEvent, Refusal> {
-        let card = match self.card(cx) {
-            Ok(card) => card,
-            Err(error) => return Err(self.refuse_depth(&error, window, cx)),
-        };
+    fn request(&self, editor: EditorId, cx: &App) -> Result<LibraryEvent, Refusal> {
+        let card = self.card(cx).map_err(|error| Self::depth_refusal(&error))?;
         let save = CharacterSave {
             id: self.id.clone(),
             document: card,
             picture_png: self.picture.png_to_store(),
         };
         Ok(LibraryRequest::save(editor, Draft::Character(save)).into())
+    }
+
+    fn save(
+        &mut self,
+        editor: EditorId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<LibraryEvent, Refusal> {
+        if self.card(cx).is_err() {
+            self.show_depth(window, cx);
+        }
+        self.request(editor, cx)
     }
 
     fn continue_on(&mut self, stored: CharacterSave) {

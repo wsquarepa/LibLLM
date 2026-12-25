@@ -204,10 +204,17 @@ impl ThemeColours {
         self.fields().all(|field| field.read(cx).is_valid(cx))
     }
 
-    pub(super) fn invalid_count(&self, cx: &mut App) -> usize {
+    pub(super) fn invalid_count(&self, cx: &App) -> usize {
         self.fields()
-            .filter(|field| !field.update(cx, |field, cx| field.check(cx)))
+            .filter(|field| !field.read(cx).is_valid(cx))
             .count()
+    }
+
+    /// Has each field say why it cannot be read, if it cannot.
+    pub(super) fn check(&self, cx: &mut App) {
+        for field in self.fields() {
+            field.update(cx, |field, cx| field.check(cx));
+        }
     }
 }
 

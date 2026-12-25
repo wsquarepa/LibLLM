@@ -6,7 +6,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,6 +15,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use zeroize::Zeroizing;
 
+use crate::dialog_controls::page;
 use crate::feedback_line::{Tone, kept_line, summed_up_line};
 
 pub const UNLOCK_SELECTOR: &str = "unlock-screen";
@@ -423,6 +424,7 @@ pub struct FirstRunScreen {
     busy: bool,
     can_remember: bool,
     remember: bool,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ScreenEvent> for FirstRunScreen {}
@@ -447,6 +449,7 @@ impl FirstRunScreen {
             busy: false,
             can_remember,
             remember: false,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -530,85 +533,83 @@ impl FirstRunScreen {
 impl Render for FirstRunScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
+        let form = v_flex()
+            .debug_selector(|| FIRST_RUN_FORM_SELECTOR.to_owned())
+            .w(FORM_WIDTH)
+            .max_w_full()
+            .gap(FORM_GAP)
+            .child(
+                div()
+                    .text_xl()
+                    .font_semibold()
+                    .child("Encrypt your sessions"),
+            )
+            .child("A lost passkey cannot be recovered.")
+            .child(
+                v_flex()
+                    .gap(PAIR_GAP)
+                    .child(credential_field(&self.passkey).aria_label("Passkey"))
+                    .child(credential_field(&self.confirmation).aria_label("Confirm passkey")),
+            )
+            .children(self.can_remember.then(|| {
+                remember_option(
+                    self.remember,
+                    move |_, cx| {
+                        this.update(cx, |screen, cx| {
+                            screen.remember = !screen.remember;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    cx,
+                )
+            }))
+            .child(said_line(
+                self.error.clone(),
+                "Set a passkey",
+                FIRST_RUN_ERROR_SELECTOR,
+            ))
+            .child(
+                Button::new(SET_PASSKEY_SELECTOR)
+                    .debug_selector(|| SET_PASSKEY_SELECTOR.to_owned())
+                    .primary()
+                    .label("Set a passkey")
+                    .loading(self.busy)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|screen, _, window, cx| {
+                        screen.set_passkey_requested(window, cx)
+                    })),
+            )
+            .child(
+                v_flex()
+                    .mt(CHOICE_GAP - FORM_GAP)
+                    .gap_1()
+                    .child(
+                        Button::new(USE_PLAINTEXT_SELECTOR)
+                            .debug_selector(|| USE_PLAINTEXT_SELECTOR.to_owned())
+                            .label("Use without encryption")
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|screen, _, _, cx| screen.use_plaintext_requested(cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(PLAINTEXT_WARNING),
+                    ),
+            );
+        let centred = v_flex()
+            .min_h_full()
+            .items_center()
+            .justify_center()
+            .child(form);
         centred_form(FIRST_RUN_SELECTOR, cx)
             .id("first-run-screen")
             .role(gpui::Role::Form)
             .aria_label("Set up Adamantine Chat")
-            .justify_start()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .debug_selector(|| FIRST_RUN_FORM_SELECTOR.to_owned())
-                    .my_auto()
-                    .flex_shrink_0()
-                    .w(FORM_WIDTH)
-                    .max_w_full()
-                    .gap(FORM_GAP)
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .child("Encrypt your sessions"),
-                    )
-                    .child("A lost passkey cannot be recovered.")
-                    .child(
-                        v_flex()
-                            .gap(PAIR_GAP)
-                            .child(credential_field(&self.passkey).aria_label("Passkey"))
-                            .child(
-                                credential_field(&self.confirmation).aria_label("Confirm passkey"),
-                            ),
-                    )
-                    .children(self.can_remember.then(|| {
-                        remember_option(
-                            self.remember,
-                            move |_, cx| {
-                                this.update(cx, |screen, cx| {
-                                    screen.remember = !screen.remember;
-                                    cx.notify();
-                                })
-                                .ok();
-                            },
-                            cx,
-                        )
-                    }))
-                    .child(said_line(
-                        self.error.clone(),
-                        "Set a passkey",
-                        FIRST_RUN_ERROR_SELECTOR,
-                    ))
-                    .child(
-                        Button::new(SET_PASSKEY_SELECTOR)
-                            .debug_selector(|| SET_PASSKEY_SELECTOR.to_owned())
-                            .primary()
-                            .label("Set a passkey")
-                            .loading(self.busy)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|screen, _, window, cx| {
-                                screen.set_passkey_requested(window, cx)
-                            })),
-                    )
-                    .child(
-                        v_flex()
-                            .mt(CHOICE_GAP - FORM_GAP)
-                            .gap_1()
-                            .child(
-                                Button::new(USE_PLAINTEXT_SELECTOR)
-                                    .debug_selector(|| USE_PLAINTEXT_SELECTOR.to_owned())
-                                    .label("Use without encryption")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|screen, _, _, cx| {
-                                        screen.use_plaintext_requested(cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(PLAINTEXT_WARNING),
-                            ),
-                    ),
-            )
+            .child(page("first-run-page", &self.scroll, centred).w_full())
     }
 }
 

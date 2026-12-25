@@ -11,6 +11,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex};
 
+use crate::dialog_controls::revealed_on_focus;
 use crate::keyboard::{CHIP_CONTEXT, RemoveChip};
 use crate::theme;
 
@@ -160,7 +161,7 @@ impl ChipField {
     fn render_chip(&self, index: usize, chip: &Chip, cx: &Context<Self>) -> impl IntoElement {
         let label = self.chip_label(chip);
         let selector = (self.selectors.chip)(index);
-        h_flex()
+        let chip = h_flex()
             .id(ElementId::from(("chip", index)))
             .debug_selector(move || selector)
             .key_context(CHIP_CONTEXT)
@@ -195,7 +196,8 @@ impl ChipField {
                     .on_click(cx.listener(move |field, _, window, cx| {
                         field.remove(index, window, cx);
                     })),
-            )
+            );
+        revealed_on_focus(chip)
     }
 }
 

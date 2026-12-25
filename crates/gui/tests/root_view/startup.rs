@@ -279,16 +279,22 @@ async fn first_run_scrolls_to_its_last_line_in_the_smallest_window(cx: &mut Test
         assert_eq!(form.intersect(&screen).size.width, form.size.width);
         assert_eq!(form.top(), screen.top());
 
-        let mut scroll_by = |height| {
+        let scroll_by = |visual: &mut VisualTestContext, height| {
             visual.simulate_event(ScrollEvent {
                 position: screen.center(),
                 delta: ScrollDelta::Pixels(point(px(0.), height)),
                 ..ScrollEvent::default()
             });
-            bounds_of(&mut visual, FIRST_RUN_FORM_SELECTOR)
+            bounds_of(visual, FIRST_RUN_FORM_SELECTOR)
         };
-        assert_eq!(scroll_by(-screen.size.height).bottom(), screen.bottom());
-        scroll_by(screen.size.height);
+        let end = scroll_by(&mut visual, -screen.size.height);
+        assert_eq!(end.bottom(), screen.bottom());
+        scroll_by(&mut visual, screen.size.height);
+
+        press_until_focused(&mut visual, "tab", "Use without encryption");
+        let plaintext = bounds_of(&mut visual, USE_PLAINTEXT_SELECTOR);
+        assert!(plaintext.bottom() <= screen.bottom(), "{plaintext:?}");
+        scroll_by(&mut visual, screen.size.height);
     }
 }
 

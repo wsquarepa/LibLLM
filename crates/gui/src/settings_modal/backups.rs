@@ -33,6 +33,7 @@ use super::catalog::{BACKUP_POINTS_HEADING, BACKUPS_HEADING};
 use super::rows::{RowStatus, narrow_below};
 use super::{SettingsEvent, SettingsModal};
 use crate::app_view::feedback::show_report;
+use crate::dialog_controls::revealed_on_focus;
 use crate::feedback_line::{FeedbackLine, Tone, details_button, details_selector, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
@@ -415,7 +416,7 @@ impl SettingsModal {
 
     /// The backup point list: a status line until there are points, then a virtualized list
     /// that the arrow keys move through.
-    pub(super) fn backup_point_list(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn backup_point_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let count = self.backups.listed().len();
         let mut keys = KeyContext::default();
         keys.add(SETTINGS_BACKUPS_CONTEXT);
@@ -449,7 +450,7 @@ impl SettingsModal {
                 .py_2()
                 .text_size(SECONDARY_SIZE)
                 .text_color(cx.theme().muted_foreground);
-            return list.child(match tone {
+            let said = match tone {
                 // Wraps rather than being cut, so that what to do about it shows at any width.
                 // The list is the last group, so nothing is below it to move.
                 Tone::Failed => {
@@ -469,22 +470,26 @@ impl SettingsModal {
                         .children(details)
                 }
                 Tone::Quiet | Tone::Warning => said.child(text),
-            });
+            };
+            return revealed_on_focus(list.child(said));
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);
-        list.h(row_height * count.min(VISIBLE_POINTS) as f32).child(
-            v_virtual_list(
-                cx.entity(),
-                "settings-backup-point-rows",
-                sizes,
-                |view, visible, _, cx| {
-                    visible
-                        .filter_map(|position| view.backup_point_row(position, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&self.backups.scroll),
+        let height = row_height * count.min(VISIBLE_POINTS) as f32;
+        revealed_on_focus(
+            list.h(height).child(
+                v_virtual_list(
+                    cx.entity(),
+                    "settings-backup-point-rows",
+                    sizes,
+                    |view, visible, _, cx| {
+                        visible
+                            .filter_map(|position| view.backup_point_row(position, cx))
+                            .collect()
+                    },
+                )
+                .track_scroll(&self.backups.scroll),
+            ),
         )
     }
 

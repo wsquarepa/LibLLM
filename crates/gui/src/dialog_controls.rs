@@ -11,6 +11,7 @@ use gpui::{
     AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
     ScrollHandle, SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
+use gpui_base::A11yDisabledExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
 use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
@@ -241,6 +242,13 @@ pub(crate) fn page(
                 .child(content),
         )
         .vertical_scrollbar(scroll)
+}
+
+/// Has `element`, a tab stop of the app's own, scrolled into view by the [`page`] it is on when a
+/// key moves the focus to it, as the toolkit's controls are. The toolkit offers no other way to say
+/// where a control is than the wrapper that also marks a disabled one.
+pub(crate) fn revealed_on_focus(element: Stateful<Div>) -> impl IntoElement {
+    element.a11y_disabled(false)
 }
 
 /// Scrolls as little as shows what is at `within` of the content of `scroll`, from its top.

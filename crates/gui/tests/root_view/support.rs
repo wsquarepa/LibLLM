@@ -3052,14 +3052,42 @@ pub(crate) fn spoken(visual: &mut VisualTestContext, role: &str) -> Vec<(String,
         .collect()
 }
 
-/// All that a screen reader is told of every node of `role` it finds now.
-pub(crate) fn spoken_nodes(visual: &mut VisualTestContext, role: &str) -> Vec<Value> {
+/// The accessibility tree of the window as drawn now.
+fn accessibility_tree(visual: &mut VisualTestContext) -> Value {
     visual.simulate_accessibility_activation();
     draw_again(visual);
     let tree = visual
         .update(|window, _| window.debug_a11y_tree_json())
         .expect("the accessibility tree is built");
-    let tree: Value = serde_json::from_str(&tree).expect("the tree is JSON");
+    serde_json::from_str(&tree).expect("the tree is JSON")
+}
+
+/// The name of what has the focus, as a screen reader says it.
+pub(crate) fn focused_name(visual: &mut VisualTestContext) -> Option<String> {
+    let tree = accessibility_tree(visual);
+    let focused = tree["gpui_focus"].as_str()?;
+    let name = tree["nodes"][focused]["aria"]["label"].as_str()?;
+    Some(name.to_owned())
+}
+
+/// Presses `key`, such as Tab, until what has the focus has a name that starts with `name`.
+pub(crate) fn press_until_focused(visual: &mut VisualTestContext, key: &str, name: &str) {
+    const MOST_STOPS: usize = 100;
+    let mut passed = Vec::new();
+    for _ in 0..MOST_STOPS {
+        press(visual, key);
+        let focused = focused_name(visual);
+        if (focused.as_ref()).is_some_and(|focused| focused.starts_with(name)) {
+            return;
+        }
+        passed.push(focused);
+    }
+    panic!("{key} does not reach {name}, but {passed:?}");
+}
+
+/// All that a screen reader is told of every node of `role` it finds now.
+pub(crate) fn spoken_nodes(visual: &mut VisualTestContext, role: &str) -> Vec<Value> {
+    let tree = accessibility_tree(visual);
     tree["nodes"]
         .as_object()
         .expect("the tree has nodes")

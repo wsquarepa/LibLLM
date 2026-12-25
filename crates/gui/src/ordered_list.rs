@@ -8,10 +8,11 @@ use gpui::{
     App, Context, CursorStyle, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Pixels,
     Render, Role, ScrollHandle, SharedString, Window, div, prelude::*, px, transparent_black,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarAxis};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
-use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
+use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE, revealed_on_focus};
 use crate::keyboard::{
     CursorDirection, MoveRowDown, MoveRowUp, ORDERED_LIST_ROW_CONTEXT, cursor_index,
 };
@@ -178,7 +179,7 @@ impl OrderedList {
                 .aria_selected(selected)
                 .map(|row| theme::focus_ring(row, false, cx))
                 .focus_visible(|style| theme::focus_ring(style, true, cx));
-            match filtering {
+            let row = match filtering {
                 // Hidden rows keep the handle's room, so that filtering moves nothing.
                 Filtering::HidesRows => row
                     .child(div().size(CONTROL_SIZE).flex_shrink_0())
@@ -240,7 +241,8 @@ impl OrderedList {
                             }
                         }))
                 }
-            }
+            };
+            revealed_on_focus(row)
         });
         let status = div()
             .id("status")
@@ -251,8 +253,14 @@ impl OrderedList {
             .left_0()
             .size_0()
             .debug_selector(move || announced.to_string());
-        v_flex()
-            .id(("ordered-list", list_id))
+        // What a scrollbar would do besides, which this list has none of: scroll to the row that a key
+        // moves the focus to.
+        let area = Scrollbar::bind_scroll_parent(
+            v_flex(),
+            Rc::new(scroll.clone()),
+            ScrollbarAxis::Vertical,
+        );
+        area.id(("ordered-list", list_id))
             .flex_1()
             .min_h_0()
             .child(

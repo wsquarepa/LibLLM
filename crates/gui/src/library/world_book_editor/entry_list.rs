@@ -9,9 +9,7 @@ use super::{
     ENTRY_BACK_SELECTOR, ENTRY_FILTER_SELECTOR, ENTRY_NO_MATCHES_SELECTOR, Half,
     NEW_ENTRY_SELECTOR, WorldBookEditor, entry_remove_selector, entry_row_selector,
 };
-use crate::dialog_controls::{
-    add_button, labelled_button, remove_button, scroll_to_drawn, search_field,
-};
+use crate::dialog_controls::{add_button, labelled_button, remove_button, search_field};
 use crate::keyboard::{
     CursorDirection, LIBRARY_LIST_CONTEXT, NextItem, PreviousItem, cursor_index,
 };
@@ -52,12 +50,6 @@ impl WorldBookEditor {
             .and_then(|selected| shown.iter().position(|index| *index == selected));
         if let Some(at) = cursor_index(position, shown.len(), direction) {
             let next = shown[at];
-            self.list_scroll.scroll_to_item(at);
-            if Layout::of(window, cx) == Layout::Narrow
-                && let Some(row) = self.list_scroll.bounds_for_item(at)
-            {
-                scroll_to_drawn(&self.head.page, row);
-            }
             self.select(Some(next), window, cx);
             window.focus(&self.entries[next].focus, cx);
         }

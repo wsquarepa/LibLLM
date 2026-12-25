@@ -1,5 +1,7 @@
 //! Where the parts of every dialog are in the smallest window and in a normal one.
 
+use std::ops::Range;
+
 use adamantine_app::preset_store;
 use adamantine_app::regex_rules;
 use adamantine_app::sampling_parameters::Parameter;
@@ -32,7 +34,7 @@ use adamantine_gui::library::sampling_editor::parameter_selector;
 use adamantine_gui::library::turn_prompt_preview::TURN_PROMPT_PREVIEW_TOKENS_SELECTOR;
 use adamantine_gui::library::world_book_editor::{
     ENTRY_DEPTH_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_ORDER_SELECTOR, NEW_ENTRY_SELECTOR,
-    entry_row_selector,
+    entry_row_selector, key_chip_selector,
 };
 use adamantine_gui::library::{
     CLOSE_SELECTOR, Kind, LIBRARY_SELECTOR, object_selector, rail_selector,
@@ -120,11 +122,10 @@ impl Layout {
             })
             .map(|(selector, bounds)| format!("{selector} at {bounds:?} leaves {surface:?}"))
             .collect();
-        let (header, footer) = before.split_at(self.header.len());
-        let top = (header.iter().filter_map(|(_, bounds)| *bounds))
-            .fold(surface.top(), |top, bar| top.max(bar.bottom()));
-        let bottom = (footer.iter().filter_map(|(_, bounds)| *bounds))
-            .fold(surface.bottom(), |bottom, bar| bottom.min(bar.top()));
+        let Range {
+            start: top,
+            end: bottom,
+        } = page_between(visual, self.surface, self.header, self.footer);
         for &control in &self.content {
             let Some(at) = scroll_into(visual, control, top, bottom) else {
                 problems.push(format!("{control} is not drawn"));
@@ -150,6 +151,25 @@ impl Layout {
             .map(|problem| format!("{}: {problem}", self.case))
             .collect()
     }
+}
+
+/// The part of the height of `surface` that the controls of its header and footer leave.
+fn page_between(
+    visual: &mut VisualTestContext,
+    surface: &'static str,
+    header: &[&'static str],
+    footer: &[&'static str],
+) -> Range<Pixels> {
+    let surface = bounds_of(visual, surface);
+    let top = (header
+        .iter()
+        .filter_map(|control| rendered(visual, control)))
+    .fold(surface.top(), |top, bar| top.max(bar.bottom()));
+    let bottom = (footer
+        .iter()
+        .filter_map(|control| rendered(visual, control)))
+    .fold(surface.bottom(), |bottom, bar| bottom.min(bar.top()));
+    top..bottom
 }
 
 /// Turns the wheel over the middle of `top..bottom`, in line with `selector`, until the end of
@@ -346,6 +366,32 @@ fn last_fields(kind: Kind) -> Vec<&'static str> {
 const EDITOR_HEADER: &[&str] = &[CLOSE_SELECTOR];
 const EDITOR_FOOTER: &[&str] = &[EDITOR_CANCEL_SELECTOR, EDITOR_SAVE_SELECTOR];
 
+/// Opens the Library on the details of the stored object of `kind`, in a window of the size
+/// `window`.
+fn show_details(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    kind: Kind,
+    window: Size<Pixels>,
+) {
+    resize(visual, NORMAL);
+    press_library_button(visual);
+    settle_stored_work(visual);
+    click(visual, leak(rail_selector(kind)));
+    press(visual, filter_shortcut());
+    type_into_focus(visual, stored_name(kind));
+    press(visual, "down");
+    let row = library(view, visual).read_with(visual, |library, _| {
+        let card = library.selected_portrait().map(|card| card.uuid());
+        match card.or_else(|| library.selected_row()) {
+            Some(id) => object_selector(kind, id),
+            None => named_row(kind),
+        }
+    });
+    resize(visual, window);
+    click(visual, leak(row));
+}
+
 /// The Library's details, editors and import page, one after another.
 fn library_problems(
     view: &Entity<AppView>,
@@ -354,23 +400,7 @@ fn library_problems(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for kind in KINDS {
-        resize(visual, NORMAL);
-        press_library_button(visual);
-        settle_stored_work(visual);
-        click(visual, leak(rail_selector(kind)));
-        press(visual, filter_shortcut());
-        type_into_focus(visual, stored_name(kind));
-        press(visual, "down");
-        let row = library(view, visual).read_with(visual, |library, _| {
-            let card = library.selected_portrait().map(|card| card.uuid());
-            match card.or_else(|| library.selected_row()) {
-                Some(id) => object_selector(kind, id),
-                None => named_row(kind),
-            }
-        });
-        let row = leak(row);
-        resize(visual, window);
-        click(visual, row);
+        show_details(view, visual, kind, window);
         let acts = [
             Act::Edit,
             Act::Duplicate,
@@ -573,6 +603,74 @@ async fn every_dialog_keeps_its_header_and_footer_and_scrolls_to_its_last_contro
     }
 
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+#[gpui::test]
+async fn tab_brings_the_control_it_reaches_into_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_everything(cx);
+    let visual = &mut visual;
+    let assert_in_view = |visual: &mut VisualTestContext, control: String, page: Range<Pixels>| {
+        let control = leak(control);
+        let at = bounds_of(visual, control);
+        assert!(
+            page.start <= at.top() && at.bottom() <= page.end,
+            "{control} at {at:?} is outside {page:?}"
+        );
+    };
+    let editor_page = |visual: &mut VisualTestContext| {
+        page_between(visual, LIBRARY_SELECTOR, EDITOR_HEADER, EDITOR_FOOTER)
+    };
+
+    resize(visual, SMALLEST);
+    open_settings_at(visual, Section::DataSecurity);
+    wait_until(visual, |visual| {
+        listed_point_count(&view, visual) == Some(BACKUP_POINTS)
+    });
+    let page = page_between(
+        visual,
+        SETTINGS_SELECTOR,
+        &[settings_modal::CLOSE_SELECTOR, SEARCH_SELECTOR],
+        &[],
+    );
+    let points = indexed_points_newest_first();
+    press_until_focused(visual, "tab", "Backup points");
+    let first = bounds_of(visual, leak(backup_point_date_selector(&points[0])));
+    assert!(page.contains(&first.top()), "{first:?} is outside {page:?}");
+    press_until_focused(visual, "tab", "Restore");
+    assert_in_view(visual, restore_selector(&points[0]), page);
+    click(visual, settings_modal::CLOSE_SELECTOR);
+
+    // The entries scroll with the page in a narrow window and in a list of their own in a wide one.
+    let wide = size(NORMAL.width, SMALLEST.height);
+    let last = LORE_ENTRIES - 1;
+    for window in [wide, SMALLEST] {
+        show_details(&view, visual, Kind::WorldBook, window);
+        click(visual, action(Kind::WorldBook, Act::Edit));
+        settle_stored_work(visual);
+        let page = editor_page(visual);
+        press_until_focused(visual, "tab", "Entry 0");
+        press(visual, &["down"; LORE_ENTRIES - 1].join(" "));
+        assert_in_view(visual, entry_row_selector(last), page.clone());
+        let row = bounds_of(visual, leak(entry_row_selector(last)));
+        visual.simulate_event(ScrollEvent {
+            position: row.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), NORMAL.height)),
+            ..ScrollEvent::default()
+        });
+        press_until_focused(visual, "shift-tab", "Name");
+        press_until_focused(visual, "tab", &format!("Entry {last}"));
+        assert_in_view(visual, entry_row_selector(last), page);
+        if window == wide {
+            click(visual, CLOSE_SELECTOR);
+        }
+    }
+
+    press(visual, "enter");
+    press_until_focused(visual, "tab", "Order");
+    press_until_focused(visual, "shift-tab", &format!("Key key {last}"));
+    let page = editor_page(visual);
+    assert_in_view(visual, key_chip_selector(0), page);
 }
 
 #[gpui::test]

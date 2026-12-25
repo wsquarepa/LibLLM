@@ -200,8 +200,8 @@ impl ChatView {
         self.end_edit(window, cx);
     }
 
-    /// Everything of the chat that closing the window would lose now. An edit or a reply on its way to the
-    /// database is left out, since a close waits for it.
+    /// Everything of the chat that closing the window would lose now. An edit or a reply on its way
+    /// to the database is left out, since a close waits for it.
     pub(crate) fn unkept(&self, cx: &App) -> Unkept {
         let session = self.open_session_id();
         let is_saving = |unsaved: &Unsaved| match unsaved {

@@ -102,10 +102,10 @@ impl AppView {
     /// way. An interactive request, the first or a further one, that finds an edit or a reply on
     /// screen that is neither stored nor being stored, or a message not sent anywhere, keeps the
     /// window open and asks whether to discard it. So does a note or a setting whose write failed
-    /// while the close waited for it, which comes before the backup. A message sent on the start screen is not asked
-    /// about while its session is being stored and opened: every interactive request waits until
-    /// the message is stored there. Discarding makes the request again, which goes
-    /// on without what the question named and asks again about anything else.
+    /// while the close waited for it, which comes before the backup. A message sent on the start
+    /// screen is not asked about while its session is being stored and opened: every interactive
+    /// request waits until the message is stored there. Discarding makes the request again, which
+    /// goes on without what the question named and asks again about anything else.
     ///
     /// Whatever is asked, here or by the guard below, first ends the close that waits, with what
     /// the user agreed to lose before ([`Self::stay_open`]). While a question about closing is on
@@ -113,14 +113,14 @@ impl AppView {
     /// leaves the window open until it is asked to close again. A signal takes the question away
     /// and closes.
     ///
-    /// A changed Library draft comes first: the request is refused and the
-    /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
-    /// the request again. A request while a save runs waits for its answer, and a further one
-    /// closes at once, so a save that never ends does not hold the app open, unless the draft holds
-    /// more than that save was sent: the guard then asks about the rest. Once the user discards that,
-    /// the editor stays until the save has answered: the window closes when the draft is stored, or on
-    /// a further request, and when it is refused the guard asks about all of it. A guard already open
-    /// for another way out keeps its own destination, so the close has to be asked for again
+    /// A changed Library draft comes first: the request is refused and the unsaved-changes guard
+    /// asks about the change. Discarding it, or saving it successfully, makes the request again. A
+    /// request while a save runs waits for its answer, and a further one closes at once, so a save
+    /// that never ends does not hold the app open, unless the draft holds more than that save was
+    /// sent: the guard then asks about the rest. Once the user discards that, the editor stays
+    /// until the save has answered: the window closes when the draft is stored, or on a further
+    /// request, and when it is refused the guard asks about all of it. A guard already open for
+    /// another way out keeps its own destination, so the close has to be asked for again
     /// afterwards. A close that waited asks the same before it ends, so a draft changed while it
     /// waited is never discarded, and one that waited for the writes is held instead when the
     /// database went on loan meanwhile.
@@ -249,9 +249,10 @@ impl AppView {
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
     /// called next waits for it. The reply under way is stopped, and what arrived of it is stored.
-    /// The note typed in the open Prompt menu is stored too, or one that could not be stored before,
-    /// and so is what was typed in Settings, which are otherwise stored on blur or when the menu or Settings closes: none of the ways out
-    /// of the app moves focus first. Without a database to write to, the note is left in the menu.
+    /// The note typed in the open Prompt menu is stored too, or one that could not be stored
+    /// before, and so is what was typed in Settings, which are otherwise stored on blur or when the
+    /// menu or Settings closes: none of the ways out of the app moves focus first. Without a
+    /// database to write to, the note is left in the menu.
     fn hand_over_unstored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hand_over_note(cx);
         if let Some(settings) = self.settings_modal().cloned() {
@@ -510,9 +511,9 @@ impl AppView {
         self.close(CloseRequest::Interactive, window, cx);
     }
 
-    /// Closes the window for Quit of the app's menu, which only macOS shows, as its close button does.
-    /// Cmd+Q held down asks again with each repeat of the key, so with that key down a request that
-    /// follows another changes nothing.
+    /// Closes the window for Quit of the app's menu, which only macOS shows, as its close button
+    /// does. Cmd+Q held down asks again with each repeat of the key, so with that key down a
+    /// request that follows another changes nothing.
     pub(crate) fn quit_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let goes_on = match self.closing.progress {
             CloseProgress::BackingUp | CloseProgress::FinishingWrites => true,
@@ -531,9 +532,9 @@ impl AppView {
             .is_some_and(|library| library.read(cx).saves_to_close_window())
     }
 
-    /// Closes the window as the user asked of the Library, whose draft is now stored or discarded. A
-    /// close that a signal began meanwhile goes on by itself: this is no further request, which would
-    /// close at once and give up its backup.
+    /// Closes the window as the user asked of the Library, whose draft is now stored or discarded.
+    /// A close that a signal began meanwhile goes on by itself: this is no further request, which
+    /// would close at once and give up its backup.
     pub(super) fn close_after_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_closing() {
             self.close_window(window, cx);

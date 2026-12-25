@@ -41,9 +41,9 @@ impl AppView {
         });
     }
 
-    /// Takes the hourly backup if it is due. A window that is closing has just taken or skipped its
-    /// closing backup, and the app would quit under a new one. If it stays open after all, the next
-    /// tick makes up for this one.
+    /// Takes the hourly backup if it is due. A window that is closing takes its closing backup or
+    /// goes without one, and the app would quit under a second one. If it stays open after all, the
+    /// next tick makes up for this one.
     fn hourly_backup_tick(&mut self, cx: &mut Context<Self>) {
         if self.is_closing() {
             return;

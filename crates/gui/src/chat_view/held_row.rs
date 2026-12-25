@@ -38,7 +38,7 @@ pub(super) struct Hold {
     /// The scroll offset the last frame gave the list for it.
     offset: Option<Pixels>,
     /// Whether the end of the messages stays in view too, which it does once the dock has grown
-    /// over it since.
+    /// over it since, until that would keep the caret over the list.
     follows_end: bool,
     /// Where this frame lays the row out.
     row_layout: Laid,
@@ -346,6 +346,7 @@ impl ChatView {
             && moved != px(0.)
         {
             hold.top = top + moved;
+            hold.follows_end &= moved < px(0.);
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }

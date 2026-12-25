@@ -1,13 +1,16 @@
 //! A message the user changes stays under the pointer, also at the end of the chat, and what that
 //! leaves empty under a message that got shorter is taken for no part of the chat.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adamantine_core::session::{Message, MessageTree, NodeId, Role};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMPOSER_EDIT_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, author_selector, edit_selector, fork_selector, message_selector,
-    next_selector, previous_selector, prompt_tick_selector, raw_selector, raw_toggle_selector,
-    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR,
+    EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, author_selector, edit_selector, fork_selector,
+    message_selector, next_selector, previous_selector, prompt_tick_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
     summary_toggle_selector,
 };
 use adamantine_gui::sidebar::row_selector;
@@ -27,6 +30,9 @@ const REPLY: usize = 11;
 const ABOVE_THE_END: f32 = 30.;
 /// Less than any version is shorter than the one before it.
 const LEAST_ROOM: Pixels = px(20.);
+
+/// More frames than any one thing the user does here takes.
+const ENDLESS: usize = 50;
 
 /// What a user does to have a reply written.
 type Ask = fn(&mut VisualTestContext);
@@ -619,4 +625,88 @@ async fn a_tick_of_the_rail_jumps_from_the_room_to_its_prompt(cx: &mut TestAppCo
     assert!(!chat_value(&view, &visual, |chat, _| chat.is_following()));
     wheel(&mut visual, -100_000.);
     assert_eq!(under(&mut visual, REPLY), at_end);
+}
+
+/// Counts how often the chat asks for a frame, and fails the test once it does so without end,
+/// which would hang it. A test sets the count back before each thing the user does.
+fn count_frames(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Rc<Cell<usize>> {
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|_, cx| {
+        cx.observe(&chat, move |_, _| {
+            count.set(count.get() + 1);
+            assert!(
+                count.get() < ENDLESS,
+                "the chat asks for frames without end"
+            );
+        })
+        .detach();
+    });
+    asked
+}
+
+fn edit_at_the_end(visual: &mut VisualTestContext) {
+    wheel(visual, -100_000.);
+    show_header(visual, REPLY);
+    let pencil = button(visual, REPLY, edit_selector(REPLY));
+    click_at(visual, pencil.center());
+}
+
+/// Fails unless the first line of the open editor is in the list.
+fn assert_first_line_shown(visual: &mut VisualTestContext, at: &str) {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    let editor = bounds_of(visual, EDITOR_SELECTOR);
+    assert!(
+        editor.top() > list.top() - px(8.) && editor.top() < list.bottom() - px(20.),
+        "{at}: {editor:?} {list:?}"
+    );
+}
+
+/// Fails unless the last line of the open editor is in the list.
+fn assert_last_line_shown(visual: &mut VisualTestContext, at: &str) {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    let editor = bounds_of(visual, EDITOR_SELECTOR);
+    assert!(
+        editor.bottom() > list.top() + px(20.) && editor.bottom() <= list.bottom(),
+        "{at}: {editor:?} {list:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_caret_stays_in_view_once_the_dock_grew_over_the_end(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    // Lower in the editor than as headings, so the list is at its end around the open editor.
+    let (view, mut visual) = open_reply(cx, ["# Line"; 7].join("\n").as_str());
+    let frames = count_frames(&view, &mut visual);
+    let to_first_line = ["up"; 7].join(" ");
+    for up_first in [true, false] {
+        let at = format!("up before the paste: {up_first}");
+        frames.set(0);
+        resize(&mut visual, (NARROWEST.0, 440.));
+        edit_at_the_end(&mut visual);
+        if up_first {
+            press(&mut visual, &to_first_line);
+        }
+        assert!(chat_value(&view, &visual, |chat, _| chat.is_at_bottom()));
+
+        frames.set(0);
+        paste_into_composer(&mut visual, "1\n2\n3\n4\n5\n6\n7\n8");
+        let editor = bounds_of(&mut visual, EDITOR_SELECTOR);
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        assert!(editor.size.height > list.size.height, "{editor:?} {list:?}");
+        if !up_first {
+            assert_last_line_shown(&mut visual, &at);
+            let last_line = point(editor.center().x, editor.bottom() - px(12.));
+            visual.simulate_click(last_line, Modifiers::none());
+            press(&mut visual, &to_first_line);
+        }
+
+        assert_first_line_shown(&mut visual, &at);
+        frames.set(0);
+        press(&mut visual, "escape");
+        click(&mut visual, COMPOSER_SELECTOR);
+        press(&mut visual, SELECT_ALL_KEYS);
+        press(&mut visual, "backspace");
+    }
 }

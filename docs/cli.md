@@ -109,7 +109,7 @@ The prompt uses the session's author's note, prompt-send regex rules, context tr
 admc update
 admc update stable
 admc update preview
-admc update -y feature/branch
+admc update -y nextgen
 ```
 
 Without a channel, `admc update` opens a picker on a terminal and updates to stable elsewhere. `-y` skips the question asked before a downgrade or a change of channel; without a terminal, either is refused unless you pass it. Another channel may behave differently or expect a different database, and a database one version has upgraded does not open in an older one.

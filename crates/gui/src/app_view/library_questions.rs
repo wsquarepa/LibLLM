@@ -73,8 +73,8 @@ pub(super) fn deletion_question(
     })
 }
 
-/// What the confirmation of resetting the built-in preset `id` says: the original name it takes back
-/// when it was renamed, and that the edits made to it are lost.
+/// What the confirmation of restoring the built-in preset `id` says: the original name it takes
+/// back when it was renamed, and that the edits made to it are lost.
 pub(super) fn restoration_question(
     db: &Database,
     kind: PresetKind,

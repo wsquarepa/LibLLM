@@ -44,8 +44,9 @@ impl AppView {
         self.save_window_now(cx);
     }
 
-    /// Copies the window's restored geometry, without its shadow, into the settings. Maximised and fullscreen windows
-    /// are skipped so they do not overwrite the size to restore to. Returns whether it changed.
+    /// Copies the window's restored geometry, without its shadow, into the settings. Maximised and
+    /// fullscreen windows are skipped so they do not overwrite the size to restore to. Returns
+    /// whether it changed.
     fn record_geometry(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         let WindowBounds::Windowed(outer) = window.window_bounds() else {
             return false;
@@ -67,7 +68,8 @@ impl AppView {
     }
 }
 
-/// How much larger `window` is than what is seen of it. Only sides that are not tiled have a shadow.
+/// How much larger `window` is than what is seen of it. Only sides that are not tiled have a
+/// shadow.
 fn shadow_size(window: &Window) -> Size<Pixels> {
     let shadow = window_paddings(window);
     size(shadow.left + shadow.right, shadow.top + shadow.bottom)

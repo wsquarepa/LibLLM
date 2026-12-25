@@ -122,10 +122,11 @@ fn dim(cx: &App) -> Div {
         .bg(cx.theme().overlay)
 }
 
-/// Makes `dialog`, which [`open_dialog`] is building, the frame of a modal view of its own, `content`, which fills it: the size that
-/// [`dialog_size`] gives for `minimum`, unpadded and centred, shown at once, with no close button
-/// of its own, never closed by a click outside it, leaving Enter to the focused control instead of
-/// closing, and dimmed while another dialog is over it.
+/// Makes `dialog`, which [`open_dialog`] is building, the frame of a modal view of its own,
+/// `content`, which fills it: the size that [`dialog_size`] gives for `minimum`, unpadded and
+/// centred, shown at once, with no close button of its own, never closed by a click outside it,
+/// leaving Enter to the focused control instead of closing, and dimmed while another dialog is
+/// over it.
 pub(crate) fn modal_frame(
     dialog: Dialog,
     minimum: Size<Pixels>,

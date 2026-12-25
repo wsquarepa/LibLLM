@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   linux:
-    name: linux
+    name: suite
     uses: ./.github/workflows/suite.yml
 
   build:
@@ -53,7 +53,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          shared-key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/nextgen' || github.ref == 'refs/heads/master' }}
 
       - name: Validate tag format
         if: startsWith(github.ref, 'refs/tags/')

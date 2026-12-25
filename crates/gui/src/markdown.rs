@@ -232,6 +232,15 @@ pub(crate) fn prepare(text: &str) -> PreparedMarkdown {
     }
 }
 
+/// `text`, a reply still streaming in, without the line endings it stops at for now.
+///
+/// Only the text after a newline tells whether [`prepare`] makes it a hard break, which puts
+/// spaces before it. Drawn early, the newline would leave the renderer with text that the next
+/// line does not extend, so it would replace the whole reply and drop the selection in it.
+pub(crate) fn without_trailing_line_endings(text: &str) -> &str {
+    text.trim_end_matches(['\r', '\n'])
+}
+
 /// Adds the spans of the inline tags under `node` that are shown as written, in order.
 fn collect_literal_inline_html(node: &Node, spans: &mut Vec<Range<usize>>) {
     match node {
@@ -472,7 +481,10 @@ fn after_tag(tag: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeBlockSource, code_blocks, literal_markdown, parse, prepare};
+    use super::{
+        CodeBlockSource, code_blocks, literal_markdown, parse, prepare,
+        without_trailing_line_endings,
+    };
 
     #[test]
     fn a_tag_shown_as_written_is_escaped_into_text_and_formatting_is_left_alone() {
@@ -491,6 +503,19 @@ mod tests {
             ("<div>\n<x>\n</div>", "<div>\n<x>\n</div>"),
         ] {
             assert_eq!(prepare(text).markdown, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_line_of_a_streaming_paragraph_extends_what_was_drawn_before_it() {
+        for line_ending in ["\n", "\r\n"] {
+            let paragraph = ["one", "two", "three", "four"].join(line_ending);
+            let mut drawn = String::new();
+            for end in 1..=paragraph.len() {
+                let next = prepare(without_trailing_line_endings(&paragraph[..end])).markdown;
+                assert!(next.starts_with(&drawn), "{drawn:?} became {next:?}");
+                drawn = next;
+            }
         }
     }
 

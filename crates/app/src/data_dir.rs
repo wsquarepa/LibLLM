@@ -198,9 +198,9 @@ impl SaltLost {
     /// Whether the directory `path` has encrypted backups and neither a `.salt` nor a database
     /// (`data.db` is missing or empty). Files of 3.x awaiting migration never had one.
     ///
-    /// The backup index says whether a backup is encrypted, and when it is missing, empty or
-    /// unreadable, the full backup files do. Those older than their header do not tell, and nor do
-    /// diffs (see [`holds_encrypted_base`]), so with only such files and no such index the
+    /// The backup index says whether a backup is encrypted, and so do the full backup files, which
+    /// an index rebuilt without the salt leaves out. Those older than their header do not tell, and
+    /// nor do diffs (see [`holds_encrypted_base`]), so with only such files that no index lists the
     /// directory still counts as a first run.
     pub fn find(path: &Path) -> Result<Option<Self>, InspectError> {
         if exists(&path.join(SALT_FILE))? || has_database(path)? || has_legacy_data(path) {
@@ -211,13 +211,11 @@ impl SaltLost {
             .inspect_err(|error| {
                 tracing::warn!(error = %error_chain(error), "data_dir.backup_index_unreadable");
             })
-            .ok()
-            .filter(|index| !index.entries.is_empty());
-        let has_encrypted_backup = match &index {
-            Some(index) => index.entries.iter().any(|entry| entry.encrypted),
-            None => holds_encrypted_base(&backups_dir)?,
-        };
-        if !has_encrypted_backup {
+            .ok();
+        let lists_an_encrypted_backup = index
+            .as_ref()
+            .is_some_and(|index| index.entries.iter().any(|entry| entry.encrypted));
+        if !lists_an_encrypted_backup && !holds_encrypted_base(&backups_dir)? {
             return Ok(None);
         }
         let missing = BackupError::SaltMissing {
@@ -1359,6 +1357,12 @@ mod tests {
         };
 
         assert!(names_the_way_back());
+        let listed = index();
+        let mut rebuilt_without_the_salt = index();
+        rebuilt_without_the_salt.entries.remove(0);
+        save_index(&index_path, &rebuilt_without_the_salt).unwrap();
+        assert!(names_the_way_back(), "the encrypted file is not listed");
+        save_index(&index_path, &listed).unwrap();
 
         let mut without_base = index();
         without_base.entries.remove(1);

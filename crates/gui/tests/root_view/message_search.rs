@@ -978,7 +978,7 @@ async fn a_jump_off_the_branch_closes_an_open_editor_unless_its_text_changed(
             assert!(editing);
             assert_eq!(
                 unopened_hit_line(&view, &visual),
-                Some("Save or cancel the open edit first")
+                Some("Save or cancel the edit first")
             );
         }
     }
@@ -1168,7 +1168,7 @@ async fn a_hit_whose_session_is_gone_says_so_inline_and_leaves_the_open_session(
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That session no longer exists")
+        Some("Session no longer exists")
     );
     assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(sidebar_error(&view, &visual), None);
@@ -1218,7 +1218,7 @@ async fn a_hit_whose_message_is_gone_says_so_inline_and_leaves_the_open_session(
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That message no longer exists")
+        Some("Message no longer exists")
     );
     assert!(rendered(&mut visual, UNOPENED_HIT_SELECTOR).is_some());
     assert_eq!(messages_heading(&view, &visual), None);
@@ -1281,7 +1281,7 @@ async fn a_stale_hit_in_the_open_session_keeps_its_open_edit(cx: &mut TestAppCon
 
     assert_eq!(
         unopened_hit_line(&view, &visual),
-        Some("That message no longer exists")
+        Some("Message no longer exists")
     );
     assert!(
         chat_value(&view, &visual, |chat, _| chat.is_editing()),

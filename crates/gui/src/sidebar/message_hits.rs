@@ -66,13 +66,13 @@ pub(crate) enum UnopenedHit {
 }
 
 impl UnopenedHit {
-    /// Each fits one line of the sidebar at its default width, which is all the heading has.
+    /// Each fits one line of the sidebar at its smallest width, which is all the heading has.
     fn line(self) -> &'static str {
         match self {
-            Self::SessionGone => "That session no longer exists",
-            Self::MessageGone => "That message no longer exists",
+            Self::SessionGone => "Session no longer exists",
+            Self::MessageGone => "Message no longer exists",
             Self::ReplyGenerating => "Wait for the reply to finish",
-            Self::EditOpen => "Save or cancel the open edit first",
+            Self::EditOpen => "Save or cancel the edit first",
         }
     }
 }
@@ -613,6 +613,39 @@ mod tests {
         HighlightSegment {
             text: text.to_owned(),
             matched,
+        }
+    }
+
+    /// GPUI's test platform shapes no text, so this shapes on the text system the Linux app
+    /// draws with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn why_a_hit_did_not_open_fits_the_narrowest_sidebar() {
+        use std::sync::Arc;
+
+        let platform_text =
+            gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+        cx.update(|cx| crate::startup::init(cx).expect("GUI initialises"));
+        let text_system = gpui::WindowTextSystem::new(Arc::clone(cx.text_system()));
+        let room = px(crate::panes::SIDEBAR_MIN_WIDTH) - 2. * super::super::SIDEBAR_PADDING;
+
+        for unopened in [
+            UnopenedHit::SessionGone,
+            UnopenedHit::MessageGone,
+            UnopenedHit::ReplyGenerating,
+            UnopenedHit::EditOpen,
+        ] {
+            let line = unopened.line();
+            let run = gpui::TextRun {
+                len: line.len(),
+                font: gpui::font("Noto Sans"),
+                ..Default::default()
+            };
+            let width = text_system
+                .shape_line(line.into(), SECONDARY_SIZE, &[run], None)
+                .width;
+            assert!(width <= room, "{line:?} is {width} wide in {room}");
         }
     }
 

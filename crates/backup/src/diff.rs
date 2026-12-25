@@ -166,6 +166,11 @@ pub fn compress(data: &[u8]) -> Result<Vec<u8>> {
     Ok(compressed)
 }
 
+/// Whether `data` starts as what [`compress`] returns does. The rest may still be damaged.
+pub(crate) fn is_compressed(data: &[u8]) -> bool {
+    data.starts_with(&zstd::zstd_safe::MAGICNUMBER.to_le_bytes())
+}
+
 /// Decompresses zstd-compressed data back to its original form.
 ///
 /// Rejects payloads that decompress beyond `MAX_DECOMPRESSED_BYTES` to prevent

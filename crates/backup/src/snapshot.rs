@@ -309,6 +309,9 @@ pub fn rebuild_index(
 ///   gets a header that holds it, and then counts as one that had it. Without the old index, or
 ///   the base in it, the file is skipped with a warning, because its DEK is lost, and so it is
 ///   when the old index has a DEK for this passkey that does not open.
+/// - **No header, KEK decrypt fails, no DEK in the old index, and the file is a bare zstd stream:**
+///   it was never encrypted. The base and the diffs made from it are kept as unencrypted points,
+///   and their files are left as they are.
 ///
 /// When `keys` is `None`, all encrypted entries are skipped with a warning.
 ///
@@ -547,12 +550,19 @@ impl Rebuild<'_> {
             // 2.0 encrypted files with the backup key itself. A later file without a header has
             // its key only in the index.
             let Ok(compressed) = decrypt_payload(stored, kek) else {
-                let wrapped = in_old_index.ok_or_else(|| {
-                    Skipped::Unusable(
+                let Some(wrapped) = in_old_index else {
+                    // Only now, since an encrypted file can start with the same bytes by chance.
+                    if crate::diff::is_compressed(stored) {
+                        return Ok(BackupEntry {
+                            encrypted: false,
+                            ..self.entry(file, stored, Some(&unpack(stored)?))
+                        });
+                    }
+                    return Err(Skipped::Unusable(
                         "it does not open with this passkey, and the old index has no key for it"
                             .to_owned(),
-                    )
-                })?;
+                    ));
+                };
                 // A key for another passkey cannot be tried here. One for this passkey must open
                 // before it goes into the file.
                 let made_with = old_entry.and_then(|entry| entry.kek_fingerprint.as_ref());
@@ -625,7 +635,7 @@ impl Rebuild<'_> {
                 ..self.entry(file, &stored, None)
             });
         }
-        let kek = self.kek()?;
+        let kek = self.kek()?.filter(|_| base.encrypted);
         let compressed = match kek {
             None => stored.clone(),
             Some(kek) => {
@@ -654,6 +664,7 @@ impl Rebuild<'_> {
             crate::diff::apply_patch(&base_plaintext, &patch).map_err(because(UNREADABLE))?;
         Ok(BackupEntry {
             base_id: Some(base.id.clone()),
+            encrypted: base.encrypted,
             ..self.entry(file, &stored, Some(&plaintext))
         })
     }
@@ -1735,7 +1746,7 @@ mod tests {
     }
 
     /// Every kind of file an encrypted directory can hold, oldest first.
-    const MIXED_FILES: [MixedFile; 19] = {
+    const MIXED_FILES: [MixedFile; 22] = {
         use MixedResult::{Archived, Point, Skipped};
         [
             (
@@ -1848,8 +1859,25 @@ mod tests {
                 |keys| under(&keys.current, &patch()),
                 Point(TWO),
             ),
+            (UNENCRYPTED[0], |_| packed(ONE), Point(ONE)),
+            (UNENCRYPTED[1], |_| patch(), Point(TWO)),
+            (
+                "20260108T020000Z-base.bak",
+                |_| {
+                    let mut cut_short = packed(ONE);
+                    cut_short.truncate(cut_short.len() - 4);
+                    cut_short
+                },
+                Skipped("it cannot be read: failed to decompress the backup: incomplete frame"),
+            ),
         ]
     };
+
+    /// The points of [`MIXED_FILES`] that are not encrypted.
+    const UNENCRYPTED: [&str; 2] = [
+        "20260108T010000Z-base.bak",
+        "20260108T010001Z-diff-20260108T010000Z.bak",
+    ];
 
     #[test]
     fn a_rebuild_keeps_every_usable_file_and_gives_one_line_for_every_other() {
@@ -1903,6 +1931,13 @@ mod tests {
             })
             .collect();
         assert_eq!(found, points);
+        let unencrypted: Vec<_> = index
+            .entries
+            .iter()
+            .filter(|entry| !entry.encrypted)
+            .map(|entry| entry.filename.as_str())
+            .collect();
+        assert_eq!(unencrypted, UNENCRYPTED);
 
         // The files 2.0 encrypted with the backup key itself are under a chain key now, and every
         // point opens: the archived ones with the earlier passkey.

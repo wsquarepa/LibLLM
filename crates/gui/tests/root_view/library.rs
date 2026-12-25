@@ -2020,7 +2020,9 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
         editor.read(cx).preview(cx)
     });
     assert_eq!(preview.as_deref(), Some(sent));
+    assert!(!outlined(&mut visual, "macro-editor-preview"));
     click(&mut visual, "macro-editor-preview");
+    assert!(outlined(&mut visual, "macro-editor-preview"));
     keys(&mut visual, SELECT_ALL_KEYS);
     keys(&mut visual, COPY_KEYS);
     assert_eq!(

@@ -8,12 +8,12 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
-    SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
+    ScrollHandle, SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::{
@@ -21,7 +21,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
-use crate::theme::type_scale::HEADING_SIZE;
+use crate::theme::{self, type_scale::HEADING_SIZE};
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
@@ -305,6 +305,28 @@ pub(crate) fn remove_button(id: impl Into<ElementId>, name: impl Into<SharedStri
     icon_button(id, IconName::Close, name)
         .ghost()
         .tooltip("Remove")
+}
+
+/// What a form worked out from its other fields, as text that takes the focus, to be selected and
+/// scrolled by keyboard, and takes no typing. It is drawn without an input's frame on the fill of
+/// read-only text, so it does not look editable, with the focus ring around it while it has the
+/// focus. `text` styles the field holding `result`, which is as tall as that leaves it.
+pub(crate) fn result_box(
+    result: &Entity<TextareaState>,
+    label: impl Into<SharedString>,
+    text: impl FnOnce(Textarea) -> Textarea,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = result.read(cx).focus_handle(cx).is_focused(window);
+    let field = Textarea::new(result)
+        .aria_label(label)
+        .appearance(false)
+        .readonly(true);
+    theme::focus_ring(div(), focused, cx)
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+        .child(text(field))
 }
 
 /// The label over or beside a field of a form. Every field's label is drawn with it, so fields of

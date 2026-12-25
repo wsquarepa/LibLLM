@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use adamantine_core::regex_rules::{RegexRule, RuleError, Scope, StoredRegexRule, Target};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Role, SharedString, Subscription,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, SharedString, Subscription,
     Window, div, prelude::*, px,
 };
 use gpui_component::checkbox::Checkbox;
@@ -22,7 +22,7 @@ use super::editor::{
 use super::regex_list::{scope_label, target_label};
 use super::request::{Draft, LibraryRequest};
 use super::{GAP, Kind, LibraryEvent};
-use crate::dialog_controls::field_label;
+use crate::dialog_controls::{field_label, result_box};
 use crate::feedback_line::{Tone, beside, feedback_line, kept_line, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
 use crate::tooltip::tooltipped;
@@ -127,6 +127,9 @@ pub struct RegexEditor {
     targets: BTreeSet<Target>,
     enabled: bool,
     preview: Preview,
+    /// The preview's result as the result box shows it: nothing without a sample or while the
+    /// pattern does not compile.
+    result: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -152,27 +155,37 @@ impl RegexEditor {
         });
         let sample = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
         let subscriptions = vec![
-            cx.subscribe(&pattern, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.head.clear();
-                    editor.refresh_preview(cx);
-                }
-            }),
-            cx.subscribe(
-                &replacement,
-                |editor: &mut Self, _, event: &InputEvent, cx| {
+            cx.subscribe_in(
+                &pattern,
+                window,
+                |editor: &mut Self, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         editor.head.clear();
-                        editor.refresh_preview(cx);
+                        editor.refresh_preview(window, cx);
                     }
                 },
             ),
-            cx.subscribe(&sample, |editor: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    editor.refresh_preview(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &replacement,
+                window,
+                |editor: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        editor.head.clear();
+                        editor.refresh_preview(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &sample,
+                window,
+                |editor: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        editor.refresh_preview(window, cx);
+                    }
+                },
+            ),
         ];
+        let result = cx.new(|cx| TextareaState::new(window, cx));
         let mut editor = Self {
             scopes: rule.scopes.clone(),
             targets: rule.targets.clone(),
@@ -183,9 +196,10 @@ impl RegexEditor {
             replacement,
             sample,
             preview: Preview::Result(String::new()),
+            result,
             _subscriptions: subscriptions,
         };
-        editor.preview = editor.preview_of(cx);
+        editor.refresh_preview(window, cx);
         editor
     }
 
@@ -264,8 +278,15 @@ impl RegexEditor {
 
     /// Works out the pattern's compile error and the preview again, as the pattern, replacement
     /// or sample changed.
-    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+    fn refresh_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preview = self.preview_of(cx);
+        let shown = self
+            .preview()
+            .filter(|_| !self.sample(cx).is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        self.result
+            .update(cx, |result, cx| result.set_value(shown, window, cx));
         cx.notify();
     }
 
@@ -359,13 +380,21 @@ impl RegexEditor {
         )
     }
 
-    /// The sample and, under it, what the pattern and replacement make of it: nothing without a
-    /// sample or while the pattern does not compile.
-    fn preview_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let result = self
-            .preview()
-            .filter(|_| !self.sample.read(cx).value().is_empty())
-            .map(str::to_owned);
+    /// The sample and, under it, what the pattern and replacement make of it.
+    fn preview_section(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mono = cx.theme().mono_font_family.clone();
+        let result = result_box(
+            &self.result,
+            format!("Result. {PREVIEW_HELP}"),
+            |field| {
+                field
+                    .h(RESULT_HEIGHT)
+                    .text_size(SUPPORTING_SIZE)
+                    .font_family(mono)
+            },
+            window,
+            cx,
+        );
         v_flex()
             .gap(GAP)
             .child(Self::field(
@@ -381,22 +410,7 @@ impl RegexEditor {
                         Some(PREVIEW_HELP.into()),
                         field_label("Result"),
                     )))
-                    .child(
-                        div()
-                            .id(REGEX_EDITOR_PREVIEW_SELECTOR)
-                            .debug_selector(|| REGEX_EDITOR_PREVIEW_SELECTOR.to_owned())
-                            .role(Role::Group)
-                            .aria_label(format!("Result. {PREVIEW_HELP}"))
-                            .h(RESULT_HEIGHT)
-                            .overflow_y_scroll()
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .text_size(SUPPORTING_SIZE)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .children(result),
-                    ),
+                    .child(marked(REGEX_EDITOR_PREVIEW_SELECTOR, result)),
             )
     }
 }
@@ -474,7 +488,7 @@ impl LibraryEditor for RegexEditor {
 }
 
 impl Render for RegexEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
         let fields = v_flex()
             .child(self.head.name_field())
@@ -499,7 +513,7 @@ impl Render for RegexEditor {
                         })),
                 )),
             )
-            .child(self.preview_section(cx));
+            .child(self.preview_section(window, cx));
         editor_page(
             REGEX_EDITOR_SELECTOR,
             &self.head,

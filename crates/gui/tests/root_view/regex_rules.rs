@@ -1222,7 +1222,25 @@ async fn the_preview_applies_only_the_draft_even_when_it_is_disabled_and_applies
     type_in_field(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR, "Colour red");
 
     assert_eq!(preview(&view, &visual).as_deref(), Some("red Colour"));
-    assert!(rendered(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR).is_some());
+    assert!(!outlined(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR));
+    // The footer covers the box until the form is scrolled to its end.
+    let position = bounds_of(&mut visual, REGEX_EDITOR_SAMPLE_SELECTOR).center();
+    visual.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..ScrollEvent::default()
+    });
+    click(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR);
+    assert!(outlined(&mut visual, REGEX_EDITOR_PREVIEW_SELECTOR));
+    visual.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("red Colour"),
+        "the result is selectable"
+    );
 
     type_in_field(&mut visual, REGEX_EDITOR_PATTERN_SELECTOR, "(unclosed");
     assert_eq!(preview(&view, &visual), None);

@@ -1383,21 +1383,6 @@ async fn the_rename_field_is_outlined_in_the_titles_place_with_the_name_selected
     assert_eq!(stored_name(&ids[0]), "Gamma", "typing replaces the name");
 }
 
-/// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.
-fn outlined(visual: &mut VisualTestContext, selector: &'static str) -> bool {
-    draw_again(visual);
-    let element = bounds_of(visual, selector);
-    visual.update(|window, cx| {
-        let ring = Theme::global(cx).ring;
-        let element = element.scale(window.scale_factor());
-        window.painted_quads().into_iter().any(|quad| {
-            quad.border_color == ring
-                && quad.border_widths.top > ScaledPixels(0.)
-                && quad.bounds == element
-        })
-    })
-}
-
 /// Deletes the focused row from the keyboard and confirms it.
 fn delete_focused_row(visual: &mut VisualTestContext) {
     keys(visual, "delete");

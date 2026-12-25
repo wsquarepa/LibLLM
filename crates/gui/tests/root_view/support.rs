@@ -93,10 +93,10 @@ use gpui::{
     App, AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
     FileDropEvent, Focusable as _, Global, InputEvent as _, InteractiveElement as _, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    WindowHandle, div, point, px, size,
+    ParentElement as _, Pixels, ScaledPixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, WindowHandle, div, point, px, size,
 };
-use gpui_component::{Root, WindowExt as _};
+use gpui_component::{Root, Theme, WindowExt as _};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -661,6 +661,21 @@ pub(crate) fn askpass_script(dir: &Path, body: &str) -> PathBuf {
         "askpass script is not written: {output:?}"
     );
     program
+}
+
+/// Whether a quad outlined in the theme's ring colour is drawn over exactly `selector`.
+pub(crate) fn outlined(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    draw_again(visual);
+    let element = bounds_of(visual, selector);
+    visual.update(|window, cx| {
+        let ring = Theme::global(cx).ring;
+        let element = element.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == ring
+                && quad.border_widths.top > ScaledPixels(0.)
+                && quad.bounds == element
+        })
+    })
 }
 
 pub(crate) fn leak(text: String) -> &'static str {

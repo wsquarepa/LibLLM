@@ -3,17 +3,16 @@
 use adamantine_core::macros::{self, MacroError};
 use adamantine_core::macros::{Macro, check_macro_name};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, div,
-    prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Render, Subscription, Window, prelude::*,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::v_flex;
 
 use super::detail::marked;
 use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page};
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{field_label, room};
+use crate::dialog_controls::{field_label, result_box, room};
 use crate::feedback_line::{Tone, feedback_line, kept_two_lines};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
@@ -173,7 +172,7 @@ impl LibraryEditor for MacroEditor {
 }
 
 impl Render for MacroEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.template_error.as_ref().map(|error| {
             let selector = "macro-editor-template-error";
             feedback_line(selector, "Template", error.to_string(), Tone::Failed)
@@ -188,13 +187,7 @@ impl Render for MacroEditor {
             let selector = "macro-editor-template-help";
             feedback_line(selector, "Template", TEMPLATE_HELP, Tone::Quiet)
         });
-        // Without an input's frame on the fill of read-only text, so it does not look editable.
-        let result = div().rounded(cx.theme().radius).bg(cx.theme().muted).child(
-            Textarea::new(&self.preview_text)
-                .aria_label("Result")
-                .appearance(false)
-                .readonly(true),
-        );
+        let result = result_box(&self.preview_text, "Result", |field| field, window, cx);
         let fields = v_flex()
             .child(self.head.name_field())
             .child(

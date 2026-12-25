@@ -14,7 +14,7 @@ use super::browser::Browser;
 use super::grid::Layout;
 use super::items::{Item, ROW_HEIGHT, RowId};
 use super::request::LibraryRequest;
-use super::row_list::invalid_mark;
+use super::row_list::{invalid_mark, selection_fill};
 use super::{Kind, Library, ToggleItem, object_selector};
 use crate::feedback_line::{Tone, feedback_line, kept_line};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -317,8 +317,7 @@ impl Library {
             .gap_3()
             .rounded(cx.theme().radius)
             .cursor_pointer()
-            .when(selected, |row| row.bg(cx.theme().accent))
-            .hover(|row| row.bg(cx.theme().accent))
+            .map(|row| selection_fill(row, selected, cx.theme().accent))
             .child(switch)
             .child(
                 v_flex()

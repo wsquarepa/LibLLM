@@ -893,7 +893,7 @@ impl Library {
         h_flex()
             .size_full()
             .items_start()
-            .child(self.rail(corner, cx))
+            .child(self.rail(corner, window, cx))
             .child(
                 v_flex()
                     .flex_1()

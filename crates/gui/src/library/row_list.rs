@@ -5,8 +5,8 @@ use std::ops::Add;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Role,
-    SharedString, Stateful, Window, div, prelude::*, px, size,
+    AnyElement, App, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Role, SharedString, Stateful, Window, div, prelude::*, px, size,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input};
@@ -149,7 +149,10 @@ impl Library {
             })
             .min_h_0()
             .map(|list| theme::focus_ring(list, false, cx))
-            .focus_visible(|style| theme::focus_ring(style, true, cx))
+            // The selected row says where the focus is, so the list does only without one.
+            .when(self.browser.selected().is_none(), |list| {
+                list.focus_visible(|style| theme::focus_ring(style, true, cx))
+            })
             .on_action(cx.listener(|library, _: &PreviousItem, window, cx| {
                 library.move_row_cursor(CursorDirection::Previous, window, cx);
             }))
@@ -205,9 +208,9 @@ impl Library {
             cx.entity(),
             SharedString::from(format!("library-{}-rows", self.browser.kind.key())),
             Rc::new(sizes),
-            move |library, visible, _, cx| {
+            move |library, visible, window, cx| {
                 visible
-                    .filter_map(|position| library.row(position, layout, cx))
+                    .filter_map(|position| library.row(position, layout, window, cx))
                     .collect()
             },
         )
@@ -224,10 +227,19 @@ impl Library {
     }
 
     /// The list box option of the object at `position`.
-    fn row(&self, position: usize, layout: Layout, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    fn row(
+        &self,
+        position: usize,
+        layout: Layout,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let item = self.browser.at(position)?;
         let selector = item.selector(self.browser.kind);
         let selected = self.browser.cursor() == Some(position);
+        let ringed =
+            selected && self.browser.focus.is_focused(window) && window.last_input_was_keyboard();
+        let fill = cx.theme().accent;
         let (clicked, pressed) = (item.id(), item.id());
         let frame = v_flex()
             .id(SharedString::from(selector.clone()))
@@ -241,9 +253,8 @@ impl Library {
             .justify_center()
             .rounded(cx.theme().radius)
             .cursor_pointer()
-            .map(|row| theme::focus_ring(row, selected, cx))
-            .when(selected, |row| row.bg(cx.theme().accent))
-            .hover(|row| row.bg(cx.theme().accent))
+            .map(|row| theme::focus_ring(row, ringed, cx))
+            .map(|row| selection_fill(row, selected, fill))
             .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
                 library.click_row(&clicked, event.click_count(), layout, window, cx);
             }))
@@ -298,6 +309,20 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(summary)
             }))
+    }
+}
+
+/// `entry` of a list filled with `fill` when it is the selected one, and with half of it under the
+/// pointer otherwise, so that the two stay apart.
+pub(super) fn selection_fill<E: InteractiveElement + Styled>(
+    entry: E,
+    selected: bool,
+    fill: Hsla,
+) -> E {
+    if selected {
+        entry.bg(fill)
+    } else {
+        entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
     }
 }
 

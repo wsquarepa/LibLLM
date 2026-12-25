@@ -2,12 +2,14 @@
 //! lent it to replace the file, and a passkey change, which re-keys it in place.
 //!
 //! While the database is lent the window takes no input: a dialog that cannot be dismissed
-//! covers it and names the work. The worker waits until the chat and the window's reads have closed
-//! their connections and closes the session's own before the work runs, so the window has none open
-//! while the file is replaced. Then it reopens the database through the same path the unlock takes,
-//! running any migrations (ADR-0002). The foreground puts the database and keys back on the session,
-//! reloads what shows stored data, and ends the data operation in one update, so nothing that needs
-//! the keys (a waiting close backup, an hourly tick) can start in between.
+//! covers it and names the work. Before the work runs, the worker waits until the chat's turns and
+//! prompt reads and every [`AppView::read`] have closed their connections, and closes the session's
+//! own. It does not wait for what else the chat opens the database for: condensing outside a turn,
+//! reading an attached file and the attachment viewer. These would each have to hold a guard of the
+//! chat's `InFlight` too. Then the worker reopens the database through the same path the unlock
+//! takes, running any migrations (ADR-0002). The foreground puts the database and keys back on the
+//! session, reloads what shows stored data, and ends the data operation in one update, so nothing
+//! that needs the keys (a waiting close backup, an hourly tick) can start in between.
 
 use std::path::Path;
 
@@ -154,8 +156,8 @@ impl AppView {
     }
 
     /// Hands `open`, which was taken off the session, to `work` on a worker thread, as the data
-    /// operation `operation` holds. `work` starts once the chat, which says `reason` meanwhile, and
-    /// the reads asked for so far have closed their connections. `done` gets what it returned once
+    /// operation `operation` holds. The chat says `reason` meanwhile. `work` starts once the chat's
+    /// turns and prompt reads and every [`Self::read`] have closed their connections. `done` gets what it returned once
     /// the operation has ended, in the same update, so that nothing can start before it has put the
     /// database and its keys back.
     ///

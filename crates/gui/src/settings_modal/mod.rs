@@ -1249,11 +1249,28 @@ impl SettingsModal {
 
     /// Puts the default into the text area of `kind` and saves it, even when it is saved already,
     /// which ends a refusal of this prompt.
+    /// Puts the default in place of the user's own text of the `kind` prompt, after asking.
     fn reset_prompt(&mut self, kind: PromptKind, window: &mut Window, cx: &mut Context<Self>) {
-        let default = kind.default_text();
-        self.entry(TextSetting::Prompt(kind))
-            .set_text(default.clone(), window, cx);
-        cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
+        let title = TextSetting::Prompt(kind).row().title().to_lowercase();
+        let modal = cx.weak_entity();
+        confirm::destructive(
+            "Reset to default",
+            format!("Replace your {title} with the default?"),
+            "Reset",
+            window,
+            cx,
+            move |window, cx| {
+                modal
+                    .update(cx, |view, cx| {
+                        let default = kind.default_text();
+                        view.entry(TextSetting::Prompt(kind))
+                            .set_text(default.clone(), window, cx);
+                        cx.emit(SettingsEvent::Change(SettingChange::Prompt(kind, default)));
+                    })
+                    // A Settings that is gone has no prompt left to reset.
+                    .ok();
+            },
+        );
     }
 
     fn toggle_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {

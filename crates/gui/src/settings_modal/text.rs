@@ -155,7 +155,11 @@ impl TextEntry {
             TextSetting::Prompt(_) => {
                 let state = cx.new(|cx| TextareaState::new(window, cx));
                 let events = cx.subscribe(&state, move |view, _, event, cx| match event {
-                    InputEvent::Change => view.entry_mut(setting).typed = true,
+                    InputEvent::Change => {
+                        view.entry_mut(setting).typed = true;
+                        // "Reset to default" is greyed by what the area holds.
+                        cx.notify();
+                    }
                     InputEvent::Blur => view.commit(setting, cx),
                     InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 });

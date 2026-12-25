@@ -657,7 +657,9 @@ impl SettingsModal {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let expanded = self.entry(TextSetting::Prompt(kind)).expanded;
+        let entry = self.entry(TextSetting::Prompt(kind));
+        let expanded = entry.expanded;
+        let is_default = entry.text(cx) == kind.default_text();
         h_flex()
             .gap(ROW_TEXT_GAP)
             .child(button(
@@ -670,7 +672,7 @@ impl SettingsModal {
                 prompt_reset_selector(kind),
                 Button::new(prompt_reset_selector(kind))
                     .label("Reset to default")
-                    .disabled(disabled)
+                    .disabled(disabled || is_default)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.reset_prompt(kind, window, cx);
                     })),

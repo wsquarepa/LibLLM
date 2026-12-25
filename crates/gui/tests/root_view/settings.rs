@@ -14,7 +14,7 @@ use adamantine_core::preset::{
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FeedbackText, OPEN_SETTINGS_KEYS};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
-use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::library::context_editor::ContextEditor;
 use adamantine_gui::library::editor::{
@@ -1733,6 +1733,13 @@ async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut Tes
     find_setting(&mut visual, "speaker nudge");
     activate_window(&mut visual);
     assert_eq!(shown(&visual), "[Write the next reply only as {{char}}.]");
+    let reset = leak(prompt_reset_selector(PromptKind::SpeakerNudge));
+    click(&mut visual, reset);
+    assert_eq!(
+        rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR),
+        None,
+        "there is nothing to reset"
+    );
 
     click(&mut visual, nudge);
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -1754,10 +1761,9 @@ async fn the_speaker_nudge_is_saved_emptied_to_disable_it_and_reset(cx: &mut Tes
     assert_eq!(shown(&visual), "");
     assert_eq!(settings_error(&view, &visual), None);
 
-    click(
-        &mut visual,
-        leak(prompt_reset_selector(PromptKind::SpeakerNudge)),
-    );
+    click(&mut visual, reset);
+    assert_eq!(saved_config().group_chat.nudge_prompt, "", "it asks first");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().group_chat.nudge_prompt,
         "[Write the next reply only as {{char}}.]"
@@ -1783,6 +1789,7 @@ async fn an_invalid_summary_url_is_refused_inline_and_names_its_own_setting(
 #[gpui::test]
 async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
     find_setting(&mut visual, "file summary prompt");
@@ -1810,6 +1817,20 @@ async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut
     assert_eq!(collapsed_again.size.height, collapsed.size.height);
 
     click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    assert!(
+        matches!(
+            feedback.borrow().last(),
+            Some(FeedbackText::Question { body, .. })
+                if body == "Replace your file summary prompt with the default?"
+        ),
+        "{:?}",
+        feedback.borrow()
+    );
+    click(&mut visual, CONFIRM_CANCEL_SELECTOR);
+    assert_eq!(saved_config().files.summary_prompt, "Two lines\nof advice.");
+
+    click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().files.summary_prompt,
         FilesConfig::default().summary_prompt
@@ -1853,6 +1874,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
         &mut visual,
         leak(prompt_reset_selector(PromptKind::Conversation)),
     );
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
         saved_config().summarization.prompt,
         SummarizationConfig::default().prompt
@@ -2060,6 +2082,7 @@ async fn reset_clears_the_refusal_of_a_blank_prompt_even_when_the_default_is_alr
     assert_eq!(saved_config().files.summary_prompt, default);
 
     click(&mut visual, leak(prompt_reset_selector(PromptKind::File)));
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert_eq!(refusal(&view, &visual, Row::Prompt(PromptKind::File)), None);
     let shown = settings_modal(&view, &visual)

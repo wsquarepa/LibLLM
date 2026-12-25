@@ -1,4 +1,4 @@
-//! Operations started from a row of Settings › Data & security: Verify, the index rebuild after
+//! Operations started from a row of Settings › Data & security: "Check backups", the index rebuild after
 //! it, Export database, Back up now and Restore. The long ones run on the tokio runtime's
 //! blocking pool, show their progress and Cancel in the row that started them (see
 //! [`RowOperation`]), keep running when Settings closes with a spinner beside the gear, and hand

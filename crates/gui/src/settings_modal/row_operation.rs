@@ -4,7 +4,7 @@
 //!
 //! [`AppView`](crate::app_view::AppView) runs the operation and hands each Settings it opens
 //! meanwhile the same [`RowOperation`], so a Settings closed and opened again shows it too.
-//! Verify, Rebuild index and Export database use it. Back up now and Restore say how they
+//! "Check backups", Rebuild index and Export database use it. Back up now and Restore say how they
 //! ended in the same way.
 
 use std::path::{Path, PathBuf};

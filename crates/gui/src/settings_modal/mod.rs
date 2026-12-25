@@ -544,7 +544,7 @@ pub struct SettingsModal {
     /// Where the focus returns when the passkey form is left.
     passkey_button_focus: FocusHandle,
     backups: Backups,
-    /// Whether the next check Verify runs is a full one.
+    /// Whether the next check of "Check backups" is a full one.
     full_check: bool,
     /// How the last operation of each of the rows that run one ended.
     results: Vec<(Row, RowResult)>,

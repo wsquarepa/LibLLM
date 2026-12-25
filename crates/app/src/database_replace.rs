@@ -1,6 +1,6 @@
 //! Replacing the live database with a plaintext `SQLite` copy, as Export database or
-//! `admc db dump` writes it (ADR-0003, ADR-0024). `admc db import` and Replace database from
-//! file… in the desktop app both go through [`replace_database`].
+//! `admc db dump` writes it (ADR-0003, ADR-0024). `admc db import` and Replace database in the
+//! desktop app both go through [`replace_database`].
 
 use std::io;
 use std::path::{Path, PathBuf};

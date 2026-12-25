@@ -28,6 +28,7 @@ use adamantine_gui::confirm::{
 use adamantine_gui::launch::{self, Startup, Target};
 #[cfg(unix)]
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
+use adamantine_gui::settings_modal::{CLOSE_SELECTOR, NOTICE_SELECTOR};
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, SettingsEvent,
     backup_point_date_selector, backup_point_selector, backup_point_status_selector,
@@ -37,6 +38,7 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::sidebar::row_selector;
 #[cfg(unix)]
 use adamantine_gui::startup::answer_quit_signal;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
 use adamantine_storage::db::{CURRENT_VERSION, Database};
 #[cfg(unix)]
@@ -1234,6 +1236,33 @@ async fn a_copy_of_another_schema_version_is_refused_inline_before_anything_happ
         view.read_with(&visual, |view, _| view.data_operations().running()),
         None
     );
+}
+
+#[gpui::test]
+async fn the_header_message_fits_beside_the_close_button_in_the_smallest_window(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("kept", 1)]);
+    let (_copy_dir, copy) = plaintext_copy_with_session(&ids[0], "From the file");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    ask_to_replace_with(&mut visual, &copy);
+    // A file where the backups directory belongs makes the backup fail.
+    std::fs::write(adamantine_config::data_dir().join("backups"), "").expect("the file is written");
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&view, &mut visual);
+
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    // The line learns that it is cut while it is drawn, and shows Details on the next frame.
+    draw_next_frame(&mut visual);
+
+    let notice = bounds_of(&mut visual, NOTICE_SELECTOR);
+    let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
+    let close = bounds_of(&mut visual, CLOSE_SELECTOR);
+    assert!(details.size.width > px(0.), "{details:?}");
+    assert!(details.right() <= notice.right(), "{details:?} {notice:?}");
+    assert!(notice.right() <= close.left(), "{notice:?} {close:?}");
 }
 
 #[gpui::test]

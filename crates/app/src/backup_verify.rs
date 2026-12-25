@@ -86,7 +86,7 @@ impl VerifyReport {
         format!("{checked} {found}")
     }
 
-    /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05 · 3h,
+    /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05,
     /// Earlier passkey (1a2b3c4d): not checked in full, which needs the passkey it was made
     /// with") and every error, one per line.
     pub fn details(&self) -> String {

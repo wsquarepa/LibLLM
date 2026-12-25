@@ -1728,14 +1728,14 @@ pub(crate) fn backup_points_status(
         .map(|status| status.to_string())
 }
 
-/// What the Verify row shows of its last result, once there is one.
+/// What the "Check backups" row shows of its last result, once there is one.
 pub(crate) fn verify_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| {
         settings.result_text(Row::Verify).map(str::to_owned)
     })
 }
 
-/// Waits for the check that runs to end and returns what the Verify row shows of it.
+/// Waits for the check that runs to end and returns what the "Check backups" row shows of it.
 pub(crate) fn wait_for_verify_result(
     view: &Entity<AppView>,
     visual: &mut VisualTestContext,

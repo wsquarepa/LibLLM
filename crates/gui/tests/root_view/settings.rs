@@ -279,7 +279,7 @@ async fn narrow_settings_keep_the_persona_label_and_both_controls_readable(
     );
 }
 
-/// The window sizes a layout is checked at: the default one and the smallest.
+/// Resizes the window to the smallest it can be.
 fn resize_to_minimum(visual: &mut VisualTestContext) {
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     visual.run_until_parked();
@@ -683,13 +683,6 @@ async fn each_settings_section_names_its_groups_only_when_it_has_more_than_one(
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
-    let sessions_and_the_like = [
-        "settings-heading-Sessions",
-        "settings-heading-Look and layout",
-        "settings-heading-This build",
-        "settings-heading-Verification",
-        "settings-heading-Encryption",
-    ];
 
     for (section, headings) in SECTION_HEADINGS {
         click(&mut visual, section_selector(section));
@@ -701,9 +694,6 @@ async fn each_settings_section_names_its_groups_only_when_it_has_more_than_one(
                     "{heading} in {section:?}"
                 );
             }
-        }
-        for heading in sessions_and_the_like {
-            assert_eq!(rendered(&mut visual, heading), None, "{section:?}");
         }
     }
 

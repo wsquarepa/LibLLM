@@ -1,7 +1,7 @@
-//! Verify and "Check with its passkey…" of Settings › Data & security.
+//! "Check backups" and "Check with its passkey…" of Settings › Data & security.
 //!
 //! Both run as the Verify data operation through [`AppView::run_row_operation`], showing their
-//! progress in the Verify row. "Check with its passkey…" first asks for the chain's passkey and
+//! progress in the "Check backups" row. "Check with its passkey…" first asks for the chain's passkey and
 //! checks it (see [`AppView::check_passkey`]), so a wrong passkey is reported in the question. The
 //! derived keys travel with the check and are dropped, zeroized, when it ends.
 
@@ -26,7 +26,7 @@ const CHAIN_QUESTION: &str = "This backup was made under an earlier passkey. The
 
 impl AppView {
     /// Checks every backup point as `scope` asks, off the foreground. Nothing starts while
-    /// another data operation runs; the Verify row already says what it waits for.
+    /// another data operation runs; the "Check backups" row already says what it waits for.
     pub(super) fn verify_backups(
         &mut self,
         scope: VerifyScope,

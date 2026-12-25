@@ -218,20 +218,27 @@ impl SaltLost {
         if !lists_an_encrypted_backup && !holds_encrypted_base(&backups_dir)? {
             return Ok(None);
         }
-        let missing = BackupError::SaltMissing {
+        let mut cause = BackupError::SaltMissing {
             path: path.join(SALT_FILE),
-        };
-        let cause = if index.is_some_and(|index| lists_an_open_point(&index, &backups_dir)) {
+        }
+        .to_string();
+        let index = index.filter(|index| !index.entries.is_empty());
+        if index.is_some() && !lists_an_encrypted_backup {
+            let command = encrypted_cli_command(path, &adamantine_config::default_data_dir());
+            cause.push_str(&format!(
+                ". The backup index leaves the encrypted backups out, so once the file is back, \
+                 first run `{command} recover rebuild-index`"
+            ));
+        }
+        if index.is_some_and(|index| lists_an_open_point(&index, &backups_dir)) {
             // Not `cli_command`: what a restore brings back here is a plaintext directory.
             let RestoreCommands { list, restore } =
                 RestoreCommands::through(&plaintext_cli_command(path));
-            format!(
-                "{missing}. Backups that are not encrypted open without it: `{list}` shows \"no\" \
+            cause.push_str(&format!(
+                ". Backups that are not encrypted open without it: `{list}` shows \"no\" \
                  under Encrypted for them, and `{restore}` brings one back"
-            )
-        } else {
-            missing.to_string()
-        };
+            ));
+        }
         Ok(Some(Self { cause, backups_dir }))
     }
 
@@ -542,10 +549,18 @@ pub fn cli_command(path: &Path) -> String {
 fn cli_command_unless_default(path: &Path, default: &Path) -> String {
     let plaintext =
         matches!(path.join(SALT_FILE).try_exists(), Ok(false)) && !newest_backup_is_encrypted(path);
-    match (plaintext, path == default) {
-        (true, _) => plaintext_cli_command(path),
-        (false, true) => "admc".to_owned(),
-        (false, false) => format!("admc {}", data_flag(path)),
+    if plaintext {
+        plaintext_cli_command(path)
+    } else {
+        encrypted_cli_command(path, default)
+    }
+}
+
+fn encrypted_cli_command(path: &Path, default: &Path) -> String {
+    if path == default {
+        "admc".to_owned()
+    } else {
+        format!("admc {}", data_flag(path))
     }
 }
 
@@ -1297,8 +1312,8 @@ mod tests {
         let expected = format!(
             "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
              back from a copy of the data directory, then try again. If you have no copy of the \
-             .salt file, you can start fresh: use another, empty data directory, or move the folder {} out of \
-             this one first",
+             .salt file, you can start fresh: use another, empty data directory, or move the folder \
+             {} out of this one first",
             salt.display(),
             backups.display()
         );
@@ -1356,12 +1371,19 @@ mod tests {
             list.is_some()
         };
 
-        assert!(names_the_way_back());
+        let names_the_rebuild = || {
+            let message = classify(dir.path()).unwrap_err().to_string();
+            let command = format!("`admc {} recover rebuild-index`", data_flag(dir.path()));
+            message.contains(&command)
+        };
+
+        assert!(names_the_way_back() && !names_the_rebuild());
         let listed = index();
         let mut rebuilt_without_the_salt = index();
         rebuilt_without_the_salt.entries.remove(0);
         save_index(&index_path, &rebuilt_without_the_salt).unwrap();
         assert!(names_the_way_back(), "the encrypted file is not listed");
+        assert!(names_the_rebuild(), "the encrypted file is not listed");
         save_index(&index_path, &listed).unwrap();
 
         let mut without_base = index();

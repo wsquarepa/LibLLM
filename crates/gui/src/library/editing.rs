@@ -90,12 +90,34 @@ struct Saving {
     sent: LibraryEvent,
     /// Where to go once the draft is stored.
     then: Leave,
-    /// The last way out asked for meanwhile, taken in place of `then`, and through the
-    /// unsaved-changes guard when the form still holds something to lose.
-    leaving: Option<Leave>,
-    /// Whether the user answered the guard already, with Save: what the form still holds is then
-    /// saved in turn on the way out that `leaving` is.
-    saves_rest: bool,
+    /// The last way out asked for meanwhile, taken in place of `then`.
+    leaving: Option<WayOut>,
+}
+
+/// A way out of the editor asked for while a save runs, taken once that ends.
+#[derive(Clone, Copy)]
+struct WayOut {
+    to: Leave,
+    rest: Rest,
+}
+
+/// What becomes on the way out of what the form holds beyond what the save was sent.
+#[derive(Clone, Copy)]
+enum Rest {
+    /// The unsaved-changes guard asks about it.
+    AskAbout,
+    /// It is saved in turn, as the user answered the guard already.
+    Save,
+}
+
+impl WayOut {
+    /// The way to `to` that asks about the rest first.
+    fn asking(to: Leave) -> Self {
+        Self {
+            to,
+            rest: Rest::AskAbout,
+        }
+    }
 }
 
 pub(super) struct OpenEditor {
@@ -263,7 +285,9 @@ impl Library {
         self.editor
             .as_ref()
             .and_then(|editor| editor.saving.as_ref())
-            .is_some_and(|saving| saving.leaving.unwrap_or(saving.then) == Leave::CloseWindow)
+            .is_some_and(|saving| {
+                saving.leaving.map_or(saving.then, |way| way.to) == Leave::CloseWindow
+            })
     }
 
     /// Keeps the window open after the save that runs, which then leads where Save leads. Returns
@@ -276,7 +300,6 @@ impl Library {
             let finished = editor.finished();
             if let Some(saving) = &mut editor.saving {
                 saving.leaving = None;
-                saving.saves_rest = false;
                 if saving.then == Leave::CloseWindow {
                     saving.then = finished;
                 }
@@ -288,7 +311,7 @@ impl Library {
     /// Has the window close once the save that runs, if one still does, has ended.
     pub(crate) fn close_window_after_save(&mut self) {
         if let Some(saving) = self.editor.as_mut().and_then(|open| open.saving.as_mut()) {
-            saving.leaving = Some(Leave::CloseWindow);
+            saving.leaving = Some(WayOut::asking(Leave::CloseWindow));
         }
     }
 
@@ -329,8 +352,7 @@ impl Library {
             return;
         }
         if let Some(saving) = &mut editor.saving {
-            saving.leaving = Some(leave);
-            saving.saves_rest = false;
+            saving.leaving = Some(WayOut::asking(leave));
         } else if editor.form.is_dirty(cx) {
             self.ask_to_leave(leave, window, cx);
         } else {
@@ -365,8 +387,10 @@ impl Library {
         let saving = self.editor.as_mut().and_then(|open| open.saving.as_mut());
         match (choice, saving) {
             (UnsavedChoice::Save, Some(saving)) => {
-                saving.leaving = Some(leave);
-                saving.saves_rest = true;
+                saving.leaving = Some(WayOut {
+                    to: leave,
+                    rest: Rest::Save,
+                });
             }
             (UnsavedChoice::Save, None) => self.save_draft(leave, window, cx),
             (UnsavedChoice::Discard, _) => self.leave(leave, window, cx),
@@ -390,7 +414,6 @@ impl Library {
                     sent: request.clone(),
                     then,
                     leaving: None,
-                    saves_rest: false,
                 });
                 cx.emit(request);
             }
@@ -428,11 +451,11 @@ impl Library {
         if guarded || form.read(cx).is_dirty(cx) {
             let finished = self.editor.as_ref().map(OpenEditor::finished);
             let left_by_saving = Some(then).filter(|then| Some(*then) != finished);
-            let leaving = leaving.or(left_by_saving);
-            self.keep_editing(leaving, saving.saves_rest, window, cx);
+            let leaving = leaving.or(left_by_saving.map(WayOut::asking));
+            self.keep_editing(leaving, window, cx);
         } else {
             select(self, window, cx);
-            self.leave(leaving.unwrap_or(then), window, cx);
+            self.leave(leaving.map_or(then, |way| way.to), window, cx);
         }
     }
 
@@ -452,27 +475,27 @@ impl Library {
         if let Some(open) = &self.editor {
             open.form.refuse(refusal, window, cx);
         }
-        self.keep_editing(saving.leaving, saving.saves_rest, window, cx);
+        self.keep_editing(saving.leaving, window, cx);
     }
 
     /// Goes on with the open editor after a save that left something to save. The way out
-    /// `leaving` asked for while the save ran is asked for again, or taken by saving the rest if
-    /// `saves_rest`.
+    /// `leaving` asked for while the save ran is asked for again, or taken by saving the rest.
     fn keep_editing(
         &mut self,
-        leaving: Option<Leave>,
-        saves_rest: bool,
+        leaving: Option<WayOut>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_editor_its_file(cx);
-        if leaving != Some(Leave::Import) {
+        if leaving.is_none_or(|way| way.to != Leave::Import) {
             self.forget_held_import();
         }
-        match leaving {
-            Some(leave) if saves_rest => self.save_draft(leave, window, cx),
-            Some(leave) => self.request_leave(leave, window, cx),
-            None => {}
+        let Some(WayOut { to, rest }) = leaving else {
+            return;
+        };
+        match rest {
+            Rest::AskAbout => self.request_leave(to, window, cx),
+            Rest::Save => self.save_draft(to, window, cx),
         }
     }
 

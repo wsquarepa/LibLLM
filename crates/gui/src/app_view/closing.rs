@@ -145,7 +145,16 @@ impl AppView {
             && self
                 .library()
                 .is_some_and(|library| library.read(cx).saves_to_close_window());
-        if interactive && self.asks_before_closing(ends_with_save, window, cx) {
+        // A save that is to close the window is let go on, and only what was changed since it was
+        // sent is asked about.
+        let asks = interactive
+            && if ends_with_save {
+                self.asks_about_rest(window, cx)
+            } else {
+                self.asks_before(Leave::CloseWindow, window, cx)
+            };
+        if asks {
+            self.stay_open(cx);
             return false;
         }
         if let Some(availability) = &self.focus_availability {
@@ -230,26 +239,6 @@ impl AppView {
     fn close_at_once(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.hand_over_unstored(window, cx);
         true
-    }
-
-    /// Whether the unsaved-changes guard now asks about a Library draft, for which the window stays
-    /// open. When a save of the draft that is to close the window runs already, which
-    /// `ends_with_save` says, that is only about what was changed since.
-    fn asks_before_closing(
-        &mut self,
-        ends_with_save: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let asks = if ends_with_save {
-            self.asks_about_rest(window, cx)
-        } else {
-            self.asks_before(Leave::CloseWindow, window, cx)
-        };
-        if asks {
-            self.stay_open(cx);
-        }
-        asks
     }
 
     /// Stores what the user would otherwise lose with the window, so that [`Self::after_writes`]
@@ -560,8 +549,9 @@ impl AppView {
             return;
         }
         if self.closing.request == CloseRequest::Interactive
-            && self.asks_before_closing(false, window, cx)
+            && self.asks_before(Leave::CloseWindow, window, cx)
         {
+            self.stay_open(cx);
             return;
         }
         match self.unkept(cx) {

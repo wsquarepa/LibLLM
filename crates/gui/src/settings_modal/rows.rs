@@ -307,28 +307,28 @@ fn edit_button(
         .into_any_element()
 }
 
-/// `select` with its Edit… button. The select ends at the row's right edge, as selects without
-/// a button do; in a `narrow` window, where the control wraps to its own line, the select
-/// starts the line, as they do there.
-fn select_with_edit(select: AnyElement, edit: AnyElement, narrow: bool) -> AnyElement {
-    let [first, second] = if narrow {
-        [select, edit]
-    } else {
-        [edit, select]
-    };
-    h_flex()
-        .max_w_full()
-        .gap(CONTROL_GAP)
-        .child(first)
-        .child(second)
-        .into_any_element()
-}
-
 fn value(text: &str) -> gpui::Div {
     div().text_base().child(text.to_owned())
 }
 
 impl SettingsModal {
+    /// `select` with its Edit… button. The select ends at the row's right edge, as selects without
+    /// a button do; in a narrow window, where the control wraps to its own line, the select starts
+    /// the line, as they do there.
+    fn select_with_edit(&self, select: AnyElement, edit: AnyElement) -> AnyElement {
+        let [first, second] = if self.backups.is_narrow() {
+            [select, edit]
+        } else {
+            [edit, select]
+        };
+        h_flex()
+            .max_w_full()
+            .gap(CONTROL_GAP)
+            .child(first)
+            .child(second)
+            .into_any_element()
+    }
+
     pub(super) fn row(&self, row: Row, divider: Divider, cx: &mut Context<Self>) -> AnyElement {
         let title = row.title();
         let description = row.description(SendKey::of(self.sends_with_enter(cx)));
@@ -401,10 +401,7 @@ impl SettingsModal {
                         }
                     }),
                 );
-                (
-                    marker,
-                    select_with_edit(select, edit, self.backups.is_narrow()),
-                )
+                (marker, self.select_with_edit(select, edit))
             }
             Row::Theme => {
                 let select = Select::new(&self.theme.select).accessibility_label(title);
@@ -426,10 +423,7 @@ impl SettingsModal {
                     cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::EditTheme)),
                 );
                 let select = select_box(THEME_SELECTOR, SELECT_WIDTH, select);
-                (
-                    None,
-                    select_with_edit(select, edit, self.backups.is_narrow()),
-                )
+                (None, self.select_with_edit(select, edit))
             }
             Row::ChatWidth => (
                 None,
@@ -507,10 +501,7 @@ impl SettingsModal {
                     locked,
                     cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::EditPreset(kind))),
                 );
-                (
-                    None,
-                    select_with_edit(select, edit, self.backups.is_narrow()),
-                )
+                (None, self.select_with_edit(select, edit))
             }
             Row::ServerTemplateMatch => (
                 None,

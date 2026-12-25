@@ -593,7 +593,12 @@ impl Sidebar {
         });
         let typed = cx.subscribe(&input, |sidebar, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => sidebar.commit_rename(cx),
-            InputEvent::Change => sidebar.refuse_name(false, cx),
+            InputEvent::Change => {
+                if let Some(renaming) = &mut sidebar.renaming {
+                    renaming.refused = false;
+                    cx.notify();
+                }
+            }
             InputEvent::Focus | InputEvent::Blur => {}
         });
         self.error = None;
@@ -608,25 +613,19 @@ impl Sidebar {
 
     /// Asks for the name typed, which the field keeps, with the keyboard, until it is stored.
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(renaming) = &self.renaming else {
+        let Some(renaming) = &mut self.renaming else {
             return;
         };
         let name = renaming.input.read(cx).text().to_string();
         if name.trim().is_empty() {
-            self.refuse_name(true, cx);
+            renaming.refused = true;
+            cx.notify();
             return;
         }
         cx.emit(SidebarEvent::Rename {
             id: renaming.id.clone(),
             name,
         });
-    }
-
-    fn refuse_name(&mut self, refused: bool, cx: &mut Context<Self>) {
-        if let Some(renaming) = &mut self.renaming {
-            renaming.refused = refused;
-            cx.notify();
-        }
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {

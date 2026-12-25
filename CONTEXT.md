@@ -128,7 +128,7 @@ A named template with positional placeholders (`{{1}}`, `{{2..}}`, `{{}}`), run 
 _Avoid_: snippet, quick reply
 
 **Name placeholder**:
-`{{char}}` or `{{user}}` in stored text, replaced with the character's and persona's names each time the text is shown, built into a turn prompt or exported, and only in sessions with a character card. Never stored substituted.
+`{{char}}` or `{{user}}` in stored text, replaced with the character's and persona's names each time the text is shown, built into a turn prompt or exported, and only in sessions with a character card. In a group prompt `{{char}}` is the speaker, except in the cast's descriptions, personalities and examples, where it is the member described. Never stored substituted.
 _Avoid_: macro, template variable
 
 ### Files and condensing

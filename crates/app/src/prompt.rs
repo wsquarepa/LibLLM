@@ -380,9 +380,10 @@ impl TurnPrompt {
     /// read.
     ///
     /// When `system.group` is set the prompt is a group turn's, spoken by `system.card`:
-    /// `{{char}}` is the speaker's name, the speaker's card author's note applies, each reply on
-    /// the branch that records its speaker is sent after that speaker's name and `: `, and the
-    /// prompt ends with the speaker's name and `: `, which opens the reply.
+    /// `{{char}}` is the speaker's name except in the cast's descriptions, personalities and
+    /// examples, where it is the described member's. The speaker's card author's note applies,
+    /// each reply on the branch that records its speaker is sent after that speaker's name and
+    /// `: `, and the prompt ends with the speaker's name and `: `, which opens the reply.
     pub fn load(
         session: &Session,
         db: &Database,

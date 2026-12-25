@@ -2217,7 +2217,8 @@ async fn a_file_summary_prompt_changed_in_settings_is_sent_with_the_next_summary
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, PROMPT);
     keys(&mut visual, filter_shortcut());
-    keys(&mut visual, "escape");
+    // The first empties the search.
+    keys(&mut visual, "escape escape");
     assert!(!dialog_open(&mut visual), "Settings closes");
 
     open_stored_viewer(&view, &mut visual);

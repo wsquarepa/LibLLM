@@ -28,9 +28,7 @@ use adamantine_gui::settings_modal::{
     settings_row_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{
-    Background, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
-};
+use gpui::{Background, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use gpui_component::ActiveTheme as _;
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -924,12 +922,11 @@ async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
             visual.run_until_parked();
             let places = [
                 MESSAGE_LIST_SELECTOR,
-                DOCKED_BANNER_SELECTOR,
                 WHO_SPEAKS_NEXT_STATUS_SELECTOR,
                 COMPOSER_CARD_SELECTOR,
             ]
             .map(|selector| bounds_of(&mut visual, selector));
-            let [list, docked, _, _] = places;
+            let [list, _, card] = places;
             let question = question_on_top(&mut visual);
             assert!(question.top() >= list.top(), "{question:?} {list:?}");
             for name in [0, 1] {
@@ -939,8 +936,15 @@ async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
                     "{window:?} {name:?} {question:?}"
                 );
             }
+            // What showed of the banner around the question would read as part of it.
+            let docked = rendered(&mut visual, DOCKED_BANNER_SELECTOR);
             if window == WIDE {
+                let docked = docked.expect("there is room for the banner");
                 assert!(question.bottom() <= docked.top(), "{question:?} {docked:?}");
+            } else {
+                assert_eq!(docked, None);
+                assert!(question.bottom() <= card.top(), "{question:?} {card:?}");
+                assert!(list.bottom() < question.bottom(), "{question:?} {list:?}");
             }
 
             press_enter(&mut visual);
@@ -954,7 +958,6 @@ async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
             assert_eq!(question_on_top(&mut visual), question, "{window:?}");
             let with_note = [
                 MESSAGE_LIST_SELECTOR,
-                DOCKED_BANNER_SELECTOR,
                 WHO_SPEAKS_NEXT_STATUS_SELECTOR,
                 COMPOSER_CARD_SELECTOR,
             ]
@@ -965,14 +968,6 @@ async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
             assert_eq!(rendered(&mut visual, COMMAND_NOTE_SELECTOR), None);
         }
     }
-
-    // What the question covers of the banner takes no clicks, and each name does.
-    let question = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
-    let covered = bounds_of(&mut visual, TEMPLATE_DISMISS_SELECTOR).center();
-    assert!(question.contains(&covered), "{question:?} {covered:?}");
-    visual.simulate_click(covered, Modifiers::none());
-    settle_stored_work(&mut visual);
-    assert!(banner_text(&view, &visual).is_some());
 
     click(&mut visual, leak(speaker_choice_selector(1)));
     assert_eq!(

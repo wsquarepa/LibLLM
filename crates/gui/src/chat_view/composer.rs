@@ -293,9 +293,10 @@ impl ChatView {
     /// room for it under the last message. The note floats on top of either.
     ///
     /// A docked banner and files can leave the list less than all this needs. What floats then
-    /// reaches down over the docked banner, covering it, and never up over the title bar. Room for
-    /// a note over the question counts whether or not one is shown, so that a note moves nothing.
-    /// Without the question a note may cover the lines.
+    /// reaches down over the docked banner, and never up over the title bar. The question
+    /// covers none of the banner or takes its place. Room for a note over the question counts
+    /// whether or not one is shown, so that a note moves nothing. Without the question a note may
+    /// cover the lines.
     ///
     /// On the start screen the headline stands on the card, and everything said over the card floats
     /// on the headline, up to the chat pane's top.
@@ -332,7 +333,18 @@ impl ChatView {
         // As the list was last painted.
         let reach_of =
             |needed: Pixels| list.map_or(px(0.), |list| (needed - list.size.height).max(px(0.)));
-        let reach = reach_of(lines + question_least + note_room());
+        let lacking = reach_of(lines + question_least + note_room());
+        // Then the question takes the docked banner's place, because what showed of that would read
+        // as part of the question. It keeps its room, so that no message moves.
+        let replaces_docked = question.is_some() && lacking > px(0.);
+        let docked_height = room_over_card
+            .zip(list)
+            .map_or(px(0.), |(room, list)| room - list.size.height);
+        let reach = if lacking > px(0.) {
+            lacking.max(docked_height)
+        } else {
+            lacking
+        };
         // Alone, the lines leave the docked banner all they can of it.
         let lines_reach = if question.is_some() {
             reach
@@ -416,7 +428,11 @@ impl ChatView {
                 v_flex()
                     .relative()
                     .children(unavailable)
-                    .children(docked)
+                    .children(
+                        docked.map(|docked| {
+                            div().when(replaces_docked, Styled::invisible).child(docked)
+                        }),
+                    )
                     .children(status)
                     .children(failure)
                     .children(edit_line)

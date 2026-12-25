@@ -273,6 +273,36 @@ async fn a_restore_waits_for_a_reader_to_close_its_connection(cx: &mut TestAppCo
     );
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn a_restore_waits_for_an_attached_file_being_read(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    adamantine_config::save(&Config::default()).expect("the config is saved");
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let notes = data_dir.path().join("notes.txt");
+    std::fs::write(&notes, "Notes").expect("the file is written");
+    let mut config = HeldFile::new(adamantine_config::config_path());
+    attach(&mut visual, &[notes]);
+    wait_until(&mut visual, |_| config.has_reader());
+    // A held file can be read once, and what follows reads the config too.
+    std::fs::remove_file(adamantine_config::config_path()).expect("the file is taken away");
+    adamantine_config::save(&Config::default()).expect("the config is saved");
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    run_while_held(&mut visual);
+    let waited = rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some();
+    config.release();
+    wait_for_restore(&view, &mut visual);
+
+    assert!(waited, "the restore ended while the settings were read");
+}
+
 #[gpui::test]
 async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
     cx: &mut TestAppContext,

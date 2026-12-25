@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::attachments::{AttachmentLimits, read_attachment, stored_attachment};
-use adamantine_app::chat::{ChatConnection, ChatContext};
+use adamantine_app::chat::{ChatConnection, ChatContext, ConnectionGuard};
 use adamantine_core::config::FilesConfig;
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -81,9 +81,17 @@ pub(super) fn basename(path: &Path) -> String {
     )
 }
 
-/// The settings `connection` reads now, read on the runtime's blocking pool.
-pub(super) async fn read_context(connection: ChatConnection) -> Result<ChatContext, String> {
-    tokio::task::spawn_blocking(move || connection.read_context())
+/// The settings `connection` reads now, read on the runtime's blocking pool. `reading` is held until
+/// the connection to the database is closed, even once nobody waits for the settings.
+pub(super) async fn read_context(
+    connection: ChatConnection,
+    reading: Option<ConnectionGuard>,
+) -> Result<ChatContext, String> {
+    let read = move || {
+        let _reading = reading;
+        connection.read_context()
+    };
+    tokio::task::spawn_blocking(read)
         .await
         .map_err(|error| error_chain(&error))?
         .map_err(|error| error_chain(&error))
@@ -91,8 +99,12 @@ pub(super) async fn read_context(connection: ChatConnection) -> Result<ChatConte
 
 /// Reads the file at `path` as an attachment under the size and context limits `connection`
 /// reads now, with the connection's tokenizer. Runs inside the GUI's tokio runtime.
-async fn read_file(connection: ChatConnection, path: PathBuf) -> ReadOutcome {
-    let context = read_context(connection).await?;
+async fn read_file(
+    connection: ChatConnection,
+    reading: ConnectionGuard,
+    path: PathBuf,
+) -> ReadOutcome {
+    let context = read_context(connection, Some(reading)).await?;
     let limits = AttachmentLimits {
         per_file_bytes: context.files.per_file_bytes,
         context_tokens: context.context_limit,
@@ -105,8 +117,12 @@ async fn read_file(connection: ChatConnection, path: PathBuf) -> ReadOutcome {
 /// The attachment `file` holds, as a file snapshot stored it, with its count when that is known
 /// and otherwise counted with the connection's tokenizer, under the context limit it reads now
 /// (see [`stored_attachment`]). Runs inside the GUI's tokio runtime.
-async fn keep_stored(connection: ChatConnection, file: AttachedFile) -> ReadOutcome {
-    let context = read_context(connection).await?;
+async fn keep_stored(
+    connection: ChatConnection,
+    reading: ConnectionGuard,
+    file: AttachedFile,
+) -> ReadOutcome {
+    let context = read_context(connection, Some(reading)).await?;
     stored_attachment(
         file.name,
         file.text.to_string(),
@@ -232,7 +248,7 @@ impl ChatView {
         self.start_read(
             session,
             name,
-            read_file(connection, path),
+            read_file(connection, self.in_flight.guard(), path),
             Self::finish_attached_read,
             cx,
         );
@@ -253,7 +269,7 @@ impl ChatView {
             self.start_read(
                 &session,
                 name,
-                keep_stored(connection.clone(), file),
+                keep_stored(connection.clone(), self.in_flight.guard(), file),
                 Self::finish_read,
                 cx,
             );

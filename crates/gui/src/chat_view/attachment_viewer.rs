@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use adamantine_app::chat::ChatConnection;
+use adamantine_app::chat::{ChatConnection, ConnectionGuard};
 use adamantine_core::files::FileSummary;
 use adamantine_core::text::{error_chain, format_size};
 use gpui::{
@@ -369,8 +369,12 @@ impl Render for AttachmentViewer {
 }
 
 /// Counts `text` with the tokenizer `connection` reads now. Runs inside the GUI's tokio runtime.
-async fn count_tokens(connection: ChatConnection, text: Arc<str>) -> Result<usize, String> {
-    let context = read_context(connection).await?;
+async fn count_tokens(
+    connection: ChatConnection,
+    reading: ConnectionGuard,
+    text: Arc<str>,
+) -> Result<usize, String> {
+    let context = read_context(connection, Some(reading)).await?;
     context
         .token_counter
         .count_by_server(&text)
@@ -408,7 +412,8 @@ impl ChatView {
         if count_needed {
             match self.connection.clone() {
                 Some(connection) => {
-                    let counting = count_viewed_tokens(&viewer, connection, text, cx);
+                    let reading = self.in_flight.guard();
+                    let counting = count_viewed_tokens(&viewer, connection, reading, text, cx);
                     viewer.update(cx, |viewer, _| viewer.counting = Some(counting));
                 }
                 None => viewer.update(cx, |viewer, cx| {
@@ -462,11 +467,12 @@ impl ChatView {
 fn count_viewed_tokens(
     viewer: &Entity<AttachmentViewer>,
     connection: ChatConnection,
+    reading: ConnectionGuard,
     text: Arc<str>,
     cx: &mut Context<ChatView>,
 ) -> Task<()> {
     let viewer = viewer.downgrade();
-    let counted = tokio_bridge::spawn(cx, count_tokens(connection, text));
+    let counted = tokio_bridge::spawn(cx, count_tokens(connection, reading, text));
     cx.spawn(async move |_, cx| {
         let outcome = counted
             .await

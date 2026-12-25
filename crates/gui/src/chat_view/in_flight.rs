@@ -1,5 +1,5 @@
 //! Tracks work on the database in flight, so that what must come after it can wait for it to end:
-//! the prompt reads, turns and condensing of the chat, and the window's other reads.
+//! what the chat reads and stores, and the window's other reads.
 
 use std::convert::Infallible;
 

@@ -2307,9 +2307,9 @@ impl ChatView {
         }));
     }
 
-    /// Hands over the prompt reads, turns and condensing begun so far, to be waited for. Condensing
-    /// on its own is stopped first, so that the wait is for the database and not for the model.
-    /// Disconnect first when no further work may open the database.
+    /// Hands over the work on the database begun so far, to be waited for. Condensing on its own is
+    /// stopped first, so that the wait is for the database and not for the model. Disconnect first
+    /// when no further work may open the database.
     pub(crate) fn take_in_flight(&mut self) -> InFlight {
         if let Some(condensing) = &self.open.condensing {
             condensing.stop.stop();

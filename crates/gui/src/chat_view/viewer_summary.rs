@@ -99,9 +99,10 @@ impl SummaryTarget {
 }
 
 /// The summarizer of `connection`'s database, or `None` while condensing is off. Errors with the
-/// reason when the settings cannot be read or the database cannot be opened.
+/// reason when the settings cannot be read or the database cannot be opened. Neither its connection
+/// nor the read of the settings holds a guard, so a loan of the database does not wait for them.
 async fn summarizer(connection: ChatConnection) -> Result<Option<FileSummarizer>, String> {
-    let context = read_context(connection).await?;
+    let context = read_context(connection, None).await?;
     if !context.summarization.enabled {
         return Ok(None);
     }

@@ -23,6 +23,10 @@ use crate::settings_modal::{
 };
 use crate::{theme, tokio_bridge};
 
+const SETTING_NOT_SAVED: &str = "Setting not saved";
+const SETTINGS_NOT_READ: &str = "Could not read the settings";
+const NOT_STARTED: &str = "Not started";
+
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
 /// messages are and whether reasoning starts expanded. The next prompt is shaped by the file as
 /// each turn reads it.
@@ -161,7 +165,7 @@ impl AppView {
                     self.settings_load_error = Some(message);
                     self.connect_chat(cx);
                 } else {
-                    self.show_settings_error(message, cx);
+                    self.show_settings_error(SETTINGS_NOT_READ, message, window, cx);
                 }
             }
         }
@@ -260,19 +264,19 @@ impl AppView {
         });
     }
 
-    /// Drops what the sidebar says for Settings, which is out of date once Settings is open
-    /// again or a write of the settings succeeds.
-    fn clear_settings_error(&self, cx: &mut Context<Self>) {
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.clear_settings_error(cx));
-    }
-
-    pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Says `message` in the open Settings, or once Settings is closed in the toast of
+    /// [`feedback::settings_failed`], under `title`. That toast is out of date, and so withdrawn,
+    /// once Settings is open again or a write of the settings succeeds.
+    pub(super) fn show_settings_error(
+        &mut self,
+        title: &'static str,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.settings_modal() {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
-            None => self
-                .sidebar
-                .update(cx, |sidebar, cx| sidebar.fail_from_settings(message, cx)),
+            None => feedback::settings_failed(title, message).show(window, cx),
         }
     }
 
@@ -328,12 +332,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
         let Some(write) = self.settings_write(changes.clone(), cx) else {
-            self.show_settings_error(DATABASE_CLOSED.to_owned(), cx);
-            then(self, Err(anyhow!(DATABASE_CLOSED)), window, cx);
+            let error = anyhow!(DATABASE_CLOSED);
+            let report = unsaved_report(&asked, &error);
+            self.show_settings_error(SETTING_NOT_SAVED, report, window, cx);
+            then(self, Err(error), window, cx);
             return;
         };
-        let asked: Vec<_> = changes.iter().map(SettingChange::field).collect();
         let (previous, refusals) = self
             .settings
             .update(cx, |settings, cx| settings.ask(changes, cx));
@@ -391,13 +397,12 @@ impl AppView {
         }
         self.show_changed_settings(&previous, window, cx);
         match &outcome {
-            Ok(()) => self.clear_settings_error(cx),
+            Ok(()) => feedback::Toast::withdraw(feedback::SETTINGS_FAILED, window, cx),
             Err(error) => {
                 tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
                 if self.settings_modal().is_none() {
                     let report = unsaved_report(asked, error);
-                    self.sidebar
-                        .update(cx, |sidebar, cx| sidebar.fail_unsaved_setting(report, cx));
+                    feedback::settings_failed(SETTING_NOT_SAVED, report).show(window, cx);
                 }
             }
         }
@@ -432,7 +437,10 @@ impl AppView {
                             view.open_settings(section, window, cx);
                         }
                     }
-                    Err(error) => view.show_settings_error(error_chain(error.as_ref()), cx),
+                    Err(error) => {
+                        let message = error_chain(error.as_ref());
+                        view.show_settings_error(SETTINGS_NOT_READ, message, window, cx);
+                    }
                 },
                 cx,
             );
@@ -469,7 +477,7 @@ impl AppView {
         );
         let shown = Modal::Settings(modal.clone());
         self.open_modal(shown, &returns_focus, events, window, cx);
-        self.clear_settings_error(cx);
+        feedback::Toast::withdraw(feedback::SETTINGS_FAILED, window, cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);
@@ -525,14 +533,15 @@ impl AppView {
         }
     }
 
-    /// Saves what was typed into a field of `modal` and not yet committed, which goes with it.
+    /// Saves what was typed into a field of `modal` and is not on its way to the file, which goes
+    /// with it.
     pub(super) fn save_typed_settings(
         &mut self,
         modal: &Entity<SettingsModal>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changes = modal.read(cx).uncommitted_changes(cx);
+        let changes = modal.read(cx).changes_to_ask_for(cx);
         if !changes.is_empty() {
             self.apply_settings(changes, |_, _, _, _| {}, window, cx);
         }
@@ -556,7 +565,7 @@ impl AppView {
     /// committed its text by being left. Runs `then` once everything is written, along with every
     /// change asked for before. When the file cannot be written, or a setting that the action of
     /// `row` reads is refused, `then` does not run, and `row` says why: the field with the
-    /// reason may be in another section. A closed Settings leaves it to the sidebar.
+    /// reason may be in another section. A closed Settings leaves it to a toast.
     fn commit_typed_inputs(
         &mut self,
         row: Row,
@@ -579,12 +588,15 @@ impl AppView {
                 let Some(reason) = blocked else {
                     return then(view, window, cx);
                 };
-                let message = format!("Not started: {reason}");
                 match view.settings_modal() {
                     Some(modal) => {
+                        let message = format!("{NOT_STARTED}: {reason}");
                         modal.update(cx, |modal, cx| modal.refuse_action(row, message, cx));
                     }
-                    None => view.show_settings_error(message, cx),
+                    None => {
+                        let report = format!("{}: {reason}", row.title());
+                        feedback::settings_failed(NOT_STARTED, report).show(window, cx);
+                    }
                 }
             },
             window,

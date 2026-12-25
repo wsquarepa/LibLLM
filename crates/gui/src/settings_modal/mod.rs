@@ -1317,6 +1317,17 @@ impl SettingsModal {
             .collect()
     }
 
+    /// The changes of [`Self::uncommitted_changes`] that no write under way makes already. The
+    /// answer to such a write says what became of its texts, also those it will refuse.
+    pub(crate) fn changes_to_ask_for(&self, cx: &App) -> Vec<SettingChange> {
+        let settings = self.settings.read(cx);
+        let left = self.texts.iter().filter(|entry| {
+            entry.typed || entry.refusal.is_some() && !settings.is_asked(entry.setting.name())
+        });
+        left.map(|entry| entry.setting.change(entry.text(cx)))
+            .collect()
+    }
+
     /// Whether an input holds text typed since its text was last asked to be saved.
     pub(crate) fn holds_uncommitted_text(&self) -> bool {
         self.texts.iter().any(|entry| entry.typed)

@@ -116,6 +116,7 @@ pub(crate) fn configure(cx: &mut App) {
 
 pub(super) const THEMES_NOT_LOADED: &str = "themes-not-loaded";
 pub(super) const THEME_FALLBACK: &str = "theme-fallback";
+pub(super) const SETTINGS_FAILED: &str = "settings-failed";
 const WAIT_FOR_THE_SCREEN: &str = "wait-for-the-screen";
 const BACKUP_INDEX_UNAVAILABLE_NAME: &str = "backup-index-unavailable";
 
@@ -405,6 +406,12 @@ pub(crate) fn failure(
     cx: &mut App,
 ) {
     Toast::reported(Level::Error, title, report).show(window, cx);
+}
+
+/// The toast for something Settings asked for that failed once Settings was closed. The next such
+/// failure takes its place.
+pub(super) fn settings_failed(title: &'static str, report: impl Into<SharedString>) -> Toast {
+    Toast::reported(Level::Error, title, report).id(SETTINGS_FAILED)
 }
 
 /// The toast action that reveals `path` in the platform's file manager.

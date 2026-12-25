@@ -350,7 +350,7 @@ impl AppView {
         self.write(
             TemplateWrite::Forget,
             |db| server_template::forget_dismissals(db),
-            |view, outcome, _, cx| match outcome {
+            |view, outcome, window, cx| match outcome {
                 Ok(_) => {
                     if let Some(modal) = view.settings_modal() {
                         modal.update(cx, |modal, cx| modal.show_dismissed_templates(0, cx));
@@ -359,7 +359,12 @@ impl AppView {
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");
-                    view.show_settings_error(error_chain(error.as_ref()), cx);
+                    view.show_settings_error(
+                        "Could not forget the dismissed templates",
+                        error_chain(error.as_ref()),
+                        window,
+                        cx,
+                    );
                 }
             },
             cx,

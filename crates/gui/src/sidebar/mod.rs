@@ -31,7 +31,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 use self::footer::UpdateOffer;
 use self::message_hits::MessageSearch;
 use crate::confirm;
-use crate::feedback_line::{FeedbackLine, Tone, feedback_line, kept_line, summed_up_line};
+use crate::feedback_line::{FeedbackLine, Tone, feedback_line, kept_line};
 use crate::keyboard::{CursorDirection, NextItem, PreviousItem, SIDEBAR_CONTEXT, cursor_step};
 use crate::library::NewItem;
 use crate::panes::{SIDEBAR_HEADING, SIDEBAR_SELECTOR};
@@ -44,7 +44,6 @@ const SECTION_GAP: Pixels = px(8.);
 const SESSION_ROW_GAP: Pixels = px(2.);
 
 const ERROR_SELECTOR: &str = "sidebar-error";
-const UNSAVED_SETTING: &str = "Setting not saved";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const SEARCH_TOOLTIP_SELECTOR: &str = "sidebar-search-tooltip";
 /// The queries the search field's tooltip shows. A filter finds nothing without a word beside it.
@@ -156,22 +155,6 @@ struct Renaming {
     _typed: Subscription,
 }
 
-/// What the line below the session list says, and which part of the app said it.
-struct Failure {
-    report: SharedString,
-    origin: Origin,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// A request made here or in the window, such as a rename.
-    Request,
-    /// Settings, after it was closed.
-    Settings,
-    /// A write of a setting, after Settings was closed.
-    UnsavedSetting,
-}
-
 pub struct Sidebar {
     sessions: Vec<SessionSummary>,
     pictures: HashMap<CharacterId, Arc<Image>>,
@@ -180,7 +163,8 @@ pub struct Sidebar {
     row_menu: Entity<RowMenu>,
     /// The session the row menu was last opened for.
     menu_row: Option<String>,
-    error: Option<Failure>,
+    /// Why the last request failed.
+    error: Option<SharedString>,
     search: Entity<InputState>,
     /// What the search field holds. A session shows when its name has it, ignoring case.
     query: String,
@@ -195,21 +179,8 @@ pub struct Sidebar {
     _rows_changed: Subscription,
 }
 
-fn error_line(failure: &Failure) -> FeedbackLine {
-    let report = failure.report.clone();
-    match failure.origin {
-        Origin::Request | Origin::Settings => {
-            feedback_line(ERROR_SELECTOR, "Sessions", report, Tone::Failed)
-        }
-        // Short enough to show whole; the setting and the reason are under Details.
-        Origin::UnsavedSetting => summed_up_line(
-            ERROR_SELECTOR,
-            UNSAVED_SETTING,
-            UNSAVED_SETTING.into(),
-            report,
-            Tone::Failed,
-        ),
-    }
+fn error_line(report: SharedString) -> FeedbackLine {
+    feedback_line(ERROR_SELECTOR, "Sessions", report, Tone::Failed)
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -386,7 +357,7 @@ impl Sidebar {
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.as_ref().map(|failure| failure.report.as_ref())
+        self.error.as_deref()
     }
 
     /// Replaces the listed sessions and which one is open. A rename of a session that is no
@@ -435,33 +406,7 @@ impl Sidebar {
 
     /// Shows why the last request failed.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.show_failure(message.into(), Origin::Request, cx);
-    }
-
-    /// Shows why something Settings did failed, once it has been closed.
-    pub(crate) fn fail_from_settings(&mut self, message: String, cx: &mut Context<Self>) {
-        self.show_failure(message.into(), Origin::Settings, cx);
-    }
-
-    /// Says that a setting was not saved, once Settings has been closed, with `report` naming
-    /// the setting and the reason.
-    pub(crate) fn fail_unsaved_setting(&mut self, report: String, cx: &mut Context<Self>) {
-        self.show_failure(report.into(), Origin::UnsavedSetting, cx);
-    }
-
-    /// Drops what Settings had the line say. What a request said stays.
-    pub(crate) fn clear_settings_error(&mut self, cx: &mut Context<Self>) {
-        if self
-            .error
-            .take_if(|failure| failure.origin != Origin::Request)
-            .is_some()
-        {
-            cx.notify();
-        }
-    }
-
-    fn show_failure(&mut self, report: SharedString, origin: Origin, cx: &mut Context<Self>) {
-        self.error = Some(Failure { report, origin });
+        self.error = Some(message.into());
         cx.notify();
     }
 
@@ -733,7 +678,7 @@ impl Render for Sidebar {
                     .flex_1()
                     .min_h_0()
                     .child(self.chat_list(cx))
-                    .child(kept_line(self.error.as_ref().map(error_line))),
+                    .child(kept_line(self.error.clone().map(error_line))),
             )
             .child(self.footer(cx))
     }

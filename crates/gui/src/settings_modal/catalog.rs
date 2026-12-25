@@ -138,7 +138,7 @@ pub enum Row {
 }
 
 impl Row {
-    pub(super) fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Row::SendWithEnter => "Send with Enter",
             Row::ShowThinking => "Show thinking by default",

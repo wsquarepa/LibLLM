@@ -1,6 +1,9 @@
 //! The Settings dialog: its sections and search, general settings, the connection and
 //! authentication.
 
+use std::cell::RefCell;
+use std::time::Duration;
+
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::probes::ConnectionReport;
 use adamantine_app::settings::{Environment, NumberSetting, PromptKind, SettingChange};
@@ -13,7 +16,9 @@ use adamantine_core::preset::{
     InstructPreset, OFF_REASONING_PRESET_ID, builtin_instruct_presets,
 };
 use adamantine_core::session::Role;
-use adamantine_gui::app_view::{ATTACH_FILES_KEYS, AppView, FeedbackText, OPEN_SETTINGS_KEYS};
+use adamantine_gui::app_view::{
+    ATTACH_FILES_KEYS, AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText, OPEN_SETTINGS_KEYS,
+};
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -3313,31 +3318,78 @@ async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut 
         assert!(held.release());
         settle_stored_work(&mut visual);
 
-        let (error, says) = if reopened {
+        assert_eq!(sidebar_error(&view, &visual), None);
+        if reopened {
             assert_eq!(refusal(&view, &visual, Row::ApiUrl), None);
-            (
-                settings_error(&view, &visual),
-                "Not saved: API URL must start",
-            )
-        } else {
-            (sidebar_error(&view, &visual), "API URL must start")
-        };
-        let error = error.expect("the refusal is reported");
-        assert!(error.starts_with(says), "{error}");
+            let error = settings_error(&view, &visual).expect("the refusal is reported");
+            assert!(
+                error.starts_with("Not saved: API URL must start"),
+                "{error}"
+            );
+        }
+        assert_eq!(toast_count(&mut visual), usize::from(!reopened));
     }
 
-    click(&mut visual, "sidebar-error-details");
-    assert_report_text(&shown, "Setting not saved", &["API URL must start"]);
-    keys(&mut visual, "escape");
+    let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
+    assert!(report.starts_with("API URL must start"), "{report}");
 
     open_settings_at(&mut visual, Section::Connection);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+/// What the Details of the only toast say, which is the last one shown and called `title`.
+fn report_of_the_toast(
+    visual: &mut VisualTestContext,
+    shown: &RefCell<Vec<FeedbackText>>,
+    title: &'static str,
+) -> String {
+    assert_eq!(toast_count(visual), 1);
+    assert_toast_text(shown, title);
+    advance_feedback_clock(visual, Duration::from_secs(1));
+    click(visual, FEEDBACK_DETAILS_SELECTOR);
+    let Some(FeedbackText::Report {
+        title: reported,
+        body,
+    }) = shown.borrow_mut().pop()
+    else {
+        panic!("Details shows a report");
+    };
+    assert_eq!(reported, title);
+    keys(visual, "escape");
+    body.to_string()
+}
+
+#[gpui::test]
+async fn an_action_not_started_after_settings_closed_is_reported_under_that_title(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let held = HeldConfigWrite::new();
+    let days = number_selector(NumberSetting::KeepAllDays);
+    type_without_leaving(&mut visual, days, "many");
+    click_unsettled(&mut visual, BACK_UP_NOW_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+
+    assert!(held.release());
+    settle_stored_work(&mut visual);
 
     assert_eq!(sidebar_error(&view, &visual), None);
+    let report = report_of_the_toast(&mut visual, &shown, "Not started");
+    assert!(
+        report.starts_with("Back up now: Keep all (days) must be "),
+        "{report}"
+    );
 }
 
 #[gpui::test]
 async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::Connection);
     type_unsettled(
@@ -3350,13 +3402,15 @@ async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &m
     press_unsettled(&mut visual, "escape");
     settle_stored_work(&mut visual);
 
-    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert_eq!(sidebar_error(&view, &visual), None);
+    let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
     assert!(report.starts_with("API URL: failed to parse "), "{report}");
 }
 
 #[gpui::test]
 async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::DataSecurity);
     let held = HeldConfigWrite::new();
@@ -3367,7 +3421,8 @@ async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppCo
     assert!(held.release());
     settle_stored_work(&mut visual);
 
-    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert_eq!(sidebar_error(&view, &visual), None);
+    let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
     assert!(
         report.starts_with("Automatic backups: failed to parse "),
         "{report}"
@@ -3375,24 +3430,30 @@ async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_later_write_that_succeeds_clears_the_setting_not_saved_line(cx: &mut TestAppContext) {
+async fn a_later_write_that_succeeds_withdraws_the_setting_not_saved_toast(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::Connection);
     let held = HeldConfigWrite::new();
     type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
-    press_unsettled(&mut visual, "tab");
-    type_unsettled(
-        &mut visual,
-        Field::ApiUrl.selector(),
-        "http://localhost:8080",
-    );
     press_unsettled(&mut visual, "escape");
-
     assert!(held.release());
     settle_stored_work(&mut visual);
+    assert_eq!(toast_count(&mut visual), 1);
+    assert_toast_text(&shown, "Setting not saved");
 
-    assert_eq!(sidebar_error(&view, &visual), None);
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change_setting(SettingChange::Theme(ThemeChoice::Dark), window, cx);
+        });
+    });
+    settle_stored_work(&mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    assert_eq!(toast_count(&mut visual), 0);
 }
 
 #[gpui::test]

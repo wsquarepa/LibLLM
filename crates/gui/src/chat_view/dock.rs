@@ -47,7 +47,7 @@ const PROBLEM_LINES: f32 = 3.5;
 
 const ROLE_BANNER_TITLE: &str = "Check this session's roles";
 const CHARACTER_DELETED: &str = "This session's character was deleted.";
-const CHOOSE_CHARACTER_LABEL: &str = "Choose a character\u{2026}";
+pub(super) const CHOOSE_CHARACTER_LABEL: &str = "Choose a character\u{2026}";
 const REVIEW_ROLES_LABEL: &str = "Review roles";
 const DISMISS_LABEL: &str = "Dismiss banner";
 const RETRY_LABEL: &str = "Retry";

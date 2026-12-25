@@ -132,8 +132,9 @@ pub const MESSAGE_COLUMN_SELECTOR: &str = "chat-message-column";
 /// Names the dock under the messages, which has the message column's bounds.
 pub const DOCK_SELECTOR: &str = "chat-dock";
 pub const DRAFT_SELECTOR: &str = "chat-draft";
-/// Names the line shown in place of the messages while no session is open.
+/// The start screen headline.
 pub const NO_SESSION_SELECTOR: &str = "chat-no-session";
+pub const START_CHARACTER_SELECTOR: &str = "start-choose-character";
 /// Names the empty composer's text.
 pub const PLACEHOLDER_SELECTOR: &str = "composer-placeholder";
 pub const COMPOSER_SELECTOR: &str = "chat-composer";
@@ -291,7 +292,7 @@ pub fn branch_indicator_selector(index: usize) -> String {
 pub(crate) const COUNT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often the line over the composer counts another second of a reply.
 const STATUS_TICK: Duration = Duration::from_secs(1);
-const NO_SESSION: &str = "Type a message to start a new session.";
+const NO_SESSION: &str = "What should we chat about today?";
 /// What is docked under the messages is this far in from the pane's sides and its bottom.
 const DOCK_PADDING_X: Pixels = px(16.);
 const DOCK_PADDING_BOTTOM: Pixels = px(12.);
@@ -444,8 +445,10 @@ pub enum ChatViewEvent {
     /// The user saved an edit made in its row, or a reply that could not be stored. The owner
     /// stores it, tells the chat what came of it, and shows the session again.
     Save(Save),
-    /// `/clear` was submitted from the composer. The owner opens a new, empty session.
+    /// `/clear` returns to the start screen.
     NewSession,
+    /// Open the wizard from the start screen.
+    ChooseCharacter,
     /// The composer submitted a Macro invocation for the owner to expand.
     RunMacro(String),
     /// The command drawer's "New macro…" row was taken. The owner opens Library › Macros at a
@@ -886,6 +889,7 @@ pub struct ChatView {
     /// The user message the composer holds for editing, and the draft it set aside.
     composer_edit: Option<ComposerEdit>,
     composer: Entity<TextareaState>,
+    composer_max_rows: usize,
     /// Whether Enter sends what is composed. Otherwise Shift+Enter does, and Enter adds a line.
     send_with_enter: bool,
     /// How much of the pane the message column and the dock take.
@@ -918,6 +922,11 @@ pub struct ChatView {
     /// Whether the owner may be about to open a session, which a message then waits for rather
     /// than start another.
     opening: bool,
+    /// Until the first listing succeeds or fails, neither composer position is known.
+    listing_received: bool,
+    /// Whether the chat ever had a connection. Losing it for a while, as during a restore, leaves
+    /// the start screen where it is.
+    was_connected: bool,
     /// The turns, and the database reads of counts, which go on after their task is dropped.
     in_flight: InFlight,
     /// Whether files dragged from the platform are over the composer, where a drop attaches
@@ -995,6 +1004,7 @@ impl ChatView {
             unsent: BTreeMap::new(),
             close_refused_for: Vec::new(),
             composer,
+            composer_max_rows: COMPOSER_MAX_ROWS,
             send_with_enter: true,
             chat_width: ChatWidth::default(),
             action_focus: cx.focus_handle(),
@@ -1008,6 +1018,8 @@ impl ChatView {
             path_writes: 0,
             branch_moved: false,
             opening: false,
+            listing_received: false,
+            was_connected: false,
             in_flight: InFlight::new(),
             file_drag_over_composer: false,
             paste_offer: None,
@@ -1313,6 +1325,7 @@ impl ChatView {
 
     /// Where replies are requested from. Without one nothing can be sent.
     pub fn connect(&mut self, connection: Option<ChatConnection>, cx: &mut Context<Self>) {
+        self.was_connected |= connection.is_some();
         self.connection = connection;
         self.unavailable = None;
         self.recount_prompt(cx);
@@ -1351,6 +1364,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.listing_received = true;
         self.chips.update(cx, |chips, cx| {
             chips.show_session(
                 shown.is_some(),
@@ -1447,6 +1461,7 @@ impl ChatView {
     /// Stops waiting for the owner to show what a generation stored, because the owner could not
     /// read it, and starts a request queued behind the generation.
     pub fn reload_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.listing_received = true;
         self.branch_moved = false;
         self.close_stored_edit(window, cx);
         if let Some(asked) = self.reloaded() {
@@ -2382,26 +2397,18 @@ impl ChatView {
         }
     }
 
-    /// What to do where no session is open, in place of its messages, while it can be done.
-    fn no_session_line(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        (self.open.session.is_none() && self.takes_messages(cx)).then(|| {
-            v_flex()
-                .id(NO_SESSION_SELECTOR)
-                .debug_selector(|| NO_SESSION_SELECTOR.to_owned())
-                .role(gpui::Role::Label)
-                .aria_label(NO_SESSION)
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(NO_SESSION)
-        })
+    /// Whether no session is open in a chat that could take a message. One that never could says
+    /// why over the composer at the bottom.
+    fn on_start_screen(&self) -> bool {
+        self.open.session.is_none() && self.was_connected
     }
 }
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.listing_received {
+            return v_flex().size_full();
+        }
         if !cx.has_active_drag() {
             self.file_drag_over_composer = false;
         }
@@ -2488,7 +2495,11 @@ impl Render for ChatView {
             .child(list)
             .child(rail_watcher)
             .children(rail)
-            .children(self.no_session_line(cx));
+            .when(self.on_start_screen(), |list| {
+                list.flex_none()
+                    .h(gpui::relative(0.5))
+                    .mb(-composer::empty_card_height() / 2.)
+            });
 
         let unavailable = self.unavailable.clone().map(|reason| {
             div().pb_2().child(

@@ -201,7 +201,7 @@ async fn with_no_session_open_there_are_no_chips_and_the_composer_keeps_its_heig
         draw_again(&mut visual);
         let around = |visual: &mut VisualTestContext| {
             [COMPOSER_CARD_SELECTOR, SEND_SELECTOR, SEND_HINT_SELECTOR]
-                .map(|selector| bounds_of(visual, selector))
+                .map(|selector| bounds_of(visual, selector).size)
         };
         let empty = around(&mut visual);
 

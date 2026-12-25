@@ -393,6 +393,7 @@ impl AppView {
                     }
                 }
                 ChatViewEvent::NewSession => view.open_new_session(window, cx),
+                ChatViewEvent::ChooseCharacter => view.open_new_chat(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
                 ChatViewEvent::Template(action) => {

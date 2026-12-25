@@ -834,6 +834,12 @@ async fn before_the_macros_are_read_the_drawer_says_so_and_then_lists_them(
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    // Give the chat its empty listing before the independent macro read can finish.
+    visual.update(|window, cx| {
+        let chat = view.read(cx).chat().clone();
+        chat.update(cx, |chat, cx| chat.show(None, window, cx));
+        window.draw(cx).clear(cx);
+    });
     visual.write_to_clipboard(ClipboardItem::new_string("/macro ".to_owned()));
     press_before_any_read_answers(&mut visual, PASTE_KEYS);
 

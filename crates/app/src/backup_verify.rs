@@ -15,6 +15,7 @@ use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain,
 };
 use adamantine_core::crypto::CryptoError;
+use adamantine_core::text::error_chain;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -54,28 +55,39 @@ pub struct VerifyFinding {
     pub taken: String,
     /// The name of the point's file.
     pub filename: String,
-    /// What is wrong, with the hashes and causes that a log takes.
+    /// What is wrong, with the hashes that the report may leave out.
     pub problem: VerifyProblem,
 }
 
 impl VerifyFinding {
     /// `The backup point from 2026-12-24 19:23 is damaged: <file>`: what the finding means for
-    /// the point, without the hashes and causes of [`Self::problem`].
-    fn line(&self) -> String {
-        let state = match &self.problem {
+    /// the point. A point that cannot be restored names the remedy where it is Rebuild index or
+    /// another passkey, and has the whole cause on a second line. A damaged one leaves out the
+    /// hashes, which the log of [`Self::problem`] keeps.
+    fn report_lines(&self) -> String {
+        let line = |state: &str| {
+            format!(
+                "The backup point from {} {state}: {}",
+                self.taken, self.filename
+            )
+        };
+        let unrestorable = match &self.problem {
             VerifyProblem::Point(
                 VerifyError::FileHashMismatch { .. } | VerifyError::PlaintextHashMismatch { .. },
-            ) => "is damaged",
-            VerifyProblem::Point(VerifyError::MissingFile { .. }) => "is missing its file",
-            VerifyProblem::Point(
-                VerifyError::HashFile { .. } | VerifyError::Replay { .. } | VerifyError::Passkey(_),
-            )
-            | VerifyProblem::Chain(_) => "cannot be restored",
+            ) => return line("is damaged"),
+            VerifyProblem::Point(VerifyError::MissingFile { .. }) => {
+                return line("is missing its file");
+            }
+            // The point is in the index, so this is about the base it needs.
+            VerifyProblem::Chain(_) => "cannot be restored until you run Rebuild index",
+            VerifyProblem::Point(VerifyError::Passkey(_)) => {
+                "cannot be restored without the passkey it was made with"
+            }
+            VerifyProblem::Point(VerifyError::HashFile { .. } | VerifyError::Replay { .. }) => {
+                "cannot be restored"
+            }
         };
-        format!(
-            "The backup point from {} {state}: {}",
-            self.taken, self.filename
-        )
+        format!("{}\n  {}", line(unrestorable), error_chain(&self.problem))
     }
 }
 
@@ -120,7 +132,8 @@ impl VerifyReport {
     /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05,
     /// Earlier passkey (1a2b3c4d): not checked in full, which needs the passkey it was made
     /// with") and every error (`The backup point from 2026-11-30 11:05 is damaged: <file>`), one
-    /// per line.
+    /// per line. The error of a point that cannot be restored has its cause on the line below,
+    /// indented.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
             .chain(self.not_replayed.iter().map(|root| {
@@ -130,7 +143,7 @@ impl VerifyReport {
                     root.key_status_label()
                 )
             }))
-            .chain(self.errors.iter().map(VerifyFinding::line))
+            .chain(self.errors.iter().map(VerifyFinding::report_lines))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -475,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_and_a_broken_chain_are_named_by_date_and_file() {
+    fn a_missing_file_and_a_missing_base_are_named_by_date_and_file() {
         let dir = plaintext_points(2);
         let index_path = dir.path().join("backups/index.json");
         let mut index = load_index(&index_path).expect("index reads");
@@ -500,15 +513,76 @@ mod tests {
                 index.entries[at].filename
             )
         };
+        let cause = format!(
+            "  the full backup gone that {} needs is not in the backup index; rebuild the index",
+            index.entries[1].id
+        );
         let details = report.details();
         let lines: Vec<&str> = details.lines().skip(1).collect();
         assert_eq!(
             lines,
             [
                 line(0, "is missing its file"),
-                line(1, "cannot be restored")
+                line(1, "cannot be restored until you run Rebuild index"),
+                cause
             ]
         );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_keeps_its_cause_in_the_report() {
+        let dir = plaintext_points(1);
+        let index = load_index(&dir.path().join("backups/index.json")).expect("index reads");
+        let file = dir.path().join("backups").join(&index.entries[0].filename);
+        std::fs::remove_file(&file).expect("the file is removed");
+        // A directory in its place exists and cannot be read.
+        std::fs::create_dir(&file).expect("a directory takes its place");
+
+        let report = verify_backups(
+            dir.path(),
+            None,
+            VerifyScope::Files,
+            &OperationProgress::default(),
+        )
+        .expect("verified");
+
+        let details = report.details();
+        let lines: Vec<&str> = details.lines().skip(1).collect();
+        let [line, cause] = lines.as_slice() else {
+            panic!("a line and its cause: {details}");
+        };
+        assert!(line.contains(" cannot be restored: "), "{line}");
+        assert!(cause.contains("could not be read: "), "{cause}");
+        assert!(cause.contains(&file.display().to_string()), "{cause}");
+    }
+
+    #[test]
+    fn a_chain_of_another_passkey_is_said_to_need_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (keys, diff) = current_and_archived_chain(dir.path());
+
+        let report = check_archived_chain(
+            dir.path(),
+            Some(&keys),
+            &diff,
+            &keys,
+            &OperationProgress::default(),
+        )
+        .expect("checked");
+
+        let details = report.details();
+        let lines: Vec<&str> = details.lines().skip(1).collect();
+        assert_eq!(lines.len(), 4, "{details}");
+        for pair in lines.chunks(2) {
+            assert!(
+                pair[0].contains(" cannot be restored without the passkey it was made with: "),
+                "{details}"
+            );
+            assert!(
+                pair[1].starts_with("  the passkey given is not the one backup "),
+                "{details}"
+            );
+        }
     }
 
     #[test]

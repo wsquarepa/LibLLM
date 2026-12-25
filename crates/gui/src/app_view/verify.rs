@@ -170,7 +170,7 @@ impl AppView {
                     cancelled = report.cancelled,
                     "app_view.verify"
                 );
-                // The report on screen leaves out the hashes and causes, so the log keeps them.
+                // The report on screen can leave out the hashes and causes, so the log keeps them.
                 for finding in &report.errors {
                     tracing::warn!(
                         error = %error_chain(&finding.problem),

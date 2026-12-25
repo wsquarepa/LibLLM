@@ -181,7 +181,7 @@ _Avoid_: biometric lock, app lock
 The exclusive lock a process holds on a data directory while it may write to it. The desktop app holds it for its lifetime.
 
 **Backup point**:
-One entry in the backup set: a base holding the whole database, or a diff against the base before it, which the app calls "Full" and "Changes". Taken on close, hourly when the database changed, before a risky operation, or on demand.
+One entry in the backup set: a base holding the whole database, or a diff against the base before it, which the app calls "Full" and "Changes". Taken on close and hourly when the database changed since the newest point, before a risky operation, or on demand.
 _Avoid_: snapshot
 
 **Chain**:

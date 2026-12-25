@@ -1,6 +1,7 @@
-//! A row of removable text chips above a field that adds the next one: how a list of short texts,
-//! such as an entry's keys, is edited. The host draws the field's visible label. The chip row keeps
-//! its height while it is empty, so the first chip moves nothing.
+//! A field that adds removable text chips, in a row under it: how a list of short texts, such as
+//! an entry's keys, is edited. The host draws the field's visible label. The chip row keeps its
+//! height while it is empty, so the first chip moves nothing and the empty row reads as the space
+//! before what follows.
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
@@ -31,7 +32,8 @@ struct Chip {
 }
 
 pub(crate) struct ChipField {
-    /// What one chip is, as in "Key": a chip announces "Key pier, remove with Delete".
+    /// What one chip is, as in "Key": a chip announces "Key pier, remove with Delete", and only
+    /// "Key pier" while the field is disabled.
     noun: &'static str,
     label: &'static str,
     selectors: ChipSelectors,
@@ -111,7 +113,12 @@ impl ChipField {
     }
 
     fn chip_label(&self, chip: &Chip) -> String {
-        format!("{} {}, remove with Delete", self.noun, chip.text)
+        let name = format!("{} {}", self.noun, chip.text);
+        if self.disabled {
+            name
+        } else {
+            format!("{name}, remove with Delete")
+        }
     }
 
     /// The text typed and not yet made a chip.
@@ -205,18 +212,18 @@ impl Render for ChipField {
         v_flex()
             .gap_1()
             .child(
+                div().debug_selector(move || input.to_owned()).child(
+                    Input::new(&self.input)
+                        .aria_label(self.label)
+                        .disabled(self.disabled),
+                ),
+            )
+            .child(
                 h_flex().flex_wrap().gap_1().min_h(CHIP_HEIGHT).children(
                     self.chips
                         .iter()
                         .enumerate()
                         .map(|(index, chip)| self.render_chip(index, chip, cx)),
-                ),
-            )
-            .child(
-                div().debug_selector(move || input.to_owned()).child(
-                    Input::new(&self.input)
-                        .aria_label(self.label)
-                        .disabled(self.disabled),
                 ),
             )
     }

@@ -1251,7 +1251,23 @@ async fn secondary_keys_are_disabled_while_selective_is_off_and_keep_their_keys(
     type_into(&mut visual, ENTRY_SECONDARY_KEYS_SELECTOR, "ships");
     assert_eq!(secondary(&view, &visual), ["ships"]);
 
+    let announced_keys = |visual: &mut VisualTestContext| {
+        list_item_labels(visual)
+            .into_iter()
+            .filter(|label| label.starts_with("Key ships"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        announced_keys(&mut visual),
+        ["Key ships, remove with Delete"]
+    );
+
     click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
+    assert_eq!(
+        announced_keys(&mut visual),
+        ["Key ships"],
+        "a disabled chip promises no key"
+    );
     let chip = "world-book-entry-secondary-key-0";
     let remove = bounds_of(&mut visual, chip);
     click_at(
@@ -1321,6 +1337,108 @@ async fn selective_and_the_first_and_last_key_move_nothing_in_the_smallest_or_a_
         assert_eq!(places(&mut visual), before, "{window:?}: last keys removed");
         click(&mut visual, ENTRY_SELECTIVE_SELECTOR);
         assert_eq!(places(&mut visual), before, "{window:?}: Selective off");
+    }
+}
+
+/// The names of the list items assistive technology is told of.
+fn list_item_labels(visual: &mut VisualTestContext) -> Vec<String> {
+    visual.simulate_accessibility_activation();
+    draw_again(visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the window has an accessibility tree");
+    let tree: serde_json::Value = serde_json::from_str(&tree).expect("the tree is JSON");
+    let nodes = tree["nodes"].as_object().expect("the tree has nodes");
+    nodes
+        .values()
+        .map(|node| &node["aria"])
+        .filter(|aria| aria["role"] == "ListItem")
+        .filter_map(|aria| aria["label"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[gpui::test]
+async fn the_chips_stand_under_their_box_and_tab_reaches_them_after_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+
+    let input = bounds_of(&mut visual, ENTRY_KEYS_SELECTOR);
+    let chip = bounds_of(&mut visual, leak(key_chip_selector(0)));
+    assert!(chip.top() >= input.bottom(), "{chip:?} under {input:?}");
+
+    click(&mut visual, ENTRY_KEYS_SELECTOR);
+    press(&mut visual, "tab");
+    press(&mut visual, "delete");
+
+    assert_eq!(editor_entries(&view, &visual)[0].keys, ["docks"]);
+}
+
+#[gpui::test]
+async fn the_hint_and_the_number_errors_each_keep_their_own_place(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    // The entry with no key, which the hint speaks of.
+    select_entry(&mut visual, 2);
+    click(&mut visual, ENTRY_TITLE_SELECTOR);
+    // Measured from the Depth field, as typing lower down scrolls the form.
+    let under_depth = |visual: &mut VisualTestContext, selector| {
+        bounds_of(visual, selector).origin - bounds_of(visual, ENTRY_DEPTH_SELECTOR).origin
+    };
+
+    // Brings a control of the form to the middle of the smallest window, where a click reaches it.
+    let show = |visual: &mut VisualTestContext, selector| {
+        let field = bounds_of(visual, ENTRY_DEPTH_SELECTOR).center();
+        let position = point(field.x, px(MIN_WINDOW_HEIGHT / 2.));
+        let by = position.y - bounds_of(visual, selector).center().y;
+        visual.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), by)),
+            ..ScrollEvent::default()
+        });
+        draw_again(visual);
+    };
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        show(&mut visual, ENTRY_DEPTH_SELECTOR);
+        type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "4");
+        type_into(&mut visual, ENTRY_ORDER_SELECTOR, "first");
+        assert_eq!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR), None);
+        let order = under_depth(&mut visual, ENTRY_ORDER_ERROR_SELECTOR);
+
+        type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "-1");
+        assert!(rendered(&mut visual, ENTRY_DEPTH_ERROR_SELECTOR).is_some());
+        assert_eq!(
+            under_depth(&mut visual, ENTRY_ORDER_ERROR_SELECTOR),
+            order,
+            "{window:?}: the Depth error takes its own place"
+        );
+
+        show(&mut visual, ENTRY_CONSTANT_SELECTOR);
+        click(&mut visual, ENTRY_CONSTANT_SELECTOR);
+        assert_eq!(
+            rendered(&mut visual, ENTRY_HINT_SELECTOR),
+            None,
+            "{window:?}"
+        );
+        assert_eq!(
+            under_depth(&mut visual, ENTRY_ORDER_ERROR_SELECTOR),
+            order,
+            "{window:?}: the hint leaving moves nothing"
+        );
+        click(&mut visual, ENTRY_CONSTANT_SELECTOR);
+        assert!(rendered(&mut visual, ENTRY_HINT_SELECTOR).is_some());
+        show(&mut visual, ENTRY_DEPTH_SELECTOR);
+        type_into(&mut visual, ENTRY_ORDER_SELECTOR, "10");
     }
 }
 

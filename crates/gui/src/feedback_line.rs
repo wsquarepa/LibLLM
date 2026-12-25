@@ -24,6 +24,8 @@ const CUT_LINE_DESCENT: Pixels = px(1.);
 pub(crate) enum Tone {
     /// Progress, or an outcome with nothing wrong.
     Quiet,
+    /// Something to set right that stops nothing from being saved.
+    Warning,
     Failed,
 }
 
@@ -157,6 +159,7 @@ impl RenderOnce for FeedbackLine {
             .gap(DETAILS_GAP)
             .map(|line| match tone {
                 Tone::Failed => line.role(Role::Alert).text_color(cx.theme().danger),
+                Tone::Warning => line.role(Role::Status).text_color(cx.theme().warning),
                 Tone::Quiet => line.text_color(cx.theme().muted_foreground),
             });
         let room = div().min_w_0();

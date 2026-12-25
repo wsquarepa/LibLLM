@@ -3,8 +3,7 @@
 
 use adamantine_core::worldinfo::Entry;
 use gpui::{
-    AppContext as _, Context, Div, Pixels, Role, ScrollHandle, SharedString, Window, div,
-    prelude::*, px,
+    AppContext as _, Context, Div, Pixels, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
@@ -19,7 +18,7 @@ use super::{
 };
 use crate::chip_field::ChipField;
 use crate::dialog_controls::{field_label, page};
-use crate::library::editor::editor_error;
+use crate::feedback_line::{Tone, feedback_line, kept_line, kept_two_lines};
 use crate::library::world_book_draft::never_activates_hint;
 use crate::library::{GAP, PADDING};
 use crate::long_text::{LongTextField, LongTextSelectors};
@@ -244,30 +243,30 @@ impl WorldBookEditor {
                         ),
                     )),
             )
-            .children(hint.map(|hint| {
-                div()
-                    .id("world-book-entry-hint")
-                    .debug_selector(|| ENTRY_HINT_SELECTOR.to_owned())
-                    .role(Role::Status)
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(SharedString::from(hint))
-            }))
-            .children(editor_error(
-                ENTRY_DEPTH_ERROR_SELECTOR,
-                unparsed
-                    .depth
-                    .is_some()
-                    .then(|| DraftError::Depth.to_string().into()),
-                cx,
-            ))
-            .children(editor_error(
-                ENTRY_ORDER_ERROR_SELECTOR,
-                unparsed
-                    .order
-                    .is_some()
-                    .then(|| DraftError::Order.to_string().into()),
-                cx,
-            ))
+            // A room each, so that a message that comes or goes moves none of the others.
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(kept_two_lines(hint.map(|hint| {
+                        feedback_line(ENTRY_HINT_SELECTOR, "Never activates", hint, Tone::Warning)
+                            .two_lines()
+                    })))
+                    .child(kept_line(unparsed.depth.is_some().then(|| {
+                        feedback_line(
+                            ENTRY_DEPTH_ERROR_SELECTOR,
+                            "Depth",
+                            DraftError::Depth.to_string(),
+                            Tone::Failed,
+                        )
+                    })))
+                    .child(kept_line(unparsed.order.is_some().then(|| {
+                        feedback_line(
+                            ENTRY_ORDER_ERROR_SELECTOR,
+                            "Order",
+                            DraftError::Order.to_string(),
+                            Tone::Failed,
+                        )
+                    }))),
+            )
     }
 }

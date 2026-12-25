@@ -115,7 +115,61 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Many GUI tests migrate a fresh database. Optimizing bundled SQLCipher
-# cut CPU time for opening an empty store by about a fifth.
+# The GUI tests spend most of their time laying out windows and opening databases, in these crates.
+# Optimizing them cut the CPU time of a full test run by about 60%.
+# Level 2, not 1: below 2 a crate calls the unoptimized copies of generic functions that the
+# crates it depends on already hold. Optimizing every dependency gains nothing more and doubles
+# the CPU time of a clean build.
+[profile.dev.package.bsdiff]
+opt-level = 2
+
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.gpui-base]
+opt-level = 2
+
+[profile.dev.package.gpui-component]
+opt-level = 2
+
+[profile.dev.package.gpui_scheduler]
+opt-level = 2
+
+[profile.dev.package.gpui_shared_string]
+opt-level = 2
+
+[profile.dev.package.gpui_sum_tree]
+opt-level = 2
+
+[profile.dev.package.gpui_util]
+opt-level = 2
+
+[profile.dev.package.hashbrown]
+opt-level = 2
+
 [profile.dev.package.libsqlite3-sys]
-opt-level = 1
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+[profile.dev.package.ropey]
+opt-level = 2
+
+[profile.dev.package.rustc-hash]
+opt-level = 2
+
+[profile.dev.package.slotmap]
+opt-level = 2
+
+[profile.dev.package.smallvec]
+opt-level = 2
+
+[profile.dev.package.smol_str]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.tokio]
+opt-level = 2

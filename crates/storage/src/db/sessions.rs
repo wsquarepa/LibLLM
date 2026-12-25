@@ -1139,7 +1139,7 @@ impl Database {
     pub fn list_sessions(&self) -> Result<Vec<SessionListEntry>> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
             // Each session's last message comes with its whole content, so a listing reads as much
-            // as those messages hold. Cut the content here if listing ever measures slow.
+            // as those messages hold. Cut the content here if this read ever measures slow.
             let mut stmt = self.conn
                 .prepare(
                     "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,

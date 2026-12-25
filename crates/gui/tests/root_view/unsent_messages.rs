@@ -56,6 +56,7 @@ async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut T
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
     click_row(&mut visual, &ids[0]);
+    wait_for_backend_probe(&view, &mut visual);
     click(&mut visual, ATTACH_SELECTOR);
 
     click_row(&mut visual, &ids[1]);

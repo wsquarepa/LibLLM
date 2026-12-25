@@ -488,6 +488,7 @@ async fn a_stop_while_it_is_counted_whether_condensing_is_due_ends_the_waiting_s
         &counts.api_url,
         &[(Role::User, &texts[0]), (Role::Assistant, &texts[1])],
     );
+    wait_for_backend_probe(&view, &mut visual);
     send(&mut visual, "Go on");
     wait_until(&mut visual, |visual| {
         stored_messages(&id).len() == 4 && status(&view, visual).is_none()
@@ -754,15 +755,18 @@ async fn a_prompt_that_cannot_be_counted_after_a_reply_shows_no_condensing_failu
     );
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
-    let (view, mut visual, _) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         condensing(),
         &mock_backend_url(&server),
         &[(Role::User, "Hello"), (Role::Assistant, "Hi")],
     );
+    wait_for_backend_probe(&view, &mut visual);
 
     send(&mut visual, "Tell me a story");
-    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+    wait_until(&mut visual, |visual| {
+        stored_messages(&id).len() == 4 && status(&view, visual).is_none()
+    });
     // A send waits for the condensing that the reply started, so once it has gone out that
     // condensing has ended.
     send(&mut visual, "Another");

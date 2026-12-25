@@ -257,6 +257,7 @@ async fn another_preset_chosen_while_the_server_is_away_is_named_on_the_banner(
         &[(Role::User, "Hello")],
     );
     wait_for_banner(&view, &mut visual);
+    wait_for_backend_probe(&view, &mut visual);
     open_settings_at(&mut visual, Section::Generation);
 
     pick(
@@ -329,6 +330,7 @@ fn swap_models(
         &[(Role::User, "Hello")],
     );
     wait_for_banner(&view, &mut visual);
+    wait_for_backend_probe(&view, &mut visual);
 
     // A count the tokenizer refuses makes the next count probe the server again, which now
     // reports another model.

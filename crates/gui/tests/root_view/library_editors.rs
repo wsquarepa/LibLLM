@@ -21,6 +21,9 @@ use adamantine_gui::library::editor::{
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::library::persona_editor::{PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor};
+use adamantine_gui::library::turn_prompt_preview::{
+    TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_TOKENS_SELECTOR,
+};
 use adamantine_gui::library::{
     CLOSE_SELECTOR, EMPTY_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR, rail_selector,
 };
@@ -359,6 +362,11 @@ async fn a_save_that_runs_shows_nothing_of_it(cx: &mut TestAppContext) {
 
     let changed = STORED_KINDS.map(|(kind, _)| {
         name_a_new_one(&mut visual, kind);
+        if rendered(&mut visual, TURN_PROMPT_PREVIEW_SELECTOR).is_some() {
+            wait_until(&mut visual, |visual| {
+                rendered(visual, TURN_PROMPT_PREVIEW_TOKENS_SELECTOR).is_some()
+            });
+        }
         press_unsettled(&mut visual, "left");
         let before = painted(&mut visual);
         let held = hold_write_lock();

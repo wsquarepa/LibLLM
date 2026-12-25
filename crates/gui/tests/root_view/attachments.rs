@@ -204,7 +204,11 @@ async fn a_refused_file_never_becomes_a_thumbnail_and_the_draft_is_untouched(
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| refusals(&view, visual).len() == 2);
 
-    wait_until(&mut visual, |visual| thumbnails(&view, visual).len() == 1);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
     assert_eq!(
         thumbnails(&view, &visual),
         ["notes.md \u{b7} 5 B \u{b7} 8 tokens"]
@@ -1116,12 +1120,13 @@ fn open_chat_over_stored_file(
     mount_replies(runtime, &server, &["Read it."]);
     cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
-    let (view, visual, id) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         config,
         &mock_backend_url(&server),
         &[(Role::System, &snapshot), (Role::User, "About notes")],
     );
+    wait_for_backend_probe(&view, &mut visual);
     (view, visual, id, server)
 }
 
@@ -1901,7 +1906,6 @@ async fn a_pending_thumbnail_shows_the_sessions_summary_of_the_same_text_and_off
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
     seed_file_summary(&id, &done(FIRST_SUMMARY));
-    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("again.md", STORED_TEXT)]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {

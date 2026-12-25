@@ -20,6 +20,12 @@ pub fn code_block_header_selector(start: usize) -> String {
     format!("code-block-header-{start}")
 }
 
+/// Names the language in the header of the code block that starts at byte `start` of the
+/// rendered markdown. A block whose fence names no language has none.
+pub fn code_block_language_selector(start: usize) -> String {
+    format!("code-block-language-{start}")
+}
+
 /// How long a Copy button shows its check after a copy.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 

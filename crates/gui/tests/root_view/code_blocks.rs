@@ -9,6 +9,7 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{CODE_BLOCK_GONE, body_selector, copy_selector, edit_selector};
 use adamantine_gui::copy_feedback::{
     COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
+    code_block_language_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
@@ -64,19 +65,51 @@ fn library_with_first_message(first_message: &str) -> Startup {
 }
 
 #[gpui::test]
-async fn the_header_of_a_block_without_a_language_reads_code(cx: &mut TestAppContext) {
+async fn a_blocks_header_names_only_a_language_its_fence_names(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let first_message = "```\nplain\n```\n\n```Code\nnamed\n```";
+    let first_message = "```\nplain\n```\n\n```python\nnamed\n```";
     let startup = library_with_first_message(first_message);
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
     let headers: Vec<_> = (0..first_message.len())
-        .filter_map(|start| rendered(&mut visual, leak(code_block_header_selector(start))))
-        .map(|header| header.size)
+        .filter_map(|start| {
+            let header = rendered(&mut visual, leak(code_block_header_selector(start)))?;
+            let language = rendered(&mut visual, leak(code_block_language_selector(start)));
+            Some((header, language))
+        })
         .collect();
 
-    assert_eq!(headers.len(), 2);
-    assert_eq!(headers[0], headers[1], "both read Code");
+    let [(plain, None), (named, Some(language))] = headers[..] else {
+        panic!("only the second block names a language: {headers:?}");
+    };
+    assert_eq!(plain.size.height, named.size.height);
+    assert_eq!(plain.right(), named.right());
+    assert_eq!(language.right(), named.right());
+}
+
+#[gpui::test]
+async fn a_blocks_language_stays_at_the_right_of_its_copy(cx: &mut TestAppContext) {
+    let (_data_dir, _view, mut visual) = open_reply(cx, ONE_BLOCK);
+    let start = (0..ONE_BLOCK.len())
+        .find(|&start| rendered(&mut visual, leak(code_block_header_selector(start))).is_some())
+        .expect("the block has a header");
+    let language = bounds_of(&mut visual, leak(code_block_language_selector(start)));
+
+    focus_message(&mut visual, 1);
+    tab(&mut visual, REPLY_ACTION_STOPS + 1);
+    let copy = bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR);
+    activate_focused(&mut visual);
+    let copied = copied_bounds(&mut visual).expect("block Copy shows a check");
+
+    assert!(
+        copy.right() <= language.left() && copied.right() <= language.left(),
+        "{copy:?} {copied:?} {language:?}"
+    );
+    assert_eq!(
+        bounds_of(&mut visual, leak(code_block_language_selector(start))),
+        language
+    );
+    assert_eq!(bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR), copy);
 }
 
 fn code_copy_shown(visual: &mut VisualTestContext) -> bool {

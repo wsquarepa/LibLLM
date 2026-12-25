@@ -19,14 +19,15 @@ use crate::index::{
     backup_file_ids, backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename,
     load_index, open_index, parse_backup_filename,
 };
-use crate::restore::{ChainReplayer, OpenedBase};
+use crate::restore::{ChainReplayer, OpenedBase, check_content};
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
 ///
 /// Automatically decides between a base and diff snapshot based on the rebase threshold
 /// and hard ceiling in `config`, and writes a base when a diff could not be restored, or when the
-/// latest base cannot be opened: its file and its entry are then left as they are, since a good copy
-/// may be put back. Runs retention thinning after writing the snapshot.
+/// latest base cannot be opened or no longer holds what was backed up: its file and its entry are
+/// then left as they are, since a good copy may be put back. Runs retention thinning after writing
+/// the snapshot.
 pub fn create_snapshot(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -39,8 +40,8 @@ pub fn create_snapshot(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Snapshot {
     Taken {
-        /// The latest base could not be opened, so the point is a new base. That one and every
-        /// diff made from it are lost unless a good copy of its file is put back.
+        /// The latest base could not be opened or held other content, so the point is a new base.
+        /// That one and every diff made from it are lost unless a good copy of its file is put back.
         base_unreadable: bool,
     },
     /// The database's plaintext hash matches the newest entry's, so nothing was written.
@@ -100,13 +101,16 @@ fn snapshot(
     let opened = latest_base
         .filter(|_| index.diffs_since_last_base() < config.rebase_hard_ceiling as usize)
         .map(|base| {
-            OpenedBase::open(&backups_dir, Point::of_base(base), backup_key).inspect_err(|error| {
-                tracing::warn!(
-                    base_id = %base.id,
-                    error = %error_chain(error),
-                    "backup.snapshot.base_unreadable"
-                );
-            })
+            let point = Point::of_base(base);
+            OpenedBase::open(&backups_dir, point, backup_key)
+                .and_then(|opened| check_content(point, &opened.plaintext).map(|()| opened))
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        base_id = %base.id,
+                        error = %error_chain(error),
+                        "backup.snapshot.base_unreadable"
+                    );
+                })
         });
     // Were it an error, every later backup would fail with it too: the base stays the latest one until
     // a new one is stored.
@@ -984,6 +988,28 @@ mod tests {
             crate::restore::replay_point(dir.path(), &newest.id, Some(&keys), None)
                 .unwrap_or_else(|error| panic!("{case}: {error:?}"));
         }
+    }
+
+    #[test]
+    fn a_plaintext_base_that_unpacks_to_other_content_is_unreadable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let database = setup_test_db(dir.path());
+        let back_up = || create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        back_up();
+        let base = load_test_index(dir.path()).entries[0].clone();
+        let base_file = dir.path().join("backups").join(&base.filename);
+        let mut content = crate::diff::decompress(&std::fs::read(&base_file).unwrap()).unwrap();
+        *content.last_mut().unwrap() ^= 1;
+        std::fs::write(&base_file, crate::diff::compress(&content).unwrap()).unwrap();
+        modify_test_db(&database);
+
+        let taken = back_up();
+
+        let base_unreadable = true;
+        assert_eq!(taken, Snapshot::Taken { base_unreadable });
+        let newest = &load_test_index(dir.path()).entries[1];
+        assert_eq!(newest.entry_type, BackupType::Base);
+        crate::restore::replay_point(dir.path(), &newest.id, None, None).unwrap();
     }
 
     #[test]

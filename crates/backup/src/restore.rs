@@ -206,20 +206,25 @@ pub fn replay_point(
 
     let plaintext = replay(&backups_dir, point, key)?;
 
-    let actual = hash_bytes(&plaintext);
-    if let Some(expected) = expected_plaintext_hash(point.base, point.entry())
-        && actual != expected
-    {
-        return Err(BackupError::RestoreHashMismatch {
-            expected: expected.to_owned(),
-            actual,
-        });
-    }
+    check_content(point, &plaintext)?;
 
     Ok(ReplayedPoint {
         data_dir: data_dir.to_path_buf(),
         plaintext,
     })
+}
+
+/// Errors with [`BackupError::RestoreHashMismatch`] when `plaintext`, what `point` was replayed to,
+/// is not what the index recorded for it (see [`expected_plaintext_hash`]).
+pub(crate) fn check_content(point: Point<'_>, plaintext: &[u8]) -> Result<()> {
+    let actual = hash_bytes(plaintext);
+    match expected_plaintext_hash(point.base, point.entry()) {
+        Some(expected) if actual != expected => Err(BackupError::RestoreHashMismatch {
+            expected: expected.to_owned(),
+            actual,
+        }),
+        _ => Ok(()),
+    }
 }
 
 impl ReplayedPoint {

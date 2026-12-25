@@ -135,33 +135,14 @@ async fn there_is_one_tick_per_prompt_placed_by_its_place_in_the_transcript(
     let messages = chat_value(&view, &visual, |chat, _| chat.messages().len());
     assert_eq!(ticks_drawn(&mut visual, messages), [0, 2, 4, 6]);
 
-    // At the top of the transcript, each prompt's row lies at its place in the whole of it, so
-    // the rail, which is that whole in little, has the ticks as far apart as the rows are.
-    visual.update(|window, _| window.refresh());
-    let ticks: Vec<f32> = [0, 2, 4, 6]
-        .map(|message| {
-            bounds_of(&mut visual, leak(prompt_tick_selector(message)))
-                .center()
-                .y
-                .as_f32()
-        })
-        .into();
-    assert!(ticks.windows(2).all(|pair| pair[0] < pair[1]), "{ticks:?}");
-
-    let rows: Vec<f32> = [0, 2, 4, 6]
-        .map(|message| {
-            bounds_of(&mut visual, leak(message_selector(message)))
-                .top()
-                .as_f32()
-        })
-        .into();
-    let scale = (ticks[3] - ticks[0]) / (rows[3] - rows[0]);
-    for (tick, row) in ticks.iter().zip(&rows) {
-        let expected = ticks[0] + (row - rows[0]) * scale;
-        assert!(
-            (tick - expected).abs() < 1.5,
-            "tick at {tick} where the rows put it at {expected}: ticks {ticks:?}, rows {rows:?}"
-        );
+    let ticks = [0, 2, 4, 6].map(|message| {
+        let tick = bounds_of(&mut visual, leak(prompt_tick_selector(message)));
+        tick.center().y.as_f32()
+    });
+    let rail = bounds_of(&mut visual, PROMPT_RAIL_SELECTOR);
+    for (place, tick) in ticks.iter().enumerate() {
+        let expected = rail.top().as_f32() + rail.size.height.as_f32() * place as f32 / 4.;
+        assert!((tick - expected).abs() < 1.5, "{tick} {expected} {rail:?}");
     }
 }
 

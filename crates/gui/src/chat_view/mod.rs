@@ -6,7 +6,7 @@
 //! stored session and hand it back through [`ChatView::show`].
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -33,10 +33,11 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::{NodeId, Role, Session, now_iso8601};
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, Image, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Render, ScrollEvent, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputContent, InputEvent, TextareaState};
 use gpui_component::text::TextViewState;
@@ -64,13 +65,18 @@ pub use self::drawer_view::{
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector, attachment_chip_size_selector};
-use self::held_row::Place;
+use self::held_row::{Place, Reveal};
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
+use self::message_list::{MessageList, Painted, RowKey};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::{PendingWrite, WriteDone};
 pub use self::portrait_viewer::{PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR};
-pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
+use self::prompt_rail::RailLayout;
+pub use self::prompt_rail::{
+    ACTIVE_TICK_SELECTOR, PROMPT_GROUP_SELECTOR, PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR,
+    prompt_tick_selector,
+};
 use self::row_edit::Editing;
 pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};
 pub use self::steering::{
@@ -89,7 +95,7 @@ use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::markdown::{prepare, without_trailing_line_endings};
+use crate::markdown::prepare;
 use crate::panes::CHAT_SELECTOR;
 use crate::portrait::PortraitId;
 use crate::row_menu::RowMenu;
@@ -115,6 +121,7 @@ mod held_row;
 mod in_flight;
 mod mention_chip;
 mod message_actions;
+mod message_list;
 mod message_row;
 mod pending_attachments;
 mod pending_write;
@@ -812,25 +819,42 @@ impl RowBody {
 /// streamed in once it is stored: its focus, and its text as drawn, which a new row would leave
 /// blank until it was parsed.
 struct Row {
+    /// The message it shows.
+    key: RowKey,
     focus: FocusHandle,
     /// The portrait tile, which a pictured author's tile is a tab stop by.
     portrait: FocusHandle,
     /// The chip of each file.
     files: Vec<FocusHandle>,
-    body: RowBody,
+    /// Its text as rendered, once it has been drawn.
+    body: Option<RowBody>,
+    /// Where it was last painted.
+    painted: Painted,
+    /// Whether it held a part of the selected text when that was last looked for.
+    holds_selection: bool,
     /// What the action pill would lie over in its header.
     covered: message_row::Covered,
 }
 
 impl Row {
-    fn new(cx: &mut App) -> Self {
+    fn new(key: RowKey, cx: &mut App) -> Self {
         Self {
+            key,
             focus: cx.focus_handle(),
             portrait: cx.focus_handle().tab_stop(true),
             files: Vec::new(),
-            body: RowBody::new(cx),
+            body: None,
+            painted: Painted::default(),
+            holds_selection: false,
             covered: message_row::Covered::default(),
         }
+    }
+
+    /// Has its rendered text show `text`.
+    fn show(&mut self, text: &str, cx: &mut App) {
+        self.body
+            .get_or_insert_with(|| RowBody::new(cx))
+            .show(text, cx);
     }
 }
 
@@ -867,9 +891,15 @@ struct Open {
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
     editing: Option<Editing>,
+    /// The row with the focus, or the one that had it when a dialog took it.
+    focused_row: Option<FocusHandle>,
     /// The rows of the list, the reply streaming in last, kept in step with the messages as the
     /// view renders.
     rows: Vec<Row>,
+    /// The rows of the user's own messages, in order, kept in step with `rows`.
+    prompts: Vec<usize>,
+    /// [`ChatView::unsent_count`], kept in step with `rows`.
+    unsent: usize,
     /// How the messages whose look the user changed are shown.
     looks: HashMap<NodeId, MessageLook>,
     /// The row the pointer is over.
@@ -879,6 +909,10 @@ struct Open {
     /// The Copy button that confirms the last copy, while it does.
     copy_feedback: Option<Confirmation<CopyFeedback>>,
     place: Place,
+    /// The row to scroll into view.
+    reveal: Option<Reveal>,
+    /// Whether the list was moved to where only its layout tells if that is its end.
+    end_may_have_moved: bool,
     /// How many messages the last count left out, where the next one starts looking.
     last_drop: usize,
     prompt_tokens: Option<usize>,
@@ -898,7 +932,7 @@ struct MessageLook {
     reasoning_open: Option<bool>,
     /// Whether the whole text of a Summary is shown rather than its first lines.
     expanded: bool,
-    /// Whether the first lines of a Summary, as last drawn, leave some of its text out.
+    /// Whether the first lines of a Summary, as last laid out, leave some of its text out.
     cut: bool,
     /// Why the last regeneration of a Summary failed, until it is regenerated or edited.
     summary_failure: Option<CondenseFailure>,
@@ -955,7 +989,7 @@ pub struct ChatView {
     focus_handle: FocusHandle,
     /// The open attachment viewer, which is gone once its dialog is.
     viewer: Option<WeakEntity<AttachmentViewer>>,
-    scroll: ScrollHandle,
+    list: MessageList,
     /// The size of the window the last frame was drawn in.
     drawn_in: Option<Size<Pixels>>,
     /// Whether the connection's tokenizer has failed to count since it was reported.
@@ -1060,7 +1094,7 @@ impl ChatView {
             active_entries: HashMap::new(),
             focus_handle: cx.focus_handle(),
             viewer: None,
-            scroll: ScrollHandle::new(),
+            list: MessageList::new(cx),
             drawn_in: None,
             tokenizer_state: TokenizerState::default(),
             last_write: None,
@@ -1357,7 +1391,8 @@ impl ChatView {
         self.open
             .rows
             .get(index)
-            .map(|row| row.body.state.read(cx).rendered_text().as_str().to_owned())
+            .and_then(|row| row.body.as_ref())
+            .map(|body| body.state.read(cx).rendered_text().as_str().to_owned())
     }
 
     /// Where replies are requested from. Without one nothing can be sent.
@@ -1416,7 +1451,7 @@ impl ChatView {
         let mut next = None;
         if self.open.session.as_ref().map(|s| &s.id) == shown.as_ref().map(|s| &s.id) {
             next = self.reloaded();
-            self.show_again(shown, cx);
+            self.show_again(shown);
         } else {
             self.drop_edit(window, cx);
             self.end_paste_offer(window, cx);
@@ -1432,6 +1467,7 @@ impl ChatView {
                 session: shown,
                 ..Open::default()
             };
+            self.list.clear();
             self.show_active_entries(cx);
         }
         let edited = self.edited_node();
@@ -1446,7 +1482,9 @@ impl ChatView {
     }
 
     /// Shows the open session as it is stored now.
-    fn show_again(&mut self, stored: Option<ShownSession>, cx: &mut App) {
+    fn show_again(&mut self, stored: Option<ShownSession>) {
+        // Any message may have another text now.
+        self.list.forget_heights();
         let former = std::mem::replace(&mut self.open.session, stored);
         let Some(session) = self.open.session.as_mut() else {
             return;
@@ -1466,19 +1504,6 @@ impl ChatView {
         }
         if self.open.turn.running().is_some() {
             session.messages = former.messages;
-            return;
-        }
-        let shown: HashSet<_> = former.messages.iter().map(|it| it.node_id).collect();
-        for (index, message) in session.messages.iter().enumerate() {
-            let is_new = !shown.contains(&message.node_id);
-            if is_new && message.role == Role::Summary && index < self.open.rows.len() {
-                self.open.rows.insert(index, Row::new(cx));
-                if let Place::Held(hold) = &mut self.open.place
-                    && index <= hold.row
-                {
-                    hold.row += 1;
-                }
-            }
         }
     }
 
@@ -1724,7 +1749,7 @@ impl ChatView {
         self.open.who_speaks_room = px(0.);
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.place = Place::End;
+        self.follow_end();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -2133,22 +2158,20 @@ impl ChatView {
         cx.notify();
     }
 
-    /// How many rows the list draws: the messages and the reply streaming in.
-    fn row_count(&self) -> usize {
-        self.messages().len() + usize::from(self.open.turn.draft().is_some())
-    }
-
     /// When a row that has the focus, or that an open menu would give it back to, is gone, the
     /// menu closes and the list takes the focus. Runs on every change of the view, before the
     /// rows are drawn and while the gone rows still hold their focus handles.
     fn keep_focus_on_drawn_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let drawn = self.row_count();
+        let Some(kept) = self.changed_rows() else {
+            return;
+        };
         let menu_returns_to = self.row_menu.read(cx).returns_focus_to().cloned();
-        let focus_goes_with_a_row = self.open.rows.iter().skip(drawn).any(|row| {
-            row.focus.contains_focused(window, cx)
+        let focus_goes_with_a_row = self.open.rows.iter().enumerate().any(|(place, row)| {
+            let focused = row.focus.contains_focused(window, cx)
                 || menu_returns_to
                     .as_ref()
-                    .is_some_and(|target| row.focus.contains(target, window))
+                    .is_some_and(|target| row.focus.contains(target, window));
+            focused && !kept.contains(&Some(place))
         });
         if focus_goes_with_a_row {
             self.row_menu.update(cx, |menu, cx| menu.close(cx));
@@ -2337,18 +2360,6 @@ impl ChatView {
         }
     }
 
-    /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
-    fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        let row_count = self.row_count();
-        self.open.rows.resize_with(row_count, || Row::new(cx));
-        let messages = self.open.session.iter().flat_map(|shown| &shown.messages);
-        for (row, message) in self.open.rows.iter_mut().zip(messages) {
-            row.files.resize_with(message.attachments.len(), || {
-                cx.focus_handle().tab_stop(true)
-            });
-        }
-    }
-
     /// The row of stored message `node`, or of the message that file snapshot `node` is attached
     /// to, when the shown branch holds it.
     fn row_of(&self, node: NodeId) -> Option<usize> {
@@ -2397,9 +2408,7 @@ impl ChatView {
         }
         self.sync_rows(cx);
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.place = Place::Scrolled;
-        self.scroll
-            .scroll_to_top_of_item(self.list_child_index(index));
+        self.reveal(Reveal::AtTop(index));
         cx.notify();
         true
     }
@@ -2421,39 +2430,9 @@ impl ChatView {
         };
         window.focus(&self.open.rows[index].focus, cx);
         if !self.holds_in_view(index) {
-            self.open.place = Place::Scrolled;
-            self.scroll.scroll_to_item(self.list_child_index(index));
+            self.reveal(Reveal::Nearest(index));
         }
         cx.notify();
-    }
-
-    /// Makes the rendered markdown of every row, and of the reply streaming in, follow the text
-    /// now on screen. A row whose text did not change is not parsed again, and the renderer
-    /// appends to a row whose text only grew.
-    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
-        let Open {
-            session,
-            turn,
-            rows,
-            ..
-        } = &mut self.open;
-        let messages = session.as_ref().map_or(&[][..], |shown| &shown.messages);
-        for (row, message) in rows.iter_mut().zip(messages) {
-            row.body.show(&message.text, cx);
-        }
-        if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
-            let shown = draft.show(session.as_ref(), &self.display);
-            let text = match (
-                without_trailing_line_endings(&shown.text),
-                draft.reasoning.is_empty(),
-            ) {
-                ("", true) => WAITING_FOR_REPLY,
-                ("", false) => LINE_FOR_THE_TEXT,
-                (text, _) => text,
-            };
-            row.body.show(text, cx);
-            draft.shown = Some(shown);
-        }
     }
 
     fn on_start_screen(&self) -> bool {
@@ -2472,25 +2451,18 @@ impl Render for ChatView {
             self.file_drag_over_composer = false;
         }
         self.sync_rows(cx);
-        self.sync_markdown(cx);
+        self.sync_draft();
+        self.note_focused_row(window, cx);
         self.drop_stale_hold(window);
         let held = self.held_row(window, cx);
-        let rows = self.messages().iter().enumerate().map(|(index, message)| {
-            let row = self.stored_row(index, message, window, cx);
-            message_row::in_column(row, self.chat_width)
-        });
-        let draft = self
-            .streaming_row(window, cx)
-            .map(|row| message_row::in_column(row, self.chat_width));
-        let mut children: Vec<_> = rows
-            .chain(draft)
-            .map(IntoElement::into_any_element)
-            .collect();
-        if self.shows_not_sent_divider() {
-            let line = message_row::in_column(Self::not_sent_divider(cx), self.chat_width);
-            children.insert(self.unsent_count(), line.into_any_element());
-        }
-        let children = self.list_children(children, held.as_ref(), window);
+        let (rail, drawn_rail) = self.prompt_rail(cx).unzip();
+        let view = cx.entity();
+        let rows = gpui::list(self.list.state.clone(), {
+            let view = view.clone();
+            move |item, window, cx| view.update(cx, |view, cx| view.list_item(item, window, cx))
+        })
+        .flex_1()
+        .min_h_0();
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2500,7 +2472,6 @@ impl Render for ChatView {
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .rounded(cx.theme().radius)
-            .map(message_row::lane_padding)
             .on_action(cx.listener(|view, _: &PreviousItem, window, cx| {
                 view.move_message(CursorDirection::Previous, window, cx);
             }))
@@ -2508,22 +2479,18 @@ impl Render for ChatView {
                 view.move_message(CursorDirection::Next, window, cx);
             }))
             .debug_selector(|| MESSAGE_LIST_SELECTOR.to_owned())
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|_, _: &ScrollEvent, window, cx| {
                 // The list's own handler has or has not moved it yet, depending on dispatch
                 // order, so look after the event is fully handled.
                 cx.defer_in(window, |view, _, _| view.list_scrolled());
             }))
-            .children(children);
+            .child(rows)
+            .child(after_the_list(view.clone(), drawn_rail));
 
-        let (rail_watcher, rail) = self.prompt_rail(cx);
-        // The rail lies over the list rather than in it, so that it neither shifts the rows'
-        // child indices nor scrolls with them.
-        let view = cx.entity();
-        let caret_view = view.clone();
+        // The rail lies over the list rather than in it, so that it does not scroll with the rows.
         let list = v_flex()
             .relative()
             .flex_1()
@@ -2541,19 +2508,6 @@ impl Render for ChatView {
                 .size_full(),
             )
             .child(list)
-            .child(
-                gpui::canvas(
-                    move |bounds, window, cx| {
-                        caret_view.update(cx, |view, cx| {
-                            view.keep_caret_in_view(bounds, window, cx);
-                        });
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(rail_watcher)
             .children(rail)
             .when(self.on_start_screen(), |list| {
                 list.flex_none()
@@ -2601,6 +2555,40 @@ impl Render for ChatView {
             .child(list)
             .child(dock)
     }
+}
+
+/// What is done once the messages are laid out, ahead of painting them. It draws the rows that have
+/// to be drawn, and that the list left out, out of view under it. `rail` is what this
+/// frame drew of the prompt rail.
+fn after_the_list(view: Entity<ChatView>, rail: Option<RailLayout>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            let mut kept = view.update(cx, |view, cx| {
+                view.list_laid_out(window, cx);
+                view.kept_rows_not_drawn(window, cx)
+            });
+            let space = gpui::size(bounds.size.width.into(), AvailableSpace::MinContent);
+            for row in &mut kept {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    row.prepaint_as_root(bounds.bottom_left(), space, window, cx);
+                });
+            }
+            view.update(cx, |view, cx| {
+                view.keep_caret_in_view(window, cx);
+                view.keep_rail_in_step(rail.as_ref(), window, cx);
+            });
+            kept
+        },
+        |bounds, kept, window, cx| {
+            for mut row in kept {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    row.paint(window, cx);
+                });
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 #[cfg(test)]

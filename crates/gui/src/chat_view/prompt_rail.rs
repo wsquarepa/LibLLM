@@ -1,26 +1,35 @@
-//! The prompt rail: a slim column of ticks over the right edge of the message list, one per
-//! prompt of the user, placed by where its message lies in the whole transcript. Hovering a tick
-//! previews its prompt, and clicking it scrolls the transcript there.
+//! The prompt rail: a slim column of ticks over the right edge of the message list, for the prompts
+//! of the user, placed by where their messages come in the chat. Hovering a tick previews its
+//! prompt, and clicking it scrolls the list there.
+//!
+//! A rail has room for only so many ticks. In a chat with more messages than that, prompts that
+//! come close together share a tick, which stands for the first of them and says how many they are.
 //!
 //! The ticks are not tab stops. The messages already take Up and Down (see `move_message`), so a
 //! tab stop per prompt would only lengthen the way to the composer in a long chat. Each tick is
 //! still a button with a label for assistive technology, which can activate it without focus.
 
-use adamantine_core::session::Role;
+use std::ops::Range;
+
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Pixels, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, anchored, canvas, deferred, div, point,
+    IntoElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::ActiveTheme as _;
 
-use super::held_row::{Place, messages_max_offset};
+use super::ChatView;
+use super::held_row::Reveal;
 use super::message_row::one_line;
-use super::{ChatView, at_bottom};
+use crate::theme::type_scale::SECONDARY_SIZE;
 
 pub const PROMPT_RAIL_SELECTOR: &str = "chat-prompt-rail";
+/// Names the line of the tick that marks the prompt the list is at.
+pub const ACTIVE_TICK_SELECTOR: &str = "chat-prompt-tick-active";
 pub const PROMPT_PREVIEW_SELECTOR: &str = "chat-prompt-preview";
+/// Names the line of the preview that says how many prompts a tick stands for.
+pub const PROMPT_GROUP_SELECTOR: &str = "chat-prompt-group";
 
 /// Names the tick of the prompt that is message `message`, so headless tests can find it.
 pub fn prompt_tick_selector(message: usize) -> String {
@@ -30,8 +39,10 @@ pub fn prompt_tick_selector(message: usize) -> String {
 const RAIL_WIDTH: Pixels = px(16.);
 const RAIL_MARGIN: Pixels = px(6.);
 const RAIL_INSET_Y: Pixels = px(12.);
-/// The height of a tick's hit area, which is taller than the line it draws.
+/// The most a tick's hit area is high, which is more than the line it draws.
 const TICK_HIT_HEIGHT: Pixels = px(12.);
+/// The least two ticks are apart: what tells their lines from each other.
+const TICK_PITCH: Pixels = px(4.);
 const TICK_THICKNESS: Pixels = px(2.);
 const TICK_WIDTH: Pixels = px(10.);
 const ACTIVE_TICK_WIDTH: Pixels = px(16.);
@@ -45,95 +56,81 @@ const LABEL_WORDS: usize = 8;
 const WINDOW_MARGIN: Pixels = px(8.);
 const PREVIEW_DRAW_PRIORITY: usize = 100;
 /// A prompt whose top is this close under the top of the viewport counts as at it.
-const TOP_TOLERANCE_PX: f32 = 1.;
+const TOP_TOLERANCE: Pixels = px(1.);
 
-/// A prompt of the user and where its row is among the children of the message list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PromptRow {
-    message: usize,
-    child: usize,
-}
-
-/// One tick: the prompt, and how far down the transcript it starts, from 0 to 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One tick: the prompts it stands for, as a range of all prompts, the message of the first, and how
+/// far down the rail it is, from 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
 struct Tick {
+    prompts: Range<usize>,
     message: usize,
     fraction: f32,
 }
 
-/// The ticks the rail draws and which of them marks the prompt the transcript is at.
+/// The ticks the rail draws, how high their hit areas are, and which of them marks the prompt the
+/// list is at.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RailLayout {
     ticks: Vec<Tick>,
+    hit_height: Pixels,
     active: usize,
 }
 
-/// What `place` needs of the laid-out message list, in pixels. A top is measured from the top of
-/// the list's content, which is where it stays however far the list is scrolled.
-struct ListMeasure {
-    tops: Vec<f32>,
-    content_height: f32,
-    viewport_height: f32,
-    scrolled: f32,
-    max_scrolled: f32,
-    /// The free width between the end of the message column and the edge of the list.
-    gutter: f32,
-}
-
-/// The rail for `prompts` laid out as `measure` says. `None` when it is not shown: fewer than
-/// two prompts, or a gutter too narrow to hold the rail without covering the messages.
-fn place(prompts: &[PromptRow], measure: &ListMeasure) -> Option<RailLayout> {
-    let room = (RAIL_WIDTH + RAIL_MARGIN).as_f32();
-    if prompts.len() < 2 || measure.gutter < room || measure.content_height <= 0. {
-        return None;
-    }
-    let ticks = prompts
-        .iter()
-        .zip(&measure.tops)
-        .map(|(prompt, top)| Tick {
-            message: prompt.message,
-            fraction: (top / measure.content_height).clamp(0., 1.),
-        })
-        .collect();
-    // At the end of the transcript the last prompt may be too close to it to reach the top, so
-    // there the prompt is the last one that has started on screen.
-    let reference = if at_bottom(-measure.scrolled, measure.max_scrolled) {
-        measure.scrolled + measure.viewport_height
-    } else {
-        measure.scrolled + TOP_TOLERANCE_PX
-    };
-    let active = measure
-        .tops
-        .iter()
-        .rposition(|top| *top <= reference)
-        .unwrap_or(0);
-    Some(RailLayout { ticks, active })
-}
-
-/// The rail as the list laid out in the last frame, `None` while it is not laid out for
-/// `prompts` yet.
-fn measure(scroll: &ScrollHandle, prompts: &[PromptRow]) -> Option<RailLayout> {
+/// The rail, `height` high, for the `prompts` among `messages` messages, given by the index of
+/// their message, with the list at message `at`. `None` for fewer than two prompts.
+///
+/// The rail is cut into places as far apart as ticks have to be, or one for each message where that
+/// is fewer, and the prompts of one place share a tick.
+fn place(prompts: &[usize], messages: usize, height: Pixels, at: usize) -> Option<RailLayout> {
     if prompts.len() < 2 {
         return None;
     }
-    let viewport = scroll.bounds();
-    let rows = prompts
-        .iter()
-        .map(|prompt| scroll.bounds_for_item(prompt.child))
-        .collect::<Option<Vec<_>>>()?;
-    let max_scrolled = messages_max_offset(scroll).as_f32();
-    let measure = ListMeasure {
-        tops: rows
-            .iter()
-            .map(|row| (row.top() - viewport.top()).as_f32())
-            .collect(),
-        content_height: viewport.size.height.as_f32() + max_scrolled,
-        viewport_height: viewport.size.height.as_f32(),
-        scrolled: -scroll.offset().y.as_f32(),
-        max_scrolled,
-        gutter: (viewport.right() - rows.first()?.right()).as_f32(),
-    };
-    place(prompts, &measure)
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a rail is some hundred pixels high, and one of a negative height has one place"
+    )]
+    let most = (height / TICK_PITCH) as usize;
+    let places = most.clamp(1, messages.max(1));
+    let mut ticks = Vec::new();
+    let mut first = 0;
+    while let Some(&message) = prompts.get(first) {
+        let place = message * places / messages;
+        let next_place = ((place + 1) * messages).div_ceil(places);
+        let next = prompts.partition_point(|&prompt| prompt < next_place);
+        ticks.push(Tick {
+            prompts: first..next,
+            message,
+            fraction: place as f32 / places as f32,
+        });
+        first = next;
+    }
+    let hit_height = ticks
+        .windows(2)
+        .map(|pair| height * (pair[1].fraction - pair[0].fraction))
+        .fold(TICK_HIT_HEIGHT, Pixels::min);
+    let started = prompts.partition_point(|&prompt| prompt <= at);
+    let active = ticks
+        .partition_point(|tick| tick.prompts.start < started)
+        .saturating_sub(1);
+    Some(RailLayout {
+        ticks,
+        hit_height,
+        active,
+    })
+}
+
+/// The row the list is at when `in_view` are in view: the last to have reached its top edge, as the
+/// first in view may have or not (`at_top`). At the end of the chat the last prompt may be too close
+/// to it to get there, so then it is the last row in view.
+fn row_read(in_view: Range<usize>, at_top: bool, at_end: bool) -> usize {
+    if at_end {
+        in_view.end - 1
+    } else if at_top {
+        in_view.start
+    } else {
+        in_view.start.saturating_sub(1)
+    }
 }
 
 /// The first words of `text`, for the label of a tick.
@@ -146,10 +143,20 @@ fn first_words(text: &str) -> String {
     }
 }
 
-/// What assistive technology reads for the tick of the prompt `position` places down the rail,
-/// counting from zero.
-fn tick_label(position: usize, text: &str) -> String {
-    format!("Jump to prompt {}: {}", position + 1, first_words(text))
+/// What assistive technology reads for the tick of `prompts`, counted from zero, the first of which
+/// is `text`.
+fn tick_label(prompts: &Range<usize>, text: &str) -> String {
+    let (first, words) = (prompts.start + 1, first_words(text));
+    match prompts.len() {
+        1 => format!("Jump to prompt {first}: {words}"),
+        count => format!("Jump to prompt {first}, the first of {count} here: {words}"),
+    }
+}
+
+/// What the preview of a tick says over its prompt when it stands for more than that.
+fn group_line(prompts: &Range<usize>) -> Option<String> {
+    let (first, count) = (prompts.start + 1, prompts.len());
+    (count > 1).then(|| format!("First of {count} prompts, {first} to {}", prompts.end))
 }
 
 /// `text` as one line, cut short of `PREVIEW_CHARS` characters.
@@ -162,51 +169,45 @@ fn preview_text(text: &str) -> String {
 }
 
 impl ChatView {
-    /// The user's own messages, in order, with where their rows are in the message list.
-    fn prompt_rows(&self) -> Vec<PromptRow> {
-        self.messages()
-            .iter()
-            .enumerate()
-            .filter(|(_, message)| message.role == Role::User && !message.is_file_row())
-            .map(|(message, _)| PromptRow {
-                message,
-                child: self.list_child_index(message),
-            })
-            .collect()
+    /// The rail by where the last frame drew the messages. `None` when it is not shown: fewer than
+    /// two prompts, or too little free width beside the message column to hold it.
+    fn rail_layout(&self) -> Option<RailLayout> {
+        let (list, first) = self.list_bounds.zip(self.first_row_in_view())?;
+        let row = self.drawn_row(first)?;
+        let view = self.list.viewport(list);
+        if view.right() - row.right() < RAIL_WIDTH + RAIL_MARGIN {
+            return None;
+        }
+        let at = row_read(
+            first..self.last_row_in_view()? + 1,
+            row.top() <= view.top() + TOP_TOLERANCE,
+            self.is_at_bottom(),
+        );
+        place(
+            &self.open.prompts,
+            self.messages().len(),
+            list.size.height - RAIL_INSET_Y * 2.,
+            at,
+        )
     }
 
-    /// Scrolls the transcript to put message `message` at the top and stops following the end.
-    fn jump_to_prompt(&mut self, message: usize, cx: &mut Context<Self>) {
-        self.open.place = Place::Scrolled;
-        self.scroll
-            .scroll_to_top_of_item(self.list_child_index(message));
-        cx.notify();
+    /// The rail, drawn over the message list when it is shown, and what it shows.
+    pub(super) fn prompt_rail(&self, cx: &mut Context<Self>) -> Option<(Div, RailLayout)> {
+        let layout = self.rail_layout()?;
+        Some((self.rail(&layout, cx), layout))
     }
 
-    /// What is drawn over the message list for the rail: the rail itself when it is shown, and
-    /// a watcher, which asks for another frame when the list, once laid out and painted, put the
-    /// ticks elsewhere than this frame drew them. That takes a frame after every change of the
-    /// transcript, its size or the scroll, since the ticks follow where the last frame laid
-    /// the rows out.
-    pub(super) fn prompt_rail(&self, cx: &mut Context<Self>) -> (AnyElement, Option<Div>) {
-        let prompts = self.prompt_rows();
-        let layout = measure(&self.scroll, &prompts);
-        let watcher = {
-            let (scroll, view, drawn) = (self.scroll.clone(), cx.entity(), layout.clone());
-            canvas(
-                |_, _, _| (),
-                move |_, (), _, cx| {
-                    if measure(&scroll, &prompts) != drawn {
-                        view.update(cx, |_, cx| cx.notify());
-                    }
-                },
-            )
-            .absolute()
-            .size_0()
-            .into_any_element()
-        };
-        let rail = layout.map(|layout| self.rail(&layout, cx));
-        (watcher, rail)
+    /// Asks for another frame when the list, now laid out, puts the ticks elsewhere than `drawn`,
+    /// which this frame drew by where the last one laid the rows out.
+    pub(super) fn keep_rail_in_step(
+        &self,
+        drawn: Option<&RailLayout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rail_layout().as_ref() != drawn {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
     }
 
     fn rail(&self, layout: &RailLayout, cx: &mut Context<Self>) -> Div {
@@ -217,17 +218,15 @@ impl ChatView {
             .bottom(RAIL_INSET_Y)
             .right(RAIL_MARGIN)
             .w(RAIL_WIDTH)
-            .children(
-                layout.ticks.iter().enumerate().map(|(position, tick)| {
-                    self.tick(position, *tick, position == layout.active, cx)
-                }),
-            )
+            .children(layout.ticks.iter().enumerate().map(|(position, tick)| {
+                self.tick(tick, layout.hit_height, position == layout.active, cx)
+            }))
     }
 
     fn tick(
         &self,
-        position: usize,
-        tick: Tick,
+        tick: &Tick,
+        hit_height: Pixels,
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -246,6 +245,9 @@ impl ChatView {
                 TICK_WIDTH
             })
             .rounded_full()
+            .when(active, |line| {
+                line.debug_selector(|| ACTIVE_TICK_SELECTOR.to_owned())
+            })
             .bg(if active || hovered {
                 colors.foreground
             } else {
@@ -258,12 +260,12 @@ impl ChatView {
             )))
             .debug_selector(|| prompt_tick_selector(message))
             .role(gpui::Role::Button)
-            .aria_label(tick_label(position, text))
+            .aria_label(tick_label(&tick.prompts, text))
             .absolute()
             .top(relative(tick.fraction))
-            .mt(-(TICK_HIT_HEIGHT / 2.))
+            .mt(-(hit_height / 2.))
             .w_full()
-            .h(TICK_HIT_HEIGHT)
+            .h(hit_height)
             .cursor_pointer()
             .on_hover(cx.listener(move |view, entered: &bool, _, cx| {
                 if *entered {
@@ -277,7 +279,8 @@ impl ChatView {
             // composer, which the user is likely typing in.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                view.jump_to_prompt(message, cx);
+                view.reveal(Reveal::AtTop(message));
+                cx.notify();
             }))
             .child(
                 div()
@@ -287,13 +290,15 @@ impl ChatView {
                     .justify_end()
                     .child(line),
             )
-            .when(hovered, |tick| tick.child(preview_card(text, cx)))
+            .when(hovered, |element| {
+                element.child(preview_card(group_line(&tick.prompts), text, cx))
+            })
             .into_any_element()
     }
 }
 
-/// The card to the left of the rail, with the start of the prompt in it.
-fn preview_card(text: &str, cx: &mut Context<ChatView>) -> AnyElement {
+/// The card to the left of the rail, with the start of the prompt in it, under `group`.
+fn preview_card(group: Option<String>, text: &str, cx: &mut Context<ChatView>) -> AnyElement {
     let text = preview_text(text);
     let colors = cx.theme();
     deferred(
@@ -312,6 +317,13 @@ fn preview_card(text: &str, cx: &mut Context<ChatView>) -> AnyElement {
                     .border_color(colors.border)
                     .rounded(colors.radius_lg)
                     .shadow_md()
+                    .children(group.map(|line| {
+                        div()
+                            .debug_selector(|| PROMPT_GROUP_SELECTOR.to_owned())
+                            .text_size(SECONDARY_SIZE)
+                            .text_color(colors.muted_foreground)
+                            .child(line)
+                    }))
                     .child(
                         div()
                             .debug_selector(|| text.clone())
@@ -328,58 +340,66 @@ fn preview_card(text: &str, cx: &mut Context<ChatView>) -> AnyElement {
 mod tests {
     use super::*;
 
-    fn prompts(count: usize) -> Vec<PromptRow> {
-        (0..count)
-            .map(|message| PromptRow {
-                message: message * 2,
-                child: message * 2,
-            })
-            .collect()
+    fn rail(prompts: &[usize], messages: usize, height: f32, at: usize) -> RailLayout {
+        place(prompts, messages, px(height), at).expect("the rail is shown")
     }
 
-    fn list(tops: &[f32], scrolled: f32) -> ListMeasure {
-        ListMeasure {
-            tops: tops.to_vec(),
-            content_height: 1000.,
-            viewport_height: 400.,
-            scrolled,
-            max_scrolled: 600.,
-            gutter: 100.,
+    #[test]
+    fn a_tick_sits_where_its_message_comes_in_the_chat() {
+        let layout = rail(&[0, 2, 7], 10, 400., 0);
+        let ticks: Vec<_> = layout
+            .ticks
+            .iter()
+            .map(|tick| (tick.message, tick.fraction))
+            .collect();
+        assert_eq!(ticks, [(0, 0.), (2, 0.2), (7, 0.7)]);
+        assert_eq!(layout.hit_height, TICK_HIT_HEIGHT);
+    }
+
+    #[test]
+    fn the_rail_needs_two_prompts() {
+        assert_eq!(place(&[0], 2, px(400.), 0), None);
+    }
+
+    #[test]
+    fn a_long_chat_has_no_more_ticks_than_the_rail_has_room_for() {
+        let prompts: Vec<usize> = (0..3000).step_by(2).collect();
+        let layout = rail(&prompts, 3000, 400., 0);
+
+        assert_eq!(layout.ticks.len(), 100);
+        let covered: Vec<usize> = layout
+            .ticks
+            .iter()
+            .flat_map(|tick| tick.prompts.clone())
+            .collect();
+        assert_eq!(covered, (0..prompts.len()).collect::<Vec<_>>());
+        for tick in &layout.ticks {
+            assert_eq!(tick.message, prompts[tick.prompts.start]);
         }
+        // No hit area reaches into the next one.
+        assert!((layout.hit_height - TICK_PITCH).abs() < px(0.01));
     }
 
     #[test]
-    fn ticks_sit_at_their_share_of_the_transcript() {
-        let layout = place(&prompts(2), &list(&[0., 500.], 0.)).expect("the rail is shown");
-        let fractions: Vec<f32> = layout.ticks.iter().map(|tick| tick.fraction).collect();
-        assert_eq!(fractions, [0., 0.5]);
-        let messages: Vec<usize> = layout.ticks.iter().map(|tick| tick.message).collect();
-        assert_eq!(messages, [0, 2]);
+    fn the_list_is_at_the_last_row_to_reach_its_top_or_at_its_end_the_last_in_view() {
+        assert_eq!(row_read(4..8, true, false), 4);
+        assert_eq!(row_read(4..8, false, false), 3);
+        assert_eq!(row_read(0..8, false, false), 0);
+        assert_eq!(row_read(4..8, false, true), 7);
+        assert_eq!(row_read(4..8, true, true), 7);
     }
 
     #[test]
-    fn the_rail_needs_two_prompts_and_a_gutter_to_hold_it() {
-        assert_eq!(place(&prompts(1), &list(&[0.], 0.)), None);
-        let narrow = ListMeasure {
-            gutter: 21.,
-            ..list(&[0., 500.], 0.)
-        };
-        assert_eq!(place(&prompts(2), &narrow), None);
-    }
-
-    #[test]
-    fn the_active_tick_is_the_last_prompt_at_or_above_the_top_of_the_viewport() {
-        let tops = [0., 300., 700.];
-        for (scrolled, active) in [(0., 0), (299., 1), (300., 1), (450., 1), (550., 1)] {
-            let layout = place(&prompts(3), &list(&tops, scrolled)).expect("shown");
-            assert_eq!(layout.active, active, "scrolled {scrolled}");
+    fn the_active_tick_holds_the_last_prompt_up_to_where_the_list_is() {
+        for (at, active) in [(0, 0), (3, 0), (4, 1), (9, 2)] {
+            assert_eq!(rail(&[2, 4, 8], 10, 400., at).active, active, "at {at}");
         }
-    }
-
-    #[test]
-    fn at_the_end_the_active_tick_is_the_last_prompt_on_screen() {
-        let layout = place(&prompts(3), &list(&[0., 300., 700.], 600.)).expect("shown");
-        assert_eq!(layout.active, 2);
+        // Ten messages to a tick.
+        let prompts: Vec<usize> = (0..1000).step_by(2).collect();
+        for (at, active) in [(9, 0), (18, 1), (19, 1), (999, 99)] {
+            let layout = rail(&prompts, 1000, 400., at);
+            assert_eq!(layout.active, active, "at {at}");
+        }
     }
 
     #[test]
@@ -394,8 +414,12 @@ mod tests {
     #[test]
     fn a_tick_is_labelled_with_its_place_and_the_start_of_its_prompt() {
         assert_eq!(
-            tick_label(2, "Why is the sky blue?"),
+            tick_label(&(2..3), "Why is the sky blue?"),
             "Jump to prompt 3: Why is the sky blue?"
+        );
+        assert_eq!(
+            tick_label(&(2..6), "Why is the sky blue?"),
+            "Jump to prompt 3, the first of 4 here: Why is the sky blue?"
         );
     }
 

@@ -91,6 +91,7 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
         2,
         "the messages above the summary are not sent"
     );
+    focus_message(&mut visual, 1);
     assert_line_stands_between(&mut visual, 1, 2);
 }
 
@@ -211,6 +212,39 @@ async fn a_summary_put_in_as_the_list_changes_size_scrolls_it_nowhere(cx: &mut T
 
     let now_first = bounds_of(&mut visual, leak(message_selector(0))).top();
     assert_eq!(now_first, first);
+}
+
+#[gpui::test]
+async fn a_summary_put_in_above_does_not_move_the_reader(cx: &mut TestAppContext) {
+    let WaitingSend {
+        runtime: _runtime,
+        held,
+        view,
+        mut visual,
+        _data_dir,
+        ..
+    } = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&view, &mut visual);
+    resize(&mut visual, (700., 400.));
+    wheel(&mut visual, 150.);
+    assert!(!chat_value(&view, &visual, |chat, _| chat.is_following()));
+    let rows = |visual: &mut VisualTestContext, from: usize| {
+        let count = chat_value(&view, visual, |chat, _| chat.messages().len());
+        (from..count)
+            .map(|row| rendered(visual, leak(message_selector(row))))
+            .collect::<Vec<_>>()
+    };
+    let before = rows(&mut visual, 2);
+    assert!(before.iter().any(Option::is_some));
+    assert_eq!(rows(&mut visual, 0)[..2], [None, None], "out of view");
+
+    held.release();
+    wait_until(&mut visual, |visual| {
+        chat_value(&view, visual, |chat, _| chat.unsent_count() > 0)
+    });
+    draw_again(&mut visual);
+
+    assert_eq!(rows(&mut visual, 3), before);
 }
 
 #[gpui::test]
@@ -1588,9 +1622,10 @@ async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_
         visual.simulate_resize(size(px(width), px(height)));
         focus_message(&mut visual, 1);
         let places = |visual: &mut VisualTestContext| {
-            [0, 1, 2].map(|index| bounds_of(visual, leak(message_selector(index))))
+            [0, 1, 2].map(|index| rendered(visual, leak(message_selector(index))))
         };
         let before = places(&mut visual);
+        let row = before[1].expect("the summary is in view");
 
         click(&mut visual, leak(summary_regenerate_selector(1)));
         let failure = summary_failure_selector(1);
@@ -1601,7 +1636,7 @@ async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_
         assert_eq!(places(&mut visual), before, "at {width}x{height}");
         let line = bounds_of(&mut visual, leak(failure.clone()));
         let summary = bounds_of(&mut visual, leak(body_selector(1)));
-        assert!(summary.bottom() <= line.top() && line.bottom() <= before[1].bottom());
+        assert!(summary.bottom() <= line.top() && line.bottom() <= row.bottom());
         assert_eq!(line.size.width, summary.size.width);
         let alerts = spoken(&mut visual, "Alert");
         assert_eq!(

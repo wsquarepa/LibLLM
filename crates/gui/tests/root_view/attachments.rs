@@ -1398,6 +1398,7 @@ async fn the_viewer_keeps_no_summary_room_for_a_draft_with_no_session(cx: &mut T
     };
     adamantine_config::save(&config).expect("config is saved");
     let (view, mut visual) = open_visual_app_with_config(cx, config, plaintext_startup());
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.md", STORED_TEXT)]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {

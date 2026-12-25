@@ -48,7 +48,7 @@ pub const MIN_WINDOW_HEIGHT: f32 = 400.0;
 const GRABBABLE_TITLE_WIDTH: f32 = 100.0;
 
 /// How long the caret blinks after the last key, edit, caret move or focus before it stays on.
-/// Every blink redraws the whole window, every message row included.
+/// Every blink redraws the whole window.
 const CARET_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The saved position, if a window `width` wide placed there still shows enough of its title bar

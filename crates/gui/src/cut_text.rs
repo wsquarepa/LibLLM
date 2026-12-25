@@ -6,7 +6,7 @@ use gpui::{App, ElementId, IntoElement, SharedString, Styled as _, TextLayout, W
 /// An empty element that, once `layout` has laid out `text`, runs `record` with whether the text
 /// was cut short, if that differs from `was_cut`. Layout is only known while the frame is drawn,
 /// which no longer takes changes, so `record` waits for the next frame.
-pub(crate) fn watch_cut(
+fn watch_cut(
     layout: TextLayout,
     text: SharedString,
     was_cut: bool,

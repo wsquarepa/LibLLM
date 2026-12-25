@@ -79,19 +79,18 @@ pub(crate) fn open_tree(
 
 /// Where the portrait, the name and the text of the first `count` rows are, the last of which is
 /// the reply streaming in or stored.
-fn places(visual: &mut VisualTestContext, count: usize) -> Vec<[Bounds<Pixels>; 3]> {
-    (0..count)
+fn places(visual: &mut VisualTestContext, count: usize) -> Vec<Option<[Bounds<Pixels>; 3]>> {
+    let places: Vec<_> = (0..count)
         .map(|index| {
+            let portrait = rendered(visual, leak(header_portrait_selector(index)))?;
             let body = rendered(visual, leak(body_selector(index)))
                 .unwrap_or_else(|| bounds_of(visual, DRAFT_BODY_SELECTOR));
-            let portrait = bounds_of(visual, leak(header_portrait_selector(index)));
-            [
-                portrait,
-                bounds_of(visual, leak(author_selector(index))),
-                body,
-            ]
+            let author = bounds_of(visual, leak(author_selector(index)));
+            Some([portrait, author, body])
         })
-        .collect()
+        .collect();
+    assert!(places.iter().any(Option::is_some), "a message is in view");
+    places
 }
 
 #[gpui::test]
@@ -142,6 +141,7 @@ async fn a_name_takes_at_most_two_lines_and_as_much_of_its_row_as_it_needs(
 
     resize(&mut visual, NARROWEST);
 
+    focus_message(&mut visual, 0);
     let [portrait, narrow, sent] = header_bounds(&mut visual, 0);
     assert_eq!(
         narrow.size, user.size,
@@ -487,7 +487,10 @@ async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
     let top_row = |visual: &mut VisualTestContext| {
         let top = bounds_of(visual, MESSAGE_LIST_SELECTOR).top();
         (0..14)
-            .find(|index| bounds_of(visual, leak(message_selector(*index))).bottom() > top)
+            .find(|index| {
+                rendered(visual, leak(message_selector(*index)))
+                    .is_some_and(|row| row.bottom() > top)
+            })
             .expect("a message is in view")
     };
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
@@ -749,6 +752,7 @@ async fn a_draft_keeps_its_files_focus_and_undo_when_a_character_is_chosen(
         import_card(db, BOB_CARD);
     });
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.txt", "For later")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -810,6 +814,7 @@ async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draf
     for window in [WIDE, NARROWEST] {
         let _data_dir = isolated_data_dir();
         let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+        wait_for_backend_probe(&view, &mut visual);
         resize(&mut visual, window);
         let fixed = start_places(&mut visual);
         submit(&mut visual, "/zzz");
@@ -878,6 +883,7 @@ async fn a_focused_file_on_a_later_row_of_the_start_card_scrolls_into_view(
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+    wait_for_backend_probe(&view, &mut visual);
     resize(&mut visual, NARROWEST);
     let names: Vec<String> = (0..8).map(|index| format!("notes-{index}.txt")).collect();
     let files: Vec<_> = names.iter().map(|name| (name.as_str(), "Later")).collect();

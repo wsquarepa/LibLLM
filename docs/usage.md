@@ -38,7 +38,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Space / Enter | Pick the card at the cursor, or drop a picked character |
 | Ctrl+Enter | Next step, or create the session on the last one |
 | **Library** | |
-| Enter | Open the selected item (in a narrow window, show its details) |
+| Enter | Edit the selected item, as a double-click does (in a narrow window, show its details) |
 | Ctrl+N / Ctrl+D | New item, or duplicate the selected one |
 | F2 | Edit a character, persona, system prompt, regex rule, macro or theme; rename any other item |
 | Delete | Ask to delete the selected item |

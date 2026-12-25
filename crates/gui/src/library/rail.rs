@@ -1,7 +1,7 @@
 //! The grey column of kinds, in labelled groups, each with how many objects of it are stored.
 
 use gpui::{Context, Pixels, Role, Window, div, prelude::*, px};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::{Kind, Library, LibraryEvent, rail_count_selector, rail_selector};
 use crate::detail_panel::section_label;
@@ -162,7 +162,7 @@ impl Library {
             .cursor_pointer()
             .map(|entry| {
                 if selected {
-                    entry.font_medium().bg(fill)
+                    entry.bg(fill)
                 } else {
                     entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
                 }
@@ -176,7 +176,6 @@ impl Library {
             .children(self.stored_count(kind).map(|count| {
                 div()
                     .debug_selector(move || rail_count_selector(kind))
-                    .font_normal()
                     .text_size(SECONDARY_SIZE)
                     .text_color(cx.theme().muted_foreground)
                     .child(count.to_string())

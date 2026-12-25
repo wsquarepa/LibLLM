@@ -9,7 +9,7 @@ use gpui_kit_assets::IconName;
 
 use super::grid::Layout;
 use super::{
-    EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Library, LibraryEvent, NEW_SELECTOR,
+    EMPTY_SELECTOR, FILTER_SELECTOR, IMPORT_SELECTOR, Library, LibraryEvent, NEW_SELECTOR, PADDING,
 };
 use crate::dialog_controls::{icon_button, labelled_button, search_field};
 use crate::tooltip::tooltipped;
@@ -94,6 +94,8 @@ impl Library {
             .justify_center()
             .child(
                 div()
+                    .px(PADDING)
+                    .text_center()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.browser.kind.empty_label()),
             )

@@ -222,8 +222,22 @@ impl Kind {
         }
     }
 
+    /// What an empty list of the kind says: what its items do, where the name does not tell,
+    /// else that there are none.
     fn empty_label(self) -> String {
-        format!("No {}", self.plural())
+        match self {
+            Self::WorldBook => "Facts added to the prompt when their keywords come up.".to_owned(),
+            Self::RegexRule => "Find and replace in messages, prompts and exports.".to_owned(),
+            Self::Macro => "Saved messages you send with /macro and a name.".to_owned(),
+            Self::Character
+            | Self::Persona
+            | Self::SystemPrompt
+            | Self::SamplingPreset
+            | Self::InstructPreset
+            | Self::ContextPreset
+            | Self::ReasoningPreset
+            | Self::Theme => format!("No {}", self.plural()),
+        }
     }
 
     fn filter_label(self) -> String {

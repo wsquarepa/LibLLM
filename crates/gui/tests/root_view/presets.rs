@@ -1249,6 +1249,34 @@ fn click_in_instruct_editor(visual: &mut VisualTestContext, selector: &'static s
     panic!("the instruct editor never scrolled {selector} into view");
 }
 
+#[gpui::test]
+async fn the_first_and_last_overrides_sit_in_the_sequence_and_suffix_columns(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, LIBRARY_NEW_SELECTOR);
+    let place =
+        |visual: &mut VisualTestContext, field| bounds_of(visual, instruct_field_selector(field));
+
+    let sequence = place(&mut visual, InstructField::SystemSequence);
+    let suffix = place(&mut visual, InstructField::SystemSuffix);
+    let first_input = place(&mut visual, InstructField::FirstInputSequence);
+    let last_input = place(&mut visual, InstructField::LastInputSequence);
+    let first_output = place(&mut visual, InstructField::FirstOutputSequence);
+    let last_output = place(&mut visual, InstructField::LastOutputSequence);
+
+    for (above, below) in [(sequence, first_input), (suffix, last_input)] {
+        assert_eq!(
+            (above.left(), above.size.width),
+            (below.left(), below.size.width)
+        );
+    }
+    assert_eq!(first_input.top(), last_input.top());
+    assert_eq!(first_output.top(), last_output.top());
+    assert!(first_output.top() > first_input.bottom());
+}
+
 /// The Library on its Instruct presets, over the built-ins alone.
 fn open_instruct_library(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let (_window, view, mut visual) = open_library(cx, plaintext_startup(), WIDE_WINDOW);

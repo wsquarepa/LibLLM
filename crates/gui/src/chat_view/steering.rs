@@ -187,11 +187,13 @@ impl ChatView {
                 .child(names),
         );
         let (view, room) = (cx.entity(), self.open.who_speaks_room);
+        let choices = self.rooms.choices.clone();
         Some(
             v_flex()
-                .min_h(who_speaks_least_height())
                 .on_children_prepainted(move |drawn, window, cx| {
-                    if let Some(height) = drawn.first().map(|banner| banner.size.height)
+                    if let Some(height) = drawn
+                        .first()
+                        .map(|banner| banner.size.height + choices.max_offset().y)
                         && height != room
                     {
                         let view = view.clone();
@@ -212,7 +214,7 @@ impl ChatView {
     }
 }
 
-/// The height of the banner with one row of names, under which it is not squeezed.
+/// The height of the banner with one row of names, the least room it is given.
 pub(super) fn who_speaks_least_height() -> Pixels {
     BANNER_BORDER
         + BANNER_PADDING_TOP

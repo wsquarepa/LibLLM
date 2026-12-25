@@ -17,7 +17,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use super::attach::docked_files_height;
-use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
+use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element, note_room};
 use super::steering::who_speaks_least_height;
 use super::{
     Answerer, Asked, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
@@ -292,6 +292,10 @@ impl ChatView {
     /// docked banner; otherwise the "Who speaks next?" banner floats over them, where the list keeps
     /// room for it under the last message. The note floats on top of either.
     ///
+    /// A docked banner and files can leave the list less than all this needs. What floats then
+    /// reaches down over the docked banner, covering it, and never up over the title bar. Room for
+    /// a note counts whether or not one is shown, so that a note moves nothing.
+    ///
     /// On the start screen the headline stands on the card, and everything said over the card floats
     /// on the headline, up to the chat pane's top.
     pub(super) fn composer_area(
@@ -312,12 +316,25 @@ impl ChatView {
         let background = cx.theme().background;
         let failure = self.failure_line(cx).or_else(|| self.unanswered_line(cx));
         let lines = self.floating_line_height(cx);
-        // A docked banner can leave the list less than the lines' height, as the list was last
-        // painted. They then cover the top of the banner, not the title bar.
-        let missing = list.map_or(px(0.), |list| (lines - list.size.height).max(px(0.)));
+        let drawer = self.drawer_element(cx);
+        let question = (!start && drawer.is_none())
+            .then(|| self.who_speaks_next_banner(cx))
+            .flatten();
+        // All of its names, up to the card's top edge, past which they scroll.
+        let question_least = question.as_ref().map_or(px(0.), |_| {
+            let most = room_over_card.map_or(Pixels::MAX, |room| room - lines - note_room());
+            self.open
+                .who_speaks_room
+                .min(most)
+                .max(who_speaks_least_height())
+        });
+        // As the list was last painted.
+        let reach = list.map_or(px(0.), |list| {
+            (lines + question_least + note_room() - list.size.height).max(px(0.))
+        });
         let over_list = |line: Div, under: Pixels| {
             floating_layer()
-                .mb(under - missing)
+                .mb(under - reach)
                 .bg(background)
                 .child(line)
         };
@@ -331,7 +348,7 @@ impl ChatView {
             .note
             .as_ref()
             .map(|note| note_element(note.text.clone(), cx));
-        let over_card = self.drawer_element(cx).map(|drawer| {
+        let over_card = drawer.map(|drawer| {
             // The drawer takes the banner's place and reaches up to the chat pane's top.
             floating_layer()
                 .when_some(room_over_card, |layer, room| layer.max_h(room))
@@ -368,24 +385,18 @@ impl ChatView {
                 .child(headline().flex_shrink_0());
             (Some(layer), None)
         } else {
-            let banner = over_card
-                .is_none()
-                .then(|| self.who_speaks_next_banner(cx))
-                .flatten();
-            let shown = note.is_some() || banner.is_some();
-            // The banner stays under the title bar: its names scroll in what room the list
-            // leaves, and it covers the docked banner by what that is short of one row of them.
-            let room = list
-                .filter(|_| banner.is_some())
-                .map(|list| list.size.height - lines);
-            let short = room.map_or(px(0.), |room| {
-                (who_speaks_least_height() - room).max(px(0.))
-            });
+            let shown = note.is_some() || question.is_some();
+            let room = list.map(|list| list.size.height + reach - lines);
             let layer = floating_layer()
-                .mb(lines - short)
-                .when_some(room, |layer, room| layer.max_h(room + short))
-                .children(note.map(|note| note.flex_shrink_0()))
-                .children(banner);
+                .mb(lines - reach)
+                .when_some(room, |layer, room| layer.max_h(room))
+                .children(note.map(|note| note.min_h_0().overflow_y_scroll()))
+                .children(question.map(|question| {
+                    // The names scroll in what the note's room leaves.
+                    question
+                        .flex_shrink_0()
+                        .when_some(room, |question, room| question.max_h(room - note_room()))
+                }));
             (
                 shown.then_some(layer),
                 failure.map(|line| over_list(line, under)),
@@ -397,12 +408,13 @@ impl ChatView {
             .child(
                 v_flex()
                     .relative()
-                    .children(over_messages)
                     .children(unavailable)
                     .children(docked)
                     .children(status)
                     .children(failure)
                     .children(edit_line)
+                    // After the docked banner, so that it is drawn over what it covers of it.
+                    .children(over_messages)
                     .child(
                         v_flex()
                             .relative()

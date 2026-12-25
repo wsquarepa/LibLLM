@@ -28,6 +28,7 @@ pub(super) const BANNER_PADDING_TOP: Pixels = px(10.);
 pub(super) const BANNER_PADDING_BOTTOM: Pixels = px(12.);
 const BANNER_PADDING_X: Pixels = px(12.);
 const NOTE_PADDING_Y: Pixels = px(8.);
+const NOTE_BORDER: Pixels = px(1.);
 pub(super) const BANNER_GAP: Pixels = px(8.);
 const BANNER_FILL_ALPHA: f32 = 0.08;
 const BANNER_BORDER_ALPHA: f32 = 0.35;
@@ -79,13 +80,19 @@ pub(super) fn note_element(note: SharedString, cx: &App) -> Stateful<Div> {
         .px(BANNER_PADDING_X)
         .py(NOTE_PADDING_Y)
         .rounded(SURFACE_RADIUS)
-        .border_1()
+        .border(NOTE_BORDER)
         .border_color(theme.border)
         .bg(theme.popover)
         .text_size(SECONDARY_SIZE)
         .line_height(TEXT_LINE_HEIGHT)
         .text_color(theme.warning)
         .child(note)
+}
+
+/// The height of a note of one line and the gap under it. A longer note scrolls where there is no
+/// more room than that.
+pub(super) fn note_room() -> Pixels {
+    NOTE_BORDER * 2. + NOTE_PADDING_Y * 2. + TEXT_LINE_HEIGHT + BANNER_GAP
 }
 
 /// The shape of what is docked on the card, which the caller colours. It has no bottom border,
@@ -216,9 +223,10 @@ pub(super) fn banner(title: impl IntoElement, trailing: Option<Button>, cx: &App
         trailing,
         cx,
     )
+    .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
 }
 
-/// A docked banner reading `title` beside `icon` in `icon_colour`, with `trailing` at the end of
+/// A banner reading `title` beside `icon` in `icon_colour`, with `trailing` at the end of
 /// that line. The caller adds what goes under it.
 pub(super) fn banner_with_icon(
     icon: IconName,
@@ -249,7 +257,6 @@ pub(super) fn banner_with_icon(
         )
         .children(trailing);
     docked_surface()
-        .debug_selector(|| DOCKED_BANNER_SELECTOR.to_owned())
         .bg(theme.foreground.alpha(BANNER_FILL_ALPHA))
         .border_color(theme.foreground.alpha(BANNER_BORDER_ALPHA))
         .pt(BANNER_PADDING_TOP)

@@ -856,8 +856,9 @@ struct Open {
     refused: Option<SharedString>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
-    /// The room the list keeps at its end for that banner, as high as it was last drawn. It
-    /// outlasts the banner until the next request, so that hiding the banner moves no message.
+    /// The height of that banner with all of its names, as last drawn, which the list keeps free at
+    /// its end. It outlasts the banner until the next request, so that hiding the banner moves no
+    /// message.
     who_speaks_room: Pixels,
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,

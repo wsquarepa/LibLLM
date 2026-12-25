@@ -758,12 +758,18 @@ async fn an_askpass_that_answers_after_the_user_typed_instead_changes_nothing(
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(view.read_with(&visual, |view, cx| view.is_busy(cx)));
-        let waiting = bounds_of(&mut visual, UNLOCK_BUTTON_SELECTOR);
+        let places = |visual: &mut VisualTestContext| {
+            [NARROWEST, (1200., 800.)].map(|window| {
+                resize(visual, window);
+                bounds_of(visual, UNLOCK_BUTTON_SELECTOR)
+            })
+        };
+        let waiting = places(&mut visual);
 
         click(&mut visual, TYPE_PASSKEY_SELECTOR);
 
         assert!(is_idle(&view, &mut visual));
-        assert_eq!(bounds_of(&mut visual, UNLOCK_BUTTON_SELECTOR), waiting);
+        assert_eq!(places(&mut visual), waiting);
         assert_eq!(rendered(&mut visual, TYPE_PASSKEY_SELECTOR), None);
         let screen = unlock_screen(&view, &visual);
         let focus = screen.read_with(&visual, |screen, cx| screen.passkey_focus(cx));

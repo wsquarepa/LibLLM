@@ -15,7 +15,8 @@ use adamantine_gui::app_view::{AppView, ModelStatus};
 use adamantine_gui::chat_view::{
     COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, MESSAGE_LIST_SELECTOR,
     TEMPLATE_COMPARE_SELECTOR, TEMPLATE_DISMISS_SELECTOR, TEMPLATE_OPEN_PRESETS_SELECTOR,
-    TEMPLATE_SWITCH_SELECTOR, WHO_SPEAKS_NEXT_STATUS_SELECTOR, speaker_choice_selector,
+    TEMPLATE_SWITCH_SELECTOR, UNANSWERED_SELECTOR, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
+    speaker_choice_selector,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::instruct_editor::InstructEditor;
@@ -26,6 +27,7 @@ use adamantine_gui::settings_modal::{
     preset_option_selector, preset_select_selector, server_template_match_option_selector,
     settings_row_selector,
 };
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Background, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size,
 };
@@ -977,4 +979,34 @@ async fn who_speaks_next_is_never_under_another_card_and_a_note_moves_nothing(
         chat_value(&view, &visual, |chat, _| chat.who_speaks_next()),
         None
     );
+}
+
+/// A line over the composer goes down over the docked banner no further than the list is too low
+/// for the line itself: room for a note is not its concern, and a note moves it nowhere.
+#[gpui::test]
+async fn a_line_reaches_over_the_banner_no_further_than_it_must(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let (view, mut visual, _server) = open_chat_against(
+        cx,
+        &runtime,
+        CHATML_TEMPLATE,
+        matching(ServerTemplateMatch::Ask),
+    );
+    wait_for_banner(&view, &mut visual);
+    type_message(&mut visual, &"line\n".repeat(6));
+    for height in [MIN_WINDOW_HEIGHT, MIN_WINDOW_HEIGHT + 40.] {
+        visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(height)));
+        visual.run_until_parked();
+
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let line = bounds_of(&mut visual, UNANSWERED_SELECTOR);
+
+        assert!(list.size.height < line.size.height + px(42.), "{list:?}");
+        assert!(line.top() >= list.top(), "{line:?} {list:?}");
+        assert!(
+            line.top() == list.top() || line.bottom() <= list.bottom(),
+            "{height}: {line:?} {list:?}"
+        );
+    }
 }

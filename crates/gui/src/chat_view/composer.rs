@@ -294,7 +294,8 @@ impl ChatView {
     ///
     /// A docked banner and files can leave the list less than all this needs. What floats then
     /// reaches down over the docked banner, covering it, and never up over the title bar. Room for
-    /// a note counts whether or not one is shown, so that a note moves nothing.
+    /// a note over the question counts whether or not one is shown, so that a note moves nothing.
+    /// Without the question a note may cover the lines.
     ///
     /// On the start screen the headline stands on the card, and everything said over the card floats
     /// on the headline, up to the chat pane's top.
@@ -329,12 +330,18 @@ impl ChatView {
                 .max(who_speaks_least_height())
         });
         // As the list was last painted.
-        let reach = list.map_or(px(0.), |list| {
-            (lines + question_least + note_room() - list.size.height).max(px(0.))
-        });
+        let reach_of =
+            |needed: Pixels| list.map_or(px(0.), |list| (needed - list.size.height).max(px(0.)));
+        let reach = reach_of(lines + question_least + note_room());
+        // Alone, the lines leave the docked banner all they can of it.
+        let lines_reach = if question.is_some() {
+            reach
+        } else {
+            reach_of(lines)
+        };
         let over_list = |line: Div, under: Pixels| {
             floating_layer()
-                .mb(under - reach)
+                .mb(under - lines_reach)
                 .bg(background)
                 .child(line)
         };

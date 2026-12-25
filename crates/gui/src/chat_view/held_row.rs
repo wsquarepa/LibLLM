@@ -102,7 +102,11 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.list_bounds = Some(bounds);
+        let placed = self.list_bounds.replace(bounds);
+        if placed.is_none_or(|placed| placed.size.height != bounds.size.height) {
+            // What floats over the list is placed by the height that was last recorded.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         if let Some(offset) = held.and_then(|held| held.offset_in(bounds, window)) {
             let mut scrolled = self.scroll.offset();
             scrolled.y = offset;

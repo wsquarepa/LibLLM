@@ -540,7 +540,7 @@ fn alternate_greetings(view: &Entity<AppView>, visual: &VisualTestContext) -> Ve
     in_editor(view, visual, |editor, cx| editor.alternate_greetings(cx))
 }
 
-/// Adds an alternate greeting with "+ Add greeting", which puts the focus in it, and types `text`.
+/// Adds an alternate greeting with Add alternate greeting, which puts the focus in it, and types `text`.
 fn add_greeting(visual: &mut VisualTestContext, text: &str) {
     click_in_page(visual, CHARACTER_EDITOR_ADD_GREETING_SELECTOR);
     type_into_focus(visual, text);
@@ -557,6 +557,12 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
 
     edit_ada(&mut visual);
     assert!(alternate_greetings(&view, &visual).is_empty());
+    let add = bounds_of(&mut visual, CHARACTER_EDITOR_ADD_GREETING_SELECTOR);
+    let field = bounds_of(&mut visual, CharacterField::FirstMessage.selector());
+    assert!(
+        add.size.width < field.size.width / 2.,
+        "the add button is as wide as its own label: {add:?}"
+    );
     add_greeting(&mut visual, "Hello.");
     add_greeting(&mut visual, "Welcome back.");
     add_greeting(&mut visual, " ");
@@ -661,7 +667,7 @@ async fn removing_a_greeting_puts_the_focus_in_the_next_row_else_the_one_before_
     assert_eq!(
         alternate_greetings(&view, &visual),
         [""],
-        "the focus is on + Add greeting"
+        "the focus is on Add alternate greeting"
     );
 }
 

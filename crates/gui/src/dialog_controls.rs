@@ -293,6 +293,20 @@ pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
         .accessibility_label("Close")
 }
 
+/// The button that adds a row to a list of a draft. Its place decides its width, so the caller
+/// puts it in a row, where it is as wide as `label`.
+pub(crate) fn add_button(selector: &'static str, label: &'static str) -> Button {
+    labelled_button(selector, Some(IconName::Plus), label, None)
+}
+
+/// The button that takes a row out of a list of a draft, which only a save stores, so it is not the
+/// red of deleting something stored. `name` says which row to assistive technology.
+pub(crate) fn remove_button(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Button {
+    icon_button(id, IconName::Close, name)
+        .ghost()
+        .tooltip("Remove")
+}
+
 /// The label over or beside a field of a form. Every field's label is drawn with it, so fields of
 /// equal rank look alike.
 pub(crate) fn field_label(text: impl Into<SharedString>) -> Div {

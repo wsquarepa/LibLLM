@@ -1,7 +1,7 @@
-//! The character editor's form: one scrolling page of the card's fields in four sections,
-//! Identity, Definition, Greetings and Prompt, and the draft they spell. A picture chosen here is
-//! part of the draft, which only a save stores. The alternate greetings are an ordered list of
-//! long-text rows.
+//! The character editor's form: one scrolling page of the card's fields, the portrait, name and
+//! About followed by the Definition, Greetings and Prompt sections, and the draft they spell. A
+//! picture chosen here is part of the draft, which only a save stores. The alternate greetings are
+//! an ordered list of long-text rows.
 
 use std::sync::Arc;
 
@@ -12,10 +12,8 @@ use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, Image,
     Pixels, Role, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
-use gpui_kit_assets::IconName;
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::detail::marked;
 use super::draft_identity::{
@@ -26,7 +24,7 @@ use super::editor::{
 };
 use super::request::{Draft, LibraryRequest};
 use super::{Kind, LibraryEvent, PADDING};
-use crate::dialog_controls::{field_label, icon_button, room};
+use crate::dialog_controls::{add_button, field_label, remove_button, room};
 use crate::long_text::{LongTextField, LongTextSelectors};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
 
@@ -243,7 +241,7 @@ pub struct CharacterEditor {
     greetings: Vec<GreetingRow>,
     greeting_order: Entity<OrderedList>,
     greeting_scroll: ScrollHandle,
-    /// The focus of "+ Add greeting", which takes it when the last greeting is removed.
+    /// The focus of Add alternate greeting, which takes it when the last greeting is removed.
     add_greeting_focus: FocusHandle,
     depth: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -454,7 +452,7 @@ impl CharacterEditor {
     }
 
     /// Removes the alternate greeting at `index`. The focus moves to the greeting that takes its
-    /// place, else the one before it, else "+ Add greeting".
+    /// place, else the one before it, else Add alternate greeting.
     fn remove_greeting(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.greetings.len() {
             return;
@@ -478,11 +476,13 @@ impl CharacterEditor {
         self.changed(cx);
     }
 
-    fn section(title: &'static str, cx: &App) -> impl IntoElement {
+    /// A section's heading, a level above the field labels: the page's gap and its own padding
+    /// put 24 px over it.
+    fn section(title: &'static str) -> impl IntoElement {
         div()
-            .pt_2()
+            .pt_3()
+            .text_lg()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
             .child(title)
     }
 
@@ -500,17 +500,10 @@ impl CharacterEditor {
 
     /// A greeting row's content: its field and its Remove.
     fn greeting_row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let remove_label = remove_greeting_label(index);
-        let remove = icon_button(
-            ("remove-greeting", index),
-            Icon::new(IconName::Trash).text_color(cx.theme().danger),
-            remove_label.clone(),
-        )
-        .ghost()
-        .tooltip(remove_label)
-        .on_click(cx.listener(move |editor, _, window, cx| {
-            editor.remove_greeting(index, window, cx);
-        }));
+        let remove = remove_button(("remove-greeting", index), remove_greeting_label(index))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                editor.remove_greeting(index, window, cx);
+            }));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -543,17 +536,18 @@ impl CharacterEditor {
                 content: self.greeting_row(index, cx),
             })
             .collect();
-        let add = Button::new(CHARACTER_EDITOR_ADD_GREETING_SELECTOR)
-            .label("+ Add greeting")
-            .track_focus(&self.add_greeting_focus)
-            .on_click(cx.listener(|editor, _, window, cx| editor.add_greeting(window, cx)));
+        let add = add_button(
+            CHARACTER_EDITOR_ADD_GREETING_SELECTOR,
+            "Add alternate greeting",
+        )
+        .track_focus(&self.add_greeting_focus)
+        .on_click(cx.listener(|editor, _, window, cx| editor.add_greeting(window, cx)));
         v_flex()
             .id(CHARACTER_EDITOR_GREETINGS_SELECTOR)
             .debug_selector(|| CHARACTER_EDITOR_GREETINGS_SELECTOR.to_owned())
             .role(Role::Group)
             .aria_label("Alternate greetings")
             .gap_1()
-            .child(div().child("Alternate greetings"))
             // A block, not a flex column, so the list is as tall as its rows on the scrolling page
             // rather than shrinking to fit it.
             .child(div().child(OrderedList::render(
@@ -563,7 +557,7 @@ impl CharacterEditor {
                 &self.greeting_scroll,
                 cx,
             )))
-            .child(marked(CHARACTER_EDITOR_ADD_GREETING_SELECTOR, add))
+            .child(h_flex().child(marked(CHARACTER_EDITOR_ADD_GREETING_SELECTOR, add)))
     }
 
     fn note_placement(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -592,21 +586,20 @@ impl CharacterEditor {
         ))
     }
 
-    /// The four sections on one scrolling page.
+    /// The identity and the sections under it on one scrolling page.
     fn fields(&self, cx: &Context<Self>) -> Div {
         let field = |field: CharacterField| self.field(field).clone();
         let sections = v_flex()
-            .child(Self::section("Identity", cx))
             .child(self.identity(cx))
-            .child(Self::section("Definition", cx))
+            .child(Self::section("Definition"))
             .child(field(CharacterField::Description))
             .child(field(CharacterField::Personality))
             .child(field(CharacterField::Scenario))
             .child(field(CharacterField::ExampleMessages))
-            .child(Self::section("Greetings", cx))
+            .child(Self::section("Greetings"))
             .child(field(CharacterField::FirstMessage))
             .child(self.alternate_greetings_list(cx))
-            .child(Self::section("Prompt", cx))
+            .child(Self::section("Prompt"))
             .child(field(CharacterField::SystemPrompt))
             .child(field(CharacterField::PostHistoryInstructions))
             .child(field(CharacterField::AuthorsNote))

@@ -55,14 +55,11 @@ fn summary_runs<'a>(
     subject: Subject<'a>,
     persona: Option<&'a str>,
 ) -> Vec<(Cow<'a, str>, Emphasis)> {
-    let (opening, cast) = match subject {
-        Subject::Character(name) => ("Creating a session with ", Cow::from(name)),
-        Subject::Group { members } => (
-            "Creating a group chat with ",
-            Cow::from(format!("{members} characters")),
-        ),
+    let cast = match subject {
+        Subject::Character(name) => Cow::from(name),
+        Subject::Group { members } => Cow::from(format!("{members} characters")),
     };
-    let mut runs = vec![(opening.into(), Emphasis::Plain), (cast, Emphasis::Name)];
+    let mut runs = vec![(cast, Emphasis::Name)];
     match persona {
         Some(persona) => runs.extend([
             (" as ".into(), Emphasis::Plain),
@@ -286,7 +283,6 @@ mod tests {
         assert_eq!(
             summary_runs(Subject::Character("Mira"), Some("Wanderer")),
             [
-                ("Creating a session with ".into(), Emphasis::Plain),
                 ("Mira".into(), Emphasis::Name),
                 (" as ".into(), Emphasis::Plain),
                 ("Wanderer".into(), Emphasis::Name),
@@ -295,7 +291,6 @@ mod tests {
         assert_eq!(
             summary_runs(Subject::Group { members: 3 }, None),
             [
-                ("Creating a group chat with ".into(), Emphasis::Plain),
                 ("3 characters".into(), Emphasis::Name),
                 (" without a persona".into(), Emphasis::Plain),
             ]

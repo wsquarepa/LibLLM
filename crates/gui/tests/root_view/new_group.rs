@@ -230,7 +230,7 @@ async fn a_group_is_created_by_keyboard_alone(cx: &mut TestAppContext) {
 
     assert_eq!(
         summary(&view, &visual).as_deref(),
-        Some("Creating a group chat with 3 characters as Charles")
+        Some("3 characters as Charles")
     );
     assert_eq!(readings(&view, &visual), ["50%, 33% share"; 3]);
     assert_eq!(mode(&view, &visual), ChatMode::ActionValue);

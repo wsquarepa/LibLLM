@@ -525,13 +525,7 @@ impl NewChatWizard {
                     .text_size(SUPPORTING_SIZE)
                     .text_color(cx.theme().muted_foreground)
                     .child(summary);
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    // The persona's name sits beside the button that moves on with it.
-                    .when(self.step == Step::Persona, |room| room.justify_end())
-                    .child(summary)
-                    .into_any_element()
+                summary.into_any_element()
             }),
         };
         footer_bar(back, said, next, cx).debug_selector(|| WIZARD_FOOTER_SELECTOR.to_owned())

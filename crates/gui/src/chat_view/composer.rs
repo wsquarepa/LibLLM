@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
-    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Pixels, Stateful,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -99,6 +99,23 @@ fn start_rows(window: &Window) -> usize {
     let extra = (window.viewport_size().height - px(MIN_WINDOW_HEIGHT)).max(px(0.)) / 2.;
     let additional = (extra / TYPED_LINE_HEIGHT).floor() as usize;
     (START_MIN_ROWS + additional).min(START_MAX_ROWS)
+}
+
+/// A line over the composer that offers something: `text`, which takes the room, and `button`,
+/// named by its selector.
+fn line_with_button(text: impl IntoElement, button: Option<(&'static str, Button)>) -> Div {
+    h_flex()
+        .h(FAILURE_HEIGHT)
+        .px(STATUS_PADDING_X)
+        .pb(FAILURE_PADDING_BOTTOM)
+        .gap(STATUS_GAP)
+        .child(text)
+        .children(button.map(|(selector, button)| {
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| selector.to_owned())
+                .child(button)
+        }))
 }
 
 fn headline() -> Div {
@@ -379,27 +396,14 @@ impl ChatView {
         if !self.is_unanswered(cx) {
             return None;
         }
-        let retry = div()
-            .flex_shrink_0()
-            .debug_selector(|| RETRY_SELECTOR.to_owned())
-            .child(Self::last_reply_button(cx));
-        Some(
-            h_flex()
-                .debug_selector(|| UNANSWERED_SELECTOR.to_owned())
-                .h(FAILURE_HEIGHT)
-                .px(STATUS_PADDING_X)
-                .pb(FAILURE_PADDING_BOTTOM)
-                .gap(STATUS_GAP)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(SECONDARY_SIZE)
-                        .text_color(cx.theme().muted_foreground)
-                        .child(NO_REPLY_YET),
-                )
-                .child(retry),
-        )
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(SECONDARY_SIZE)
+            .text_color(cx.theme().muted_foreground)
+            .child(NO_REPLY_YET);
+        let retry = (RETRY_SELECTOR, Self::last_reply_button(cx));
+        Some(line_with_button(text, Some(retry)).debug_selector(|| UNANSWERED_SELECTOR.to_owned()))
     }
 
     /// The Retry that asks for the reply to the last message.
@@ -706,30 +710,15 @@ impl ChatView {
             self.awaits_reply(cx)
                 .then(|| (RETRY_SELECTOR, Self::last_reply_button(cx)))
         };
-        let button = button.map(|(selector, button)| {
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| selector.to_owned())
-                .child(button)
-        });
-        Some(
-            h_flex()
-                .h(FAILURE_HEIGHT)
-                .px(STATUS_PADDING_X)
-                .pb(FAILURE_PADDING_BOTTOM)
-                .gap(STATUS_GAP)
-                .child(
-                    summed_up_line(
-                        CHAT_ERROR_SELECTOR,
-                        FAILURE_REPORT_TITLE,
-                        failure.reason.clone(),
-                        failure.report.clone(),
-                        Tone::Failed,
-                    )
-                    .two_lines(),
-                )
-                .children(button),
+        let reason = summed_up_line(
+            CHAT_ERROR_SELECTOR,
+            FAILURE_REPORT_TITLE,
+            failure.reason.clone(),
+            failure.report.clone(),
+            Tone::Failed,
         )
+        .two_lines();
+        Some(line_with_button(reason, button))
     }
 
     fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {

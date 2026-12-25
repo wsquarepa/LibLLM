@@ -25,12 +25,12 @@ pub(crate) fn copy_for_fork(conn: &Connection, source_id: &str, fork_id: &str) -
     };
     let mut contents = conn
         .prepare("SELECT content FROM messages WHERE session_id = ?1 AND role = 'system'")
-        .map_err(&failed)?;
+        .map_err(failed)?;
     let hashes = contents
         .query_map(params![fork_id], |row| row.get::<_, String>(0))
-        .map_err(&failed)?
+        .map_err(failed)?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(&failed)?
+        .map_err(failed)?
         .into_iter()
         .filter(|content| is_snapshot(content))
         .map(|content| content_hash_hex(snapshot_inner_text(&content).as_bytes()));
@@ -42,10 +42,10 @@ pub(crate) fn copy_for_fork(conn: &Connection, source_id: &str, fork_id: &str) -
              FROM file_summaries
              WHERE session_id = ?2 AND content_hash = ?3",
         )
-        .map_err(&failed)?;
+        .map_err(failed)?;
     for hash in hashes {
         copy.execute(params![fork_id, source_id, hash])
-            .map_err(&failed)?;
+            .map_err(failed)?;
     }
     Ok(())
 }

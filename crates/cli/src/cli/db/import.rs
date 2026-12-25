@@ -5,10 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use adamantine_app::backup_points::backup_points;
-use adamantine_app::data_dir::DatabaseLost;
+use adamantine_app::data_dir::{DatabaseLost, SaltLost};
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use adamantine_backup::crypto::{compute_kek_fingerprint, unwrap_dek};
-use adamantine_backup::error::BackupError;
 use adamantine_backup::index::{BackupIndex, KeyStatus, load_index, open_index};
 use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::crypto::KeySet;
@@ -67,23 +66,24 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
     Ok(())
 }
 
-/// Refuses `data_dir` when its `.salt` is missing and its backup index lists an encrypted backup,
-/// which opens only with that salt. Errors also when the index cannot be read, as [`load_index`] and
-/// [`require_listed_backups`] do. Call it before any key is derived.
-pub(crate) fn require_salt_of_encrypted_backups(data_dir: &Path) -> Result<()> {
+/// What an import into a directory that lost its `.salt` is refused with.
+pub(crate) fn refuse_lost_salt(lost: &SaltLost) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{}. If you have no copy of it, import into an empty directory instead",
+        lost.cause()
+    )
+}
+
+/// Refuses `data_dir` when its `.salt` is missing and its backup index does not list the backups
+/// there are, as [`load_index`] and [`require_listed_backups`] do: they may be encrypted (see
+/// [`SaltLost::find`]). Call it before any key is derived, which creates a missing salt.
+pub(crate) fn require_listed_backups_without_salt(data_dir: &Path) -> Result<()> {
     let salt = data_dir.join(".salt");
     let has_salt = salt
         .try_exists()
         .with_context(|| format!("failed to inspect {}", salt.display()))?;
-    if has_salt {
-        return Ok(());
-    }
-    let index = require_listed_backups(data_dir, load_index(&index_path(data_dir)))?;
-    if index.entries.iter().any(|entry| entry.encrypted) {
-        anyhow::bail!(
-            "{}. If you have no copy of it, import into an empty directory instead",
-            BackupError::SaltMissing { path: salt }
-        );
+    if !has_salt {
+        require_listed_backups(data_dir, load_index(&index_path(data_dir)))?;
     }
     Ok(())
 }

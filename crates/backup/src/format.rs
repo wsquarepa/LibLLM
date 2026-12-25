@@ -10,6 +10,10 @@
 //! "type-3" refers to the v3 backup-index schema introduced alongside this header;
 //! files written by earlier schema versions carry no header.
 
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::Path;
+
 use crate::crypto::{encrypt_payload, generate_dek, wrap_dek};
 use crate::error::{BackupError, Result};
 use crate::index::WrappedDek;
@@ -53,6 +57,23 @@ pub fn seal_base(payload: &[u8], kek: &[u8; 32]) -> Result<SealedBase> {
     })
 }
 
+/// Whether `bytes` start as a type-3 base file of this format version does.
+fn starts_with_header(bytes: &[u8]) -> bool {
+    bytes
+        .strip_prefix(&MAGIC)
+        .is_some_and(|rest| rest.first() == Some(&FORMAT_VERSION))
+}
+
+/// Whether the file at `path` starts as a type-3 base file does, and so is encrypted. Reads no more
+/// than that start.
+pub(crate) fn file_has_header(path: &Path) -> io::Result<bool> {
+    let mut start = Vec::new();
+    File::open(path)?
+        .take(HEADER_PREFIX_LEN as u64)
+        .read_to_end(&mut start)?;
+    Ok(starts_with_header(&start))
+}
+
 /// Splits a type-3 base file into its wrapped DEK and payload slice.
 ///
 /// Returns `None` when the magic is absent, the format version is unknown, or the
@@ -60,10 +81,7 @@ pub fn seal_base(payload: &[u8], kek: &[u8; 32]) -> Result<SealedBase> {
 /// also fall back to `None` handling if a matched magic later fails to decrypt,
 /// which keeps the ~2^-32 random-nonce collision non-fatal.
 pub fn decode_base_blob(bytes: &[u8]) -> Option<(WrappedDek, &[u8])> {
-    if bytes.len() < HEADER_PREFIX_LEN || bytes[..MAGIC.len()] != MAGIC {
-        return None;
-    }
-    if bytes[MAGIC.len()] != FORMAT_VERSION {
+    if bytes.len() < HEADER_PREFIX_LEN || !starts_with_header(bytes) {
         return None;
     }
     let dek_len = u16::from_be_bytes([bytes[MAGIC.len() + 1], bytes[MAGIC.len() + 2]]) as usize;

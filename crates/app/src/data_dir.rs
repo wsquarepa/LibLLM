@@ -1,10 +1,11 @@
 //! Opening and unlocking a data directory.
 //!
 //! A data directory is one of three kinds, told apart by its marker files: no `data.db` and no
-//! `.salt` is a first run; `data.db` with a `.salt` is encrypted; `data.db` alone is
-//! plaintext. A `.salt` without a `data.db` is a half-finished set-up or, beside backups, a lost
-//! database ([`DatabaseLost`]), and is refused. Opening a directory takes the writer lock, which
-//! the returned [`OpenedDataDir`] keeps until dropped.
+//! `.salt` is a first run, unless encrypted backups show that both are lost ([`SaltLost`]);
+//! `data.db` with a `.salt` is encrypted; `data.db` alone is plaintext. A `.salt` without a
+//! `data.db` is a half-finished set-up or, beside backups, a lost database ([`DatabaseLost`]), and
+//! is refused. Opening a directory takes the writer lock, which the returned [`OpenedDataDir`]
+//! keeps until dropped.
 //!
 //! The operations that touch the database take the directory path rather than the
 //! [`OpenedDataDir`], so a caller can move them onto a worker thread: passkey derivation is
@@ -14,7 +15,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
-use adamantine_backup::index::{backup_file_ids, load_index};
+use adamantine_backup::BackupError;
+use adamantine_backup::index::{backup_file_ids, holds_encrypted_base, load_index};
 use adamantine_backup::snapshot::holds_database;
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{
@@ -95,6 +97,8 @@ pub enum DataDirError {
     SaltWithoutDatabase { path: PathBuf },
     #[error(transparent)]
     DatabaseLost(#[from] DatabaseLost),
+    #[error(transparent)]
+    SaltLost(#[from] SaltLost),
     #[error("data directory {} is {found:?}, but this operation needs {expected:?}", .path.display())]
     UnexpectedState {
         path: PathBuf,
@@ -152,6 +156,65 @@ impl DatabaseLost {
             way_back,
         }))
     }
+}
+
+/// A data directory that lost both its database and its `.salt` while encrypted backups of it remain.
+/// It must not be set up again: beside a new `.salt`, every message about those backups would blame
+/// the passkey instead of the loss.
+#[derive(Debug, Error)]
+#[error(
+    "{}. If you have no copy of it, you can start fresh: use another, empty data directory, or move \
+     the folder {} out of this one first",
+    salt_missing(.path), .path.join("backups").display()
+)]
+pub struct SaltLost {
+    path: PathBuf,
+}
+
+impl SaltLost {
+    /// Whether the directory `path` has encrypted backups and neither a `.salt` nor a database
+    /// (`data.db` is missing or empty). Files of 3.x awaiting migration never had one.
+    ///
+    /// The backup index says whether a backup is encrypted, and when it is missing, empty or
+    /// unreadable, the full backup files do. Those older than their header do not tell (see
+    /// [`holds_encrypted_base`]), so with only such files and no index the directory still counts
+    /// as a first run.
+    pub fn find(path: &Path) -> io::Result<Option<Self>> {
+        if path.join(SALT_FILE).try_exists()?
+            || holds_database(&path.join(DATABASE_FILE))?
+            || has_legacy_data(path)
+            || !has_encrypted_backup(&path.join("backups"))?
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            path: path.to_path_buf(),
+        }))
+    }
+
+    /// What is wrong and how to put it right, without how to start fresh.
+    pub fn cause(&self) -> BackupError {
+        salt_missing(&self.path)
+    }
+}
+
+fn salt_missing(path: &Path) -> BackupError {
+    BackupError::SaltMissing {
+        path: path.join(SALT_FILE),
+    }
+}
+
+fn has_encrypted_backup(backups_dir: &Path) -> io::Result<bool> {
+    match load_index(&backups_dir.join("index.json")) {
+        Ok(index) if !index.entries.is_empty() => {
+            return Ok(index.entries.iter().any(|entry| entry.encrypted));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = %error_chain(&error), "data_dir.backup_index_unreadable");
+        }
+    }
+    holds_encrypted_base(backups_dir)
 }
 
 /// What to do about a database that did not open, when its file may be damaged and there are
@@ -372,7 +435,8 @@ pub fn dev_build_refuses_default_data_dir(
 ///
 /// Errors with `Lock(Held { pid, .. })` while another process writes to the directory, and with
 /// [`DataDirError::SaltWithoutDatabase`] for a half-finished set-up, and with
-/// [`DataDirError::DatabaseLost`] when only backups of the database remain. A directory refused
+/// [`DataDirError::DatabaseLost`] when only backups of the database remain, or with
+/// [`DataDirError::SaltLost`] when their `.salt` is gone too. A directory refused
 /// after the lock is taken is left without the lock files that taking it created.
 pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
     std::fs::create_dir_all(path).map_err(|source| DataDirError::CreateDir {
@@ -411,11 +475,14 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
             path: path.to_path_buf(),
         });
     }
-    let lost = DatabaseLost::find(path).map_err(|source| DataDirError::Inspect {
+    let inspect_error = |source| DataDirError::Inspect {
         path: path.to_path_buf(),
         source,
-    })?;
-    if let Some(lost) = lost {
+    };
+    if let Some(lost) = DatabaseLost::find(path).map_err(inspect_error)? {
+        return Err(lost.into());
+    }
+    if let Some(lost) = SaltLost::find(path).map_err(inspect_error)? {
         return Err(lost.into());
     }
     match (has_database, has_salt) {
@@ -990,6 +1057,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use adamantine_backup::index::{BackupIndex, save_index};
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_core::config::BackupConfig;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
@@ -1036,6 +1104,13 @@ mod tests {
         Zeroizing::new(text.to_owned())
     }
 
+    fn encrypted_directory_with_a_backup() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let (_database, keys) = set_up_passkey(dir.path(), passkey(PASSKEY)).unwrap();
+        create_snapshot(dir.path(), Some(&keys), &BackupConfig::default()).unwrap();
+        dir
+    }
+
     fn populate_legacy_sessions(dir: &std::path::Path) {
         let sessions = dir.join("sessions");
         fs::create_dir(&sessions).unwrap();
@@ -1046,10 +1121,7 @@ mod tests {
     fn the_cli_command_reaches_the_directory_as_it_is_encrypted() {
         let encrypted = tempfile::tempdir().unwrap();
         fs::write(encrypted.path().join(".salt"), [0; 16]).unwrap();
-        let salt_lost = tempfile::tempdir().unwrap();
-        let (_database, keys) =
-            set_up_passkey(salt_lost.path(), Zeroizing::new("a passkey".to_owned())).unwrap();
-        create_snapshot(salt_lost.path(), Some(&keys), &BackupConfig::default()).unwrap();
+        let salt_lost = encrypted_directory_with_a_backup();
         fs::remove_file(salt_lost.path().join(".salt")).unwrap();
         let plaintext = tempfile::tempdir().unwrap();
         let elsewhere = Path::new("/elsewhere");
@@ -1182,6 +1254,53 @@ mod tests {
                 .to_string()
                 .contains(&dir.path().display().to_string())
         );
+    }
+
+    #[test]
+    fn encrypted_backups_without_database_and_salt_are_refused_and_the_salt_is_named() {
+        let dir = encrypted_directory_with_a_backup();
+        let (salt, backups) = (dir.path().join(".salt"), dir.path().join("backups"));
+        let (database, index) = (dir.path().join("data.db"), backups.join("index.json"));
+        fs::remove_file(&salt).unwrap();
+        let expected = format!(
+            "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
+             back from a copy of the data directory, then try again. If you have no copy of it, \
+             you can start fresh: use another, empty data directory, or move the folder {} out of \
+             this one first",
+            salt.display(),
+            backups.display()
+        );
+        let assert_refused = |state: &str| {
+            let error = classify(dir.path()).expect_err(state);
+            assert_eq!(error.to_string(), expected, "{state}");
+        };
+
+        fs::write(&database, "").unwrap();
+        assert_refused("an empty database");
+        fs::remove_file(&database).unwrap();
+        assert_refused("no database");
+        // The backup files say that they are encrypted when the index does not.
+        save_index(&index, &BackupIndex::new()).unwrap();
+        assert_refused("an empty index");
+        fs::write(&index, "{").unwrap();
+        assert_refused("an unreadable index");
+        fs::remove_file(&index).unwrap();
+        assert_refused("no index");
+
+        fs::rename(&backups, dir.path().join("moved-out")).unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+    }
+
+    #[test]
+    fn unencrypted_backups_alone_are_a_first_run_whether_or_not_the_index_lists_them() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        fs::remove_file(dir.path().join("data.db")).unwrap();
+
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+        fs::remove_file(dir.path().join("backups/index.json")).unwrap();
+        assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
     }
 
     #[test]

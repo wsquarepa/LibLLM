@@ -2,6 +2,8 @@
 //! last message of `admc` says gets there. A POSIX shell runs the commands the messages name.
 
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use adamantine_app::data_dir::cli_command;
@@ -446,37 +448,94 @@ fn admc_in_the_default_directory(base: &Path, passkey: &str, arguments: &[&str])
         .unwrap()
 }
 
-/// A new `.salt` would hide that the old one is lost, and no passkey would fit it.
+/// Sets up the default directory below `base` with encrypted backups and neither the database nor
+/// the `.salt` they were made with.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_database_import_without_the_salt_of_encrypted_backups_names_the_salt_and_creates_none() {
-    let base = common::temp_dir();
-    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
+#[expect(clippy::unwrap_used, reason = "the fixture's files must be writable")]
+fn default_directory_that_lost_its_salt(base: &Path) -> PathBuf {
+    let data_dir = base.join(adamantine_config::DATA_DIR_NAME);
     std::fs::create_dir(&data_dir).unwrap();
     recover_subcommand::set_up_interrupted_passkey_change(&data_dir, false);
     finish_the_passkey_change(&data_dir, "old");
     Damage::Missing.inflict(&data_dir);
+    std::fs::remove_file(data_dir.join(".salt")).unwrap();
+    data_dir
+}
+
+#[cfg(target_os = "linux")]
+#[expect(clippy::unwrap_used, reason = "the fixture's directory reads")]
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A new `.salt` would hide that the old one is lost, and no passkey would fit it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_that_would_start_fresh_beside_encrypted_backups_names_the_lost_salt() {
+    let base = common::temp_dir();
+    let data_dir = default_directory_that_lost_its_salt(base.path());
+    let before = names_in(&data_dir);
+    let persona = base.path().join("persona.txt");
+    std::fs::write(&persona, "a keeper").unwrap();
+    let said = format!(
+        "Error: {} is missing, and no encrypted backup opens without it",
+        data_dir.join(".salt").display()
+    );
+    let in_default =
+        |arguments: &[&str]| admc_in_the_default_directory(base.path(), "old", arguments);
+
+    for arguments in [
+        &["import", "--type", "persona", persona.to_str().unwrap()][..],
+        &["edit", "persona", "keeper"],
+        &["db", "sql", "--write", "SELECT 1;"],
+        &["db", "sql", "SELECT 1;"],
+        &["search", "lighthouse"],
+    ] {
+        for output in [
+            in_default(arguments),
+            admc(&data_dir, Some("old"), arguments),
+        ] {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+            assert!(stderr.contains(&said), "{arguments:?}: {stderr}");
+            assert_eq!(names_in(&data_dir), before, "{arguments:?}");
+        }
+    }
+    let listed = in_default(&["recover", "list"]);
+    assert!(listed.status.success(), "{listed:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_database_import_without_the_salt_of_encrypted_backups_names_the_salt_and_creates_none() {
+    let base = common::temp_dir();
+    let data_dir = default_directory_that_lost_its_salt(base.path());
+    let before = names_in(&data_dir);
     let salt = data_dir.join(".salt");
-    std::fs::remove_file(&salt).unwrap();
     let copy = base.path().join("copy.db");
     drop(Database::open(&copy, None).unwrap());
-
-    let output = admc_in_the_default_directory(
-        base.path(),
-        "old",
-        &["db", "import", "--yes", copy.to_str().unwrap()],
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let import = ["db", "import", "--yes", copy.to_str().unwrap()];
     let said = format!(
         "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
          back from a copy of the data directory, then try again. If you have no copy of it, import \
          into an empty directory instead",
         salt.display()
     );
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains(&said), "{stderr}");
-    assert!(!salt.exists() && !data_dir.join("data.db").exists());
+
+    for output in [
+        admc_in_the_default_directory(base.path(), "old", &import),
+        admc(&data_dir, Some("old"), &import),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&said), "{stderr}");
+        assert_eq!(names_in(&data_dir), before);
+    }
 }
 
 #[cfg(target_os = "linux")]

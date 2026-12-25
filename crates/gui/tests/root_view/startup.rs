@@ -1082,6 +1082,42 @@ async fn an_encrypted_directory_that_lost_its_salt_is_told_to_put_it_back_first(
     assert!(!message.contains("--no-encrypt"), "{message}");
 }
 
+/// A set-up would create a new salt, and no backup would ever say again that the old one is lost.
+#[gpui::test]
+async fn encrypted_backups_that_lost_their_salt_and_database_show_the_error_screen_not_the_first_run(
+    cx: &mut TestAppContext,
+) {
+    let dir = isolated_data_dir();
+    let (database, keys) =
+        set_up_passkey(dir.path(), passkey(PASSKEY)).expect("encrypted database is created");
+    drop(database);
+    back_up_now(dir.path(), Some(&keys), &BackupConfig::default()).expect("a point is taken");
+    for lost in [".salt", "data.db"] {
+        std::fs::remove_file(dir.path().join(lost)).expect("the file is removed");
+    }
+    let before = snapshot(dir.path());
+
+    for target in [
+        Target::platform_default(dir.path()),
+        Target::explicit(dir.path()),
+    ] {
+        let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&target));
+
+        assert!(
+            rendered(&mut visual, ERROR_SELECTOR).is_some(),
+            "{target:?}"
+        );
+        assert!(rendered(&mut visual, FIRST_RUN_SELECTOR).is_none());
+        let message = error_message(&view, &visual);
+        assert!(
+            message.contains(".salt is missing, and no encrypted backup opens without it"),
+            "{target:?}: {message}"
+        );
+        assert!(message.contains("start fresh"), "{message}");
+        assert_eq!(snapshot(dir.path()), before, "{target:?}");
+    }
+}
+
 #[gpui::test]
 async fn a_long_error_leaves_quit_in_the_smallest_window(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

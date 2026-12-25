@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use adamantine_app::data_dir::{DatabaseLost, OpeningReport, cli_command, damage_advice};
+use adamantine_app::data_dir::{DatabaseLost, OpeningReport, SaltLost, cli_command, damage_advice};
 use adamantine_app::macro_migration::MacroMigrationReport;
 use adamantine_app::unimported_regex::UnimportedRegexRules;
 use adamantine_core::crypto::DerivedKey;
@@ -33,12 +33,20 @@ pub(crate) fn open_for_reading(data_dir: &Path, key: Option<&DerivedKey>) -> Res
         .map_err(|error| head_with_the_way_back(data_dir, error.into()))
 }
 
-/// Errors with [`DatabaseLost`] when only backups of the database remain in `data_dir`, where a
-/// writing open would start an empty one.
+/// Errors with [`DatabaseLost`] when only backups of the database remain in `data_dir`, or with
+/// [`SaltLost`] when their `.salt` is gone too. A writing open would start an empty one there.
 pub(crate) fn require_not_lost(data_dir: &Path) -> Result<()> {
     let lost = DatabaseLost::find(data_dir)
         .with_context(|| format!("failed to inspect {}", data_dir.display()))?;
-    lost.map_or(Ok(()), |lost| Err(lost.into()))
+    if let Some(lost) = lost {
+        return Err(lost.into());
+    }
+    find_lost_salt(data_dir)?.map_or(Ok(()), |lost| Err(lost.into()))
+}
+
+/// [`SaltLost::find`], with the directory named in its error.
+pub(crate) fn find_lost_salt(data_dir: &Path) -> Result<Option<SaltLost>> {
+    SaltLost::find(data_dir).with_context(|| format!("failed to inspect {}", data_dir.display()))
 }
 
 /// Errors as [`require_not_lost`] does, and with [`adamantine_storage::DbError::Missing`] when

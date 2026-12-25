@@ -5,15 +5,16 @@
 //! `data.db`, so a lone marker cannot bless a random directory. Plaintext mode (`true`) takes
 //! `data.db` alone. Populated legacy file-storage directories always qualify, so the migration
 //! path stays reachable, and so do encrypted ones that lost their database and still have backups
-//! ([`DatabaseLost`]), in either mode, so that opening them can name the way back. `.lock`,
-//! `.lock.pid` and `.gui.sock` never make a directory non-empty.
+//! ([`DatabaseLost`]), in either mode, so that opening them can name the way back. One whose
+//! `.salt` is lost with the database ([`SaltLost`]) is refused in either mode. `.lock`, `.lock.pid`
+//! and `.gui.sock` never make a directory non-empty.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::data_dir::{DATABASE_FILE, DatabaseLost, SALT_FILE, data_flag};
+use crate::data_dir::{DATABASE_FILE, DatabaseLost, SALT_FILE, SaltLost, data_flag};
 use crate::writer_lock::{self, WriterLockError};
 
 /// The desktop app's single-instance socket. It is a socket, not a regular file, and like the
@@ -55,6 +56,8 @@ pub enum DataDirCheckError {
         .path.display()
     )]
     NotADataDirectory { path: PathBuf },
+    #[error(transparent)]
+    SaltLost(#[from] SaltLost),
     #[error(transparent)]
     Lock(#[from] WriterLockError),
 }
@@ -169,6 +172,11 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDi
             tracing::warn!(phase = "summary", result = "error", reason = "not_a_dir", path = %data_path.display(), "validation.data_dir");
             return Err(DataDirCheckError::NotADirectory { path: data_path.to_path_buf() });
         }
+        let read_error = |source| DataDirCheckError::Read { path: data_path.to_path_buf(), source };
+        if let Some(lost) = SaltLost::find(data_path).map_err(read_error)? {
+            tracing::warn!(phase = "summary", result = "error", reason = "salt_lost", path = %data_path.display(), "validation.data_dir");
+            return Err(lost.into());
+        }
         let is_empty = std::fs::read_dir(data_path)
             .and_then(|mut entries| {
                 entries.try_fold(true, |is_empty, entry| {
@@ -180,10 +188,10 @@ fn inspect(data_path: &Path, no_encrypt: bool) -> Result<DataDirContents, DataDi
                             || matches!(name, Some(".lock" | ".lock.pid")) && entry.file_type()?.is_file()))
                 })
             })
-            .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?;
+            .map_err(read_error)?;
         let is_adamantine = is_adamantine_data_dir(data_path, no_encrypt)
             || DatabaseLost::find(data_path)
-                .map_err(|source| DataDirCheckError::Read { path: data_path.to_path_buf(), source })?
+                .map_err(read_error)?
                 .is_some();
         if !is_empty && !is_adamantine {
             let has_db = data_path.join(DATABASE_FILE).exists();

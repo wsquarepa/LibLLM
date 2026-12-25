@@ -75,7 +75,7 @@ admc recover verify
 admc recover restore <id>
 ```
 
-This also works when `data.db` is missing or damaged. Keep the directory's `.salt` file: no encrypted backup opens without it. For a backup made under an earlier passkey, use `--archived-passkey`; see [`recover`](cli.md#recover).
+This also works when `data.db` is missing or damaged. Keep the directory's `.salt` file: no encrypted backup opens without it. If it is lost, put it back from a copy of the directory; without a copy, start fresh in another, empty data directory, or move the `backups` folder out of this one first. For a backup made under an earlier passkey, use `--archived-passkey`; see [`recover`](cli.md#recover).
 
 ## Debug Logs
 

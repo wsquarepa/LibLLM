@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto::compute_kek_fingerprint;
 use crate::error::{BackupError, Result};
+use crate::format::file_has_header;
 
 mod base64_bytes {
     use base64::engine::{Engine, general_purpose::STANDARD};
@@ -444,6 +445,24 @@ pub fn backup_file_ids(backups_dir: &Path) -> std::io::Result<HashSet<String>> {
         }
     }
     Ok(ids)
+}
+
+/// Whether a full backup in `backups_dir` says on its own that it is encrypted, whatever the index
+/// lists. Reads only the first bytes of each, so it stays cheap beside large backups. An encrypted
+/// one from before those files carried a header looks like a damaged one and does not count. A
+/// missing directory has none.
+pub fn holds_encrypted_base(backups_dir: &Path) -> std::io::Result<bool> {
+    for id in backup_file_ids(backups_dir)? {
+        let base = backups_dir.join(backup_filename(&id, &BackupFileKind::Base));
+        match file_has_header(&base) {
+            Ok(false) => {}
+            Ok(true) => return Ok(true),
+            // The id is that of a diff.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 /// Returns true when `name` is safe to use as a backup filename inside the backups directory.

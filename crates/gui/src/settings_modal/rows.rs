@@ -66,8 +66,8 @@ const EDIT_WIDTH: Pixels = px(58.);
 /// The least a row's text takes before its control goes to a line of its own.
 const TEXT_MIN_WIDTH: Pixels = px(140.);
 
-/// The width of Settings, inside its frame, below which a row's widest control, a select with its Edit… button,
-/// goes to a line of its own.
+/// The width of Settings, inside its frame, below which a row's widest control, a select with
+/// its Edit… button, goes to a line of its own.
 pub(super) fn narrow_below() -> Pixels {
     let widest_control = SELECT_WIDTH + CONTROL_GAP + EDIT_WIDTH;
     NAV_WIDTH + PAGE_PADDING_X * 2. + TEXT_MIN_WIDTH + ROW_GAP + widest_control
@@ -78,6 +78,11 @@ const EDIT_IN_LIBRARY: &str = "Edit in the Library";
 const EDIT_COPY_IN_LIBRARY: &str = "Edit a copy in the Library";
 const LOCKED_PRESET: &str = "A locked preset cannot be edited";
 const NO_PERSONA_TO_EDIT: &str = "Choose a persona to edit it";
+
+/// Whether only room for a reason stands under a row's title, and no description.
+fn title_stands_alone(description: Option<&SharedString>) -> bool {
+    description.is_some_and(|text| text.is_empty())
+}
 
 /// How far above the top of its title a row with only a title starts the box of its control, so
 /// that both are centred on one line. Such a row keeps room for a reason under the title, which
@@ -149,7 +154,7 @@ fn line(
 ) -> gpui::Div {
     let title = title.into();
     let selected = title.clone();
-    let title_only = description.as_ref().is_some_and(|text| text.is_empty());
+    let title_only = title_stands_alone(description.as_ref());
     let lift = control_lift();
     h_flex()
         .w_full()
@@ -718,7 +723,7 @@ impl SettingsModal {
                 let setting = TextSetting::Prompt(kind);
                 let area = self.text_control(setting, relative(1.), title, disabled);
                 // Under a title alone, the gap between lines also gives back the lift.
-                let below_title = description.as_ref().is_some_and(|text| text.is_empty());
+                let below_title = title_stands_alone(description.as_ref());
                 Some(
                     div()
                         .w_full()

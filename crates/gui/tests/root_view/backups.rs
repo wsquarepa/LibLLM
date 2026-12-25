@@ -1182,6 +1182,7 @@ fn back_up_now_on_a_stranded_journal_moves_nothing(cx: &mut TestAppContext, wind
     });
     visual.simulate_resize(window);
     visual.run_until_parked();
+    let point = listed_points(&view, &visual)[0].0.clone();
     strand_a_passkey_change();
     scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
     let before = data_and_security_places(&mut visual);
@@ -1195,6 +1196,14 @@ fn back_up_now_on_a_stranded_journal_moves_nothing(cx: &mut TestAppContext, wind
     assert_eq!(data_and_security_places(&mut visual), before);
     assert!(rendered(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some());
     assert!(rendered(&mut visual, leak(settings_status_selector(Row::Passkey))).is_some());
+
+    // The point stays listed, with its actions not on offer. The toast would cover it.
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    let row = leak(backup_point_selector(&point));
+    scroll_settings_to(&mut visual, row);
+    right_click(&mut visual, row);
+    assert!(!menu_is_open(&mut visual));
 }
 
 #[gpui::test]

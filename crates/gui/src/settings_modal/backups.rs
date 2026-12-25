@@ -263,7 +263,8 @@ impl SettingsModal {
     }
 
     /// What the backup point list shows in place of its points: that they are being read or what
-    /// the read waits for, why they could not be, or that there are none.
+    /// the read waits for, why they could not be or that the backup index cannot open, or that
+    /// there are none.
     pub fn backup_points_status(&self) -> Option<SharedString> {
         self.backups.status()
     }

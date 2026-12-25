@@ -3785,7 +3785,6 @@ pub(crate) fn refusal(
     settings_modal(view, visual).read_with(visual, |s, _| s.refusal(row).map(str::to_owned))
 }
 
-/// What the header says of the last restore or database replace that went through.
 /// What the backup points' heading says of the last restore.
 pub(crate) fn restore_result(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     settings_modal(view, visual).read_with(visual, |settings, _| {

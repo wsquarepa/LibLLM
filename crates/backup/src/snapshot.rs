@@ -247,10 +247,9 @@ pub fn rebuild_index(
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, without saving it.
 ///
-/// Returns the rebuilt index and a (possibly empty) list of human-readable
-/// warning strings for files that were skipped due to read/decompression/patch
-/// failures. Callers should surface these warnings to the user; they are also
-/// emitted via `tracing::warn!` for debug-log subscribers.
+/// Returns the rebuilt index and, as [`SkippedFile`]s in its `warnings`, the files that were
+/// skipped due to read/decompression/patch failures, if any. Callers should surface these to the
+/// user; they are also emitted via `tracing::warn!` for debug-log subscribers.
 ///
 /// Files are taken oldest first by the time their backup id records (see
 /// [`backup_id_time`]), which is also each point's `created_at`. A diff joins the base its file
@@ -424,7 +423,7 @@ impl BackupFile {
 }
 
 /// The backup files in `backups_dir`, oldest first. One whose name does not say when it was taken
-/// is left out with a line in `warnings`.
+/// is left out and added to `warnings`.
 fn backup_files(backups_dir: &Path, warnings: &mut Vec<SkippedFile>) -> Result<Vec<BackupFile>> {
     let mut files = Vec::new();
     for dir_entry in std::fs::read_dir(backups_dir).map_err(BackupError::io(

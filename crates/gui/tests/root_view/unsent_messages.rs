@@ -1,9 +1,10 @@
 //! A message typed and not sent: it waits in its own session, and closing the window asks first.
 
-use adamantine_gui::app_view::FEEDBACK_REPORT_SELECTOR;
+use adamantine_core::session::Role;
+use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::ATTACH_SELECTOR;
-use adamantine_gui::sidebar::NEW_CHAT_SELECTOR;
-use gpui::TestAppContext;
+use adamantine_gui::sidebar::{NEW_CHAT_SELECTOR, SidebarEvent, row_selector};
+use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 
 use crate::message_edits::two_chats;
@@ -200,41 +201,124 @@ async fn a_draft_of_the_start_screen_waits_there_with_its_files(cx: &mut TestApp
     assert_eq!(composer_text(&view, &visual), "For a new session");
 }
 
-/// How long the storing of the session has gone when + is pressed is up to the scheduler, so it is
-/// pressed after each number of steps that the opening may take.
+/// A way out of the start screen that is taken while a message sent there is being stored.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    NewSession,
+    Row,
+    /// A message found by a search, which is itself a write: the session's Branch path moves.
+    Hit,
+}
+
+impl Turn {
+    /// Takes the way, for the last two to session `other`, and runs none of the work it asks for.
+    fn take(self, view: &Entity<AppView>, visual: &mut VisualTestContext, other: &str) {
+        match self {
+            Self::NewSession => click_without_running_tasks(visual, NEW_CHAT_SELECTOR),
+            Self::Row => click_without_running_tasks(visual, leak(row_selector(other))),
+            Self::Hit => {
+                let hit = SidebarEvent::OpenMessage {
+                    session_id: other.to_owned(),
+                    message_id: 1,
+                    first_match: None,
+                };
+                let sidebar = view.read_with(visual, |view, _| view.sidebar().clone());
+                visual.update(|_, cx| sidebar.update(cx, |_, cx| cx.emit(hit)));
+            }
+        }
+    }
+}
+
+/// Asserts that "Hello", sent on the start screen of [`two_chats`], was sent once, in the one session
+/// stored for it, which is open.
+fn assert_sent_once(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    ids: &[String],
+    case: &str,
+) {
+    settle_stored_work(visual);
+    wait_for_idle_chat(view, visual);
+    let created: Vec<_> = stored_sessions()
+        .into_iter()
+        .map(|session| session.id)
+        .filter(|id| !ids.contains(id))
+        .collect();
+    let [created] = created.as_slice() else {
+        panic!("{case}: {created:?}");
+    };
+    let sent = stored_messages(created);
+    assert_eq!(sent.len(), 2, "{case}: {sent:?}");
+    assert_eq!(sent[0], (Role::User, "Hello".to_owned()), "{case}");
+    assert_eq!(open_id(view, visual).as_ref(), Some(created), "{case}");
+    assert_eq!(composer_text(view, visual), "", "{case}");
+    press_new_chat_button(visual);
+    assert_eq!(composer_text(view, visual), "", "{case}");
+}
+
 #[gpui::test]
-async fn new_session_pressed_while_the_first_send_opens_its_session_does_not_stop_it(
+async fn a_first_send_is_sent_once_when_another_session_is_opened_before_it_is_stored(
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
     cx.executor().allow_parking();
-    for steps in 0..6 {
+    for turn in [Turn::Row, Turn::Hit] {
         let _data_dir = isolated_data_dir();
-        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
+        let (startup, ids) = two_chats();
+        let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+        press_new_chat_button(&mut visual);
         type_message(&mut visual, "Hello");
-        visual.update(|window, cx| {
-            window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("the key parses"), cx);
-        });
-        while stored_sessions().is_empty() {
-            if !visual.executor().tick() {
-                std::thread::sleep(WAIT_STEP);
+        let (release, holder) = hold_write_lock();
+        press_enter(&mut visual);
+
+        turn.take(&view, &mut visual, &ids[0]);
+        visual.run_until_parked();
+        assert_eq!(open_id(&view, &visual), None, "{turn:?}");
+        release.send(()).expect("the lock holder is waiting");
+        holder.join().expect("the lock holder ends");
+
+        assert_sent_once(&view, &mut visual, &ids, &format!("{turn:?}"));
+    }
+}
+
+/// How long the storing of the session has gone when the way out is taken is up to the scheduler, so
+/// it is taken after each number of steps that the opening may take.
+#[gpui::test]
+async fn a_first_send_is_sent_once_when_another_session_is_opened_before_its_own_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    for turn in [Turn::NewSession, Turn::Row, Turn::Hit] {
+        for steps in 0..6 {
+            let _data_dir = isolated_data_dir();
+            let (startup, ids) = two_chats();
+            let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+            press_new_chat_button(&mut visual);
+            type_message(&mut visual, "Hello");
+            visual.update(|window, cx| {
+                let enter = Keystroke::parse("enter").expect("the key parses");
+                window.dispatch_keystroke(enter, cx);
+            });
+            while stored_sessions().len() == ids.len() {
+                if !visual.executor().tick() {
+                    std::thread::sleep(WAIT_STEP);
+                }
             }
-        }
-        for _ in 0..steps {
-            std::thread::sleep(WAIT_STEP);
-            visual.executor().tick();
-        }
+            for _ in 0..steps {
+                std::thread::sleep(WAIT_STEP);
+                visual.executor().tick();
+            }
+            if open_id(&view, &visual).is_some() {
+                break;
+            }
 
-        click_without_running_tasks(&mut visual, NEW_CHAT_SELECTOR);
-        settle_stored_work(&mut visual);
-        wait_until(&mut visual, |_| {
-            let id = stored_sessions()[0].id.clone();
-            stored_messages(&id).len() == 2
-        });
+            turn.take(&view, &mut visual, &ids[0]);
 
-        assert_eq!(stored_sessions().len(), 1, "{steps}");
-        assert_eq!(composer_text(&view, &visual), "", "{steps}");
+            assert_sent_once(&view, &mut visual, &ids, &format!("{turn:?}, {steps}"));
+        }
     }
 }
 

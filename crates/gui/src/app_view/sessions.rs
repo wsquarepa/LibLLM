@@ -412,7 +412,8 @@ impl AppView {
     }
 
     /// Reads the sessions off the foreground, then lists them and opens what `opening` asks
-    /// for. A reading that a later one overtakes is dropped.
+    /// for, or the session of a message being sent, which would otherwise be left empty. A reading
+    /// that a later one overtakes is dropped.
     pub(super) fn show_sessions(&mut self, opening: Opening, cx: &mut Context<Self>) {
         self.read_and_show_sessions(opening, FailedListing::KeepsShown, cx);
     }
@@ -426,6 +427,10 @@ impl AppView {
         if self.session.open.is_none() {
             return;
         }
+        let opening = self
+            .session_for_draft
+            .clone()
+            .map_or(opening, Opening::Session);
         let display = Arc::clone(&self.display);
         let live = self.portraits.live_keys();
         self.sessions_opening = Some(opening.clone());
@@ -597,8 +602,10 @@ impl AppView {
         );
     }
 
-    /// Opens session `id`, just created from the start screen, with the message typed there.
+    /// Opens session `id`, just created from the start screen, with the message typed there. While
+    /// the session of a message being sent is about to open, that one opens with it instead.
     pub(super) fn show_session_from_start(&mut self, id: String, cx: &mut Context<Self>) {
+        let id = self.session_for_draft.clone().unwrap_or(id);
         self.chat
             .update(cx, |chat, _| chat.send_start_draft_to(id.clone()));
         self.show_sessions(Opening::Session(id), cx);

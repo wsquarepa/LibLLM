@@ -897,6 +897,9 @@ pub struct ChatView {
     /// The messages typed and not sent in sessions that are not shown, by session id. `None` is the
     /// one typed with no session open.
     unsent: BTreeMap<Option<String>, Unsent>,
+    /// The session created from the start screen since that was last shown, which the message typed
+    /// there goes along into.
+    start_draft_for: Option<String>,
     /// The unsent messages that a close of the window was last refused for.
     close_refused_for: Vec<AtRisk>,
     /// Held by the composer's round button, whether it reads Send or Stop.
@@ -1002,6 +1005,7 @@ impl ChatView {
             card_top: Rc::default(),
             composer_edit: None,
             unsent: BTreeMap::new(),
+            start_draft_for: None,
             close_refused_for: Vec::new(),
             composer,
             composer_max_rows: COMPOSER_MAX_ROWS,
@@ -2576,7 +2580,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_message_typed_with_no_session_open_goes_to_the_next_one_without_its_own(
+    fn a_message_typed_on_the_start_screen_goes_only_into_the_session_created_from_it(
         cx: &mut TestAppContext,
     ) {
         let (chat, visual) = chat_showing(Vec::new(), cx);
@@ -2589,7 +2593,14 @@ mod tests {
             assert_eq!(chat.composer_text(cx), "Its own");
 
             chat.show(Some(session("other", Vec::new())), window, cx);
+            assert_eq!(chat.composer_text(cx), "");
+
+            chat.send_start_draft_to("created".to_owned());
+            chat.show(Some(session("created", Vec::new())), window, cx);
             assert_eq!(chat.composer_text(cx), "Typed in none");
+
+            chat.show(None, window, cx);
+            assert_eq!(chat.composer_text(cx), "");
         });
     }
 

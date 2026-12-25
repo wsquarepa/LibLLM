@@ -66,7 +66,7 @@ impl AppView {
     /// typed in Settings and what has arrived of a reply, which is stopped: before the backup is
     /// taken, or, when none is, before the window closes, which then waits for the writes under
     /// way. A further request while it waits closes at once. An interactive request that finds an
-    /// edit or a reply that is not stored on screen, or a message not sent in any session, keeps the
+    /// edit or a reply that is not stored on screen, or a message not sent anywhere, keeps the
     /// window open once, so that it can be kept, and the next goes on without it.
     ///
     /// A changed Library draft comes first: the request is refused and the
@@ -208,14 +208,14 @@ impl AppView {
         let (title, report) = match refusal {
             CloseRefusal::Unsaved(unsaved) => (unsaved.title(), HOW_TO_KEEP_UNSAVED.to_owned()),
             CloseRefusal::Unsent(sessions) => {
-                let sessions: Vec<String> = sessions
+                let places: Vec<String> = sessions
                     .iter()
-                    .map(|session| self.call_session(session.as_deref(), cx))
+                    .map(|session| self.place_of_message(session.as_deref(), cx))
                     .collect();
                 let report = format!(
-                    "It was left in {}. To keep it, send it there. Closing the window again \
+                    "It was left {}. To keep it, send it there. Closing the window again \
                      discards it.",
-                    sessions.join(" and in ")
+                    places.join(" and ")
                 );
                 ("A message is not sent", report)
             }
@@ -223,16 +223,16 @@ impl AppView {
         self.stay_open(title, report.into(), window, cx);
     }
 
-    /// What a report calls the session `id`, or the lack of one.
-    pub(super) fn call_session(&self, id: Option<&str>, cx: &App) -> String {
+    /// Where a report says that a message was left: in the session `id`, or on the start screen.
+    pub(super) fn place_of_message(&self, id: Option<&str>, cx: &App) -> String {
         let Some(id) = id else {
-            return "no session".to_owned();
+            return "on the start screen".to_owned();
         };
         let sidebar = self.sidebar.read(cx);
         let listed = sidebar.sessions().iter().find(|session| session.id == id);
         listed.map_or_else(
-            || "a session that is not listed".to_owned(),
-            |session| format!("\u{201c}{}\u{201d}", session.name),
+            || "in a session that is not listed".to_owned(),
+            |session| format!("in \u{201c}{}\u{201d}", session.name),
         )
     }
 

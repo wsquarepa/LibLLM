@@ -11,7 +11,7 @@ use gpui::{Context, Entity, FocusHandle, Window, prelude::*};
 use gpui_component::WindowExt as _;
 
 use super::modals::Modal;
-use super::sessions::{Opening, SessionWrite};
+use super::sessions::SessionWrite;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::composer_chips::PRESETS_UNLISTED;
@@ -204,7 +204,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.close_new_chat(wizard, window, cx);
-        self.show_sessions(Opening::Session(id), cx);
+        self.show_session_from_start(id, cx);
     }
 
     /// Closes `wizard` for the chat it led to, unless it was cancelled while the chat was being

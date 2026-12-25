@@ -518,7 +518,13 @@ impl AppView {
             .map(|directory| directory.path())
     }
 
+    /// Leaves the open session for the start screen, unless the session of a message sent there is
+    /// about to open, which would then be left empty.
     fn open_start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_for_draft.is_some() {
+            self.focus_shown_chat(window, cx);
+            return;
+        }
         self.leave_session(window, cx, |view, window, cx| {
             if view.open.is_some() || view.sessions_opening.is_some() {
                 view.show_sessions(Opening::Nothing, cx);

@@ -227,7 +227,7 @@ _Avoid_: flag
 ### Interface
 
 **Start screen**:
-The chat pane with no session open. The sidebar's New session button, Ctrl+N in the sidebar and `/clear` open it. Sending from the centred composer saves a session with the Assistant system prompt and docks the composer at the bottom. Choose a character… opens the wizard.
+The chat pane with no session open. The sidebar's New session button, Ctrl+N in the sidebar and `/clear` open it. Sending from the centred composer saves a session with the Assistant system prompt and docks the composer at the bottom. A message left there unsent waits there. Choose a character… opens the wizard.
 
 **Sidebar**:
 The pane listing sessions, with the search field and the Library and New session buttons.

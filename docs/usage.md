@@ -61,11 +61,11 @@ The search field filters the rows by name as you type. From three characters it 
 
 ## New Sessions
 
-Choose **New session** (+) in the sidebar, press Ctrl+N there or run `/clear` to open the start screen. Your previous session keeps its unsent message. On launch, the app reopens the last session or shows the start screen if there are no sessions.
+Choose **New session** (+) in the sidebar, press Ctrl+N there or run `/clear` to open the start screen. Your previous session keeps its unsent message, and a message you leave on the start screen waits there. On launch, the app reopens the last session or shows the start screen if there are no sessions.
 
 Under **What should we chat about today?**, type a message and send it. This creates a session with the Assistant system prompt and the default persona, if set. The composer moves to the bottom once the session is saved.
 
-For a session with a character, select **Choose a character…** below the composer. The wizard has three steps.
+For a session with a character, select **Choose a character…** below the composer. A message already typed goes along into the session the wizard creates. The wizard has three steps.
 
 1. Choose a character from the grid of cards; in a wide window the About text and first message of the card at the cursor are beside it. Choosing two to eight starts a [group chat](#group-chats), whose cast is in the order picked.
 2. Choose a persona. The default persona is preselected; without one the wizard starts on **No persona**.
@@ -92,7 +92,7 @@ For a group, the last step also sets each member's talkativeness, the speaker mo
 
 The line under the composer says what Enter does now, such as send, save an open edit, retry the reply or, in a group chat, who likely replies next or that the next speaker is picked at random. When what you typed cannot be sent or run now, the line says why and what to do or wait for, and what you typed stays.
 
-A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
+A message that is not sent belongs to its session, or to the start screen. It waits there, with its files, while you look at another session. It is not stored, so closing the window over one is refused once and says where it is. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
 
 The three chips beside Send open World books, Sampling preset and Prompt, in that order. The World books chip shows how many books apply to the session. Its tooltip also reports how many entries were active in the last turn when there were any. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
 

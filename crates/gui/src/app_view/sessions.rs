@@ -587,7 +587,7 @@ impl AppView {
             move |db| create_session_from_config(db, &config_path),
             |view, id, _, cx| {
                 view.session_for_draft = Some(id.clone());
-                view.show_sessions(Opening::Session(id), cx);
+                view.show_session_from_start(id, cx);
             },
             |view, message, _, cx| {
                 view.chat
@@ -595,6 +595,13 @@ impl AppView {
             },
             cx,
         );
+    }
+
+    /// Opens session `id`, just created from the start screen, with the message typed there.
+    pub(super) fn show_session_from_start(&mut self, id: String, cx: &mut Context<Self>) {
+        self.chat
+            .update(cx, |chat, _| chat.send_start_draft_to(id.clone()));
+        self.show_sessions(Opening::Session(id), cx);
     }
 
     pub(super) fn rename_session(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
@@ -674,9 +681,8 @@ impl AppView {
         });
         // The sidebar still lists the sessions that are gone, by name.
         for (session, message) in lost {
-            let session = self.call_session(Some(&session), cx);
-            let report =
-                format!("It was left in {session}, which is no longer there.\n\n{message}");
+            let place = self.place_of_message(Some(&session), cx);
+            let report = format!("It was left {place}, which is no longer there.\n\n{message}");
             feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
         }
         self.show_in_sidebar(sessions, pictures, cx);

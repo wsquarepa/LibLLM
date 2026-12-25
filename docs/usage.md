@@ -203,7 +203,7 @@ On first launch you choose a passkey, or go on without encryption. **There is no
 
 ## Backups
 
-Automatic backups are taken when the window closes, every hour while the database changed since the last one, and after an `admc -m` run that saves. **Automatic backups** in Settings › Data & security switches them off.
+Automatic backups are taken when the window closes, every hour while the app runs, and after an `admc -m` run that saves, each only when the database changed since the newest backup point. **Automatic backups** in Settings › Data & security switches them off.
 
 A backup is always taken before a passkey change, a database replace, `admc db import` and an import that replaces an item. If it fails, nothing is changed. How long points are kept is under [Backups in Configuration](configuration.md#backups).
 

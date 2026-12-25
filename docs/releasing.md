@@ -68,7 +68,7 @@ Nothing the workflow produces is launched in CI beyond compiling. Before announc
 - [ ] First launch of the unsigned app: Finder blocks it. Right-click the app and choose Open, or use System Settings, Privacy & Security, Open Anyway. The window title is "Adamantine Chat".
 - [ ] Dark and light appearance follow the system setting.
 - [ ] Fonts: Medium and SemiBold differ visibly. In Settings, a row's title is Medium and the heading above its group is SemiBold.
-- [ ] The app menu shows Quit Adamantine Chat with Cmd+Q. With a session open, each of Cmd+Q, the menu item and the red close button takes a backup point (`admc recover list`) and ends the process: the Dock shows the app as not running, and an `admc` write command then succeeds. Over a changed Library draft, each asks about the draft first.
+- [ ] The app menu shows Quit Adamantine Chat with Cmd+Q. With a session open and a message sent since the newest backup point, each of Cmd+Q, the menu item and the red close button takes a backup point (`admc recover list`) and ends the process: the Dock shows the app as not running, and an `admc` write command then succeeds. Over a changed Library draft, each asks about the draft first.
 - [ ] Minimise the window and press Cmd+Q: the app quits.
 - [ ] Move the window and at once choose Quit from the Dock icon's menu: the next launch restores the new position. No backup point is taken, and with the app started from a terminal, stderr shows `app_view.close_backup` with `reason="platform_quit"`.
 - [ ] `admc` from the dmg runs from a terminal (`xattr -d com.apple.quarantine admc` first if it is blocked).

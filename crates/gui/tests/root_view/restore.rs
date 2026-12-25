@@ -289,12 +289,15 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     let (startup, ids) = seeded_startup(&[("only", 1)]);
     take_points(2);
     let diff = indexed_points_newest_first().remove(0);
+    // The restored database then differs from the newest point, so the closing backup adds one.
+    import_persona(&stored_database(), "Alice", "only in the newest point");
+    take_points(1);
     // The diff: the restore reads it, the closing backup reads only the base.
     let mut held = HeldFile::new(point_file(1));
     let (view, mut visual) = open_visual_app_with(cx, startup);
     type_message(&mut visual, "typed before");
     open_settings_at(&mut visual, Section::DataSecurity);
-    show_listed_points(&view, &mut visual, 2);
+    show_listed_points(&view, &mut visual, 3);
 
     click(&mut visual, leak(restore_selector(&diff)));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -347,7 +350,7 @@ async fn the_window_takes_no_input_while_a_restore_runs_and_a_close_waits_for_it
     assert_eq!(safety_copies(), 1, "the restore ran");
     assert_eq!(
         indexed_points_newest_first().len(),
-        3,
+        4,
         "the closing backup is taken after the restore"
     );
 }
@@ -723,13 +726,16 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
     let (startup, _) = seeded_startup(&[("only", 1)]);
     take_points(2);
     let diff = indexed_points_newest_first().remove(0);
+    // The restored database then differs from the newest point, so the closing backup adds one.
+    import_persona(&stored_database(), "Alice", "only in the newest point");
+    take_points(1);
     // The diff: the restore reads it, the closing backup reads only the base.
     let mut held = HeldFile::new(point_file(1));
     let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     settle_stored_work(&mut visual);
     open_settings_at(&mut visual, Section::DataSecurity);
-    show_listed_points(&view, &mut visual, 2);
+    show_listed_points(&view, &mut visual, 3);
     click(&mut visual, leak(restore_selector(&diff)));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| input_blocked(&view, visual));
@@ -760,7 +766,7 @@ async fn every_close_during_a_restore_waits_for_it_then_the_closing_backup_close
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
     assert_eq!(
         indexed_points_newest_first().len(),
-        3,
+        4,
         "the closing backup is taken after the restore"
     );
 }

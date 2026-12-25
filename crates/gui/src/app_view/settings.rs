@@ -19,7 +19,7 @@ use crate::chat_view::ChatView;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
 use crate::settings_modal::{
-    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, write_failure_text,
+    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, unsaved_report,
 };
 use crate::{theme, tokio_bridge};
 
@@ -237,12 +237,19 @@ impl AppView {
         });
     }
 
+    /// Drops what the sidebar says for Settings, which is out of date once Settings is open
+    /// again or a write of the settings succeeds.
+    fn clear_settings_error(&self, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.clear_settings_error(cx));
+    }
+
     pub(super) fn show_settings_error(&mut self, message: String, cx: &mut Context<Self>) {
         match self.settings_modal() {
             Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
             None => self
                 .sidebar
-                .update(cx, |sidebar, cx| sidebar.fail(message, cx)),
+                .update(cx, |sidebar, cx| sidebar.fail_from_settings(message, cx)),
         }
     }
 
@@ -350,14 +357,15 @@ impl AppView {
             modal.update(cx, |modal, cx| modal.settings_written(asked, &outcome, cx));
         }
         self.show_changed_settings(&previous, window, cx);
-        if let Err(error) = &outcome {
-            tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
-            if self.settings_modal().is_none() {
-                let message = format!(
-                    "A change in Settings was not saved: {}",
-                    write_failure_text(error)
-                );
-                self.fail_in_sidebar(message, cx);
+        match &outcome {
+            Ok(()) => self.clear_settings_error(cx),
+            Err(error) => {
+                tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
+                if self.settings_modal().is_none() {
+                    let report = unsaved_report(asked, error);
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.fail_unsaved_setting(report, cx));
+                }
             }
         }
         outcome
@@ -428,6 +436,7 @@ impl AppView {
         );
         let shown = Modal::Settings(modal.clone());
         self.open_modal(shown, &returns_focus, events, window, cx);
+        self.clear_settings_error(cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);

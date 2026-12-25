@@ -3242,6 +3242,7 @@ async fn a_refusal_for_a_row_no_longer_offered_shows_in_the_header(cx: &mut Test
 #[gpui::test]
 async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     for reopened in [true, false] {
         open_settings_at(&mut visual, Section::Connection);
@@ -3261,14 +3262,59 @@ async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut 
                 "Not saved: API URL must start",
             )
         } else {
-            (
-                sidebar_error(&view, &visual),
-                "A change in Settings was not saved: API URL must start",
-            )
+            (sidebar_error(&view, &visual), "API URL must start")
         };
         let error = error.expect("the refusal is reported");
-        assert!(error.contains(says), "{error}");
+        assert!(error.starts_with(says), "{error}");
     }
+
+    click(&mut visual, "sidebar-error-details");
+    assert_report_text(&shown, "Setting not saved", &["API URL must start"]);
+    keys(&mut visual, "escape");
+
+    open_settings_at(&mut visual, Section::Connection);
+
+    assert_eq!(sidebar_error(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    type_unsettled(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://localhost:8080",
+    );
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+
+    press_unsettled(&mut visual, "escape");
+    settle_stored_work(&mut visual);
+
+    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert!(report.starts_with("API URL: failed to parse "), "{report}");
+}
+
+#[gpui::test]
+async fn a_later_write_that_succeeds_clears_the_setting_not_saved_line(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let held = HeldConfigWrite::new();
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    press_unsettled(&mut visual, "tab");
+    type_unsettled(
+        &mut visual,
+        Field::ApiUrl.selector(),
+        "http://localhost:8080",
+    );
+    press_unsettled(&mut visual, "escape");
+
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    assert_eq!(sidebar_error(&view, &visual), None);
 }
 
 #[gpui::test]

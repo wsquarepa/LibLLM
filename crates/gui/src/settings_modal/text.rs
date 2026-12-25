@@ -113,8 +113,13 @@ pub(super) fn refusal_text(refusal: &SettingRefusal) -> String {
 /// The title of the row of the refused setting.
 fn refused_title(refusal: &SettingRefusal) -> &'static str {
     // Only a setting typed as text is ever refused.
-    let setting = TextSetting::all().find(|setting| setting.name() == refusal.field());
-    setting.map_or(refusal.field(), |setting| setting.row().title())
+    setting_title(refusal.field())
+}
+
+/// The title of the row of the setting called `name`, or `name` for one that is not typed as text.
+fn setting_title(name: &'static str) -> &'static str {
+    let setting = TextSetting::all().find(|setting| setting.name() == name);
+    setting.map_or(name, |setting| setting.row().title())
 }
 
 /// A refused text, as said where the row of its input is in view and where it is not.
@@ -147,6 +152,18 @@ pub(crate) fn write_failure_text(error: &anyhow::Error) -> String {
             texts.join("; ")
         }
         Some(SettingsWriteError::Config(_)) | None => format!("{error:#}"),
+    }
+}
+
+/// [`write_failure_text`] for where the settings asked for are not on screen: it names each of
+/// `asked` also when the failure is of the whole write.
+pub(crate) fn unsaved_report(asked: &[&'static str], error: &anyhow::Error) -> String {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(_)) => write_failure_text(error),
+        Some(SettingsWriteError::Config(_)) | None => {
+            let names: Vec<_> = asked.iter().map(|name| setting_title(name)).collect();
+            format!("{}: {}", names.join(", "), write_failure_text(error))
+        }
     }
 }
 

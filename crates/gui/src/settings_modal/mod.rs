@@ -66,12 +66,13 @@ pub use self::row_operation::{
 };
 pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
+use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
-pub(crate) use self::text::{blocking_text, write_failure_text};
+pub(crate) use self::text::{blocking_text, unsaved_report};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{DIALOG_BORDER, dialog_size, room, tab_stop_focus};
-use crate::feedback_line::{self, Tone};
+use crate::feedback_line;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings::SettingsStore;

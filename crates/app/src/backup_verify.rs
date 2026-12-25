@@ -398,13 +398,14 @@ mod tests {
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
 
+    use adamantine_backup::index::KeyStatus;
     use adamantine_backup::verify::VerifyError;
 
     use super::{
         ArchivedChain, ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope,
         archived_chain_keys, chain_by_chain, check_archived_chain, verify_backups,
     };
-    use crate::backup_points::{KeyStatus, back_up_now, list_backup_points, listed_when_label};
+    use crate::backup_points::{back_up_now, list_backup_points, listed_when_label};
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
     use adamantine_core::crypto::{KeySet, derive_key_set};

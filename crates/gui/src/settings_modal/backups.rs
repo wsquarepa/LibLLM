@@ -14,8 +14,8 @@ use std::rc::Rc;
 use adamantine_app::backup_points::{
     BackupPoint, IndexUnavailable, ListBackupPointsError, listed_when_label,
 };
-use adamantine_app::backup_restore::BackupError;
 use adamantine_app::data_operation::{DataOperation, DataOperations};
+use adamantine_backup::BackupError;
 use adamantine_core::text::error_chain;
 use gpui::{
     App, Context, Entity, FocusHandle, KeyContext, MouseButton, MouseDownEvent, Pixels, Point,

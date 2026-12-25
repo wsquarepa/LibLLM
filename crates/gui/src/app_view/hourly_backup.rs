@@ -4,9 +4,10 @@
 use std::time::{Duration, Instant};
 
 use adamantine_app::backup_schedule::{
-    self, HourlyBackupBlocker, HourlyBackupDecision, HourlyBackupState, Snapshot,
+    self, HourlyBackupBlocker, HourlyBackupDecision, HourlyBackupState,
 };
 use adamantine_app::data_operation::DataOperation;
+use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 

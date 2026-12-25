@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::index::{BackupIndex, generate_backup_id, load_index, save_index};
-pub use adamantine_backup::snapshot::SkippedFile;
-use adamantine_backup::snapshot::{RebuiltFiles, rebuild_index_stepwise};
+use adamantine_backup::snapshot::{RebuiltFiles, SkippedFile, rebuild_index_stepwise};
 use adamantine_core::crypto::{CryptoError, KeySet, write_atomic};
 use adamantine_core::text::error_chain;
 use thiserror::Error;

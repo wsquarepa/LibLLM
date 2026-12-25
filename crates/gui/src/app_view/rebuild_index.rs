@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use adamantine_app::backup_rebuild::{
-    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex, SkippedFile,
+    self, Rebuild, RebuildEnd, RebuildError, RebuildReport, RebuiltIndex,
 };
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::operation_progress::OperationProgress;
@@ -244,7 +244,11 @@ fn replace_question(rebuilt: &RebuiltIndex) -> String {
              one, so that new backup points can be taken.{unreadable}"
         )
     };
-    let skipped: Vec<String> = rebuilt.warnings().iter().map(SkippedFile::listed).collect();
+    let skipped: Vec<String> = rebuilt
+        .warnings()
+        .iter()
+        .map(|file| file.listed())
+        .collect();
     if skipped.is_empty() {
         consequence
     } else {

@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
-pub use adamantine_backup::index::KeyStatus;
 use adamantine_backup::index::{
-    BackupEntry, BackupIndex, BackupType, chain_root, key_status, known_plaintext_size, open_index,
+    BackupEntry, BackupIndex, BackupType, KeyStatus, chain_root, key_status, known_plaintext_size,
+    open_index,
 };
 use adamantine_backup::snapshot::create_snapshot;
 use adamantine_core::config::BackupConfig;
@@ -290,14 +290,15 @@ mod tests {
     use std::path::PathBuf;
 
     use adamantine_backup::index::{
-        BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, backup_filename,
+        BackupEntry, BackupFileKind, BackupIndex, BackupType, FingerprintField, KeyStatus,
+        backup_filename,
     };
     use adamantine_core::config::BackupConfig;
     use chrono::{DateTime, FixedOffset, Utc};
     use zeroize::Zeroizing;
 
     use super::{
-        BackupPoint, IndexUnavailable, KeyStatus, back_up_now, backup_points, list_backup_points,
+        BackupPoint, IndexUnavailable, back_up_now, backup_points, list_backup_points,
         listed_when_label_at,
     };
     use crate::data_dir::{set_up_passkey, set_up_plaintext};

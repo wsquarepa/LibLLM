@@ -8,10 +8,9 @@
 //! until that question is answered; they are never stored, remembered or written to config.
 
 use adamantine_app::backup_points::BackupPoint;
-use adamantine_app::backup_restore::{
-    BackupError, NewerDataLoss, PredatedRows, RestoreError, restore_backup,
-};
+use adamantine_app::backup_restore::{NewerDataLoss, PredatedRows, RestoreError, restore_backup};
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
+use adamantine_backup::BackupError;
 use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Window};
@@ -346,7 +345,6 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_backup::error::BackupError;
     use adamantine_core::crypto::CryptoError;
 
     use super::*;

@@ -200,6 +200,7 @@ mod tests {
     use std::fs::File;
     use std::path::Path;
 
+    use adamantine_backup::index::KeyStatus;
     use adamantine_backup::kill_point::recording::{State, states_during};
     use adamantine_backup::rekey::journal_path;
     use adamantine_backup::snapshot::create_snapshot;
@@ -209,7 +210,7 @@ mod tests {
     use adamantine_core::text::error_chain;
 
     use super::{CleanupFailure, PasskeyChangeError, change_passkey, verify_current_passkey};
-    use crate::backup_points::{KeyStatus, list_backup_points};
+    use crate::backup_points::list_backup_points;
     use crate::backup_restore::{NewerDataLoss, restore_backup};
     use crate::data_dir::{self, UnlockError, set_up_passkey, set_up_plaintext};
     use crate::remembered_device::{self, CredentialStore, Gate, InMemoryCredentialStore};

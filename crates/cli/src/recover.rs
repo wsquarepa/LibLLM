@@ -3,14 +3,16 @@
 
 use std::path::Path;
 
-use adamantine_app::backup_points::{BackupPoint, KeyStatus, backup_points};
+use adamantine_app::backup_points::{BackupPoint, backup_points};
 use adamantine_app::backup_rebuild::{Rebuild, RebuiltIndex, rebuild_backup_index};
 use adamantine_app::backup_restore::{NewerDataLoss, RestoreError, restore_backup};
 use adamantine_app::data_dir::cli_command;
 use adamantine_app::operation_progress::OperationProgress;
 use adamantine_backup::crypto::compute_kek_fingerprint;
 use adamantine_backup::error::BackupError;
-use adamantine_backup::index::{BackupIndex, backup_file_ids, open_index, open_index_read_only};
+use adamantine_backup::index::{
+    BackupIndex, KeyStatus, backup_file_ids, open_index, open_index_read_only,
+};
 use adamantine_backup::rekey::change_is_pending;
 use adamantine_backup::verify::verify_chain_with_index;
 use adamantine_core::crypto::KeySet;

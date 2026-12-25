@@ -9,8 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use adamantine_backup::BackupError;
-pub use adamantine_backup::snapshot::Snapshot;
-use adamantine_backup::snapshot::create_snapshot_if_changed;
+use adamantine_backup::snapshot::{Snapshot, create_snapshot_if_changed};
 use adamantine_core::config::BackupConfig;
 use adamantine_core::crypto::KeySet;
 
@@ -87,12 +86,13 @@ mod tests {
     use std::time::Duration;
 
     use adamantine_backup::index::load_index;
+    use adamantine_backup::snapshot::Snapshot;
     use adamantine_core::config::BackupConfig;
     use adamantine_storage::db::Database;
 
     use super::{
         HOURLY_BACKUP_PERIOD, HourlyBackupBlocker, HourlyBackupDecision, HourlyBackupState,
-        Snapshot, decide_hourly_backup, take_hourly_backup,
+        decide_hourly_backup, take_hourly_backup,
     };
     use crate::data_dir::set_up_plaintext;
     use crate::data_operation::DataOperation;

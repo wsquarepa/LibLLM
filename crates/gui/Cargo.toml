@@ -13,6 +13,7 @@ doc = false
 
 [dependencies]
 adamantine-app.workspace = true
+adamantine-backup.workspace = true
 adamantine-config.workspace = true
 adamantine-core.workspace = true
 adamantine-diagnostics.workspace = true

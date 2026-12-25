@@ -564,6 +564,9 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
                 })
                 .collect()
         };
+        wait_until(&mut visual, |visual| {
+            rendered(visual, leak(row_selector(paths.len() - 1, 0))).is_some()
+        });
         let reading = rows(&mut visual);
         let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
         for [row, kind] in &reading {

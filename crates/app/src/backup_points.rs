@@ -234,9 +234,14 @@ pub fn list_backup_points(
     let kek = resolve_backup_key(keys);
     let index = open_index(&data_dir.join("backups").join("index.json"), keys)?;
     let current = kek.map(compute_kek_fingerprint);
-    let mut points = backup_points(&index, current.as_deref());
+    Ok(newest_first(&index, current.as_deref()))
+}
+
+/// [`backup_points`] of `index`, newest first, the order the desktop app lists them in.
+pub(crate) fn newest_first(index: &BackupIndex, current: Option<&str>) -> Vec<BackupPoint> {
+    let mut points = backup_points(index, current);
     points.sort_by_key(|point| std::cmp::Reverse(point.created_at));
-    Ok(points)
+    points
 }
 
 /// Takes a backup point of `data_dir` now, whatever `config.enabled` says, then thins the

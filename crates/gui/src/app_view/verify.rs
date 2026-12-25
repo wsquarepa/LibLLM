@@ -161,14 +161,23 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match &outcome {
-            Ok(report) => tracing::info!(
-                checked = report.checked,
-                total = report.total,
-                error_count = report.errors.len(),
-                not_replayed = report.not_replayed.len(),
-                cancelled = report.cancelled,
-                "app_view.verify"
-            ),
+            Ok(report) => {
+                tracing::info!(
+                    checked = report.checked,
+                    total = report.total,
+                    error_count = report.errors.len(),
+                    not_replayed = report.not_replayed.len(),
+                    cancelled = report.cancelled,
+                    "app_view.verify"
+                );
+                // The report on screen leaves out the hashes and causes, so the log keeps them.
+                for finding in &report.errors {
+                    tracing::warn!(
+                        error = %error_chain(&finding.problem),
+                        "app_view.verify_problem"
+                    );
+                }
+            }
             Err(error) => tracing::error!(error = %error_chain(error.as_ref()), "app_view.verify"),
         }
         let report = match outcome {

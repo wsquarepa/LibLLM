@@ -5,7 +5,7 @@
 //! [`crate::data_operation`]). They run one point at a time and stop before the next point
 //! once cancelled, reporting through an [`OperationProgress`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use adamantine_backup::BackupError;
@@ -15,11 +15,10 @@ use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain,
 };
 use adamantine_core::crypto::CryptoError;
-use adamantine_core::text::error_chain;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::backup_points::{BackupPoint, backup_point};
+use crate::backup_points::{BackupPoint, backup_point, listed_when_label, newest_first};
 use crate::data_dir::{DataDirError, read_salt};
 use crate::operation_progress::OperationProgress;
 use adamantine_core::crypto::{KeySet, derive_key_set};
@@ -48,6 +47,38 @@ pub enum VerifyProblem {
     Chain(#[from] BackupError),
 }
 
+/// A problem a check found, and the backup point it is about.
+#[derive(Debug)]
+pub struct VerifyFinding {
+    /// When the point was taken, as the backup point list shows it.
+    pub taken: String,
+    /// The name of the point's file.
+    pub filename: String,
+    /// What is wrong, with the hashes and causes that a log takes.
+    pub problem: VerifyProblem,
+}
+
+impl VerifyFinding {
+    /// "The backup point from 2026-12-24 19:23 is damaged: <file>": what the finding means for
+    /// the point, without the hashes and causes of [`Self::problem`].
+    fn line(&self) -> String {
+        let state = match &self.problem {
+            VerifyProblem::Point(
+                VerifyError::FileHashMismatch { .. } | VerifyError::PlaintextHashMismatch { .. },
+            ) => "is damaged",
+            VerifyProblem::Point(VerifyError::MissingFile { .. }) => "is missing its file",
+            VerifyProblem::Point(
+                VerifyError::HashFile { .. } | VerifyError::Replay { .. } | VerifyError::Passkey(_),
+            )
+            | VerifyProblem::Chain(_) => "cannot be restored",
+        };
+        format!(
+            "The backup point from {} {state}: {}",
+            self.taken, self.filename
+        )
+    }
+}
+
 /// What a check found.
 #[derive(Debug)]
 pub struct VerifyReport {
@@ -56,7 +87,7 @@ pub struct VerifyReport {
     /// How many backup points the check was for.
     pub total: usize,
     /// Every problem found.
-    pub errors: Vec<VerifyProblem>,
+    pub errors: Vec<VerifyFinding>,
     /// The base point of every archived chain a Full check left out.
     pub not_replayed: Vec<BackupPoint>,
     /// Whether the check was cancelled before it checked every point.
@@ -88,7 +119,8 @@ impl VerifyReport {
 
     /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05,
     /// Earlier passkey (1a2b3c4d): not checked in full, which needs the passkey it was made
-    /// with") and every error, one per line.
+    /// with") and every error ("The backup point from 2026-11-30 11:05 is damaged: <file>"), one
+    /// per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())
             .chain(self.not_replayed.iter().map(|root| {
@@ -98,7 +130,7 @@ impl VerifyReport {
                     root.key_status_label()
                 )
             }))
-            .chain(self.errors.iter().map(|error| error_chain(error)))
+            .chain(self.errors.iter().map(VerifyFinding::line))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -247,6 +279,17 @@ fn check_points<'k>(
         not_replayed: Vec::new(),
         cancelled: false,
     };
+    let listed = newest_first(index, None);
+    let taken: HashMap<&str, String> = listed
+        .iter()
+        .enumerate()
+        .map(|(position, point)| (point.id.as_str(), listed_when_label(&listed, position)))
+        .collect();
+    let finding = |entry: &BackupEntry, problem: VerifyProblem| VerifyFinding {
+        taken: taken[entry.id.as_str()].clone(),
+        filename: entry.filename.clone(),
+        problem,
+    };
     let mut damaged: HashSet<&str> = HashSet::new();
     progress.report(0, total);
     for entry in points {
@@ -256,18 +299,18 @@ fn check_points<'k>(
         }
         if let Err(problem) = check_point_file(backups_dir, entry) {
             damaged.insert(&entry.id);
-            report.errors.push(problem.into());
+            report.errors.push(finding(entry, problem.into()));
         }
         if let Some(kek) = replay(entry) {
             match index.point(&entry.id) {
-                Err(error) => report.errors.push(error.into()),
+                Err(error) => report.errors.push(finding(entry, error.into())),
                 Ok(point)
                     if point
                         .entries()
                         .any(|needed| damaged.contains(needed.id.as_str())) => {}
                 Ok(point) => {
                     if let Err(problem) = check_point_replay(backups_dir, point, kek) {
-                        report.errors.push(problem.into());
+                        report.errors.push(finding(entry, problem.into()));
                     }
                 }
             }
@@ -282,18 +325,17 @@ fn check_points<'k>(
 mod tests {
     use std::path::Path;
 
-    use adamantine_backup::index::{load_index, save_index};
+    use adamantine_backup::index::{BackupType, load_index, save_index};
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
 
     use adamantine_backup::verify::VerifyError;
 
     use super::{
-        ChainPasskeyError, VerifyProblem, VerifyScope, archived_chain_keys, check_archived_chain,
-        verify_backups,
+        ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope, archived_chain_keys,
+        check_archived_chain, verify_backups,
     };
-    use crate::backup_points::KeyStatus;
-    use crate::backup_points::back_up_now;
+    use crate::backup_points::{KeyStatus, back_up_now, list_backup_points, listed_when_label};
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
     use crate::operation_progress::{OperationProgress, Progress};
     use adamantine_core::crypto::{KeySet, derive_key_set};
@@ -400,16 +442,73 @@ mod tests {
         .expect("verified");
 
         assert_eq!(report.checked, 2);
+        let [finding] = report.errors.as_slice() else {
+            panic!("one finding: {:?}", report.errors);
+        };
         assert!(
             matches!(
-                report.errors.as_slice(),
-                [VerifyProblem::Point(VerifyError::FileHashMismatch { id, .. })]
+                &finding.problem,
+                VerifyProblem::Point(VerifyError::FileHashMismatch { id, .. })
                     if *id == index.entries[1].id
             ),
-            "{:?}",
-            report.errors
+            "{finding:?}"
         );
-        assert_eq!(report.summary(), "Checked 2 backup points. Found 1 error.");
+        assert_eq!(
+            report.details(),
+            format!(
+                "Checked 2 backup points. Found 1 error.\n\
+                 The backup point from {} is damaged: {}",
+                listed_label(dir.path(), &index.entries[1].id),
+                index.entries[1].filename
+            )
+        );
+    }
+
+    /// When the point `id` was taken, as the backup point list shows it.
+    fn listed_label(dir: &Path, id: &str) -> String {
+        let listed = list_backup_points(dir, None).expect("the points are listed");
+        let position = listed
+            .iter()
+            .position(|point| point.id == id)
+            .expect("the point is listed");
+        listed_when_label(&listed, position)
+    }
+
+    #[test]
+    fn a_missing_file_and_a_broken_chain_are_named_by_date_and_file() {
+        let dir = plaintext_points(2);
+        let index_path = dir.path().join("backups/index.json");
+        let mut index = load_index(&index_path).expect("index reads");
+        std::fs::remove_file(dir.path().join("backups").join(&index.entries[0].filename))
+            .expect("a file is removed");
+        index.entries[1].entry_type = BackupType::Diff;
+        index.entries[1].base_id = Some("gone".to_owned());
+        save_index(&index_path, &index).expect("index saved");
+
+        let report = verify_backups(
+            dir.path(),
+            None,
+            VerifyScope::Full,
+            &OperationProgress::default(),
+        )
+        .expect("verified");
+
+        let line = |at: usize, state: &str| {
+            format!(
+                "The backup point from {} {state}: {}",
+                listed_label(dir.path(), &index.entries[at].id),
+                index.entries[at].filename
+            )
+        };
+        let details = report.details();
+        let lines: Vec<&str> = details.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                line(0, "is missing its file"),
+                line(1, "cannot be restored")
+            ]
+        );
     }
 
     #[test]
@@ -445,8 +544,10 @@ mod tests {
         assert!(
             matches!(
                 full.errors.as_slice(),
-                [VerifyProblem::Point(VerifyError::PlaintextHashMismatch { id, .. })]
-                    if *id == index.entries[2].id
+                [VerifyFinding {
+                    problem: VerifyProblem::Point(VerifyError::PlaintextHashMismatch { id, .. }),
+                    ..
+                }] if *id == index.entries[2].id
             ),
             "{:?}",
             full.errors

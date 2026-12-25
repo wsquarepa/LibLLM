@@ -2,6 +2,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=ADAMANTINE_CHANNEL");
+    let Ok(channel) = std::env::var("ADAMANTINE_CHANNEL") else {
+        // A developer build names no commit. Watching the commit would rebuild this crate and
+        // every crate and test binary above it after each `git commit`.
+        stamp("unknown", "unknown", "", "-dev");
+        return;
+    };
+
     let hash =
         git_output(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
     let dirty = match Command::new("git")
@@ -12,22 +20,19 @@ fn main() {
         Ok(_) => "+dirty",
         Err(_) => "",
     };
-    let channel = std::env::var("ADAMANTINE_CHANNEL").unwrap_or_else(|_| "unknown".to_owned());
-
-    let descriptor = match (channel.as_str(), hash.as_str()) {
-        ("stable", sha) => format!("+{sha}{dirty}"),
-        ("unknown", _) => format!("-dev{dirty}"),
-        (_, sha) => format!("-{sha}{dirty}"),
-    };
-
-    println!("cargo:rustc-env=ADAMANTINE_COMMIT={hash}");
-    println!("cargo:rustc-env=ADAMANTINE_GIT_DIRTY={dirty}");
-    println!("cargo:rustc-env=ADAMANTINE_CHANNEL={channel}");
-    println!("cargo:rustc-env=ADAMANTINE_VERSION_DESCRIPTOR={descriptor}");
+    let separator = if channel == "stable" { '+' } else { '-' };
+    stamp(&channel, &hash, dirty, &format!("{separator}{hash}{dirty}"));
     for path in git_state_files() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    println!("cargo:rerun-if-env-changed=ADAMANTINE_CHANNEL");
+}
+
+/// Hands the values that `build_info` reads to rustc.
+fn stamp(channel: &str, commit: &str, dirty: &str, descriptor: &str) {
+    println!("cargo:rustc-env=ADAMANTINE_CHANNEL={channel}");
+    println!("cargo:rustc-env=ADAMANTINE_COMMIT={commit}");
+    println!("cargo:rustc-env=ADAMANTINE_GIT_DIRTY={dirty}");
+    println!("cargo:rustc-env=ADAMANTINE_VERSION_DESCRIPTOR={descriptor}");
 }
 
 /// The files whose change moves the commit reported above: `HEAD` and the ref it points to (or

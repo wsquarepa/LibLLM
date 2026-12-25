@@ -20,6 +20,7 @@ use gpui_kit_assets::IconName;
 use super::composer::thousands_separated;
 use super::viewer_summary::Holding;
 use super::{ChatMessage, ChatView};
+use crate::dialog_controls::revealed_on_focus;
 use crate::theme;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -174,7 +175,7 @@ impl ChatView {
                 if let Some(focus) = self.chip_focus(index, chip) {
                     element = element.track_focus(focus);
                 }
-                theme::focus_ring(element, false, cx)
+                let element = theme::focus_ring(element, false, cx)
                     .focus_visible(|style| theme::focus_ring(style, true, cx))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_chip(index, chip, window, cx);
@@ -204,7 +205,8 @@ impl ChatView {
                             .flex_shrink_0()
                             .debug_selector(|| attachment_chip_size_selector(index, chip))
                             .child(format_size(file.size as u64)),
-                    )
+                    );
+                revealed_on_focus(element)
             }))
     }
 

@@ -7,13 +7,14 @@ use adamantine_app::message_header::{role_name, sent_label};
 use adamantine_core::config::ChatWidth;
 use adamantine_core::session::{Role, now_iso8601};
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Rems, SharedString,
+    AnyElement, App, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Rems, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
     relative, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
+use gpui_component::text::TextViewState;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, StyledExt as _,
     h_flex, v_flex,
@@ -33,6 +34,8 @@ use super::{
     thought_chevron_selector, timestamp_selector, uncovered_badge_selector,
     uncovered_time_selector,
 };
+use crate::dialog_controls::revealed_on_focus;
+use crate::link_reveal::locates_links;
 use crate::markdown::read_only_markdown;
 use crate::portrait::{MonogramText, rounded_portrait};
 use crate::theme;
@@ -170,13 +173,13 @@ fn portrait_tile(
         .flex_shrink_0()
         .m(-theme::FOCUS_RING_WIDTH)
         .rounded(cx.theme().radius_lg);
-    theme::focus_ring(ring, false, cx)
+    let ring = theme::focus_ring(ring, false, cx)
         .focus_visible(|style| theme::focus_ring(style, true, cx))
         .on_click(cx.listener(move |view, _, window, cx| {
             view.open_portrait_viewer(index, window, cx);
         }))
-        .child(portrait)
-        .into_any_element()
+        .child(portrait);
+    revealed_on_focus(ring).into_any_element()
 }
 
 /// What the user's row leaves free on its left. Their text hangs from the right, so it and the
@@ -453,9 +456,15 @@ fn text_box() -> Div {
         .line_height(MESSAGE_LINE_HEIGHT)
 }
 
-/// Sets a message's rendered `markdown` in its column. `selector` names the box around it.
-fn message_text(placement: TextPlacement, selector: String, markdown: impl IntoElement) -> Div {
-    text_slot(placement).child(text_box().debug_selector(|| selector).child(markdown))
+/// Sets a message's text, drawn as `markdown`, in its column. `selector` names the box around it.
+fn message_text(
+    placement: TextPlacement,
+    selector: String,
+    text: &Entity<TextViewState>,
+    markdown: impl IntoElement,
+) -> Div {
+    let text_box = locates_links(text_box(), text);
+    text_slot(placement).child(text_box.debug_selector(|| selector).child(markdown))
 }
 
 /// The editor of a Summary, Assistant or System row, set where the row's text was and in its
@@ -727,6 +736,7 @@ impl ChatView {
                         message_text(
                             TextPlacement::of(message.role, body.has_table),
                             body_selector(index),
+                            &body.state,
                             read_only_markdown(
                                 &body.state,
                                 self.code_block_header(index, window, cx),
@@ -845,6 +855,7 @@ impl ChatView {
             message_text(
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
+                &body.state,
                 read_only_markdown(
                     &body.state,
                     self.code_block_header(index, window, cx),

@@ -11,10 +11,10 @@ use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    MESSAGE_COLUMN_SELECTOR, STOP_SELECTOR, author_selector, body_selector, copy_selector,
-    display_rules_badge_selector, previous_selector, raw_selector, raw_toggle_selector,
-    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
-    thought_chevron_selector, timestamp_selector,
+    MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, STOP_SELECTOR, author_selector, body_selector,
+    copy_selector, display_rules_badge_selector, previous_selector, raw_selector,
+    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
+    thought_brain_selector, thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -1239,6 +1239,116 @@ async fn the_keyboard_opens_a_web_link_and_never_a_file_link(cx: &mut TestAppCon
         visual.opened_url().as_deref(),
         Some("https://example.com/page")
     );
+}
+
+/// Where the line of paragraph `index` is drawn in message 1, whose text is `count` paragraphs of
+/// one line each.
+fn paragraph_line(
+    visual: &mut VisualTestContext,
+    index: usize,
+    count: usize,
+) -> std::ops::Range<gpui::Pixels> {
+    let body = bounds_of(visual, leak(body_selector(1)));
+    let gap_and_line = body.size.height / count as f32;
+    let top = body.top() + gap_and_line * index as f32;
+    top..top + gap_and_line
+}
+
+#[gpui::test]
+async fn tab_scrolls_a_long_reply_just_so_far_that_its_link_is_in_view(cx: &mut TestAppContext) {
+    const COUNT: usize = 120;
+    const LINKS: [usize; 4] = [2, 60, 61, 110];
+    let _data_dir = isolated_data_dir();
+    let paragraphs: Vec<String> = (0..COUNT)
+        .map(|index| match LINKS.iter().position(|&link| link == index) {
+            // Code beside a link has the toolkit draw the line in pieces.
+            Some(2) => "Run `make`, then [see](https://example.com/2)".to_owned(),
+            Some(link) => format!("Line with a [link](https://example.com/{link})"),
+            None => "Line".to_owned(),
+        })
+        .collect();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        "http://127.0.0.1:9/v1",
+        &[
+            (Role::User, "Go on"),
+            (Role::Assistant, &paragraphs.join("\n\n")),
+        ],
+    );
+    focus_message(&mut visual, 1);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let start = paragraph_line(&mut visual, 0, COUNT);
+
+    tab(&mut visual, REPLY_ACTION_STOPS + 1);
+    assert_eq!(
+        paragraph_line(&mut visual, 0, COUNT),
+        start,
+        "a link in view moves nothing"
+    );
+    for (link, key, at_the_bottom) in [
+        (1, "tab", true),
+        (2, "tab", true),
+        (3, "tab", true),
+        (2, "shift-tab", false),
+        (1, "shift-tab", false),
+        (0, "shift-tab", false),
+    ] {
+        keys(&mut visual, key);
+        let line = paragraph_line(&mut visual, LINKS[link], COUNT);
+        let height = line.end - line.start;
+        let off = if at_the_bottom {
+            list.bottom() - line.end
+        } else {
+            line.start - list.top()
+        };
+        assert!(
+            off > -height && off < height,
+            "{key} to link {link}: {line:?} is not at the near edge of {list:?}"
+        );
+        activate_focused(&mut visual);
+        assert_eq!(
+            visual.opened_url(),
+            Some(format!("https://example.com/{link}"))
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_link_that_a_reply_still_being_written_draws_anew_leaves_the_focus_on_its_message(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let first = format!("{}See [this](https://example.com", "Line\n\n".repeat(80));
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&[&first, ")"]), phase(&[" and more.\n\nThe end."])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, &format!("{first})"));
+    press_until_focused(&mut visual, "shift-tab", "this");
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_following()));
+
+    stream.release();
+    wait_for_draft(
+        &view,
+        &mut visual,
+        &format!("{first}) and more.\n\nThe end."),
+    );
+    visual.run_until_parked();
+
+    let focused = focused_name(&mut visual);
+    assert!(
+        (focused.as_ref()).is_some_and(|name| name.starts_with("Assistant message")),
+        "{focused:?}"
+    );
+    assert!(chat_value(&view, &visual, |chat, _| chat.is_following()
+        && chat.is_at_bottom()));
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

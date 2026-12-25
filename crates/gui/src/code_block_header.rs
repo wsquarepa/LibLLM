@@ -16,6 +16,7 @@ use crate::copy_feedback::{
     CopyState, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector, code_block_language_selector,
     copied_status,
 };
+use crate::link_reveal::is_no_link;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// Where gpui-base draws a code block's actions: this far in from its top right corner,
@@ -90,7 +91,7 @@ impl CodeBlockHeader {
             .child(block_hover(pointer))
             .child(
                 // The announcement goes in here, where no gap of the header's makes room for it.
-                h_flex()
+                is_no_link(h_flex())
                     .map(|button| {
                         if shown {
                             button.debug_selector(|| SHOWN_CODE_COPY_SELECTOR.to_owned())

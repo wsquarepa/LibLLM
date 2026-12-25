@@ -12,6 +12,7 @@ use crate::library::{
     CloseDetail, CursorDown, CursorLeft, CursorRight, CursorUp, DeleteItem, DuplicateItem,
     EditItem, FocusFilter, NewItem, OpenCard, SaveDraft, ShowItemMenu, ToggleItem,
 };
+use crate::link_reveal;
 use crate::new_chat::NextStep;
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
 
@@ -252,6 +253,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     }
     bind_new_chat_keys(cx);
     cx.intercept_keystrokes(delete_when_nothing_is_selected)
+        .detach();
+    cx.intercept_keystrokes(link_reveal::reveal_after_tab)
         .detach();
 }
 

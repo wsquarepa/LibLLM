@@ -151,6 +151,14 @@ impl ChatView {
         };
     }
 
+    /// Scrolls the list to show what Tab reached since the last frame, if that is out of view.
+    pub(super) fn scroll_to_reached(&mut self) {
+        if let Some(down) = self.list.take_reached() {
+            self.list.state.scroll_by(down);
+            self.list_scrolled();
+        }
+    }
+
     /// Lets go of the row held in place once the window has another size.
     pub(super) fn drop_stale_hold(&mut self, window: &Window) {
         let size = window.viewport_size();
@@ -392,7 +400,11 @@ impl ChatView {
 
 /// How far down `line` moves to be in `view`, at its top if it is higher than that. `None` for less
 /// than a `device_pixel`: what is drawn lies on whole ones, so it may never come any closer.
-fn into_view(line: Range<Pixels>, view: Range<Pixels>, device_pixel: Pixels) -> Option<Pixels> {
+pub(super) fn into_view(
+    line: Range<Pixels>,
+    view: Range<Pixels>,
+    device_pixel: Pixels,
+) -> Option<Pixels> {
     let bottom = view.end.max(view.start + (line.end - line.start));
     let moved = (view.start - line.start).max((bottom - line.end).min(px(0.)));
     (moved.abs() >= device_pixel).then_some(moved)

@@ -8,8 +8,8 @@ use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     ACTIVE_TICK_SELECTOR, ChatMessage, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
-    PROMPT_GROUP_SELECTOR, body_selector, message_selector, prompt_tick_selector, raw_selector,
-    raw_toggle_selector,
+    PROMPT_GROUP_SELECTOR, attachment_chip_selector, body_selector, message_selector,
+    prompt_tick_selector, raw_selector, raw_toggle_selector,
 };
 use gpui::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
@@ -566,6 +566,31 @@ async fn the_rail_marks_where_a_scroll_came_to_rest_without_another_event(cx: &m
     let (first, _) = rows_in_view(&mut visual, 40)[0];
     assert!(first < 30, "{first}");
     assert_eq!(marked(&mut visual), Some(first / 2 * 2));
+}
+
+#[gpui::test]
+async fn tab_scrolls_back_to_the_chip_of_a_message_whose_header_a_wheel_moved_away(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let snapshot = build_snapshot_body("notes.md", "Some notes");
+    let text = "Line\n\n".repeat(80);
+    let messages = [(Role::System, snapshot.as_str()), (Role::User, &text)];
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    let chip = leak(attachment_chip_selector(0, 0));
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    focus_message(&mut visual, 0);
+    wheel(&mut visual, -300.);
+    assert!(bounds_of(&mut visual, chip).bottom() < list.top());
+
+    keys(&mut visual, "tab");
+    assert_eq!(focused_name(&mut visual).as_deref(), Some("notes.md, 10 B"));
+
+    let shown = bounds_of(&mut visual, chip);
+    assert!(
+        shown.top() >= list.top() && shown.bottom() <= list.bottom(),
+        "{shown:?} in {list:?}"
+    );
 }
 
 #[gpui::test]

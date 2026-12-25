@@ -19,7 +19,7 @@ use super::{
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, beside, feedback_line};
-use crate::markdown::prepare;
+use crate::markdown::{markdown_state, prepare};
 use crate::portrait::PortraitId;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -76,7 +76,7 @@ impl DetailText {
         let names = kind.names(&entry.name);
         let mut markdown = |text: &str| {
             let markdown = prepare(&names.fill(text)).markdown;
-            cx.new(|cx| TextViewState::markdown(&markdown, cx))
+            cx.new(|cx| markdown_state(&markdown, cx))
         };
         Self {
             about: written(entry.about.as_deref()).map(&mut markdown),

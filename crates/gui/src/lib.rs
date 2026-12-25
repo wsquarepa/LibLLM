@@ -25,6 +25,7 @@ pub mod keyboard;
 pub mod launch;
 pub mod library;
 pub mod line_breaks;
+mod link_reveal;
 pub mod links;
 mod long_text;
 mod markdown;

@@ -95,7 +95,7 @@ use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::markdown::prepare;
+use crate::markdown::{markdown_state, prepare};
 use crate::panes::CHAT_SELECTOR;
 use crate::portrait::PortraitId;
 use crate::row_menu::RowMenu;
@@ -807,7 +807,7 @@ impl RowBody {
             text: String::new(),
             markdown: String::new(),
             has_table: false,
-            state: cx.new(|cx| TextViewState::markdown("", cx)),
+            state: cx.new(|cx| markdown_state("", cx)),
         }
     }
 
@@ -2480,6 +2480,7 @@ impl Render for ChatView {
         self.sync_draft();
         self.note_focused_row(window, cx);
         self.drop_stale_hold(window);
+        self.scroll_to_reached();
         let held = self.held_row(window, cx);
         let (rail, drawn_rail) = self.prompt_rail(cx).unzip();
         let view = cx.entity();
@@ -2489,8 +2490,9 @@ impl Render for ChatView {
         })
         .flex_1()
         .min_h_0();
-        let list = v_flex()
-            .id("chat-message-list")
+        let list = self
+            .list
+            .shows_what_tab_reaches(v_flex().id("chat-message-list"))
             .role(gpui::Role::Log)
             .aria_label("Messages")
             .track_focus(&self.focus_handle)

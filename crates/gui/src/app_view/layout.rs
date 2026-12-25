@@ -83,9 +83,15 @@ impl AppView {
 
     /// Puts the keyboard in the composer when the control that had it is gone from the window, as a
     /// pressed Retry or a closed toast is. Without a focus no key does anything. A dialog on screen
-    /// keeps the keyboard, and one that closes gives the focus back by itself.
+    /// keeps the keyboard, and one that closes gives the focus back by itself. A link or a Copy
+    /// button in a message, which is drawn anew while the reply is written, leaves it to the
+    /// message.
     pub(super) fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_shown_chat(window, cx);
+        let message = self.chat.read(cx).message_losing_focus(window, cx);
+        match message {
+            Some(message) => window.focus(&message, cx),
+            None => self.focus_shown_chat(window, cx),
+        }
         // A focus that moves here is drawn with the next frame, which nothing else asks for.
         window.defer(cx, |window, _| window.refresh());
     }

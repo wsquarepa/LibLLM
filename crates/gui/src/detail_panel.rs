@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Pixels, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Pixels, ScrollHandle,
+    SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use crate::code_block_header::CodeBlockHeader;
 use crate::copy_feedback::{Confirmation, confirm};
+use crate::dialog_controls::{page, scroll_to_drawn};
+use crate::link_reveal::{locates_links, reveals_links};
 use crate::markdown::read_only_markdown;
 use crate::portrait::{Face, face_tile};
 use crate::theme;
@@ -103,15 +104,29 @@ pub(crate) fn column(width: Pixels, cx: &App) -> Div {
 
 /// `contents` in the room the panel has left, scrolling when they do not fit. `id` keeps one
 /// object's scroll position apart from another's.
-pub(crate) fn scrolled(id: SharedString, contents: Vec<AnyElement>) -> Div {
-    div().w_full().flex_1().min_h_0().child(
-        v_flex()
-            .p(PADDING)
-            .gap(GAP)
-            .children(contents)
-            .overflow_y_scrollbar()
-            .id(id),
-    )
+pub(crate) fn scrolled(id: SharedString, contents: Vec<AnyElement>) -> impl IntoElement {
+    Scrolled { id, contents }
+}
+
+#[derive(IntoElement)]
+struct Scrolled {
+    id: SharedString,
+    contents: Vec<AnyElement>,
+}
+
+impl RenderOnce for Scrolled {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let contents = v_flex().p(PADDING).gap(GAP).children(self.contents);
+        let page = page(self.id, &scroll, contents).w_full();
+        reveals_links(page, move |link, window, _| {
+            scroll_to_drawn(&scroll, link);
+            window.refresh();
+        })
+    }
 }
 
 /// The actions that stay at the bottom of the panel, on as many lines as they need.
@@ -217,12 +232,9 @@ pub(crate) fn markdown_text(
 ) -> Div {
     div().w_full().text_size(SUPPORTING_SIZE).child(
         // Lines the text up with the labels, outside the space its focus ring reserves.
-        div().m(-theme::FOCUS_RING_WIDTH).child(read_only_markdown(
-            text,
-            code_copy.header(text),
-            window,
-            cx,
-        )),
+        locates_links(div(), text)
+            .m(-theme::FOCUS_RING_WIDTH)
+            .child(read_only_markdown(text, code_copy.header(text), window, cx)),
     )
 }
 

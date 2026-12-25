@@ -12,18 +12,19 @@ use std::rc::Rc;
 use adamantine_core::config::ChatWidth;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
-    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels,
-    SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ListAlignment, ListOffset,
+    ListState, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window, div, px,
 };
-use gpui_base::TextSelection;
+use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, TextSelection};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
-use super::held_row::Place;
+use super::held_row::{Place, into_view};
 use super::{
     BOTTOM_TOLERANCE_PX, ChatView, LINE_FOR_THE_TEXT, Open, Row, WAITING_FOR_REPLY, at_bottom,
     message_row,
 };
+use crate::link_reveal::reveals_links;
 use crate::markdown::without_trailing_line_endings;
 use crate::theme;
 
@@ -142,6 +143,33 @@ pub(super) struct MessageList {
     /// Whether the list has forgotten the heights that stand in for those of rows not laid out.
     hints_due: bool,
     look: Option<Look>,
+    /// How far down the next frame scrolls the list to show what Tab reached.
+    reached: Rc<Cell<Pixels>>,
+}
+
+/// Has the toolkit work out how far to scroll the list for a control in it that a key reaches. The
+/// list itself is scrolled by the next frame, as where it stays has to follow.
+struct ReachedInList {
+    state: ListState,
+    down: Rc<Cell<Pixels>>,
+}
+
+impl ScrollbarHandle for ReachedInList {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.state.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.state.scroll_px_offset_for_scrollbar()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.down.set(self.offset().y - offset.y);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        ScrollbarHandle::content_size(&self.state)
+    }
 }
 
 impl MessageList {
@@ -162,7 +190,30 @@ impl MessageList {
             counted_room: px(0.),
             hints_due: true,
             look: None,
+            reached: Rc::default(),
         }
+    }
+
+    /// Has `area`, which the list is drawn in, scroll the list just so far that what Tab moves the
+    /// focus to is in view: a control, or a link of a text.
+    pub(super) fn shows_what_tab_reaches<E: InteractiveElement>(&self, area: E) -> E {
+        let controls = ReachedInList {
+            state: self.state.clone(),
+            down: self.reached.clone(),
+        };
+        let area = Scrollbar::bind_scroll_parent(area, Rc::new(controls), ScrollbarAxis::Vertical);
+        let (state, down) = (self.state.clone(), self.reached.clone());
+        reveals_links(area, move |link, window, _| {
+            let view = state.viewport_bounds();
+            let device_pixel = px(1. / window.scale_factor());
+            let moved = into_view(
+                link.top()..link.bottom(),
+                view.top()..view.bottom(),
+                device_pixel,
+            );
+            down.set(-moved.unwrap_or_default());
+            window.refresh();
+        })
     }
 
     /// Starts the list of another chat, of no rows yet.
@@ -170,6 +221,12 @@ impl MessageList {
         self.state.reset(1);
         self.counted_room = px(0.);
         self.hints_due = true;
+    }
+
+    /// How far down to scroll the list to show what Tab reached, once.
+    pub(super) fn take_reached(&self) -> Option<Pixels> {
+        let down = self.reached.take();
+        (down != px(0.)).then_some(down)
     }
 
     /// Has every row out of view laid out again before its height is used, counting on the former
@@ -589,6 +646,17 @@ impl ChatView {
         if focused.is_some() || self.open.focused_row.is_some() && !window.has_active_dialog(cx) {
             self.open.focused_row = focused.cloned();
         }
+    }
+
+    /// The message in whose text something had the focus that is now gone from the window, while
+    /// the loss of it is handled.
+    pub(crate) fn message_losing_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let around = window.focus_lost_restore_target(cx)?;
+        let row = self.open.rows.iter().find(|row| {
+            let body = row.body.as_ref();
+            body.is_some_and(|body| *body.state.read(cx).focus_handle() == around)
+        })?;
+        Some(row.focus.clone())
     }
 
     /// The rows that the list left out but that have to be drawn: the one open in its editor, which

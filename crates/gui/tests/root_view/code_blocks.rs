@@ -6,7 +6,9 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
-use adamantine_gui::chat_view::{CODE_BLOCK_GONE, body_selector, copy_selector, edit_selector};
+use adamantine_gui::chat_view::{
+    CODE_BLOCK_GONE, MESSAGE_LIST_SELECTOR, body_selector, copy_selector, edit_selector,
+};
 use adamantine_gui::copy_feedback::{
     COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
     code_block_language_selector,
@@ -145,6 +147,59 @@ async fn each_blocks_copy_is_a_tab_stop_that_copies_exactly_its_code(cx: &mut Te
         activate_focused(&mut visual);
         assert_eq!(clipboard_text(&mut visual).as_deref(), Some(code));
     }
+}
+
+/// Two blocks of code with more between them than fits in a window, and a link after the second.
+fn far_apart() -> String {
+    let between = "Line\n\n".repeat(80);
+    format!(
+        "```sh\nfirst\n```\n\n{between}```sh\nsecond\n```\n\n{between}[link](https://example.com)"
+    )
+}
+
+#[gpui::test]
+async fn tab_scrolls_a_long_reply_to_the_copy_it_reaches(cx: &mut TestAppContext) {
+    let (_data_dir, _view, mut visual) = open_reply(cx, &far_apart());
+    focus_message(&mut visual, 1);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+
+    for (key, code) in [("tab", "second"), ("shift-tab", "first")] {
+        if code == "second" {
+            tab(&mut visual, REPLY_ACTION_STOPS + 1);
+        }
+        keys(&mut visual, key);
+        activate_focused(&mut visual);
+        assert_eq!(clipboard_text(&mut visual).as_deref(), Some(code));
+        let copied = copied_bounds(&mut visual).expect("the block's Copy shows a check");
+        assert!(
+            copied.top() >= list.top() && copied.bottom() <= list.bottom(),
+            "{code}: {copied:?} in {list:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn tab_scrolls_a_detail_panel_to_the_copy_or_link_it_reaches(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = library_with_first_message(&far_apart());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+
+    press_until_focused(&mut visual, "tab", "Copy sh code");
+    keys(&mut visual, "tab");
+    let copy = bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR);
+    assert!(
+        copy.top() >= panel.top() && copy.bottom() <= panel.bottom(),
+        "{copy:?} in {panel:?}"
+    );
+
+    press_until_focused(&mut visual, "tab", "link");
+    // The link is the last line of the message.
+    let message = bounds_of(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR);
+    assert!(
+        message.bottom() <= panel.bottom() && message.bottom() > panel.top(),
+        "{message:?} in {panel:?}"
+    );
 }
 
 #[gpui::test]

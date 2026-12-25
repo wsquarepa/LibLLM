@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
-use gpui::{App, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use gpui_component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
@@ -86,7 +86,12 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         .block_parser(literal_html_block)
 });
 
-/// Draws `state`, whose text [`prepare`] made, as read-only Markdown, with `header` over each
+/// A text for [`read_only_markdown`], which tells where it drew what.
+pub(crate) fn markdown_state(markdown: &str, cx: &mut Context<TextViewState>) -> TextViewState {
+    TextViewState::markdown(markdown, cx).hit_testable(true)
+}
+
+/// Draws `state`, a [`markdown_state`] whose text [`prepare`] made, as read-only Markdown, with `header` over each
 /// fenced code block.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
@@ -158,6 +163,37 @@ fn collect_code_blocks(markdown: &str, node: &Node, blocks: &mut Vec<CodeBlockSo
             for child in node.children().into_iter().flatten() {
                 collect_code_blocks(markdown, child, blocks);
             }
+        }
+    }
+}
+
+/// Where what is a Tab stop in rendered `markdown` stands in it, in order: each link, and each
+/// fenced code block for its Copy button. Empty for markdown that cannot be parsed. The links of
+/// an HTML block are not among them.
+pub(crate) fn tab_stops(markdown: &str) -> Vec<Range<usize>> {
+    let mut stops = Vec::new();
+    if let Some(root) = parse(markdown) {
+        collect_tab_stops(markdown, &root, &mut stops);
+    }
+    stops
+}
+
+fn collect_tab_stops(markdown: &str, node: &Node, stops: &mut Vec<Range<usize>>) {
+    let is_stop = match node {
+        Node::Link(_) | Node::LinkReference(_) | Node::FootnoteReference(_) => true,
+        Node::Code(_) => node
+            .position()
+            .is_some_and(|position| is_fenced_code_at(markdown, position.start.offset)),
+        _ => false,
+    };
+    if is_stop {
+        stops.extend(
+            node.position()
+                .map(|position| position.start.offset..position.end.offset),
+        );
+    } else {
+        for child in node.children().into_iter().flatten() {
+            collect_tab_stops(markdown, child, stops);
         }
     }
 }

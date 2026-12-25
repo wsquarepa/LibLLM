@@ -20,7 +20,7 @@ use super::items::{Item, RowId};
 use super::request::{LibraryRequest, RowItem, with_preset_kind};
 use super::{Kind, Library};
 use crate::keyboard::{CursorDirection, cursor_index};
-use crate::markdown::prepare;
+use crate::markdown::{markdown_state, prepare};
 use crate::row_menu::RowMenu;
 
 /// A row whose name is replaced by an input while it is renamed.
@@ -152,7 +152,7 @@ impl Browser {
     fn render_text(&mut self, cx: &mut App) {
         let text = self.selected().and_then(Item::markdown);
         let markdown = text.map(|text| prepare(text).markdown);
-        self.text = markdown.map(|text| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        self.text = markdown.map(|text| cx.new(|cx| markdown_state(&text, cx)));
     }
 
     /// Lists `items` as the objects of `kind`, or why they could not be read. The kind on show

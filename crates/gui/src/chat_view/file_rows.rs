@@ -25,7 +25,6 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 
 /// What a "File" row is called, in its label line and to a screen reader.
 pub(super) const FILE_ROW_LABEL: &str = "Attachments";
-/// What separates the parts of a file's description on its thumbnail, its chip and the viewer.
 const CHIP_HEIGHT: Pixels = px(22.);
 const CHIP_PADDING_X: Pixels = px(6.);
 const CHIP_GAP: Pixels = px(4.);

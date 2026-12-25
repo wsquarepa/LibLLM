@@ -27,7 +27,6 @@ use crate::prompt::{RoleNames, persona_name};
 /// out a long unbroken reply.
 const PREVIEW_CHARS: usize = 200;
 
-/// Who a preview names as the speaker of the user's messages.
 /// Who a preview names as the speaker of a reply in a session without a character.
 const ASSISTANT_SPEAKER: &str = "Assistant";
 

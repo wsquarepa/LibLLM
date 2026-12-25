@@ -26,7 +26,7 @@ pub(super) fn failure_text(reason: &str) -> String {
 /// What the viewer says of the file's summary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SummaryState {
-    /// Condensing is off, or nothing has been read yet: no section.
+    /// Condensing is off, or nothing has been read yet: nothing is said of a summary.
     Absent,
     NotYet,
     Summarizing,
@@ -38,8 +38,8 @@ pub(super) enum SummaryState {
 }
 
 impl SummaryState {
-    /// The section's text, or `None` while it has none: absent, or not summarized yet, where the
-    /// action alone says so.
+    /// What is said of the summary, or `None` while there is nothing to say: absent, or not
+    /// summarized yet, where the action alone says so.
     pub(super) fn text(&self) -> Option<String> {
         match self {
             Self::Absent | Self::NotYet => None,

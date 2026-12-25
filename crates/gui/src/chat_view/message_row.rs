@@ -479,7 +479,7 @@ fn announced(role: Role, header: Option<&MessageHeader>) -> Option<String> {
 }
 
 impl ChatView {
-    /// What a screen reader announces for row `index`: "Summary", "File", "System message", or
+    /// What a screen reader announces for row `index`: "Summary", "Attachments", "System message", or
     /// the role and author of any other message, the reply streaming in after the last message
     /// included. A row that is none of these has no label.
     pub fn row_label(&self, index: usize, cx: &App) -> Option<String> {

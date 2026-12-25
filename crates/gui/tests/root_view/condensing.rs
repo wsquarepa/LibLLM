@@ -1508,13 +1508,12 @@ async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_save
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    let server = streaming_backend(&runtime, "Fine.");
-    let held = HeldReplies::start(&runtime, &server, asks_for_a_reply);
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
-        &held.api_url,
+        &stream.api_url,
         &[
             (Role::User, "Covered question"),
             (Role::Summary, SUMMARY),
@@ -1522,7 +1521,7 @@ async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_save
         ],
     );
     send(&mut visual, "Go on");
-    wait_until(&mut visual, |_| prompts(&runtime, &server, true).len() == 1);
+    wait_for_draft(&view, &mut visual, "Half a");
 
     click(&mut visual, leak(edit_selector(1)));
     visual.simulate_input(" Corrected.");

@@ -414,7 +414,8 @@ impl ImportView {
                 .any(|row| matches!(row.state, State::Reading))
     }
 
-    pub(crate) fn is_committing(&self) -> bool {
+    /// Whether a commit still runs, or has ended but is not shown as ended yet.
+    pub fn is_committing(&self) -> bool {
         self.phase == Phase::Committing
     }
 

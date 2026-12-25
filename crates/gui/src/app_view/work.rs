@@ -41,7 +41,7 @@ use anyhow::Context as _;
 use gpui::{AnyWindowHandle, App, AppContext, Context, EntityId, Task, WeakEntity, Window};
 
 use super::AppView;
-use crate::chat_view::PendingWrite;
+use crate::chat_view::{PendingWrite, WriteDone};
 use crate::library::PictureRequest;
 use crate::library::request::{ExportRequest, StoredList};
 use crate::portrait::PortraitId;
@@ -152,6 +152,12 @@ impl PartialEq for EveryTime {
     }
 }
 
+/// Keeps every write asked for after it waiting until it is dropped.
+#[doc(hidden)]
+pub struct WritesHold {
+    _release: WriteDone,
+}
+
 type Then = Box<dyn FnOnce(&mut AppView, &mut Window, &mut Context<AppView>)>;
 
 /// The reads and writes under way, and what waits for the writes.
@@ -210,6 +216,23 @@ impl AppView {
     #[doc(hidden)]
     pub fn work_busy(&self) -> bool {
         !self.work.reads.is_empty() || self.work.is_writing() || !self.work.after_writes.is_empty()
+    }
+
+    /// Holds every write asked for from now on until the returned hold is dropped, however long
+    /// that takes. A lock on the database holds one only until SQLite's busy timeout ends.
+    #[doc(hidden)]
+    pub fn hold_writes(&mut self, cx: &mut Context<Self>) -> WritesHold {
+        let (release, held) = PendingWrite::new();
+        self.write_files(
+            EveryTime,
+            move || {
+                held.wait();
+                anyhow::Ok(())
+            },
+            |_, _, _, _| {},
+            cx,
+        );
+        WritesHold { _release: release }
     }
 
     /// Where a worker opens the database the session has open, if it has one open.

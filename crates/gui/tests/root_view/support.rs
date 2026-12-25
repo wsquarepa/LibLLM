@@ -1207,6 +1207,7 @@ impl HeldSummaries {
 pub(crate) struct HeldReplies {
     pub(crate) api_url: String,
     released: watch::Sender<bool>,
+    abandoned: Arc<AtomicBool>,
 }
 
 impl HeldReplies {
@@ -1226,18 +1227,27 @@ impl HeldReplies {
         let (released, waiting) = watch::channel(false);
         let server = *server.address();
         let holds = Arc::new(holds);
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let gave_up = abandoned.clone();
         runtime.spawn(async move {
             loop {
                 let (client, _) = listener.accept().await.expect("client connects");
                 let (holds, released) = (holds.clone(), waiting.clone());
+                let gave_up = gave_up.clone();
                 tokio::spawn(async move {
                     // A client that gives up on its request closes the connection at any point,
                     // and some tests make it do so.
-                    Self::pass_on(client, server, &*holds, released).await.ok();
+                    Self::pass_on(client, server, &*holds, released, &gave_up)
+                        .await
+                        .ok();
                 });
             }
         });
-        Self { api_url, released }
+        Self {
+            api_url,
+            released,
+            abandoned,
+        }
     }
 
     /// Answers the one request of `client`'s connection with the reply of `server`.
@@ -1246,6 +1256,7 @@ impl HeldReplies {
         server: SocketAddr,
         holds: &(impl Fn(&str) -> bool + Sync),
         mut released: watch::Receiver<bool>,
+        abandoned: &AtomicBool,
     ) -> std::io::Result<()> {
         let request = read_request(&mut client).await?;
         // Asking for the connection to be closed makes the end of the reply its end, and the
@@ -1257,11 +1268,32 @@ impl HeldReplies {
             .await?;
         let mut reply = Vec::new();
         upstream.read_to_end(&mut reply).await?;
-        if holds(&request) && released.wait_for(|released| *released).await.is_err() {
-            // The test ended without releasing it.
-            return Ok(());
+        if holds(&request) {
+            let mut closed = [0];
+            tokio::select! {
+                // A client that left before the release counts as gone, even if both are seen at
+                // once.
+                biased;
+                // The client sends nothing after its one request, so a read ends as it leaves.
+                _ = client.read(&mut closed) => {
+                    abandoned.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                outcome = released.wait_for(|released| *released) => {
+                    if outcome.is_err() {
+                        // The test ended without releasing it.
+                        return Ok(());
+                    }
+                }
+            }
         }
         client.write_all(&reply).await
+    }
+
+    /// Whether a client gave up on a request while its reply was held, as one with a timeout does
+    /// on a machine slow enough.
+    pub(crate) fn abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::SeqCst)
     }
 
     /// Passes on every reply held so far, and every later one at once.
@@ -1506,6 +1538,10 @@ pub(crate) fn relaunch_with_inputs(
     policy_installer: Option<Arc<dyn PolicyInstaller>>,
 ) -> (WindowHandle<Root>, Entity<AppView>, VisualTestContext) {
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
+    assert!(
+        matches!(startup, Startup::Ready(_)),
+        "the app closed before still holds the data directory"
+    );
     let store: Arc<dyn CredentialStore> = store.clone();
     let inputs = TestInputs {
         askpass,
@@ -1536,6 +1572,13 @@ pub(crate) fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTest
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(visual, |visual| showing_layout(view, visual));
+    wait_until_remembered(visual);
+}
+
+/// Waits until a device not remembered before is remembered, or the app says why not, which can
+/// be after the layout shows. An app closed before then either forgets the device again or, while
+/// the setting is being saved, still holds the writer lock, so that a launch hands over to it.
+pub(crate) fn wait_until_remembered(visual: &mut VisualTestContext) {
     wait_until(visual, |visual| {
         adamantine_config::load().is_ok_and(|config| config.unlock.remember_device)
             || toast_count(visual) > 0
@@ -3597,6 +3640,18 @@ pub(crate) fn drag_files_over(
     visual.simulate_event(FileDropEvent::Pending { position });
 }
 
+/// Drops the files dragged over `position`, runs none of the tasks the drop starts and draws the
+/// frame it led to, so that nothing read from the files is shown yet.
+pub(crate) fn drop_without_running_tasks(
+    visual: &mut VisualTestContext,
+    position: gpui::Point<Pixels>,
+) {
+    visual.update(|window, cx| {
+        window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+    });
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 /// Drags `paths` over `position` and drops them there.
 pub(crate) fn drop_files(
     visual: &mut VisualTestContext,
@@ -3651,9 +3706,16 @@ pub(crate) fn import_through_the_dialog(visual: &mut VisualTestContext, paths: &
 
 /// Clicks "Import N" and waits for the commit to end.
 pub(crate) fn commit_import(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    let import = import_view(view, visual).expect("the Import view is open");
     click(visual, IMPORT_COMMIT_SELECTOR);
+    wait_for_commit_end(&import, visual);
+}
+
+/// Waits until `import` shows its commit as ended and what the commit changed is read again. The
+/// data operation ends on a worker thread before the view hears of it.
+pub(crate) fn wait_for_commit_end(import: &Entity<ImportView>, visual: &mut VisualTestContext) {
     wait_until(visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
+        !import.read_with(visual, |import, _| import.is_committing())
     });
     settle_stored_work(visual);
 }

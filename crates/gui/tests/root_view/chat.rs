@@ -1157,8 +1157,11 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
     wait_for_strip_reading(&view, &mut visual, "22 / 4,096 tokens");
 
     held.release();
-    // The slow server's probe goes on to its last request; nothing it reports may land.
-    wait_until(&mut visual, |_| requests_to(&runtime, &slow, "/props") > 0);
+    // The slow server's probe goes on to its last request, or ended already if the client's
+    // timeout came before the release; nothing it reports may land.
+    wait_until(&mut visual, |_| {
+        held.abandoned() || requests_to(&runtime, &slow, "/props") > 0
+    });
     for _ in 0..20 {
         visual.executor().advance_clock(COUNT_PAUSE);
         visual.run_until_parked();

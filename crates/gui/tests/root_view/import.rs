@@ -515,18 +515,18 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
     ] {
         let _data_dir = isolated_data_dir();
         let (startup, _) = library_startup();
-        let (view, mut visual) = open_visual_app_with(cx, startup);
+        let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
         visual.simulate_resize(window);
-        allow_library_reads(&visual);
+        settle_stored_work(&mut visual);
         let (_files, paths) = files_to_import(&[
             ("grace.json", DROPPED_CARD),
             ("broken.json", "{not json"),
             ("ada.json", DROPPED_ADA),
             ("lore.json", DROPPED_BOOK),
         ]);
-        let position = somewhere_in_the_window(&mut visual);
+        let position = in_the_library(&mut visual);
         drag_files_over(&mut visual, position, &paths);
-        visual.simulate_event(FileDropEvent::Submit { position });
+        drop_without_running_tasks(&mut visual, position);
         let rows = |visual: &mut VisualTestContext| -> Vec<_> {
             (0..paths.len())
                 .map(|file| {
@@ -535,6 +535,15 @@ async fn every_row_shows_its_file_and_stays_in_place_from_reading_to_its_end(
                 })
                 .collect()
         };
+        assert!(
+            import_view(&view, &visual)
+                .expect("the Import view is open")
+                .read_with(&visual, |import, _| import
+                    .rows()
+                    .iter()
+                    .all(|row| matches!(row.state, RowState::Reading))),
+            "{window:?}: no file is shown as read yet"
+        );
         let reading = rows(&mut visual);
         let view_width = bounds_of(&mut visual, IMPORT_VIEW_SELECTOR).size.width;
         for [row, kind] in &reading {
@@ -982,6 +991,7 @@ async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
     )]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
     let (release, holder) = hold_write_lock();
     click_unsettled(&mut visual, IMPORT_COMMIT_SELECTOR);
     press_unsettled(&mut visual, "escape");
@@ -1029,6 +1039,7 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     ]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
+    import_rows(&view, &mut visual);
     assert_eq!(ready_count(&view, &visual), 3);
     store_grace_behind_the_import_view();
     // Another connection holds the write lock, so the commit waits on its first row.
@@ -1227,9 +1238,7 @@ async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
     holder
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
-    });
+    wait_for_commit_end(&committing, &mut visual);
     assert_eq!(
         import_status(&view, &visual).as_deref(),
         Some("Imported 1 of 1")
@@ -2415,6 +2424,7 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
     holder
         .execute_batch("BEGIN IMMEDIATE")
         .expect("the write lock is taken");
+    let import = import_view(&view, &visual).expect("the Import view is open");
     click(&mut visual, IMPORT_COMMIT_SELECTOR);
     keys(&mut visual, "escape");
     assert!(library_closed(&view, &visual));
@@ -2423,10 +2433,7 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
     holder
         .execute_batch("ROLLBACK")
         .expect("the lock is released");
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
-    });
-    settle_stored_work(&mut visual);
+    wait_for_commit_end(&import, &mut visual);
 
     let db = stored_database();
     let sampling = db

@@ -529,7 +529,9 @@ fn group_controls() -> Vec<&'static str> {
 
 fn attachment_problems(visual: &mut VisualTestContext) -> Vec<String> {
     click(visual, leak(attachment_chip_selector(0, 0)));
-    settle_stored_work(visual);
+    wait_until(visual, |visual| {
+        rendered(visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR).is_some()
+    });
     let viewer = Layout {
         case: "attachment".to_owned(),
         surface: "dialog-0",

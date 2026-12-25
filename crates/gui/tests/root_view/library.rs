@@ -1546,7 +1546,7 @@ async fn the_details_show_the_picture_of_a_card_the_grid_does_not_draw(cx: &mut 
         .expect("a session is created");
         grace
     };
-    let startup = launch::acquire(&Target::explicit(&adamantine_config::data_dir()));
+    let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));
     let (window, view) = open_app_with(cx, Config::default(), startup);
     cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);

@@ -1467,6 +1467,72 @@ async fn library_does_not_read_a_picture_that_is_already_shown(cx: &mut TestAppC
     }
 }
 
+/// Two personas in no session, so that only the Library reads the picture Grace has.
+fn pictured_persona_startup() -> Startup {
+    let dir = adamantine_config::data_dir();
+    let db = set_up_plaintext(&dir)
+        .expect("plaintext database is created")
+        .database;
+    let grace = import_persona(&db, "Grace", "A compiler.");
+    import_persona(&db, "Ida", "A countess.");
+    db.set_persona_picture(
+        &grace,
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
+    )
+    .expect("the picture is stored");
+    drop(db);
+    launch::acquire(&Target::explicit(&dir))
+}
+
+/// Whether the portrait on `card` is filled in, as initials are: neither the empty tile nor a
+/// picture paints a 2:3 fill.
+fn card_shows_initials(visual: &mut VisualTestContext, card: &'static str) -> bool {
+    draw_again(visual);
+    let card = scaled(visual, card);
+    visual.update(|window, _| {
+        window.painted_quads().into_iter().any(|quad| {
+            let size = quad.bounds.size;
+            card.union(&quad.bounds) == card
+                && size.height.as_f32() == size.width.as_f32() * 1.5
+                && !quad.background.is_transparent()
+        })
+    })
+}
+
+#[gpui::test]
+async fn a_card_shows_no_initials_while_its_picture_is_read(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_library(cx, pictured_persona_startup(), WIDE_WINDOW);
+    let [grace, ida] = ["Grace", "Ida"].map(|name| leak(library_card(Kind::Persona, name)));
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
+
+    click_unsettled(&mut visual, leak(rail_selector(Kind::Persona)));
+
+    assert!(card_shows_initials(&mut visual, ida), "it has no picture");
+    assert!(!card_shows_initials(&mut visual, grace));
+    drop(held);
+    settle_stored_work(&mut visual);
+    assert!(library_picture(&view, &visual, Kind::Persona, "Grace").is_some());
+}
+
+#[gpui::test]
+async fn a_card_whose_picture_cannot_be_read_ends_in_its_initials(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let (_window, view, mut visual) = open_library(cx, pictured_persona_startup(), WIDE_WINDOW);
+    let grace = leak(library_card(Kind::Persona, "Grace"));
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
+    click_unsettled(&mut visual, leak(rail_selector(Kind::Persona)));
+    let database = data_dir.path().join("data.db");
+    let elsewhere = data_dir.path().join("data.db.elsewhere");
+
+    std::fs::rename(&database, &elsewhere).expect("the database is moved away");
+    drop(held);
+    settle_stored_work(&mut visual);
+    std::fs::rename(&elsewhere, &database).expect("the database is moved back");
+
+    assert!(card_shows_initials(&mut visual, grace));
+}
+
 #[gpui::test]
 async fn library_picture_failure_after_closing_is_a_toast_with_details(cx: &mut TestAppContext) {
     let data_dir = isolated_data_dir();

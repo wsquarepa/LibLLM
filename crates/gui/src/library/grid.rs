@@ -92,8 +92,14 @@ pub(crate) fn matching_positions<Id>(entries: &[LibraryEntry<Id>], query: &str) 
 struct AskedPicture {
     /// The stored content key it was asked for by.
     key: String,
-    /// Present once it arrived.
-    image: Option<Arc<Image>>,
+    answer: Answer,
+}
+
+/// What became of the read of a picture asked for.
+enum Answer {
+    Reading,
+    /// `None` is a picture that cannot be read.
+    Read(Option<Arc<Image>>),
 }
 
 /// What a grid keeps between frames: the entries the filter kept, the keyboard cursor and the
@@ -166,7 +172,39 @@ impl CardGrid {
     }
 
     pub(crate) fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
-        self.pictures.get(portrait)?.image.as_ref()
+        match &self.pictures.get(portrait)?.answer {
+            Answer::Reading => None,
+            Answer::Read(image) => image.as_ref(),
+        }
+    }
+
+    /// What the portrait of `entry` shows, on its card and in the details. An entry with a
+    /// picture waits for the answer, so that its initials do not show and then give way.
+    pub(crate) fn face<Id: Clone + Into<Option<PortraitId>>>(
+        &self,
+        entry: &LibraryEntry<Id>,
+    ) -> Face {
+        let Some(portrait) = entry.id.clone().into() else {
+            return Face::Nobody;
+        };
+        match self.pictures.get(&portrait) {
+            Some(AskedPicture {
+                answer: Answer::Read(image),
+                ..
+            }) => Face::Of(image.clone()),
+            _ if entry.picture_key.is_some() => Face::Waiting,
+            _ => Face::Of(None),
+        }
+    }
+
+    /// Records as asked for the pictures of `requests` that were not before, and returns those.
+    fn ask(&mut self, mut requests: Vec<PictureRequest>) -> Vec<PictureRequest> {
+        requests.retain(|request| !self.pictures.contains_key(&request.target));
+        for PictureRequest { target, key } in requests.iter().cloned() {
+            let answer = Answer::Reading;
+            self.pictures.insert(target, AskedPicture { key, answer });
+        }
+        requests
     }
 
     /// Records the picture read for `request`, and says whether it is the one now shown: the
@@ -178,7 +216,7 @@ impl CardGrid {
     ) -> bool {
         match self.pictures.get_mut(&request.target) {
             Some(asked) if asked.key == request.key => {
-                asked.image = picture;
+                asked.answer = Answer::Read(picture);
                 true
             }
             _ => false,
@@ -191,7 +229,8 @@ impl CardGrid {
         PictureRequest { target, key }: PictureRequest,
         image: Option<Arc<Image>>,
     ) {
-        self.pictures.insert(target, AskedPicture { key, image });
+        let answer = Answer::Read(image);
+        self.pictures.insert(target, AskedPicture { key, answer });
     }
 
     /// Drops the pictures that are no longer the stored ones of `entries`, listed anew, so that
@@ -282,7 +321,8 @@ pub(crate) trait CardGridHost: Render {
     ) {
     }
 
-    /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`].
+    /// Reads these pictures and hands each to [`CardGrid::show_loaded_picture`], `None` for one
+    /// that cannot be read: a card waits for that answer before it draws initials.
     fn load_card_pictures(&mut self, requests: Vec<PictureRequest>, cx: &mut Context<Self>);
 
     /// Every stored entry, listed or filtered out; empty when they cannot be read.
@@ -332,18 +372,13 @@ pub(crate) fn picture_request<Id: Clone + Into<Option<PortraitId>>>(
 /// Asks for the pictures of `requests` that were not asked for before.
 pub(crate) fn request_pictures<H: CardGridHost>(
     host: &mut H,
-    mut requests: Vec<PictureRequest>,
+    requests: Vec<PictureRequest>,
     cx: &mut Context<H>,
 ) {
-    let pictures = &mut host.card_grid_mut().pictures;
-    requests.retain(|request| !pictures.contains_key(&request.target));
-    if requests.is_empty() {
-        return;
+    let requests = host.card_grid_mut().ask(requests);
+    if !requests.is_empty() {
+        host.load_card_pictures(requests, cx);
     }
-    for PictureRequest { target, key } in requests.iter().cloned() {
-        pictures.insert(target, AskedPicture { key, image: None });
-    }
-    host.load_card_pictures(requests, cx);
 }
 
 /// The host's cards of `cards`, in as many columns as `width` holds.
@@ -493,10 +528,7 @@ fn card<H: CardGridHost>(
         mark,
     };
     let selector = host.card_element_selector(cards, &entry.id);
-    let face = match entry.id.clone().into() {
-        Some(portrait) => Face::Of(grid.picture(&portrait).cloned()),
-        None => Face::Nobody,
-    };
+    let face = grid.face(entry);
     let (clicked, pressed) = (entry.id.clone(), entry.id.clone());
     let name = SharedString::from(entry.name.clone());
     let label = host.card_label(entry);
@@ -540,7 +572,40 @@ fn card<H: CardGridHost>(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardMove, moved};
+    use adamantine_app::characters::LibraryEntry;
+    use adamantine_core::character::CharacterId;
+    use gpui::TestAppContext;
+    use uuid::Uuid;
+
+    use super::{CardGrid, CardMove, moved, picture_request};
+    use crate::portrait::{Face, PortraitId, shown_picture};
+
+    #[gpui::test]
+    fn a_picture_shows_initials_only_once_the_answer_says_there_is_none(cx: &mut TestAppContext) {
+        let entry = |number: u128, picture_key: Option<&str>| LibraryEntry {
+            id: PortraitId::Character(CharacterId::from_uuid(Uuid::from_u128(number))),
+            name: "Ada Lovelace".to_owned(),
+            chat_count: 0,
+            about: None,
+            first_message: None,
+            picture_key: picture_key.map(str::to_owned),
+        };
+        let with_key = entry(1, Some("key"));
+        let request = picture_request(&with_key).expect("it has a picture");
+        let mut grid = cx.update(CardGrid::new);
+
+        grid.ask(vec![request.clone()]);
+        assert!(matches!(grid.face(&with_key), Face::Waiting), "asked for");
+
+        grid.show_loaded_picture(&request, None);
+        assert!(matches!(grid.face(&with_key), Face::Of(None)), "unreadable");
+
+        grid.replace_picture(request, Some(shown_picture(vec![1])));
+        assert!(matches!(grid.face(&with_key), Face::Of(Some(_))));
+
+        let without_key = entry(2, None);
+        assert!(matches!(grid.face(&without_key), Face::Of(None)));
+    }
 
     #[test]
     fn the_grid_cursor_stops_at_edges_and_reaches_a_short_last_row() {

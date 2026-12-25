@@ -203,6 +203,8 @@ pub fn portrait(name: &str, picture: Option<Arc<Image>>, width: Pixels) -> Div {
 pub(crate) enum Face {
     /// An object, with its picture if it has one.
     Of(Option<Arc<Image>>),
+    /// An object whose picture is still being read: neither the picture nor the initials yet.
+    Waiting,
     /// The choice of nobody, such as going without a persona.
     Nobody,
 }
@@ -243,13 +245,14 @@ pub(crate) fn rounded_portrait(
     )
 }
 
-/// The portrait of `face`, `width` wide: that of `name`, or a neutral tile with a no-user icon
-/// for [`Face::Nobody`].
+/// The portrait of `face`, `width` wide: that of `name`, the empty tile for [`Face::Waiting`],
+/// or a neutral tile with a no-user icon for [`Face::Nobody`].
 pub(crate) fn face_tile(name: &str, face: Face, width: Pixels, radius: Pixels, cx: &App) -> Div {
     match face {
         Face::Of(picture) => {
             rounded_portrait(name, picture, width, radius, MonogramText::scaled(width))
         }
+        Face::Waiting => tile(width, radius),
         Face::Nobody => {
             let theme = cx.theme();
             centered(tile(width, radius))

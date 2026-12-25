@@ -20,7 +20,7 @@ use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::markdown::prepare;
-use crate::portrait::{Face, PortraitId};
+use crate::portrait::PortraitId;
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -162,7 +162,6 @@ impl Library {
     }
 
     fn card_identity(&self, entry: &LibraryEntry<PortraitId>, cx: &Context<Self>) -> Div {
-        let picture = self.picture(&entry.id).cloned();
         let chats = div()
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
@@ -186,7 +185,7 @@ impl Library {
         detail_panel::identity(
             IDENTITY,
             &entry.name,
-            Face::Of(picture),
+            self.grid.face(entry),
             vec![chats.into_any_element(), change_picture.into_any_element()],
             cx,
         )

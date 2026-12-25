@@ -373,7 +373,8 @@ impl AppView {
     }
 
     /// Shows the requested pictures that another view already holds, and reads the others off
-    /// the foreground. One that cannot be read is logged and leaves its monogram.
+    /// the foreground. One that cannot be read is logged and answered with no picture, which
+    /// leaves its monogram.
     pub(super) fn load_card_pictures<H: CardGridHost>(
         &mut self,
         host: &Entity<H>,
@@ -393,6 +394,7 @@ impl AppView {
             return;
         }
         let key = Read::Pictures(host.entity_id(), unread.clone());
+        let asked = unread.clone();
         let host = host.downgrade();
         self.read(
             key,
@@ -408,13 +410,10 @@ impl AppView {
                 )
             },
             move |view, read, _, cx| {
-                let read = match read {
-                    Ok(read) => read,
-                    Err(error) => {
-                        tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
-                        return;
-                    }
-                };
+                let read = read.unwrap_or_else(|error| {
+                    tracing::warn!(error = %error_chain(error.as_ref()), "app_view.library_pictures");
+                    asked.into_iter().map(|request| (request, Ok(None))).collect()
+                });
                 for (request, png) in read {
                     let picture = view.portraits.get_or_load(&request.key, || png);
                     host.update(cx, |host, cx| {

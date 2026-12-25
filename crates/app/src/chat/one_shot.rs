@@ -547,7 +547,10 @@ fn report_condensed(
         Err(error) => writeln!(
             diagnostics,
             "Warning: could not condense the session; sending with the oldest messages left out: {}",
-            user_text(error)
+            match error {
+                CondenseError::Request { failure, .. } => failure.described(FrontEnd::Admc),
+                other => user_text(other),
+            }
         ),
     }
     .map_err(OneShotError::Diagnostics)

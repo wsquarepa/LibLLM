@@ -44,7 +44,7 @@ pub enum CondenseError {
     Count(#[source] ApiError),
     #[error("the summary request to {} failed", .failure.url)]
     Request {
-        /// What the desktop app shows of it.
+        /// What the desktop app and `admc` show of it.
         failure: Box<ReplyFailure>,
         #[source]
         source: ApiError,

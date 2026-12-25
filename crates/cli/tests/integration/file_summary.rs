@@ -339,6 +339,13 @@ async fn a_failing_summary_request_warns_and_the_send_still_succeeds() {
         "{}",
         run.stderr
     );
+    let words = ["The server failed", "The server answered with HTTP status"];
+    assert!(
+        words.iter().any(|words| run.stderr.contains(words))
+            && !run.stderr.contains("the summary request to"),
+        "{}",
+        run.stderr
+    );
     let branch = fixture.stored_branch();
     assert_eq!(summary_position(&branch), None, "{branch:?}");
     assert_eq!(branch.len(), 8);

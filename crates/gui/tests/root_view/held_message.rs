@@ -784,6 +784,29 @@ async fn the_view_comes_to_rest_after_the_caret_moves_at_a_scale_between_whole_o
 }
 
 #[gpui::test]
+async fn a_list_as_low_as_a_line_comes_to_rest_with_the_caret_in_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_reply(cx, &lines(4));
+    let frames = count_frames(&view, &mut visual);
+    visual.simulate_scale_factor_change(1.25);
+    // Stands in for the smallest window with a banner docked over the composer.
+    resize(&mut visual, (NARROWEST.0, 328.));
+    edit_at_the_end(&mut visual);
+
+    frames.set(0);
+    paste_into_composer(&mut visual, "1\n2\n3\n4\n5\n6\n7\n8");
+
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let editor = bounds_of(&mut visual, EDITOR_SELECTOR);
+    assert!(list.size.height < px(24.), "{list:?}");
+    let last_line = editor.bottom() - list.top();
+    assert!(
+        last_line > px(19.) && last_line <= list.size.height + px(1.),
+        "{editor:?} {list:?}"
+    );
+}
+
+#[gpui::test]
 async fn up_and_down_leave_the_room_until_the_list_has_to_scroll(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_versions(cx, NO_SERVER);

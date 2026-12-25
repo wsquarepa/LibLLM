@@ -51,10 +51,17 @@ pub(super) struct Hold {
 
 impl Hold {
     /// The scroll offset that keeps the row in place in a list laid out as `list`. Called ahead of
-    /// the list's own prepaint, so that no frame shows the row anywhere else.
-    fn offset_in(&self, list: Bounds<Pixels>, window: &mut Window) -> Option<Pixels> {
+    /// the list's own prepaint, so that no frame shows the row anywhere else. A row `in_editor`
+    /// goes where its caret needs it, also when that leaves less of it in view than another row
+    /// keeps.
+    fn offset_in(
+        &self,
+        list: Bounds<Pixels>,
+        in_editor: bool,
+        window: &mut Window,
+    ) -> Option<Pixels> {
         let row = window.layout_bounds(self.row_layout.get()?);
-        let out_of_view = self.top + row.size.height < LEAST_SHOWN;
+        let out_of_view = !in_editor && self.top + row.size.height < LEAST_SHOWN;
         let top = if out_of_view {
             px(0.)
         } else if list.size.height < self.list_height {
@@ -317,11 +324,16 @@ impl ChatView {
         let dock_grew = placed.is_some_and(|placed| bounds.size.height < placed.size.height);
         let covers_end = dock_grew && self.is_at_bottom();
         let in_composer = self.composer_edit_node().and_then(|node| self.row_of(node));
+        let in_editor = self
+            .open
+            .editing
+            .as_ref()
+            .and_then(|editing| self.row_of(editing.node_id));
         let offset = match &mut self.open.place {
             Place::Held(hold) => {
                 // The dock that grows to edit the held row is part of the change.
                 hold.follows_end |= covers_end && in_composer != Some(hold.row);
-                hold.offset = hold.offset_in(bounds, window);
+                hold.offset = hold.offset_in(bounds, in_editor == Some(hold.row), window);
                 hold.offset
             }
             Place::End | Place::Scrolled => {

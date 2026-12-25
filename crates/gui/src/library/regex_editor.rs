@@ -6,22 +6,26 @@ use std::collections::BTreeSet;
 
 use adamantine_core::regex_rules::{RegexRule, RuleError, Scope, StoredRegexRule, Target};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
-    div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use uuid::Uuid;
 
+use super::detail::marked;
 use super::editor::{
     BadName, DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, editor_page,
 };
 use super::regex_list::{scope_label, target_label};
 use super::request::{Draft, LibraryRequest};
-use super::{Kind, LibraryEvent};
-use crate::feedback_line::{Tone, beside, summed_up_line};
+use super::{GAP, Kind, LibraryEvent};
+use crate::dialog_controls::field_label;
+use crate::feedback_line::{Tone, beside, feedback_line, kept_line, summed_up_line};
 use crate::theme::type_scale::SUPPORTING_SIZE;
+use crate::tooltip::tooltipped;
 
 pub const REGEX_EDITOR_SELECTOR: &str = "regex-editor";
 pub const REGEX_EDITOR_PATTERN_SELECTOR: &str = "regex-editor-pattern";
@@ -32,10 +36,14 @@ pub const REGEX_EDITOR_SAMPLE_SELECTOR: &str = "regex-editor-sample";
 pub const REGEX_EDITOR_PREVIEW_SELECTOR: &str = "regex-editor-preview";
 
 const NEW_RULE_TITLE: &str = "New rule";
+const PATTERN_HELP_SELECTOR: &str = "regex-editor-pattern-help";
+const PREVIEW_HELP: &str = "Uses only this pattern and replacement";
+const UNCOMPILED: &str = "Fix the pattern to save";
+/// The height of the result box, whatever it holds. A longer result scrolls.
+const RESULT_HEIGHT: Pixels = px(96.);
 const PATTERN_HELP: &str = "Uses the Rust regex syntax. Start the pattern with (?i) to ignore \
     case, (?m) to let ^ and $ match at each line, or (?s) to let . match a new line. In the \
     replacement, $1 or ${name} inserts a captured group.";
-const NO_SAMPLE: &str = "Type a sample text to see what the rule makes of it.";
 
 /// Names a scope's checkbox so headless tests can click it.
 pub fn regex_scope_selector(scope: Scope) -> &'static str {
@@ -142,11 +150,7 @@ impl RegexEditor {
         replacement.update(cx, |replacement, cx| {
             replacement.set_value(rule.replacement.clone(), window, cx);
         });
-        let sample = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(3, 8)
-                .placeholder("Sample text")
-        });
+        let sample = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
         let subscriptions = vec![
             cx.subscribe(&pattern, |editor: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -279,46 +283,46 @@ impl RegexEditor {
     ) -> impl IntoElement {
         v_flex()
             .gap_1()
-            .child(div().text_sm().child(label))
+            .child(field_label(label))
             .child(div().debug_selector(|| selector.to_owned()).child(input))
-    }
-
-    fn hint(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
-        div()
-            .text_size(SUPPORTING_SIZE)
-            .text_color(cx.theme().muted_foreground)
-            .child(text.into())
     }
 
     fn pattern_field(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mono = cx.theme().mono_font_family.clone();
         // A compile error ends with what is wrong; the lines above it point into the pattern.
         let error = self.pattern_error().map(|report| {
+            let last = report.lines().last().unwrap_or_default();
             summed_up_line(
                 REGEX_EDITOR_PATTERN_ERROR_SELECTOR,
                 "Pattern",
-                report.lines().last().unwrap_or_default().to_owned().into(),
+                last.strip_prefix("error: ")
+                    .unwrap_or(last)
+                    .to_owned()
+                    .into(),
                 report.to_owned().into(),
                 Tone::Failed,
             )
+            .code_report()
         });
+        let help = feedback_line(
+            PATTERN_HELP_SELECTOR,
+            "Pattern syntax",
+            PATTERN_HELP,
+            Tone::Quiet,
+        );
         v_flex()
             .gap_1()
+            .child(beside(field_label("Pattern"), error))
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(beside(div().text_sm().child("Pattern"), error))
+                div()
+                    .debug_selector(|| REGEX_EDITOR_PATTERN_SELECTOR.to_owned())
                     .child(
-                        div()
-                            .debug_selector(|| REGEX_EDITOR_PATTERN_SELECTOR.to_owned())
-                            .child(
-                                Input::new(&self.pattern)
-                                    .aria_label("Pattern")
-                                    .font_family(mono),
-                            ),
+                        Input::new(&self.pattern)
+                            .aria_label("Pattern")
+                            .font_family(mono),
                     ),
             )
-            .child(Self::hint(PATTERN_HELP, cx))
+            .child(kept_line(Some(help)))
     }
 
     fn scope_row(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -328,6 +332,7 @@ impl RegexEditor {
                 option_box(
                     regex_scope_selector(scope),
                     scope_label(scope),
+                    scope_tooltip(scope),
                     self.scopes.contains(&scope),
                     cx.listener(move |editor, &on: &bool, _, cx| {
                         editor.change_option(|editor| toggle(&mut editor.scopes, scope, on), cx);
@@ -344,6 +349,7 @@ impl RegexEditor {
                 option_box(
                     regex_target_selector(target),
                     target_label(target),
+                    None,
                     self.targets.contains(&target),
                     cx.listener(move |editor, &on: &bool, _, cx| {
                         editor.change_option(|editor| toggle(&mut editor.targets, target, on), cx);
@@ -353,44 +359,54 @@ impl RegexEditor {
         )
     }
 
+    /// The sample and, under it, what the pattern and replacement make of it: nothing without a
+    /// sample or while the pattern does not compile.
     fn preview_section(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let result = match &self.preview {
-            Preview::Invalid(error) => div()
-                .text_color(cx.theme().danger)
-                .child(error.clone())
-                .into_any_element(),
-            Preview::Result(_) if self.sample.read(cx).value().is_empty() => {
-                Self::hint(NO_SAMPLE, cx).into_any_element()
-            }
-            Preview::Result(text) => div().child(text.clone()).into_any_element(),
-        };
+        let result = self
+            .preview()
+            .filter(|_| !self.sample.read(cx).value().is_empty())
+            .map(str::to_owned);
         v_flex()
-            .gap_1()
-            .child(div().text_sm().child("Preview"))
-            .child(Self::hint(
-                "Applies only this pattern and replacement. Scopes, targets, whether the rule is \
-                 on and the other rules are ignored. The sample is not saved.",
-                cx,
+            .gap(GAP)
+            .child(Self::field(
+                "Sample text",
+                REGEX_EDITOR_SAMPLE_SELECTOR,
+                Textarea::new(&self.sample).aria_label("Sample text"),
             ))
             .child(
-                div()
-                    .debug_selector(|| REGEX_EDITOR_SAMPLE_SELECTOR.to_owned())
-                    .child(Textarea::new(&self.sample).aria_label("Sample text")),
+                v_flex()
+                    .gap_1()
+                    .child(h_flex().child(tooltipped(
+                        "regex-editor-result-label",
+                        Some(PREVIEW_HELP.into()),
+                        field_label("Result"),
+                    )))
+                    .child(
+                        div()
+                            .id(REGEX_EDITOR_PREVIEW_SELECTOR)
+                            .debug_selector(|| REGEX_EDITOR_PREVIEW_SELECTOR.to_owned())
+                            .role(Role::Group)
+                            .aria_label(format!("Result. {PREVIEW_HELP}"))
+                            .h(RESULT_HEIGHT)
+                            .overflow_y_scroll()
+                            .p_2()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_size(SUPPORTING_SIZE)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .children(result),
+                    ),
             )
-            .child(
-                div()
-                    .id(REGEX_EDITOR_PREVIEW_SELECTOR)
-                    .debug_selector(|| REGEX_EDITOR_PREVIEW_SELECTOR.to_owned())
-                    .role(Role::Group)
-                    .aria_label("Preview result")
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_size(SUPPORTING_SIZE)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(result),
-            )
+    }
+}
+
+/// What a scope changes, where its name does not say enough.
+fn scope_tooltip(scope: Scope) -> Option<&'static str> {
+    match scope {
+        Scope::PromptSend => Some("Changes only what is sent to the model"),
+        Scope::PromptRecv => Some("Changes the reply that is stored"),
+        Scope::Display | Scope::Export => None,
     }
 }
 
@@ -398,10 +414,13 @@ impl RegexEditor {
 fn option_box(
     selector: &'static str,
     label: &'static str,
+    tooltip: Option<&'static str>,
     checked: bool,
     on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div().debug_selector(move || selector.to_owned()).child(
+    tooltipped(
+        selector,
+        tooltip.map(SharedString::from),
         Checkbox::new(selector)
             .label(label)
             .checked(checked)
@@ -412,7 +431,7 @@ fn option_box(
 fn option_row(label: &'static str, boxes: [impl IntoElement; 4]) -> impl IntoElement {
     v_flex()
         .gap_1()
-        .child(div().text_sm().child(label))
+        .child(field_label(label))
         .child(h_flex().gap_4().flex_wrap().children(boxes))
 }
 
@@ -443,9 +462,8 @@ impl LibraryEditor for RegexEditor {
             .map(|draft| LibraryRequest::save(editor, Draft::RegexRule(draft)).into())
             .map_err(|error| match error {
                 RuleError::EmptyName => Refusal::Name(BadName::Missing, error.to_string()),
-                RuleError::InvalidPattern(_) | RuleError::NoScope | RuleError::NoTarget => {
-                    Refusal::Form(error.to_string())
-                }
+                RuleError::InvalidPattern(_) => Refusal::Form(UNCOMPILED.to_owned()),
+                RuleError::NoScope | RuleError::NoTarget => Refusal::Form(error.to_string()),
             })
     }
 
@@ -471,16 +489,15 @@ impl Render for RegexEditor {
             .child(self.scope_row(cx))
             .child(self.target_row(cx))
             .child(
-                div()
-                    .debug_selector(|| REGEX_EDITOR_ENABLED_SELECTOR.to_owned())
-                    .child(
-                        Checkbox::new(REGEX_EDITOR_ENABLED_SELECTOR)
-                            .label("Enabled")
-                            .checked(self.enabled)
-                            .on_click(cx.listener(|editor, &on: &bool, _, cx| {
-                                editor.change_option(|editor| editor.enabled = on, cx);
-                            })),
-                    ),
+                h_flex().child(marked(
+                    REGEX_EDITOR_ENABLED_SELECTOR,
+                    Switch::new(REGEX_EDITOR_ENABLED_SELECTOR)
+                        .label("Enabled")
+                        .checked(self.enabled)
+                        .on_click(cx.listener(|editor, &on: &bool, _, cx| {
+                            editor.change_option(|editor| editor.enabled = on, cx);
+                        })),
+                )),
             )
             .child(self.preview_section(cx));
         editor_page(

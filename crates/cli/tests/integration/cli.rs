@@ -1967,7 +1967,7 @@ async fn a_one_shot_reply_the_receive_rules_remove_says_so_without_saving_a_sess
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("The prompt receive rules removed the whole reply"),
+        stderr.contains("Your regex rules removed the whole reply"),
         "{stderr}"
     );
     assert!(!stderr.contains("empty reply"), "{stderr}");

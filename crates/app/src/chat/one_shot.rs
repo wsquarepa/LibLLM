@@ -76,7 +76,7 @@ pub enum OneShotError {
     EmptyMessage,
     #[error("The model returned an empty reply")]
     EmptyReply,
-    #[error("The prompt receive rules removed the whole reply")]
+    #[error("Your regex rules removed the whole reply")]
     ReplyRemovedByRules,
     /// The reply is already written out, but storing it with its question failed, such as when
     /// the chat was deleted while the reply arrived.
@@ -191,7 +191,7 @@ pub enum OneShotError {
     GroupReplyEmpty { id: String },
     /// The prompt receive rules removed the whole of a group reply. What the chain stored before
     /// it stays stored.
-    #[error("the prompt receive rules removed the whole of a reply in session {id}")]
+    #[error("your regex rules removed the whole of a reply in session {id}")]
     GroupReplyRemovedByRules { id: String },
     /// A group's session, or the turn of the member chosen to reply, could not be read.
     #[error("session {id} could not be read for its next reply")]

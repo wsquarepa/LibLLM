@@ -11,7 +11,8 @@ use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, FocusHandle, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::{Notification, NotificationType as Level};
@@ -561,6 +562,28 @@ pub(crate) fn show_report(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_report(title, report, None, window, cx);
+}
+
+/// [`show_report`] for a report whose columns line up only in the code font, such as the regex
+/// compiler's, which marks a place in a pattern with `^` on the line under it.
+pub(crate) fn show_code_report(
+    title: &'static str,
+    report: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let code = cx.theme().mono_font_family.clone();
+    open_report(title, report, Some(code), window, cx);
+}
+
+fn open_report(
+    title: &'static str,
+    report: SharedString,
+    font: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     observe(cx, || FeedbackText::Report {
         title,
         body: report.clone(),
@@ -577,6 +600,7 @@ pub(crate) fn show_report(
             .child(
                 div()
                     .debug_selector(|| FEEDBACK_REPORT_SELECTOR.to_owned())
+                    .when_some(font.clone(), |body, font| body.font_family(font))
                     .child(report.clone()),
             )
             .footer(

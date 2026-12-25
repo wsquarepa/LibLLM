@@ -565,7 +565,7 @@ async fn a_reply_the_receive_rules_remove_says_so_and_keeps_only_the_user_messag
     wait_until(&mut visual, |visual| chat_error(&view, visual).is_some());
     assert_eq!(
         chat_error(&view, &visual).as_deref(),
-        Some("The prompt receive rules removed the whole reply")
+        Some("Your regex rules removed the whole reply")
     );
     assert_eq!(
         stored_messages(&id),

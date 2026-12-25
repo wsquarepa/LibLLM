@@ -29,8 +29,8 @@ pub fn regex_rule_switch_selector(id: Uuid) -> String {
 pub(super) fn scope_label(scope: Scope) -> &'static str {
     match scope {
         Scope::Display => "Display",
-        Scope::PromptSend => "Prompt send",
-        Scope::PromptRecv => "Prompt receive",
+        Scope::PromptSend => "Sent to the model",
+        Scope::PromptRecv => "Replies before saving",
         Scope::Export => "Export",
     }
 }
@@ -54,7 +54,7 @@ fn joined<'a>(labels: impl Iterator<Item = &'a str>, none: &'a str) -> String {
     }
 }
 
-/// The rule's scopes, and whose messages they apply to: "Display, Prompt receive for Assistant".
+/// The rule's scopes, and whose messages they apply to: "Display, Replies before saving for Assistant".
 pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
     let scopes = joined(rule.scopes.iter().copied().map(scope_label), "No scope");
     let targets = joined(rule.targets.iter().copied().map(target_label), "no target");
@@ -374,7 +374,7 @@ mod tests {
                 &[Scope::Export, Scope::Display, Scope::PromptRecv],
                 &[Target::Summary, Target::User],
             )),
-            "Display, Prompt receive, Export for User, Summary"
+            "Display, Replies before saving, Export for User, Summary"
         );
         assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope, no target");
     }

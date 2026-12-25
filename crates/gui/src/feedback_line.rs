@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
-use crate::app_view::feedback::show_report;
+use crate::app_view::feedback::{show_code_report, show_report};
 use crate::cut_text::watch_cut;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
@@ -62,6 +62,7 @@ pub(crate) fn summed_up_line(
         two_lines: false,
         action: None,
         spoken: None,
+        show: show_report,
     }
 }
 
@@ -86,6 +87,8 @@ pub(crate) struct FeedbackLine {
     two_lines: bool,
     action: Option<AnyElement>,
     spoken: Option<SharedString>,
+    /// Opens the whole report, for Details.
+    show: fn(&'static str, SharedString, &mut Window, &mut App),
 }
 
 impl FeedbackLine {
@@ -99,6 +102,12 @@ impl FeedbackLine {
     /// Puts `action` after the text.
     pub(crate) fn action(mut self, action: Option<AnyElement>) -> Self {
         self.action = action;
+        self
+    }
+
+    /// Has Details set the report in the code font, for one whose columns must line up.
+    pub(crate) fn code_report(mut self) -> Self {
+        self.show = show_code_report;
         self
     }
 
@@ -121,6 +130,7 @@ impl RenderOnce for FeedbackLine {
             two_lines,
             action,
             spoken,
+            show,
         } = self;
         let details = SharedString::from(details_selector(&selector));
         let cut = window.use_keyed_state(details.clone(), cx, |_, _| false);
@@ -169,7 +179,7 @@ impl RenderOnce for FeedbackLine {
         line.child(room.child(shown))
             .child(watch)
             .when(is_cut || report != summary, |line| {
-                line.child(details_button(details, title, report))
+                line.child(details_button(details, title, report, show))
             })
             .children(action)
     }
@@ -181,6 +191,7 @@ fn details_button(
     selector: SharedString,
     title: &'static str,
     report: SharedString,
+    show: fn(&'static str, SharedString, &mut Window, &mut App),
 ) -> impl IntoElement {
     let id = selector.clone();
     div()
@@ -192,7 +203,7 @@ fn details_button(
                 .xsmall()
                 .label("Details")
                 .accessibility_label(format!("Details of {title}"))
-                .on_click(move |_, window, cx| show_report(title, report.clone(), window, cx)),
+                .on_click(move |_, window, cx| show(title, report.clone(), window, cx)),
         )
 }
 

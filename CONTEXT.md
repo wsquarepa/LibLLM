@@ -121,7 +121,7 @@ _Avoid_: model template, Jinja template
 The turn prompt a preset editor shows, rendered from its unsaved draft against the current session or a fixed sample conversation, with whitespace made visible.
 
 **Regex rule**:
-A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, prompt send, prompt receive (rewriting a reply once as it is stored), and export. Only prompt receive changes stored text.
+A pattern-and-replacement in one global ordered list, applied to the message roles it targets at the scopes it lists: display, sent to the model (`PromptSend`), replies before saving (`PromptRecv`, rewriting a reply once as it is stored), and export. Only replies before saving changes stored text.
 
 **Macro**:
 A named template with positional placeholders (`{{1}}`, `{{2..}}`, `{{}}`), run from the composer with `/macro <name> <args>`. Its expansion is sent and stored as an ordinary user message.

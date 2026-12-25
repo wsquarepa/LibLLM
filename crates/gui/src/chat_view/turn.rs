@@ -21,7 +21,7 @@ use super::{
 use crate::app_view::feedback;
 
 const EMPTY_REPLY: &str = "The model returned an empty reply";
-const REPLY_REMOVED_BY_RULES: &str = "The prompt receive rules removed the whole reply";
+const REPLY_REMOVED_BY_RULES: &str = "Your regex rules removed the whole reply";
 
 const REPLY_NOT_SAVED: &str = "A reply is not saved";
 

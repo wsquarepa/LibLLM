@@ -909,7 +909,7 @@ struct Open {
     /// The Copy button that confirms the last copy, while it does.
     copy_feedback: Option<Confirmation<CopyFeedback>>,
     place: Place,
-    /// The row that the next frame scrolls into view.
+    /// The row to scroll into view.
     reveal: Option<Reveal>,
     /// Whether the list was moved to where only its layout tells if that is its end.
     end_may_have_moved: bool,
@@ -1749,7 +1749,7 @@ impl ChatView {
         self.open.who_speaks_room = px(0.);
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.place = Place::End;
+        self.follow_end();
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }

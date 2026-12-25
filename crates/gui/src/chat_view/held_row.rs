@@ -46,7 +46,7 @@ pub(super) struct HeldRow {
     height: Pixels,
 }
 
-/// A row that the next frame scrolls into view.
+/// A row to scroll into view, which the first frame does that has the texts it would show parsed.
 #[derive(Clone, Copy)]
 pub(super) enum Reveal {
     /// To the top edge of the list.
@@ -107,13 +107,19 @@ impl ChatView {
                 offset: Some(self.list.state.logical_scroll_top()),
                 follows_end: false,
             });
+            self.open.reveal = None;
         }
     }
 
-    /// Scrolls the list to show a row, and stops following its end.
+    /// Scrolls the list to show a row, and then stops following its end.
     pub(super) fn reveal(&mut self, reveal: Reveal) {
-        self.open.place = Place::Scrolled;
         self.open.reveal = Some(reveal);
+    }
+
+    /// Goes to the end of the list and follows it.
+    pub(super) fn follow_end(&mut self) {
+        self.open.place = Place::End;
+        self.open.reveal = None;
     }
 
     /// Lets go of a row held in place, and follows the end again if the list is there.
@@ -132,6 +138,7 @@ impl ChatView {
         if matches!(&self.open.place, Place::Held(hold) if hold.offset == at) {
             return;
         }
+        self.open.reveal = None;
         self.open.place = if self.list.is_scrolled_to_end() {
             Place::End
         } else {
@@ -237,7 +244,7 @@ impl ChatView {
         }
         let dock_grew = placed.is_some_and(|placed| bounds.size.height < placed.size.height);
         let covers_end = dock_grew && self.is_at_bottom();
-        let reveal = self.open.reveal.take().and_then(|it| self.reveal_top(it));
+        let reveal = self.open.reveal.map(|reveal| self.reveal_top(reveal));
         self.list_bounds = Some(bounds);
         self.list.begin_frame(
             placed.is_none_or(|placed| placed.size.width != bounds.size.width),
@@ -245,6 +252,21 @@ impl ChatView {
         );
         let new_look = self.sync_look(cx);
         let resized = new_look || placed.is_none_or(|placed| placed.size != bounds.size);
+
+        let mut rows = Rows {
+            view: self,
+            list: bounds,
+            window,
+            cx,
+        };
+        let revealed = match reveal {
+            Some(Some((row, edge))) => rows.offset_revealing(row, edge),
+            Some(None) | None => None,
+        };
+        if revealed.is_some() || matches!(reveal, Some(None)) {
+            self.open.reveal = None;
+            self.open.place = Place::Scrolled;
+        }
 
         let in_composer = self.composer_edit_node().and_then(|node| self.row_of(node));
         if let Place::Held(hold) = &mut self.open.place {
@@ -263,8 +285,8 @@ impl ChatView {
             window,
             cx,
         };
-        let offset = if let Some((row, top)) = reveal {
-            Some(rows.offset_revealing(row, top))
+        let offset = if revealed.is_some() {
+            revealed
         } else if matches!(rows.view.open.place, Place::Held(_)) {
             rows.offset_of_hold()
         } else {
@@ -275,7 +297,7 @@ impl ChatView {
             // The end may have left the view or come back to it, which shows once the list is
             // laid out.
             self.open.end_may_have_moved |=
-                reveal.is_none() && !matches!(self.open.place, Place::Held(_));
+                revealed.is_none() && !matches!(self.open.place, Place::Held(_));
             self.list.state.scroll_to(offset);
         } else if self.is_following() {
             self.list.state.scroll_to_end();
@@ -414,12 +436,33 @@ impl Rows<'_, '_> {
         }
     }
 
-    fn offset_revealing(&mut self, row: usize, edge: Edge) -> ListOffset {
+    /// Where the list is scrolled for row `row` to be at `edge`, or `None` while a text that would
+    /// then be in view is still parsed.
+    fn offset_revealing(&mut self, row: usize, edge: Edge) -> Option<ListOffset> {
         let top = match edge {
             Edge::Top => self.view.list.ring,
             Edge::Bottom => (self.list.size.height - self.row_height(row)).max(self.view.list.ring),
         };
-        self.offset_with_row_at(row, top)
+        let offset = self.offset_with_row_at(row, top);
+        self.are_parsed_at(offset).then_some(offset)
+    }
+
+    /// Whether every text in view with the list scrolled to `offset` is parsed. The parsing of
+    /// those never drawn starts here.
+    fn are_parsed_at(&mut self, offset: ListOffset) -> bool {
+        let below = offset.item_ix..self.view.open.rows.len();
+        let above = (0..offset.item_ix).rev();
+        let mut room = self.list.size.height + offset.offset_in_item;
+        let mut parsed = true;
+        // A list that would be scrolled past its end shows more of the rows above instead.
+        for row in below.chain(above) {
+            if room <= px(0.) {
+                break;
+            }
+            room -= self.item_height(row);
+            parsed &= !self.view.is_parsing(row, self.cx);
+        }
+        parsed
     }
 
     /// Where the list is scrolled for `held` to stay in place.

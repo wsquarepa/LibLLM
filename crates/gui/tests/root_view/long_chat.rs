@@ -234,6 +234,68 @@ fn assert_scrolls_up_evenly(visual: &mut VisualTestContext, count: usize) {
     panic!("the first message is never reached");
 }
 
+/// Opens a chat of prompts and replies by turns, each reply `lines` paragraphs long.
+fn open_replies(
+    cx: &mut TestAppContext,
+    count: usize,
+    lines: usize,
+) -> (Entity<AppView>, VisualTestContext) {
+    let reply = "Some words of a reply that goes on for a while.\n\n".repeat(lines);
+    let messages: Vec<_> = [(Role::User, TEXT), (Role::Assistant, &reply)]
+        .into_iter()
+        .cycle()
+        .take(count)
+        .collect();
+    let (view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    resize(&mut visual, WIDE);
+    (view, visual)
+}
+
+#[gpui::test]
+async fn a_jump_to_long_replies_shows_no_frame_without_their_text(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_replies(cx, 60, 150);
+    resize(&mut visual, (1600., 900.));
+    draw_next_frame(&mut visual);
+    let tick = leak(prompt_tick_selector(10));
+    hover(&mut visual, tick);
+    let before = rows_in_view(&mut visual, 60);
+    let mut frames = Vec::new();
+
+    click_without_running_tasks(&mut visual, tick);
+    loop {
+        frames.push(rows_in_view(&mut visual, 60));
+        if !visual.executor().tick() {
+            break;
+        }
+    }
+
+    let shown = rows_in_view(&mut visual, 60);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    assert_eq!(shown, [(10, list.top() + px(2.)), shown[1]]);
+    assert_eq!(shown[1].0, 11);
+    let others: Vec<_> = frames
+        .iter()
+        .filter(|frame| **frame != before && **frame != shown)
+        .collect();
+    assert_eq!(others, Vec::<&Vec<_>>::new());
+}
+
+#[gpui::test]
+async fn down_brings_a_long_message_not_yet_read_to_the_top(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let long = "Some words of a message that goes on for a while.\n\n".repeat(160);
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &[(Role::User, long.as_str()); 16]);
+    resize(&mut visual, WIDE);
+    focus_message(&mut visual, 0);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    for index in 1..10 {
+        keys(&mut visual, "down");
+        let top = bounds_of(&mut visual, leak(message_selector(index))).top();
+        assert_eq!(top, list.top() + px(2.), "message {index}");
+    }
+}
+
 #[gpui::test]
 async fn long_summaries_scroll_into_view_as_high_as_they_are(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

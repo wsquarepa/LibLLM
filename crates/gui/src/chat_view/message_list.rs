@@ -144,13 +144,10 @@ impl MessageList {
     pub(super) fn new(cx: &mut Context<ChatView>) -> Self {
         let state = ListState::new(1, ListAlignment::Top, OVERDRAW);
         let view = cx.entity().downgrade();
-        // A long text is parsed in the background, and its row is empty until then.
+        // A long text and one that goes on from the former are parsed in the background.
         state.set_item_measurement_readiness(move |item, cx| {
-            view.upgrade().is_none_or(|view| {
-                let body = view.read(cx).open.rows.get(item);
-                body.and_then(|row| row.body.as_ref())
-                    .is_none_or(|body| !body.state.read(cx).is_parsing())
-            })
+            view.upgrade()
+                .is_none_or(|view| view.read(cx).shows_its_text(item, cx))
         });
         Self {
             state,
@@ -360,6 +357,24 @@ impl ChatView {
             }
         };
         rows[row].show(text, cx);
+    }
+
+    /// Whether row `row` shows all of its text, and not a former one until it is parsed. The reply
+    /// streaming in always counts as doing so: its text is seldom parsed to the end, and it is laid
+    /// out again as it grows.
+    fn shows_its_text(&self, row: usize, cx: &App) -> bool {
+        let body = self.open.rows.get(row).and_then(|row| row.body.as_ref());
+        row >= self.messages().len()
+            || body.is_none_or(|body| {
+                let shown = body.state.read(cx).rendered_text();
+                shown.source().len() == body.markdown.len()
+            })
+    }
+
+    /// Whether the text of row `row` is still being parsed, until which it shows none of it.
+    pub(super) fn is_parsing(&self, row: usize, cx: &App) -> bool {
+        let body = self.open.rows.get(row).and_then(|row| row.body.as_ref());
+        body.is_some_and(|body| body.state.read(cx).is_parsing())
     }
 
     /// What the item of row `row` holds over it: the space over the first message, or the line

@@ -143,51 +143,64 @@ fn run(
     query: &CompiledQuery,
     limit: usize,
 ) -> Result<Vec<SearchHit>, SearchError> {
-    let mut sql = String::from(
+    let mut params: Vec<Value> = vec![Value::Text(query.match_expr.clone())];
+    let mut filters = String::new();
+
+    if let Some(ids) = &query.session_ids {
+        filters.push_str(" AND m.session_id IN (");
+        for (i, id) in ids.iter().enumerate() {
+            if i > 0 {
+                filters.push_str(", ");
+            }
+            params.push(Value::Text(id.clone()));
+            filters.push_str(&format!("?{}", params.len()));
+        }
+        filters.push(')');
+    }
+
+    if let Some(role) = &query.role {
+        params.push(Value::Text(role.to_string()));
+        filters.push_str(&format!(" AND m.role = ?{}", params.len()));
+    }
+    if let Some(before) = query.before {
+        params.push(Value::Text(stored_bound(before)));
+        filters.push_str(&format!(" AND m.timestamp < ?{}", params.len()));
+    }
+    if let Some(after) = query.after {
+        params.push(Value::Text(stored_bound(after)));
+        filters.push_str(&format!(" AND m.timestamp >= ?{}", params.len()));
+    }
+
+    let filter_join = if filters.is_empty() {
+        ""
+    } else {
+        "JOIN messages m ON m.rowid = messages_fts.rowid"
+    };
+
+    // The limit may precede the lookups below because the foreign key and the index's triggers
+    // give every indexed row its message and session. `CROSS JOIN` makes SQLite read the ranked
+    // hits first, which keeps the order of equal scores.
+    let sql = format!(
         "SELECT m.session_id, \
                 COALESCE(s.custom_name, s.display_name), \
                 m.id, \
                 m.role, \
                 m.timestamp, \
                 m.speaker_id, \
-                snippet(messages_fts, 0, char(1), char(2), '...', 16), \
-                highlight(messages_fts, 0, char(1), char(2)), \
-                bm25(messages_fts) \
-         FROM messages_fts \
-         JOIN messages m ON m.rowid = messages_fts.rowid \
-         JOIN sessions s ON s.id = m.session_id \
-         WHERE messages_fts MATCH ?1",
+                hit.snippet, \
+                hit.full_text, \
+                hit.score \
+         FROM (SELECT messages_fts.rowid AS message_rowid, \
+                      snippet(messages_fts, 0, char(1), char(2), '...', 16) AS snippet, \
+                      highlight(messages_fts, 0, char(1), char(2)) AS full_text, \
+                      bm25(messages_fts) AS score \
+               FROM messages_fts {filter_join} \
+               WHERE messages_fts MATCH ?1{filters} \
+               ORDER BY bm25(messages_fts) LIMIT {limit}) hit \
+         CROSS JOIN messages m ON m.rowid = hit.message_rowid \
+         CROSS JOIN sessions s ON s.id = m.session_id \
+         ORDER BY hit.score"
     );
-
-    let mut params: Vec<Value> = vec![Value::Text(query.match_expr.clone())];
-
-    if let Some(ids) = &query.session_ids {
-        sql.push_str(" AND m.session_id IN (");
-        for (i, id) in ids.iter().enumerate() {
-            if i > 0 {
-                sql.push_str(", ");
-            }
-            params.push(Value::Text(id.clone()));
-            sql.push_str(&format!("?{}", params.len()));
-        }
-        sql.push(')');
-    }
-
-    if let Some(role) = &query.role {
-        params.push(Value::Text(role.to_string()));
-        sql.push_str(&format!(" AND m.role = ?{}", params.len()));
-    }
-    if let Some(before) = query.before {
-        params.push(Value::Text(stored_bound(before)));
-        sql.push_str(&format!(" AND m.timestamp < ?{}", params.len()));
-    }
-    if let Some(after) = query.after {
-        params.push(Value::Text(stored_bound(after)));
-        sql.push_str(&format!(" AND m.timestamp >= ?{}", params.len()));
-    }
-
-    sql.push_str(" ORDER BY bm25(messages_fts) LIMIT ");
-    sql.push_str(&limit.to_string());
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
@@ -461,6 +474,31 @@ mod executor_tests {
         let q = query::compile("redact", &db).unwrap();
         let hits = search(&db, &q, 1).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn hits_a_filter_drops_take_no_place_in_the_limit() {
+        let (db, _file) = seed();
+        let best = query::compile("redact", &db).unwrap();
+        assert_eq!(search(&db, &best, 1).unwrap()[0].role, Role::Assistant);
+
+        let filtered = query::compile("role:user redact", &db).unwrap();
+        assert_eq!(search(&db, &filtered, 1).unwrap()[0].role, Role::User);
+    }
+
+    #[test]
+    fn a_deleted_session_takes_no_place_in_the_limit() {
+        let (db, _file) = seed();
+        let q = query::compile("redact", &db).unwrap();
+        let best = search(&db, &q, 1).unwrap().remove(0).session_id;
+        let kept = search(&db, &q, DEFAULT_MAX_HITS)
+            .unwrap()
+            .iter()
+            .filter(|hit| hit.session_id != best)
+            .count();
+        db.delete_session(&best).unwrap();
+
+        assert_eq!(search(&db, &q, kept).unwrap().len(), kept);
     }
 
     #[test]

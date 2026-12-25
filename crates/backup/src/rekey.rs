@@ -14,7 +14,7 @@ use rusqlite::{ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use crate::crypto::{compute_kek_fingerprint, unwrap_dek, wrap_dek};
+use crate::crypto::{compute_kek_fingerprint, decrypt_payload, unwrap_dek, wrap_dek};
 use crate::error::{BackupError, RekeyJournalUnresolvable, Result};
 use crate::format::{decode_base_blob, encode_base_blob};
 use crate::hash::hash_bytes;
@@ -217,28 +217,41 @@ fn opens_database(path: &Path, keys: &KeySet) -> Result<bool> {
 }
 
 /// Takes the chain keys that `kek`, of the fingerprint `current`, opens from the headers into the
-/// index, for each chain the index has under another key. A base whose file is missing keeps its
-/// old wrap and so shows as archived under the old passkey.
+/// index, and what the files hash to with those headers. A base whose file is missing keeps its old
+/// wrap and so shows as archived under the old passkey.
+///
+/// A file whose payload does not decrypt keeps the hash recorded for it, so that a check still
+/// names it as damaged and takes a good copy that is put back.
 fn adopt_headers(backups_dir: &Path, kek: &[u8; 32], current: &str) -> Result<()> {
     let index_path = backups_dir.join("index.json");
     let mut index = load_index(&index_path)?;
     let mut adopted = false;
     for entry in &mut index.entries {
-        let under_another = matches!(
-            &entry.kek_fingerprint,
-            Some(FingerprintField::Known(fingerprint)) if fingerprint != current
-        );
-        if !under_another || !backups_dir.join(&entry.filename).exists() {
+        let Some(FingerprintField::Known(fingerprint)) = &entry.kek_fingerprint else {
+            continue;
+        };
+        let under_another = fingerprint != current;
+        if !backups_dir.join(&entry.filename).exists() {
             continue;
         }
         let bytes = read_backup_file(&backups_dir.join(&entry.filename))?;
-        if let Some((wrapped, _)) = decode_base_blob(&bytes)
-            && unwrap_dek(&wrapped, kek).is_ok()
-        {
+        let Some((wrapped, payload)) = decode_base_blob(&bytes) else {
+            continue;
+        };
+        let Ok(dek) = unwrap_dek(&wrapped, kek) else {
+            continue;
+        };
+        // A chain already under `current` differs too when a good copy with an older header was put
+        // back and `restore_headers` gave it the header of today.
+        let file_hash = hash_bytes(&bytes);
+        if entry.file_hash != file_hash && decrypt_payload(payload, &dek).is_ok() {
+            entry.file_hash = file_hash;
+            entry.stored_size = bytes.len() as u64;
+            adopted = true;
+        }
+        if under_another {
             entry.wrapped_dek = Some(wrapped);
             entry.kek_fingerprint = Some(FingerprintField::Known(current.to_owned()));
-            entry.file_hash = hash_bytes(&bytes);
-            entry.stored_size = bytes.len() as u64;
             adopted = true;
         }
     }

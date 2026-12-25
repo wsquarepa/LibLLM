@@ -9,6 +9,7 @@ use std::path::Path;
 
 use adamantine_backup::crypto::wrap_dek;
 use adamantine_backup::error::BackupError;
+use adamantine_backup::format::decode_base_blob;
 use adamantine_backup::index::{BackupIndex, BackupType, load_index, open_index, save_index};
 use adamantine_backup::kill_point::recording::{State, states_during};
 use adamantine_backup::rekey::{JOURNAL_FILENAME, PRE_REKEY_SIDECAR, prepare_rekey, settle_rekey};
@@ -26,21 +27,31 @@ fn keys(dir: &Path, passkey: &str) -> KeySet {
     derive_key_set(Zeroizing::new(passkey.to_owned()), &salt).unwrap()
 }
 
-#[test]
-fn rewrap_with_key_sets_preserves_chain_content() {
+/// A directory with one backup point, a base, and the keys of its passkey "old-passkey".
+fn directory_with_a_base() -> (tempfile::TempDir, KeySet) {
     let dir = tempfile::tempdir().unwrap();
     let old_keys = keys(dir.path(), "old-passkey");
-    let new_keys = keys(dir.path(), "new-passkey");
     let conn = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
     conn.execute_batch(&old_keys.db_key().key_pragma()).unwrap();
     conn.execute_batch("CREATE TABLE notes (value TEXT); INSERT INTO notes VALUES ('preserved');")
         .unwrap();
     drop(conn);
     create_snapshot(dir.path(), Some(&old_keys), &BackupConfig::default()).unwrap();
+    (dir, old_keys)
+}
+
+fn change_passkey(dir: &Path, old: &KeySet, new: &KeySet) {
+    prepare_rekey(dir, old, new).unwrap();
+    rekey_database(dir, old, new);
+    settle_rekey(dir, Some(new)).unwrap();
+}
+
+#[test]
+fn rewrap_with_key_sets_preserves_chain_content() {
+    let (dir, old_keys) = directory_with_a_base();
+    let new_keys = keys(dir.path(), "new-passkey");
     let before = load_index(&dir.path().join("backups/index.json")).unwrap();
-    prepare_rekey(dir.path(), &old_keys, &new_keys).unwrap();
-    rekey_database(dir.path(), &old_keys, &new_keys);
-    settle_rekey(dir.path(), Some(&new_keys)).unwrap();
+    change_passkey(dir.path(), &old_keys, &new_keys);
     let result = verify_chain(dir.path(), Some(&new_keys), None, true).unwrap();
     assert_eq!(result.checked_count, 1);
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -51,6 +62,78 @@ fn rewrap_with_key_sets_preserves_chain_content() {
     );
     let old_result = verify_chain(dir.path(), Some(&old_keys), None, true).unwrap();
     assert!(!old_result.errors.is_empty());
+}
+
+/// What the plain check, and then the full one, find wrong.
+fn check_errors(dir: &Path, keys: &KeySet) -> [Vec<String>; 2] {
+    [false, true].map(|full| verify_chain(dir, Some(keys), None, full).unwrap().errors)
+}
+
+#[test]
+fn a_passkey_change_leaves_a_damaged_base_named_until_a_good_copy_is_back() {
+    type Damage = fn(&mut Vec<u8>);
+    let damages: [(&str, Damage); 2] = [
+        ("a flipped byte", |file| *file.last_mut().unwrap() ^= 1),
+        ("overwritten", |file| *file = b"damaged".to_vec()),
+    ];
+    for (case, damage) in damages {
+        let (dir, old) = directory_with_a_base();
+        let dir = dir.path();
+        let [new, third] = ["new-passkey", "third-passkey"].map(|passkey| keys(dir, passkey));
+        let base = load_index(&dir.join("backups/index.json")).unwrap().entries[0].clone();
+        let file = dir.join("backups").join(&base.filename);
+        let good = std::fs::read(&file).unwrap();
+        let mut damaged = good.clone();
+        damage(&mut damaged);
+        std::fs::write(&file, damaged).unwrap();
+
+        change_passkey(dir, &old, &new);
+
+        assert_eq!(note_count(dir, &new).unwrap(), 1, "{case}");
+        for errors in check_errors(dir, &new) {
+            assert!(
+                matches!(errors.as_slice(), [error] if error.contains(&base.filename)),
+                "{case}: {errors:?}"
+            );
+        }
+
+        std::fs::write(&file, good).unwrap();
+        let assert_whole = |keys: &KeySet, state: &str| {
+            let state = format!("{case}, {state}");
+            assert_eq!(
+                check_errors(dir, keys),
+                [const { Vec::<String>::new() }; 2],
+                "{state}"
+            );
+            restore_to_point(dir, &base.id, Some(keys), None)
+                .unwrap_or_else(|error| panic!("{state}: {error:?}"));
+        };
+        assert_whole(&new, "put back");
+        prepare_rekey(dir, &new, &third).unwrap();
+        settle_rekey(dir, Some(&new)).unwrap();
+        assert_whole(&new, "after a change that was undone");
+        change_passkey(dir, &new, &third);
+        assert_whole(&third, "after another change");
+    }
+}
+
+#[test]
+fn a_passkey_change_repairs_a_base_with_only_a_damaged_header_key() {
+    let (dir, old) = directory_with_a_base();
+    let dir = dir.path();
+    let new = keys(dir, "new-passkey");
+    let base = load_index(&dir.join("backups/index.json")).unwrap().entries[0].clone();
+    let file = dir.join("backups").join(&base.filename);
+    let mut bytes = std::fs::read(&file).unwrap();
+    let key_end = bytes.len() - decode_base_blob(&bytes).unwrap().1.len() - 1;
+    bytes[key_end] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(check_errors(dir, &old).map(|errors| errors.len()), [1, 1]);
+
+    change_passkey(dir, &old, &new);
+
+    assert_eq!(check_errors(dir, &new), [const { Vec::<String>::new() }; 2]);
+    restore_to_point(dir, &base.id, Some(&new), None).unwrap();
 }
 
 // `fixtures/interrupted-rekey` was written by the code of commit a14e0292, the last one that copied

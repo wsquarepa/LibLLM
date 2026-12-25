@@ -2404,8 +2404,10 @@ impl ChatView {
             return;
         };
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.place = Place::Scrolled;
-        self.scroll.scroll_to_item(self.list_child_index(index));
+        if !self.holds_in_view(index) {
+            self.open.place = Place::Scrolled;
+            self.scroll.scroll_to_item(self.list_child_index(index));
+        }
         cx.notify();
     }
 

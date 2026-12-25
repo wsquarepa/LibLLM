@@ -187,18 +187,30 @@ impl ChatView {
 
     /// Whether any of row `row` was in view when last drawn.
     fn row_in_view(&self, row: usize) -> bool {
-        let (list, offset) = (self.scroll.bounds(), self.scroll.offset().y);
-        self.scroll
-            .bounds_for_item(self.list_child_index(row))
-            .is_some_and(|row| {
-                row.bottom() + offset >= list.top() && row.top() + offset <= list.bottom()
-            })
+        let list = self.scroll.bounds();
+        self.drawn_child(self.list_child_index(row))
+            .is_some_and(|row| row.bottom() >= list.top() && row.top() <= list.bottom())
+    }
+
+    /// Whether the list holds a row in place with the whole of row `row` in view, as last drawn.
+    pub(super) fn holds_in_view(&self, row: usize) -> bool {
+        let list = self.scroll.bounds();
+        matches!(self.open.place, Place::Held(_))
+            && self
+                .drawn_child(self.list_child_index(row))
+                .is_some_and(|row| row.top() >= list.top() && row.bottom() <= list.bottom())
+    }
+
+    /// Where the list last drew its child `child`.
+    fn drawn_child(&self, child: usize) -> Option<Bounds<Pixels>> {
+        let mut drawn = self.scroll.bounds_for_item(child)?;
+        drawn.origin.y += self.scroll.offset().y;
+        Some(drawn)
     }
 
     /// How far under the top edge of the list its child `child` starts, as last drawn.
     fn child_top(&self, child: usize) -> Option<Pixels> {
-        let row = self.scroll.bounds_for_item(child)?;
-        Some(row.top() + self.scroll.offset().y - self.scroll.bounds().top())
+        Some(self.drawn_child(child)?.top() - self.scroll.bounds().top())
     }
 
     /// What stays in place should the list change size: the message that has the focus or is being

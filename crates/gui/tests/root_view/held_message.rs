@@ -782,3 +782,35 @@ async fn the_view_comes_to_rest_after_the_caret_moves_at_a_scale_between_whole_o
         }
     }
 }
+
+#[gpui::test]
+async fn up_and_down_leave_the_room_until_the_list_has_to_scroll(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_versions(cx, NO_SERVER);
+    // High enough for the prompt over the reply to be in view.
+    for window in [WIDE, (NARROWEST.0, 480.)] {
+        resize(&mut visual, window);
+        focus_message(&mut visual, REPLY);
+        wheel(&mut visual, -100_000.);
+        let at_end = under(&mut visual, REPLY);
+        press(&mut visual, "left");
+        draw_next_frame(&mut visual);
+        let header = name(&mut visual, REPLY);
+        assert!(under(&mut visual, REPLY) > at_end + LEAST_ROOM);
+
+        for key in ["up", "down", "up"] {
+            press(&mut visual, key);
+            draw_next_frame(&mut visual);
+            assert_eq!(name(&mut visual, REPLY), header, "{key} at {window:?}");
+        }
+
+        press(&mut visual, &"up ".repeat(REPLY - 1));
+        draw_next_frame(&mut visual);
+        let first = bounds_of(&mut visual, leak(message_selector(0)));
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        assert!(first.top() >= list.top(), "{window:?}: {first:?} {list:?}");
+        wheel(&mut visual, -100_000.);
+        assert_eq!(under(&mut visual, REPLY), at_end, "{window:?}");
+        show_last_version(&mut visual);
+    }
+}

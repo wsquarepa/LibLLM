@@ -2,18 +2,11 @@
 //! such as by showing another version of it, and the one they are on when the list changes size,
 //! which wraps every message above it anew.
 
-use std::cell::Cell;
 use std::ops::Range;
-use std::panic::Location;
-use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ScrollHandle, Styled as _, Window, div, px,
-};
+use gpui::{App, Bounds, Context, ListOffset, Pixels, Window, px};
 
-use super::{ChatView, at_bottom, composer};
-use crate::theme;
+use super::{ChatView, composer};
 
 /// At least this much of the row the user changed stays in view: about its header.
 const LEAST_SHOWN: Pixels = px(40.);
@@ -33,97 +26,41 @@ pub(super) enum Place {
 }
 
 pub(super) struct Hold {
-    pub(super) row: usize,
+    row: usize,
     /// How far under the top edge of the list the row starts.
     top: Pixels,
     /// How high the list was when the row was first held.
     list_height: Pixels,
-    /// The scroll offset the last frame gave the list for it.
-    offset: Option<Pixels>,
+    /// Where the last frame scrolled the list for it.
+    pub(super) offset: Option<ListOffset>,
     /// Whether the end of the messages stays in view too, which it does once the dock has grown
     /// over it since, until that would keep the caret over the list.
     follows_end: bool,
-    /// Where this frame lays the row out.
-    row_layout: Laid,
-    /// Where this frame lays out the room under the messages.
-    room_layout: Laid,
 }
 
-impl Hold {
-    /// The scroll offset that keeps the row in place in a list laid out as `list`. Called ahead of
-    /// the list's own prepaint, so that no frame shows the row anywhere else. A row `in_editor`
-    /// goes where its caret needs it, also when that leaves less of it in view than another row
-    /// keeps.
-    fn offset_in(
-        &self,
-        list: Bounds<Pixels>,
-        in_editor: bool,
-        window: &mut Window,
-    ) -> Option<Pixels> {
-        let row = window.layout_bounds(self.row_layout.get()?);
-        let out_of_view = !in_editor && self.top + row.size.height < LEAST_SHOWN;
-        let top = if out_of_view {
-            px(0.)
-        } else if list.size.height < self.list_height {
-            self.top.min(list.size.height - LEAST_SHOWN)
-        } else {
-            self.top
-        };
-        let offset = list.top() + top - row.top();
-        if !self.follows_end {
-            return Some(offset.min(px(0.)));
-        }
-        let room = window.layout_bounds(self.room_layout.get()?);
-        // The list's focus ring lies over what it scrolls.
-        let end = list.bottom() - theme::FOCUS_RING_WIDTH - room.top();
-        Some(offset.min(end).min(px(0.)))
-    }
-}
-
-/// Where a frame lays an element out.
-type Laid = Rc<Cell<Option<LayoutId>>>;
-
-/// The child of the message list that stays in place should the list change size, as the last frame
-/// drew it.
+/// The row that stays in place should the list change size, as the last frame drew it.
 pub(super) struct HeldRow {
-    child: usize,
-    row: Bounds<Pixels>,
-    list: Bounds<Pixels>,
+    row: usize,
     /// How far under the top edge of the list the row starts.
     top: Pixels,
-    /// Where this frame lays the row out.
-    layout: Laid,
+    height: Pixels,
 }
 
-impl HeldRow {
-    /// The scroll offset that keeps the row in place in a list laid out as `list`, or `None` when
-    /// neither has changed size. Called ahead of the list's own prepaint, so that no frame shows
-    /// the row anywhere else.
-    fn offset_in(&self, list: Bounds<Pixels>, window: &mut Window) -> Option<Pixels> {
-        let row = window.layout_bounds(self.layout.get()?);
-        if list.size == self.list.size && row.size.width == self.row.size.width {
-            return None;
+/// A row that the next frame scrolls into view.
+#[derive(Clone, Copy)]
+pub(super) enum Reveal {
+    /// To the top edge of the list.
+    AtTop(usize),
+    /// As little as shows the whole of it, or its top when it is higher than the list.
+    Nearest(usize),
+}
+
+impl Reveal {
+    fn row_mut(&mut self) -> &mut usize {
+        match self {
+            Self::AtTop(row) | Self::Nearest(row) => row,
         }
-        let top = if self.top < px(0.) {
-            // The same part of its text stays at the edge.
-            self.top * (row.size.height / self.row.size.height)
-        } else {
-            self.top
-                .min((list.size.height - row.size.height).max(px(0.)))
-        };
-        Some(list.top() + top - row.top())
     }
-}
-
-/// How far a list scrolls to the end of its messages, as last drawn: without the room under them,
-/// its last child, which is no part of the chat.
-pub(super) fn messages_max_offset(scroll: &ScrollHandle) -> Pixels {
-    let room = scroll
-        .children_count()
-        .checked_sub(1)
-        .and_then(|last| scroll.bounds_for_item(last))
-        .map_or(px(0.), |room| room.size.height);
-    (scroll.max_offset().y - room).max(px(0.))
 }
 
 impl ChatView {
@@ -134,14 +71,6 @@ impl ChatView {
             Place::Scrolled => false,
             Place::Held(hold) => hold.follows_end,
         }
-    }
-
-    /// Whether the list is scrolled to the end of its messages, or on into the room under them.
-    pub fn is_at_bottom(&self) -> bool {
-        at_bottom(
-            self.scroll.offset().y.as_f32(),
-            messages_max_offset(&self.scroll).as_f32(),
-        )
     }
 
     /// Keeps the header of row `row` where it is through what the user is about to change of it
@@ -159,21 +88,36 @@ impl ChatView {
         if self.is_following() && self.is_generating() {
             return;
         }
-        if let Some(top) = self.child_top(self.list_child_index(row)) {
+        if let Some(top) = self.row_top(row) {
+            self.hold_row_at(row, top);
+        }
+    }
+
+    /// Brings row `row`, which is out of view, to the top edge of the list and holds it there.
+    pub(super) fn show_and_hold_row(&mut self, row: usize) {
+        self.hold_row_at(row, self.list.ring);
+    }
+
+    fn hold_row_at(&mut self, row: usize, top: Pixels) {
+        if let Some(list) = self.list_bounds {
             self.open.place = Place::Held(Hold {
                 row,
                 top,
-                list_height: self.scroll.bounds().size.height,
-                offset: Some(self.scroll.offset().y),
+                list_height: list.size.height,
+                offset: Some(self.list.state.logical_scroll_top()),
                 follows_end: false,
-                row_layout: Laid::default(),
-                room_layout: Laid::default(),
             });
         }
     }
 
+    /// Scrolls the list to show a row, and stops following its end.
+    pub(super) fn reveal(&mut self, reveal: Reveal) {
+        self.open.place = Place::Scrolled;
+        self.open.reveal = Some(reveal);
+    }
+
     /// Lets go of a row held in place, and follows the end again if the list is there.
-    fn sync_follow(&mut self) {
+    pub(super) fn sync_follow(&mut self) {
         self.open.place = if self.is_at_bottom() {
             Place::End
         } else {
@@ -184,64 +128,67 @@ impl ChatView {
     /// Re-reads where the list is after a scroll event over it, which scrolls something in it, or
     /// nothing, when the list stays where the hold put it.
     pub(super) fn list_scrolled(&mut self) {
-        let at = Some(self.scroll.offset().y);
-        if !matches!(&self.open.place, Place::Held(hold) if hold.offset == at) {
-            self.sync_follow();
+        let at = Some(self.list.state.logical_scroll_top());
+        if matches!(&self.open.place, Place::Held(hold) if hold.offset == at) {
+            return;
         }
+        self.open.place = if self.list.is_scrolled_to_end() {
+            Place::End
+        } else {
+            // The rows that come into view may be lower than they counted as.
+            self.open.end_may_have_moved = true;
+            Place::Scrolled
+        };
     }
 
-    /// Lets go of the row held in place once the window has another size or the row is gone.
+    /// Lets go of the row held in place once the window has another size.
     pub(super) fn drop_stale_hold(&mut self, window: &Window) {
         let size = window.viewport_size();
         let resized = self.drawn_in.replace(size) != Some(size);
-        if let Place::Held(hold) = &self.open.place
-            && (resized || hold.row >= self.open.rows.len())
-        {
+        if resized && matches!(self.open.place, Place::Held(_)) {
             self.sync_follow();
         }
     }
 
-    /// Whether any of row `row` was in view when last drawn.
-    fn row_in_view(&self, row: usize) -> bool {
-        let list = self.scroll.bounds();
-        self.drawn_child(self.list_child_index(row))
-            .is_some_and(|row| row.bottom() >= list.top() && row.top() <= list.bottom())
+    /// Has what waits for a row go on with it at the place `place_of` gives for its former one, and
+    /// lets go of a row that is gone.
+    pub(super) fn follow_moved_rows(&mut self, place_of: impl Fn(usize) -> Option<usize>) {
+        if let Some(mut reveal) = self.open.reveal.take() {
+            self.open.reveal = place_of(*reveal.row_mut()).map(|row| {
+                *reveal.row_mut() = row;
+                reveal
+            });
+        }
+        if let Place::Held(hold) = &mut self.open.place {
+            match place_of(hold.row) {
+                Some(row) => hold.row = row,
+                None => self.sync_follow(),
+            }
+        }
     }
 
     /// Whether the list holds a row in place with the whole of row `row` in view, as last drawn.
     pub(super) fn holds_in_view(&self, row: usize) -> bool {
-        let list = self.scroll.bounds();
         matches!(self.open.place, Place::Held(_))
             && self
-                .drawn_child(self.list_child_index(row))
-                .is_some_and(|row| row.top() >= list.top() && row.bottom() <= list.bottom())
+                .list_bounds
+                .zip(self.drawn_row(row))
+                .is_some_and(|(list, row)| row.top() >= list.top() && row.bottom() <= list.bottom())
     }
 
-    /// Where the list last drew its child `child`.
-    fn drawn_child(&self, child: usize) -> Option<Bounds<Pixels>> {
-        let mut drawn = self.scroll.bounds_for_item(child)?;
-        drawn.origin.y += self.scroll.offset().y;
-        Some(drawn)
-    }
-
-    /// How far under the top edge of the list its child `child` starts, as last drawn.
-    fn child_top(&self, child: usize) -> Option<Pixels> {
-        Some(self.drawn_child(child)?.top() - self.scroll.bounds().top())
+    /// How far under the top edge of the list row `row` starts, as last drawn.
+    fn row_top(&self, row: usize) -> Option<Pixels> {
+        Some(self.drawn_row(row)?.top() - self.list_bounds?.top())
     }
 
     /// What stays in place should the list change size: the message that has the focus or is being
     /// edited, if it is in view, and otherwise the one at the top edge. `None` for a list that
-    /// goes on following its end, as it always does while a reply streams, and in the frame that
-    /// adds or removes rows, since the positions of the last one are those of other rows. Also
-    /// `None` while the row the user changed is held, which stays through every change.
+    /// goes on following its end, as it always does while a reply streams. Also `None` while the
+    /// row the user changed is held, which stays through every change.
     pub(super) fn held_row(&self, window: &Window, cx: &App) -> Option<HeldRow> {
-        let list = self.list_bounds?;
         let rows = &self.open.rows;
-        // The strip and the room under the rows are the last children.
-        let children = self.list_child_index(rows.len()) + 2;
         if matches!(self.open.place, Place::Held(_))
             || (self.is_following() && self.is_generating())
-            || self.scroll.children_count() != children
         {
             return None;
         }
@@ -253,62 +200,29 @@ impl ChatView {
             .into_iter()
             .flatten()
             .find(|row| self.row_in_view(*row));
-        let child = match on {
+        let row = match on {
             // The end of the last message is the end of the list.
-            Some(row) if !self.is_following() || row + 1 < rows.len() => self.list_child_index(row),
+            Some(row) if !self.is_following() || row + 1 < rows.len() => row,
             _ if self.is_following() => return None,
-            _ => Some(self.scroll.top_item())
-                .filter(|child| self.child_top(*child) <= Some(px(0.)))?,
+            _ => self
+                .first_row_in_view()
+                .filter(|row| self.row_top(*row) <= Some(px(0.)))?,
         };
         Some(HeldRow {
-            child,
-            row: self.scroll.bounds_for_item(child)?,
-            list,
-            top: self.child_top(child)?,
-            layout: Laid::default(),
+            row,
+            top: self.row_top(row)?,
+            height: self.drawn_row(row)?.size.height,
         })
     }
 
-    /// The children of the message list: `rows`, the one of them that stays in place tracked, the
-    /// strip that what floats over the end of the list may cover, and the room that the list can
-    /// scroll into to hold a row in place.
-    pub(super) fn list_children(
-        &self,
-        mut rows: Vec<AnyElement>,
-        held: Option<&HeldRow>,
-        window: &Window,
-    ) -> Vec<AnyElement> {
-        let block = |height| div().flex_shrink_0().h(height).into_any_element();
-        let hold = match &self.open.place {
-            Place::Held(hold) => Some(hold),
-            Place::End | Place::Scrolled => None,
-        };
-        let in_place = hold
-            .map(|hold| (self.list_child_index(hold.row), &hold.row_layout))
-            .or_else(|| held.map(|held| (held.child, &held.layout)));
-        if let Some((child, laid)) = in_place
-            && child < rows.len()
-        {
-            let row = rows.remove(child);
-            rows.insert(child, tracked(row, laid));
-        }
-        // A child, because the list is never less high than its padding.
-        rows.push(block(self.strip_height()));
-        // No row in view needs more than a list as high as the window to stay there.
-        rows.push(match hold {
-            Some(hold) => tracked(block(window.viewport_size().height), &hold.room_layout),
-            None => block(px(0.)),
-        });
-        rows
-    }
-
     /// What the list keeps empty under its last message for what floats over the composer.
-    fn strip_height(&self) -> Pixels {
+    pub(super) fn strip_height(&self) -> Pixels {
         composer::STATUS_HEIGHT + self.open.who_speaks_room
     }
 
     /// Scrolls the list, about to be placed in `bounds`, to where the row held for the user's
-    /// change or `held` stays in place, or to its end while it follows that.
+    /// change or `held` stays in place, to the row it is to show, or to its end while it follows
+    /// that. Called ahead of the list's own prepaint, so that no frame shows the row anywhere else.
     pub(super) fn keep_place(
         &mut self,
         held: Option<&HeldRow>,
@@ -316,56 +230,84 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let placed = self.list_bounds.replace(bounds);
+        let placed = self.list_bounds;
         if placed.is_none_or(|placed| placed.size.height != bounds.size.height) {
             // What floats over the list is placed by the height that was last recorded.
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
         let dock_grew = placed.is_some_and(|placed| bounds.size.height < placed.size.height);
         let covers_end = dock_grew && self.is_at_bottom();
+        let reveal = self.open.reveal.take().and_then(|it| self.reveal_top(it));
+        self.list_bounds = Some(bounds);
+        self.list.begin_frame(
+            placed.is_none_or(|placed| placed.size.width != bounds.size.width),
+            window,
+        );
+        let new_look = self.sync_look(cx);
+        let resized = new_look || placed.is_none_or(|placed| placed.size != bounds.size);
+
         let in_composer = self.composer_edit_node().and_then(|node| self.row_of(node));
-        let in_editor = self
-            .open
-            .editing
-            .as_ref()
-            .and_then(|editing| self.row_of(editing.node_id));
-        let offset = match &mut self.open.place {
-            Place::Held(hold) => {
-                // The dock that grows to edit the held row is part of the change.
-                hold.follows_end |= covers_end && in_composer != Some(hold.row);
-                hold.offset = hold.offset_in(bounds, in_editor == Some(hold.row), window);
-                hold.offset
-            }
-            Place::End | Place::Scrolled => {
-                let offset = held.and_then(|held| held.offset_in(bounds, window));
-                if offset.is_some() {
-                    // The end may have left the view or come back to it, which shows once the
-                    // list is placed.
-                    cx.defer_in(window, |view, _, _| view.sync_follow());
-                }
-                offset
-            }
+        if let Place::Held(hold) = &mut self.open.place {
+            // The dock that grows to edit the held row is part of the change.
+            hold.follows_end |= covers_end && in_composer != Some(hold.row);
+        }
+        // No row in view needs more than a list as high as the window to stay there.
+        self.list.room = match self.open.place {
+            Place::Held(_) => window.viewport_size().height,
+            Place::End | Place::Scrolled => px(0.),
+        };
+
+        let mut rows = Rows {
+            view: self,
+            list: bounds,
+            window,
+            cx,
+        };
+        let offset = if let Some((row, top)) = reveal {
+            Some(rows.offset_revealing(row, top))
+        } else if matches!(rows.view.open.place, Place::Held(_)) {
+            rows.offset_of_hold()
+        } else {
+            held.filter(|_| resized)
+                .map(|held| rows.offset_of_held(held))
         };
         if let Some(offset) = offset {
-            let mut scrolled = self.scroll.offset();
-            scrolled.y = offset;
-            self.scroll.set_offset(scrolled);
+            // The end may have left the view or come back to it, which shows once the list is
+            // laid out.
+            self.open.end_may_have_moved |=
+                reveal.is_none() && !matches!(self.open.place, Place::Held(_));
+            self.list.state.scroll_to(offset);
         } else if self.is_following() {
-            self.scroll.scroll_to_bottom();
+            self.list.state.scroll_to_end();
         }
     }
 
-    /// Moves the row held in place, once the list in `list` is placed, as little as brings the line
+    /// The row to show and which of its edges goes to that of the list, going by where the last
+    /// frame drew it. `None` when the whole of it is in view.
+    fn reveal_top(&self, reveal: Reveal) -> Option<(usize, Edge)> {
+        let row = match reveal {
+            Reveal::AtTop(row) => return Some((row, Edge::Top)),
+            Reveal::Nearest(row) => row,
+        };
+        let above = self.first_row_in_view().is_none_or(|first| row < first);
+        let Some((drawn, list)) = self.drawn_row(row).zip(self.list_bounds) else {
+            return Some((row, if above { Edge::Top } else { Edge::Bottom }));
+        };
+        if drawn.top() < list.top() {
+            Some((row, Edge::Top))
+        } else if drawn.bottom() > list.bottom() {
+            Some((row, Edge::Bottom))
+        } else {
+            None
+        }
+    }
+
+    /// Moves the row held in place, once the list is laid out, as little as brings the line
     /// of the caret into view when the row is open in its editor. While another row is held, typing
     /// or moving the caret has the one with the editor held instead. The editor knows where the
     /// caret is only once it is placed, so the next frame shows it.
-    pub(super) fn keep_caret_in_view(
-        &mut self,
-        list: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(editing) = self.open.editing.as_mut() else {
+    pub(super) fn keep_caret_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editing), Some(list)) = (self.open.editing.as_mut(), self.list_bounds) else {
             return;
         };
         let editor = editing.state.read(cx);
@@ -385,12 +327,15 @@ impl ChatView {
             }
             self.hold_drawn_row(row);
         }
-        let top = self.child_top(self.list_child_index(row));
-        let (Some(caret), Some(top)) = (caret, top) else {
+        let (Some(caret), Some(top), Some(painted)) =
+            (caret, self.row_top(row), self.painted_top(row))
+        else {
             return;
         };
+        // From where the row is painted to where it counts as being.
+        let line = |at: Pixels| at - painted + list.top() + top;
         let moved = into_view(
-            caret.top()..caret.bottom(),
+            line(caret.top())..line(caret.bottom()),
             list.top()..list.bottom() - self.strip_height(),
             px(1. / window.scale_factor()),
         );
@@ -413,67 +358,122 @@ fn into_view(line: Range<Pixels>, view: Range<Pixels>, device_pixel: Pixels) -> 
     (moved.abs() >= device_pixel).then_some(moved)
 }
 
-/// `element`, which records in `laid` where each frame lays it out.
-fn tracked(element: AnyElement, laid: &Laid) -> AnyElement {
-    Tracked {
-        element,
-        laid: laid.clone(),
-    }
-    .into_any_element()
+#[derive(Clone, Copy)]
+enum Edge {
+    Top,
+    Bottom,
 }
 
-struct Tracked {
-    element: AnyElement,
-    laid: Laid,
+/// Works out where the list in `list` has to be scrolled for a row to start at a given place. Only
+/// the rows between it and the top edge matter for that. They are laid out here, ahead of the list,
+/// which knows how high they are only once it has laid them out itself. A place is measured from
+/// the top edge of the list down.
+struct Rows<'a, 'cx> {
+    view: &'a mut ChatView,
+    list: Bounds<Pixels>,
+    window: &'a mut Window,
+    cx: &'a mut Context<'cx, ChatView>,
 }
 
-impl Element for Tracked {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
+impl Rows<'_, '_> {
+    fn width(&self) -> Pixels {
+        self.view.list.viewport(self.list).size.width
     }
 
-    fn source_location(&self) -> Option<&'static Location<'static>> {
-        None
+    fn item_height(&mut self, item: usize) -> Pixels {
+        self.view
+            .item_height(item, self.width(), self.window, self.cx)
     }
 
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let layout = self.element.request_layout(window, cx);
-        self.laid.set(Some(layout));
-        (layout, ())
+    fn height_over_row(&mut self, row: usize) -> Pixels {
+        self.view
+            .height_over_row(row, self.width(), self.window, self.cx)
     }
 
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element.prepaint(window, cx);
+    fn row_height(&mut self, row: usize) -> Pixels {
+        self.item_height(row) - self.height_over_row(row)
     }
 
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element.paint(window, cx);
+    /// Where the list is scrolled when row `row` starts at `top`, or higher when there is not that
+    /// much over it.
+    fn offset_with_row_at(&mut self, row: usize, top: Pixels) -> ListOffset {
+        let top = top - self.height_over_row(row);
+        self.offset_with_item_at(row, top)
+    }
+
+    fn offset_with_item_at(&mut self, item: usize, top: Pixels) -> ListOffset {
+        let top = top - self.view.list.ring;
+        let (mut item_ix, mut above) = (item, px(0.));
+        while above < top && item_ix > 0 {
+            item_ix -= 1;
+            above += self.item_height(item_ix);
+        }
+        ListOffset {
+            item_ix,
+            offset_in_item: (above - top).max(px(0.)),
+        }
+    }
+
+    fn offset_revealing(&mut self, row: usize, edge: Edge) -> ListOffset {
+        let top = match edge {
+            Edge::Top => self.view.list.ring,
+            Edge::Bottom => (self.list.size.height - self.row_height(row)).max(self.view.list.ring),
+        };
+        self.offset_with_row_at(row, top)
+    }
+
+    /// Where the list is scrolled for `held` to stay in place.
+    fn offset_of_held(&mut self, held: &HeldRow) -> ListOffset {
+        let height = self.row_height(held.row);
+        let top = if held.top < px(0.) {
+            // The same part of its text stays at the edge.
+            held.top * (height / held.height)
+        } else {
+            held.top.min((self.list.size.height - height).max(px(0.)))
+        };
+        self.offset_with_row_at(held.row, top)
+    }
+
+    /// Where the list is scrolled for the row the user changed to stay in place. One open in its
+    /// editor goes where its caret needs it, also when that leaves less of it in view than another
+    /// row keeps.
+    fn offset_of_hold(&mut self) -> Option<ListOffset> {
+        let Place::Held(hold) = &self.view.open.place else {
+            return None;
+        };
+        let (row, top, list_height) = (hold.row, hold.top, hold.list_height);
+        let follows_end = hold.follows_end;
+        let editing = self.view.open.editing.as_ref();
+        let in_editor = editing.is_some_and(|it| self.view.row_of(it.node_id) == Some(row));
+        let height = self.row_height(row);
+        let out_of_view = !in_editor && top + height < LEAST_SHOWN;
+        let top = if out_of_view {
+            px(0.)
+        } else if self.list.size.height < list_height {
+            top.min(self.list.size.height - LEAST_SHOWN)
+        } else {
+            top
+        };
+        if follows_end && self.end_is_below(row, top + height) {
+            let strip = self.view.open.rows.len();
+            let end = self.list.size.height - self.view.list.ring;
+            let top = end - self.view.strip_height();
+            return Some(self.offset_with_item_at(strip, top));
+        }
+        Some(self.offset_with_row_at(row, top))
+    }
+
+    /// Whether the end of the messages is out of view under the list when row `row` ends at `end`.
+    fn end_is_below(&mut self, row: usize, mut end: Pixels) -> bool {
+        let edge = self.list.size.height - self.view.list.ring;
+        end += self.view.strip_height();
+        for item in row + 1..self.view.open.rows.len() {
+            if end > edge {
+                return true;
+            }
+            end += self.item_height(item);
+        }
+        end > edge
     }
 }
 

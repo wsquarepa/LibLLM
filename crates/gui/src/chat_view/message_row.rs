@@ -98,9 +98,9 @@ pub(super) fn column_padding() -> Pixels {
     LANE_PADDING_X - ROW_PADDING_X - theme::FOCUS_RING_WIDTH
 }
 
-/// Places `row`, one child of the message list, in the message column, with the lane's side
-/// padding inside it. The column is made of these per-row wrappers rather than one, so that the list
-/// stays the direct parent of the rows it scrolls to and scrolls over the whole pane.
+/// Places `row`, of the message list, in the message column, with the lane's side padding inside it.
+/// The column is made of these per-row wrappers rather than one, so that the list draws each row by
+/// itself and scrolls over the whole pane.
 pub(super) fn in_column(row: impl IntoElement, width: ChatWidth) -> Div {
     centered_column(
         v_flex()
@@ -112,13 +112,10 @@ pub(super) fn in_column(row: impl IntoElement, width: ChatWidth) -> Div {
     )
 }
 
-/// Pads the top and bottom of the message list so that what its rows draw, inside their own
-/// focus rings and padding, keeps the lane's padding.
-pub(super) fn lane_padding<E: Styled>(list: E) -> E {
-    list.pt(LANE_PADDING_TOP - row_padding_top() - theme::FOCUS_RING_WIDTH * 2.)
-        // GPUI leaves a scroll box's border, here the list's focus ring, out of how far it
-        // scrolls. This much padding under the last row keeps its end in reach.
-        .pb(theme::FOCUS_RING_WIDTH * 2.)
+/// The space over the first row that has what it draws, inside its own focus ring and padding, keep
+/// the lane's padding.
+pub(super) fn lane_padding_top() -> Pixels {
+    LANE_PADDING_TOP - row_padding_top() - theme::FOCUS_RING_WIDTH * 2.
 }
 
 /// `text` with each run of whitespace, line breaks included, as one space.
@@ -567,10 +564,11 @@ impl ChatView {
             .id(("chat-message", index))
             .flex_shrink_0()
             .role(gpui::Role::Article)
+            // Only the rows in view are in the accessibility tree.
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(self.row_count())
             .when_some(label, |row, label| row.aria_label(label))
-            .when(index < self.unsent_count(), |row| {
-                row.opacity(UNSENT_OPACITY)
-            })
+            .when(index < self.open.unsent, |row| row.opacity(UNSENT_OPACITY))
             .track_focus(&self.open.rows[index].focus)
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
@@ -693,7 +691,7 @@ impl ChatView {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let body = &self.open.rows[index].body;
+        let body = self.open.rows[index].body.as_ref();
         let reasoning_open = self.is_reasoning_open(index);
         let editing_here = self
             .open
@@ -720,19 +718,22 @@ impl ChatView {
                 None if message.is_file_row() => {
                     self.file_row_parts(index, &message.attachments, cx)
                 }
-                None => vec![
-                    message_text(
-                        TextPlacement::of(message.role, body.has_table),
-                        body_selector(index),
-                        read_only_markdown(
-                            &body.state,
-                            self.code_block_header(index, window, cx),
-                            window,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                ],
+                None => body
+                    .map(|body| {
+                        message_text(
+                            TextPlacement::of(message.role, body.has_table),
+                            body_selector(index),
+                            read_only_markdown(
+                                &body.state,
+                                self.code_block_header(index, window, cx),
+                                window,
+                                cx,
+                            ),
+                        )
+                        .into_any_element()
+                    })
+                    .into_iter()
+                    .collect(),
             },
         };
         let mut parts = message
@@ -836,19 +837,19 @@ impl ChatView {
                 cx,
             )
         });
-        parts.push(
+        parts.extend(self.open.rows[index].body.as_ref().map(|body| {
             message_text(
                 TextPlacement::Start,
                 DRAFT_BODY_SELECTOR.to_owned(),
                 read_only_markdown(
-                    &self.open.rows[index].body.state,
+                    &body.state,
                     self.code_block_header(index, window, cx),
                     window,
                     cx,
                 ),
             )
-            .into_any_element(),
-        );
+            .into_any_element()
+        }));
         if self.is_draft_unsaved() {
             parts.push(
                 div()

@@ -30,6 +30,7 @@ mod import;
 mod late_answers;
 mod library;
 mod library_editors;
+mod long_chat;
 mod message_edits;
 mod message_search;
 mod messages;

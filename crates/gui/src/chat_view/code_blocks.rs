@@ -65,7 +65,7 @@ fn code_copy_choices(blocks: &[CodeBlockSource]) -> Vec<(String, usize)> {
 
 impl ChatView {
     /// The markdown row `index` renders, or `None` for a row that shows its text otherwise, as
-    /// a Summary and a "File" row do.
+    /// a Summary and a "File" row do, and for one not drawn yet.
     fn rendered_markdown(&self, index: usize) -> Option<&str> {
         match self.messages().get(index) {
             Some(message) if message.role == Role::Summary || message.is_file_row() => None,
@@ -73,7 +73,8 @@ impl ChatView {
                 .open
                 .rows
                 .get(index)
-                .map(|row| row.body.markdown.as_str()),
+                .and_then(|row| row.body.as_ref())
+                .map(|body| body.markdown.as_str()),
         }
     }
 

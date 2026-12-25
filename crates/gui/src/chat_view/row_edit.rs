@@ -70,7 +70,8 @@ impl RowEdit {
 
 impl ChatView {
     /// Opens the editor of the reply or Summary in row `index` on its stored text, with the
-    /// caret after it.
+    /// caret after it. A row out of view is brought into it, since the editor has to be drawn to
+    /// take what is typed.
     pub(super) fn open_row_editor(
         &mut self,
         index: usize,
@@ -120,6 +121,9 @@ impl ChatView {
             progress: Progress::NotSaving,
             _subscription: subscription,
         });
+        if !self.row_in_view(index) {
+            self.show_and_hold_row(index);
+        }
         cx.notify();
     }
 

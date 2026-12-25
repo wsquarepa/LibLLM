@@ -79,19 +79,18 @@ pub(crate) fn open_tree(
 
 /// Where the portrait, the name and the text of the first `count` rows are, the last of which is
 /// the reply streaming in or stored.
-fn places(visual: &mut VisualTestContext, count: usize) -> Vec<[Bounds<Pixels>; 3]> {
-    (0..count)
+fn places(visual: &mut VisualTestContext, count: usize) -> Vec<Option<[Bounds<Pixels>; 3]>> {
+    let places: Vec<_> = (0..count)
         .map(|index| {
+            let portrait = rendered(visual, leak(header_portrait_selector(index)))?;
             let body = rendered(visual, leak(body_selector(index)))
                 .unwrap_or_else(|| bounds_of(visual, DRAFT_BODY_SELECTOR));
-            let portrait = bounds_of(visual, leak(header_portrait_selector(index)));
-            [
-                portrait,
-                bounds_of(visual, leak(author_selector(index))),
-                body,
-            ]
+            let author = bounds_of(visual, leak(author_selector(index)));
+            Some([portrait, author, body])
         })
-        .collect()
+        .collect();
+    assert!(places.iter().any(Option::is_some), "a message is in view");
+    places
 }
 
 #[gpui::test]
@@ -142,6 +141,7 @@ async fn a_name_takes_at_most_two_lines_and_as_much_of_its_row_as_it_needs(
 
     resize(&mut visual, NARROWEST);
 
+    focus_message(&mut visual, 0);
     let [portrait, narrow, sent] = header_bounds(&mut visual, 0);
     assert_eq!(
         narrow.size, user.size,
@@ -487,7 +487,10 @@ async fn what_is_being_read_stays_at_the_top_edge_when_the_window_changes_size(
     let top_row = |visual: &mut VisualTestContext| {
         let top = bounds_of(visual, MESSAGE_LIST_SELECTOR).top();
         (0..14)
-            .find(|index| bounds_of(visual, leak(message_selector(*index))).bottom() > top)
+            .find(|index| {
+                rendered(visual, leak(message_selector(*index)))
+                    .is_some_and(|row| row.bottom() > top)
+            })
             .expect("a message is in view")
     };
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);

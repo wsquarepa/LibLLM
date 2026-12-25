@@ -47,17 +47,10 @@ impl ChatView {
         condensed_count(self.messages().iter().map(|message| message.role))
     }
 
-    /// Whether the line between the last Summary and the messages above it is drawn, as the
-    /// child of the message list before that Summary.
+    /// Whether the line between the last Summary and the messages above it is drawn, over the row
+    /// of that Summary.
     pub(super) fn shows_not_sent_divider(&self) -> bool {
-        self.unsent_count() > 0
-    }
-
-    /// Where row `row`, a message or the reply streaming in, is among the children of the
-    /// message list, where the line over the last Summary shifts it and every row after it down
-    /// by one.
-    pub(super) fn list_child_index(&self, row: usize) -> usize {
-        row + usize::from(self.shows_not_sent_divider() && row >= self.unsent_count())
+        self.open.unsent > 0
     }
 
     /// Whether the Summary at row `index` shows all of its text.

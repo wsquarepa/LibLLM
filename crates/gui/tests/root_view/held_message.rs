@@ -15,8 +15,7 @@ use adamantine_gui::chat_view::{
 };
 use adamantine_gui::sidebar::row_selector;
 use gpui::{
-    Bounds, Entity, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
 use tokio::runtime::Runtime;
 
@@ -84,16 +83,6 @@ fn open_reply(cx: &mut TestAppContext, text: &str) -> (Entity<AppView>, VisualTe
     })
 }
 
-fn wheel(visual: &mut VisualTestContext, delta_y: f32) {
-    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
-    visual.simulate_event(ScrollEvent {
-        position: list.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
-        ..ScrollEvent::default()
-    });
-    draw_again(visual);
-}
-
 fn click_at(visual: &mut VisualTestContext, place: Point<Pixels>) {
     visual.simulate_click(place, Modifiers::none());
     settle_stored_work(visual);
@@ -115,6 +104,12 @@ fn button(visual: &mut VisualTestContext, index: usize, selector: String) -> Bou
 
 /// Scrolls the header of row `index` into the list when it is over its top edge.
 fn show_header(visual: &mut VisualTestContext, index: usize) {
+    for _ in 0..100 {
+        if rendered(visual, leak(message_selector(index))).is_some() {
+            break;
+        }
+        wheel(visual, 300.);
+    }
     let row = bounds_of(visual, leak(message_selector(index)));
     let over = bounds_of(visual, MESSAGE_LIST_SELECTOR).top() - row.top();
     if over > px(0.) {

@@ -52,9 +52,10 @@ use adamantine_gui::app_view::{
     observe_feedback_text, observe_path_reveals,
 };
 use adamantine_gui::chat_view::{
-    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, ChatViewEvent, DRAWER_SELECTOR, NEW_MACRO_LABEL,
-    START_CHARACTER_SELECTOR, ViewedAttachment, author_selector, body_selector,
-    header_portrait_selector, shown_actions_selector, timestamp_selector,
+    ATTACH_SELECTOR, COMPOSER_SELECTOR, ChatView, ChatViewEvent, DRAWER_SELECTOR,
+    MESSAGE_LIST_SELECTOR, NEW_MACRO_LABEL, START_CHARACTER_SELECTOR, ViewedAttachment,
+    author_selector, body_selector, header_portrait_selector, shown_actions_selector,
+    timestamp_selector,
 };
 use adamantine_gui::composer_chips::{
     ChipKind, ComposerChips, character_option_selector, chip_chevron_selector,
@@ -2996,24 +2997,27 @@ pub(crate) fn send_unavailable(
 
 /// The name and the description of every node of `role` that a screen reader finds now.
 pub(crate) fn spoken(visual: &mut VisualTestContext, role: &str) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    spoken_nodes(visual, role)
+        .iter()
+        .map(|aria| (text(&aria["label"]), text(&aria["description"])))
+        .collect()
+}
+
+/// All that a screen reader is told of every node of `role` it finds now.
+pub(crate) fn spoken_nodes(visual: &mut VisualTestContext, role: &str) -> Vec<Value> {
     visual.simulate_accessibility_activation();
     draw_again(visual);
     let tree = visual
         .update(|window, _| window.debug_a11y_tree_json())
         .expect("the accessibility tree is built");
     let tree: Value = serde_json::from_str(&tree).expect("the tree is JSON");
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     tree["nodes"]
         .as_object()
         .expect("the tree has nodes")
         .values()
-        .filter(|node| node["aria"]["role"] == role)
-        .map(|node| {
-            (
-                text(&node["aria"]["label"]),
-                text(&node["aria"]["description"]),
-            )
-        })
+        .map(|node| node["aria"].clone())
+        .filter(|aria| aria["role"] == role)
         .collect()
 }
 
@@ -3294,6 +3298,17 @@ pub(crate) fn rows_showing_actions(visual: &mut VisualTestContext, count: usize)
     (0..count)
         .filter(|&index| rendered(visual, leak(shown_actions_selector(index))).is_some())
         .collect()
+}
+
+/// Scrolls the message list up by `delta_y`, or down by a negative one.
+pub(crate) fn wheel(visual: &mut VisualTestContext, delta_y: f32) {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    visual.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+        ..ScrollEvent::default()
+    });
+    draw_again(visual);
 }
 
 pub(crate) fn hover(visual: &mut VisualTestContext, selector: &'static str) {

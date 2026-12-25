@@ -581,13 +581,11 @@ impl ChatView {
     /// Where a menu opened by key goes: the top left corner of row `index`, or of the part of
     /// it that is not scrolled out above the list.
     fn row_menu_position(&self, index: usize) -> Option<Point<Pixels>> {
-        // The scroll handle keeps its children's bounds as laid out, before they are scrolled.
-        // A child is the row's wrapper in the message column, which pads the row from its edge.
-        let child = self.list_child_index(index);
-        let wrapper = self.scroll.bounds_for_item(child)?.origin + self.scroll.offset();
+        // The row's wrapper in the message column pads it from the column's edge.
+        let wrapper = self.drawn_row(index)?.origin;
         Some(point(
             wrapper.x + message_row::column_padding(),
-            wrapper.y.max(self.scroll.bounds().top()),
+            wrapper.y.max(self.list_bounds?.top()),
         ))
     }
 

@@ -85,8 +85,8 @@ pub struct ChatContext {
     /// book migration has succeeded; until then a 3.x name can only be resolved against the
     /// stored books, so they are resolved when the turn's prompt is loaded.
     pub worldbooks: Vec<String>,
-    /// The regex rules stored in the database, in order, read for each turn. Those of the
-    /// prompt-send scope rewrite the text sent.
+    /// The regex rules stored in the database, in order, read for each turn. Those of
+    /// [`Scope::PromptSend`] rewrite the text sent.
     pub regex: Vec<RegexRule>,
     /// The config's `[files]` settings, which decide whether `@` tokens that name a message's
     /// own attachments are sent as `[basename]`.

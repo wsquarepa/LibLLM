@@ -344,7 +344,7 @@ enum PromptEnd {
 /// This is the 3.x chat's prompt: the visible branch from its last summary on, with the
 /// activated World book entries and the card's and session's author's notes placed at their
 /// depths, then the speaking character's post-history instructions, the names filled in, the
-/// prompt-send regex rules applied, and, once [`Self::with_files`] allows it, `@` tokens that
+/// regex rules for what is sent to the model applied, and, once [`Self::with_files`] allows it, `@` tokens that
 /// name a user message's own attachments rewritten.
 pub struct TurnPrompt {
     /// The visible branch from its last summary on, as stored.
@@ -692,14 +692,14 @@ impl TurnPrompt {
         }
     }
 
-    /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the prompt
-    /// receive rules. Every path that stores a reply calls this once, never on a reply already
+    /// `reply`, the whole text of an assistant reply, as it is stored: rewritten by the rules
+    /// for replies before saving. Every path that stores a reply calls this once, never on a reply already
     /// stored.
     pub(crate) fn received_reply<'a>(&self, reply: &'a str) -> std::borrow::Cow<'a, str> {
         regex_rules::apply(&self.rules, Scope::PromptRecv, Role::Assistant, reply)
     }
 
-    /// `message` as it is sent: rewritten by the prompt-send rules and, for a user message whose
+    /// `message` as it is sent: rewritten by the rules for what is sent and, for a user message whose
     /// own attachments are `attached`, with the `@` tokens that name them rewritten.
     fn outgoing(&self, message: Message, attached: &[String]) -> Message {
         let ruled = regex_rules::apply(

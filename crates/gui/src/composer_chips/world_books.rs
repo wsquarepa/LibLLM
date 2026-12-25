@@ -70,11 +70,11 @@ pub(super) fn menu(books: &[SessionBook], active: &[Activation]) -> Menu {
         filter: (!books.is_empty()).then_some("Filter World books"),
         multi_select: true,
         rows: books.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: WORLD_BOOK_NEW_SELECTOR,
             label: "New World book\u{2026}",
             event: ChipEvent::NewWorldBook,
-        }),
+        },
         footer: if active.is_empty() {
             Footer::None
         } else {

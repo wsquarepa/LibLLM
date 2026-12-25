@@ -8,9 +8,9 @@ use adamantine_app::session_prompt::{
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -204,6 +204,22 @@ impl ComposerChips {
             .as_ref()
             .and_then(|menu| menu.note.as_ref())
             .is_some_and(|editor| editor.text_focus(cx).contains_focused(window, cx))
+    }
+
+    /// Whether the keyboard focus is in the open menu's note field or its depth field.
+    pub(super) fn note_fields_focused(&self, window: &Window, cx: &App) -> bool {
+        let depth_focused = self
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.note.as_ref())
+            .is_some_and(|editor| {
+                editor
+                    .depth
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            });
+        depth_focused || self.note_focused(window, cx)
     }
 
     /// The text the open menu's note field holds.

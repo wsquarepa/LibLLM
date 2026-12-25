@@ -89,7 +89,7 @@ pub(super) struct Menu {
     pub(super) multi_select: bool,
     pub(super) rows: Vec<Row>,
     /// The "New …" row under the others.
-    pub(super) new: Option<NewRow>,
+    pub(super) new: NewRow,
     pub(super) footer: Footer,
 }
 
@@ -379,7 +379,7 @@ impl ComposerChips {
     }
 
     fn new_event(&self, cx: &App) -> Option<ChipEvent> {
-        Some(self.open_contents(cx)?.new?.event)
+        Some(self.open_contents(cx)?.new.event)
     }
 
     fn choose_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,7 +461,14 @@ fn shell(menu: &Menu, view: &MenuView, chips: &WeakEntity<ComposerChips>, cx: &A
     let leaving = |event: fn(&ComposerChips, &App) -> Option<ChipEvent>| {
         let chips = chips.clone();
         move |window: &mut Window, cx: &mut App| {
-            if let Ok(Some(event)) = chips.read_with(cx, event) {
+            let event = chips.read_with(cx, |chips, cx| {
+                if chips.note_fields_focused(window, cx) {
+                    None
+                } else {
+                    event(chips, cx)
+                }
+            });
+            if let Ok(Some(event)) = event {
                 leave_for(&chips, event, window, cx);
             }
         }
@@ -558,18 +565,17 @@ fn with_rows(
     let shown = matching(&menu.rows, &view.query(cx));
     // A menu with neither a row nor a filter has searched nothing.
     let nothing_matches = shown.is_empty() && (view.filter.is_some() || !menu.rows.is_empty());
-    let mut below = Vec::new();
-    if let Some(new) = &menu.new {
-        below.push(divider(cx).into_any_element());
-        below.push(action_row(
-            new.selector,
+    let mut below = vec![
+        divider(cx).into_any_element(),
+        action_row(
+            menu.new.selector,
             IconName::Plus,
-            new.label,
-            new.event.clone(),
+            menu.new.label,
+            menu.new.event.clone(),
             chips,
             cx,
-        ));
-    }
+        ),
+    ];
     match &menu.footer {
         Footer::None => {}
         Footer::ActiveEntries(active) => below.push(world_books::active_section(active, chips, cx)),
@@ -577,7 +583,7 @@ fn with_rows(
             below.push(prompt::footer(card, note.as_ref(), chips, cx));
         }
     }
-    let one_scroll = (menu.new.is_none() || matches!(&menu.footer, Footer::Prompt { .. }))
+    let one_scroll = matches!(&menu.footer, Footer::Prompt { .. })
         && room.is_some_and(|room| room < ONE_SCROLL_BELOW);
     let (after_rows, below) = if one_scroll {
         (below, Vec::new())

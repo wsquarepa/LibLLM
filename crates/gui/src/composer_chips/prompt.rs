@@ -77,11 +77,11 @@ pub(super) fn menu(choices: &PromptChoices, note: Option<NoteSection>) -> Menu {
         filter: None,
         multi_select: false,
         rows: choices.prompts.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: PROMPT_NEW_SELECTOR,
             label: "New prompt\u{2026}",
             event: ChipEvent::NewSystemPrompt,
-        }),
+        },
         footer: Footer::Prompt {
             card: choices.card.clone(),
             note,

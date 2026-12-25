@@ -46,11 +46,11 @@ pub(super) fn menu(roles: &Roles) -> Menu {
         filter: Some("Filter characters"),
         multi_select: false,
         rows: roles.characters.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: CHARACTER_NEW_SELECTOR,
             label: "New character\u{2026}",
             event: ChipEvent::NewCharacter,
-        }),
+        },
         footer: Footer::None,
     }
 }

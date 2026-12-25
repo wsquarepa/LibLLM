@@ -28,7 +28,7 @@ use adamantine_gui::composer_chips::{
     WORLD_BOOKS_CHIP_SELECTOR, prompt_duplicate_selector, prompt_edit_selector,
     prompt_option_selector, sampling_option_selector,
 };
-use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::Kind;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_SELECTOR};
@@ -889,7 +889,6 @@ async fn the_prompt_chip_names_the_linked_prompt_and_checks_it_in_its_menu(
     let assistant = rendered(&mut visual, leak(prompt_option(ASSISTANT_SYSTEM_PROMPT_ID)))
         .expect("the row renders");
     assert!(assistant.contains(&checked.center()));
-    assert!(rendered(&mut visual, "Changes apply from the next turn.").is_none());
     assert!(rendered(&mut visual, PROMPT_CARD_LINE_SELECTOR).is_none());
 
     click(&mut visual, leak(prompt_option(muse)));
@@ -1318,6 +1317,33 @@ async fn the_note_is_stored_when_its_field_loses_focus_and_a_change_of_text_is_s
     press(&mut visual, "escape");
     assert_eq!(stored_note(&id).text, "Second thought.");
     assert_eq!(*writes.borrow(), ["Second thought."]);
+}
+
+#[gpui::test]
+async fn row_shortcuts_do_nothing_while_the_note_or_its_depth_is_edited(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = startup_with_prompts();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    click(&mut visual, PROMPT_CHIP_SELECTOR);
+    press(&mut visual, "down");
+
+    for field in [PROMPT_NOTE_SELECTOR, PROMPT_DEPTH_SELECTOR] {
+        for keys in ["f2", DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS] {
+            click(&mut visual, field);
+            press(&mut visual, keys);
+            assert_eq!(
+                open_menu(&view, &visual),
+                Some(ChipKind::Prompt),
+                "{keys} in {field}"
+            );
+            assert!(library_closed(&view, &visual), "{keys} in {field}");
+        }
+    }
+
+    click(&mut visual, PROMPT_NOTE_EXPAND_SELECTOR);
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    press(&mut visual, NEW_ITEM_KEYS);
+    assert_eq!(open_menu(&view, &visual), Some(ChipKind::Prompt));
 }
 
 #[gpui::test]

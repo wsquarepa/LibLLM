@@ -64,11 +64,11 @@ pub(super) fn menu(choices: &SamplingChoices) -> Menu {
         filter: None,
         multi_select: false,
         rows: choices.presets.iter().map(row).collect(),
-        new: Some(NewRow {
+        new: NewRow {
             selector: SAMPLING_NEW_SELECTOR,
             label: "New preset\u{2026}",
             event: ChipEvent::NewSamplingPreset,
-        }),
+        },
         footer: Footer::None,
     }
 }

@@ -45,6 +45,23 @@ impl Damage {
     }
 }
 
+/// A POSIX shell that runs `step`, a command as a message names it, and answers its question with
+/// yes.
+#[expect(clippy::unwrap_used, reason = "the test binary is in a folder")]
+fn shell(home: &Path, step: &str) -> Command {
+    let client = client_bin();
+    let binaries = client.parent().unwrap();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", &format!("echo y | {step}")])
+        .env("PATH", format!("{}:/usr/bin:/bin", binaries.display()))
+        .env("HOME", home)
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env_remove("ADAMANTINE_ASKPASS")
+        .env_remove("ADAMANTINE_PASSKEY");
+    command
+}
+
 /// Searches for the chat in `data_dir` and then does what the last message says, command by
 /// command, until the search finds it. Returns every message on the way.
 #[expect(
@@ -55,7 +72,6 @@ fn follow_the_messages(search: &str, data_dir: &Path, passkey: &str) -> String {
     const MOST_STEPS: usize = 12;
     let home = common::temp_dir();
     let askpass = common::askpass_script(home.path(), &format!("printf '%s' '{passkey}'"));
-    let binaries = client_bin().parent().unwrap().to_owned();
     let mut steps = vec![search.to_owned()];
     let mut transcript = String::new();
     let mut newest_point = String::new();
@@ -63,17 +79,9 @@ fn follow_the_messages(search: &str, data_dir: &Path, passkey: &str) -> String {
         let Some(step) = steps.pop() else {
             return transcript;
         };
-        let output = Command::new("sh")
-            .args([
-                "-c",
-                &format!("echo y | {}", step.replace("<id>", &newest_point)),
-            ])
-            .env("PATH", format!("{}:/usr/bin:/bin", binaries.display()))
-            .env("HOME", home.path())
+        let output = shell(home.path(), &step.replace("<id>", &newest_point))
             .env("XDG_DATA_HOME", data_dir.parent().unwrap())
-            .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
             .env("ADAMANTINE_ASKPASS", &askpass)
-            .env_remove("ADAMANTINE_PASSKEY")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -522,8 +530,8 @@ fn a_database_import_without_the_salt_of_encrypted_backups_names_the_salt_and_cr
     let import = ["db", "import", "--yes", copy.to_str().unwrap()];
     let said = format!(
         "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
-         back from a copy of the data directory, then try again. If you have no copy of it, import \
-         into an empty directory instead",
+         back from a copy of the data directory, then try again. If you have no copy of the .salt \
+         file, import into an empty directory instead",
         salt.display()
     );
 
@@ -535,6 +543,84 @@ fn a_database_import_without_the_salt_of_encrypted_backups_names_the_salt_and_cr
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains(&said), "{stderr}");
         assert_eq!(names_in(&data_dir), before);
+    }
+}
+
+/// Backs up a new database in `data_dir`, encrypted with a new `.salt` or not, then loses both
+/// files. The backups that are there stay.
+#[expect(clippy::unwrap_used, reason = "the fixture's files must be writable")]
+fn back_up_and_lose_a_database(data_dir: &Path, encrypted: bool) {
+    let salt = data_dir.join(".salt");
+    let keys = encrypted.then(|| {
+        let salt = adamantine_core::crypto::load_or_create_salt(&salt).unwrap();
+        adamantine_core::crypto::derive_key_set(zeroize::Zeroizing::new("old".into()), &salt)
+            .unwrap()
+    });
+    let database = data_dir.join("data.db");
+    Database::open(&database, keys.as_ref().map(|keys| keys.db_key()))
+        .unwrap()
+        .insert_session(
+            "chat",
+            &common::linear_session(vec![common::user_msg(CHAT)]),
+            None,
+        )
+        .unwrap();
+    create_snapshot(data_dir, keys.as_ref(), &BackupConfig::default()).unwrap();
+    std::fs::remove_file(database).unwrap();
+    if encrypted {
+        std::fs::remove_file(salt).unwrap();
+    }
+}
+
+#[test]
+fn a_lost_salt_names_commands_that_bring_back_a_backup_that_is_not_encrypted() {
+    for newest_is_encrypted in [false, true] {
+        let dir = common::temp_dir();
+        for encrypted in [!newest_is_encrypted, newest_is_encrypted] {
+            back_up_and_lose_a_database(dir.path(), encrypted);
+        }
+        let copy = common::temp_dir();
+        let copy = copy.path().join("copy.db");
+        drop(Database::open(&copy, None).unwrap());
+        let search = ["--no-encrypt", "search", "lighthouse"];
+        let import = ["db", "import", "--yes", copy.to_str().unwrap()];
+
+        let refused = admc(dir.path(), None, &search);
+        let refused_import = admc(dir.path(), None, &import);
+
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let named: Vec<&str> = stderr.split('`').skip(1).step_by(2).collect();
+        let [list, restore] = named[..] else {
+            panic!("no way back is named: {stderr}");
+        };
+        let import_stderr = String::from_utf8_lossy(&refused_import.stderr);
+        let own_advice = import_stderr.find("import into an empty directory");
+        assert!(own_advice.is_some(), "{import_stderr}");
+        for command in [list, restore] {
+            let position = import_stderr.find(command);
+            assert!(
+                position.is_some() && position < own_advice,
+                "{import_stderr}"
+            );
+        }
+
+        let home = common::temp_dir();
+        let listed = shell(home.path(), list).output().unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        let id = listed
+            .lines()
+            .find(|row| row.split_whitespace().any(|cell| cell == "no"))
+            .and_then(|row| row.split_whitespace().next())
+            .expect("a point that is not encrypted is listed");
+        let restored = shell(home.path(), &restore.replace("<id>", id))
+            .output()
+            .unwrap();
+        assert!(restored.status.success(), "{restored:?}");
+        let found = admc(dir.path(), None, &search);
+        let stdout = String::from_utf8_lossy(&found.stdout);
+        assert!(stdout.contains("lighthouse"), "{found:?}");
+        let listed = shell(home.path(), list).output().unwrap();
+        assert!(listed.status.success(), "the same command goes on working");
     }
 }
 

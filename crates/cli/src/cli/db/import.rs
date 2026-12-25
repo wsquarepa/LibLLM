@@ -69,7 +69,7 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
 /// What an import into a directory that lost its `.salt` is refused with.
 pub(crate) fn refuse_lost_salt(lost: &SaltLost) -> anyhow::Error {
     anyhow::anyhow!(
-        "{}. If you have no copy of it, import into an empty directory instead",
+        "{}. If you have no copy of the .salt file, import into an empty directory instead",
         lost.cause()
     )
 }

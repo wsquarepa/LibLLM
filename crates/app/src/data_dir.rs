@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use adamantine_backup::BackupError;
-use adamantine_backup::index::{backup_file_ids, holds_encrypted_base, load_index};
+use adamantine_backup::index::{BackupIndex, backup_file_ids, holds_encrypted_base, load_index};
 use adamantine_backup::snapshot::holds_database;
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{
@@ -163,12 +163,13 @@ impl DatabaseLost {
 /// the passkey instead of the loss.
 #[derive(Debug, Error)]
 #[error(
-    "{}. If you have no copy of it, you can start fresh: use another, empty data directory, or move \
-     the folder {} out of this one first",
-    salt_missing(.path), .path.join("backups").display()
+    "{cause}. If you have no copy of the .salt file, you can start fresh: use another, empty data \
+     directory, or move the folder {} out of this one first",
+    .backups_dir.display()
 )]
 pub struct SaltLost {
-    path: PathBuf,
+    cause: String,
+    backups_dir: PathBuf,
 }
 
 impl SaltLost {
@@ -183,38 +184,59 @@ impl SaltLost {
         if path.join(SALT_FILE).try_exists()?
             || holds_database(&path.join(DATABASE_FILE))?
             || has_legacy_data(path)
-            || !has_encrypted_backup(&path.join("backups"))?
         {
             return Ok(None);
         }
-        Ok(Some(Self {
-            path: path.to_path_buf(),
-        }))
+        let backups_dir = path.join("backups");
+        let index = load_index(&backups_dir.join("index.json"))
+            .inspect_err(|error| {
+                tracing::warn!(error = %error_chain(error), "data_dir.backup_index_unreadable");
+            })
+            .ok()
+            .filter(|index| !index.entries.is_empty());
+        let has_encrypted_backup = match &index {
+            Some(index) => index.entries.iter().any(|entry| entry.encrypted),
+            None => holds_encrypted_base(&backups_dir)?,
+        };
+        if !has_encrypted_backup {
+            return Ok(None);
+        }
+        let missing = BackupError::SaltMissing {
+            path: path.join(SALT_FILE),
+        };
+        let cause = if index.is_some_and(|index| lists_an_open_point(&index, &backups_dir)) {
+            // Not `cli_command`: what a restore brings back here is a plaintext directory.
+            let RestoreCommands { list, restore } =
+                RestoreCommands::through(&plaintext_cli_command(path));
+            format!(
+                "{missing}. Backups that are not encrypted open without it: `{list}` shows \"no\" \
+                 under Encrypted for them, and `{restore}` brings one back"
+            )
+        } else {
+            missing.to_string()
+        };
+        Ok(Some(Self { cause, backups_dir }))
     }
 
-    /// What is wrong and how to put it right, without how to start fresh.
-    pub fn cause(&self) -> BackupError {
-        salt_missing(&self.path)
+    /// What is wrong, how to put it right, and how to bring back a backup that opens without the
+    /// `.salt` if there is one. How to start fresh is left out.
+    pub fn cause(&self) -> &str {
+        &self.cause
     }
 }
 
-fn salt_missing(path: &Path) -> BackupError {
-    BackupError::SaltMissing {
-        path: path.join(SALT_FILE),
-    }
-}
-
-fn has_encrypted_backup(backups_dir: &Path) -> io::Result<bool> {
-    match load_index(&backups_dir.join("index.json")) {
-        Ok(index) if !index.entries.is_empty() => {
-            return Ok(index.entries.iter().any(|entry| entry.encrypted));
-        }
-        Ok(_) => {}
-        Err(error) => {
-            tracing::warn!(error = %error_chain(&error), "data_dir.backup_index_unreadable");
-        }
-    }
-    holds_encrypted_base(backups_dir)
+/// Whether `index` lists a point that opens without any key: neither it nor the base it needs is
+/// encrypted, and the files of both are in `backups_dir`.
+fn lists_an_open_point(index: &BackupIndex, backups_dir: &Path) -> bool {
+    index
+        .entries
+        .iter()
+        .filter_map(|entry| index.point(&entry.id).ok())
+        .any(|point| {
+            point
+                .entries()
+                .all(|entry| !entry.encrypted && backups_dir.join(&entry.filename).is_file())
+        })
 }
 
 /// What to do about a database that did not open, when its file may be damaged and there are
@@ -322,6 +344,16 @@ struct RestoreCommands {
     restore: String,
 }
 
+impl RestoreCommands {
+    /// The commands as `command`, which is `admc` on the directory, runs them.
+    fn through(command: &str) -> Self {
+        Self {
+            list: format!("{command} recover list"),
+            restore: format!("{command} recover restore <id>"),
+        }
+    }
+}
+
 impl fmt::Display for RestoreCommands {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { list, restore } = self;
@@ -338,11 +370,7 @@ fn way_back(path: &Path) -> io::Result<Option<RestoreCommands>> {
     if backup_file_ids(&path.join("backups"))?.is_empty() {
         return Ok(None);
     }
-    let command = cli_command(path);
-    Ok(Some(RestoreCommands {
-        list: format!("{command} recover list"),
-        restore: format!("{command} recover restore <id>"),
-    }))
+    Ok(Some(RestoreCommands::through(&cli_command(path))))
 }
 
 #[derive(Debug, Error)]
@@ -509,10 +537,14 @@ fn cli_command_unless_default(path: &Path, default: &Path) -> String {
     let plaintext =
         matches!(path.join(SALT_FILE).try_exists(), Ok(false)) && !newest_backup_is_encrypted(path);
     match (plaintext, path == default) {
-        (true, _) => format!("admc {} --no-encrypt", data_flag(path)),
+        (true, _) => plaintext_cli_command(path),
         (false, true) => "admc".to_owned(),
         (false, false) => format!("admc {}", data_flag(path)),
     }
+}
+
+fn plaintext_cli_command(path: &Path) -> String {
+    format!("admc {} --no-encrypt", data_flag(path))
 }
 
 /// Whether the backup index of the directory `path` says that its newest backup is encrypted. An
@@ -1057,7 +1089,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use adamantine_backup::index::{BackupIndex, save_index};
+    use adamantine_backup::index::{BackupIndex, load_index, save_index};
     use adamantine_backup::snapshot::create_snapshot;
     use adamantine_core::config::BackupConfig;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
@@ -1264,8 +1296,8 @@ mod tests {
         fs::remove_file(&salt).unwrap();
         let expected = format!(
             "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
-             back from a copy of the data directory, then try again. If you have no copy of it, \
-             you can start fresh: use another, empty data directory, or move the folder {} out of \
+             back from a copy of the data directory, then try again. If you have no copy of the \
+             .salt file, you can start fresh: use another, empty data directory, or move the folder {} out of \
              this one first",
             salt.display(),
             backups.display()
@@ -1289,6 +1321,54 @@ mod tests {
 
         fs::rename(&backups, dir.path().join("moved-out")).unwrap();
         assert_eq!(classify(dir.path()).unwrap(), DataDirState::FirstRun);
+    }
+
+    #[test]
+    fn a_lost_salt_names_the_way_back_only_when_a_listed_point_opens_without_it() {
+        let dir = encrypted_directory_with_a_backup();
+        for lost in ["data.db", ".salt"] {
+            fs::remove_file(dir.path().join(lost)).unwrap();
+        }
+        let (backups, aside) = (dir.path().join("backups"), dir.path().join("aside"));
+        fs::rename(&backups, &aside).unwrap();
+        drop(set_up_plaintext(dir.path()).unwrap());
+        fs::rename(&aside, &backups).unwrap();
+        for _ in 0..2 {
+            create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        }
+        fs::remove_file(dir.path().join("data.db")).unwrap();
+        let index_path = backups.join("index.json");
+        let index = || load_index(&index_path).unwrap();
+        let [encrypted, base, diff] = &index().entries[..] else {
+            panic!("an encrypted point and two that are not");
+        };
+        assert!(encrypted.encrypted && !base.encrypted && !diff.encrypted);
+        assert_eq!(diff.base_id.as_ref(), Some(&base.id));
+        let names_the_way_back = || {
+            let message = classify(dir.path()).unwrap_err().to_string();
+            let command = format!("`admc {} --no-encrypt recover", data_flag(dir.path()));
+            let list = message.find(&format!("{command} list`"));
+            let restore = message.find(&format!("{command} restore <id>`"));
+            let fresh = message.find("start fresh");
+            assert!(fresh.is_some(), "{message}");
+            assert_eq!(list.is_some(), restore.is_some(), "{message}");
+            assert!(list <= restore && restore < fresh, "{message}");
+            list.is_some()
+        };
+
+        assert!(names_the_way_back());
+
+        let mut without_base = index();
+        without_base.entries.remove(1);
+        save_index(&index_path, &without_base).unwrap();
+        assert!(!names_the_way_back(), "the diff's base is not listed");
+        without_base.entries[1].base_id = Some(encrypted.id.clone());
+        save_index(&index_path, &without_base).unwrap();
+        assert!(!names_the_way_back(), "the diff's base is encrypted");
+        without_base.entries[1] = base.clone();
+        save_index(&index_path, &without_base).unwrap();
+        fs::remove_file(backups.join(&base.filename)).unwrap();
+        assert!(!names_the_way_back(), "the base's file is gone");
     }
 
     #[test]

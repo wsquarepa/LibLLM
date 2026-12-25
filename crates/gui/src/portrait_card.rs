@@ -30,14 +30,15 @@ pub(crate) const SNUG_WIDTH: Pixels = px(2. * 10. + 72.);
 /// The height of a card: both insets, the picture, the gap and the name.
 pub(crate) const HEIGHT: Pixels = px(2. * 10. + 72. * PORTRAIT_ASPECT + 6. + 18.);
 
-/// What a card shows of itself besides its object. The two are drawn apart, the highlight as a
-/// heavier frame and the pick as a fill with a badge, so that a card shows either or both.
+/// What a card shows of itself besides its object. The cursor is a heavier frame and a choice a
+/// frame in the primary colour, so that a card shows either or both.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CardState {
     /// The keyboard cursor is on the card, which is the one Enter acts on.
     pub(crate) highlighted: bool,
-    /// The user chose the card.
-    pub(crate) picked: bool,
+    /// In a grid that picks cards apart from its cursor, whether this one is picked. `None`
+    /// makes the card at the cursor the chosen one.
+    pub(crate) mark: Option<bool>,
 }
 
 /// The tile for `name` at `width`. A missing picture draws the name's monogram.
@@ -50,10 +51,20 @@ pub(crate) fn portrait_card(
 ) -> Div {
     let theme = cx.theme();
     let name = SharedString::from(name.to_owned());
-    let (border, border_color) = if state.highlighted {
-        (HIGHLIGHT_BORDER, theme.primary)
+    let picked = state.mark == Some(true);
+    let border = if state.highlighted {
+        HIGHLIGHT_BORDER
     } else {
-        (BORDER, theme.border)
+        BORDER
+    };
+    // A cursor alone is drawn weaker than a choice, so that a card it only passes over does not
+    // look chosen.
+    let border_color = if state.mark.unwrap_or(state.highlighted) {
+        theme.primary
+    } else if state.highlighted {
+        theme.muted_foreground
+    } else {
+        theme.border
     };
     div()
         .relative()
@@ -68,7 +79,7 @@ pub(crate) fn portrait_card(
         .p(INSET - border)
         .rounded(theme.radius_lg)
         .cursor_pointer()
-        .when(state.picked, |card| card.bg(theme.accent))
+        .when(picked, |card| card.bg(theme.accent))
         .hover(|card| card.bg(theme.accent))
         .child(rounded_portrait(
             &name,
@@ -87,7 +98,7 @@ pub(crate) fn portrait_card(
                 .truncate()
                 .child(name),
         )
-        .when(state.picked, |card| {
+        .when(picked, |card| {
             card.child(picked_badge(BADGE_INSET - border, cx))
         })
 }

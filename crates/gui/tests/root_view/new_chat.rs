@@ -37,9 +37,10 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::sidebar::{EMPTY_NEW_CHAT_SELECTOR, NEW_CHAT_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px,
-    size,
+    Bounds, Entity, Focusable as _, Modifiers, Pixels, ScaledPixels, TestAppContext,
+    VisualTestContext, point, px, size,
 };
+use gpui_component::ActiveTheme as _;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -713,6 +714,28 @@ async fn the_wizard_marks_the_picked_card_and_frames_the_highlighted_one(cx: &mu
     assert_eq!(
         marks(&mut visual),
         [(false, true, true), (true, false, false)]
+    );
+    let frame_colour = |visual: &mut VisualTestContext, place: Bounds<Pixels>| {
+        let (quads, scale) =
+            visual.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        quads
+            .iter()
+            .find(|quad| {
+                quad.bounds == place.scale(scale)
+                    && quad.border_widths.top > ScaledPixels::default()
+            })
+            .map(|quad| quad.border_color)
+            .expect("the card has a frame")
+    };
+    let (chosen, at_cursor) = visual.update(|_, cx| {
+        let theme = cx.theme();
+        (theme.primary, theme.muted_foreground)
+    });
+    assert_eq!(frame_colour(&mut visual, places[0]), chosen);
+    assert_eq!(
+        frame_colour(&mut visual, places[1]),
+        at_cursor,
+        "the cursor's frame is weaker than a chosen card's"
     );
 
     click(&mut visual, ada);

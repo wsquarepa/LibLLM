@@ -488,7 +488,7 @@ fn card<H: CardGridHost>(
     let at_cursor = grid.cursor == Some(position);
     let state = CardState {
         highlighted: at_cursor,
-        picked: mark == Some(true),
+        mark,
     };
     let selector = host.card_element_selector(cards, &entry.id);
     let portrait = entry.id.clone().into();

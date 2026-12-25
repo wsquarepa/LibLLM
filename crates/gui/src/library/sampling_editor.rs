@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Pixels, Subscription, Window, div,
     prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::{h_flex, v_flex};
@@ -223,7 +223,6 @@ impl SamplingEditor {
 
     fn reset_button(&self, cx: &Context<Self>) -> Button {
         labelled_button(EDITOR_RESET_SELECTOR, None, "Reset to defaults", None)
-            .danger()
             .on_click(cx.listener(|editor, _, window, cx| editor.reset(window, cx)))
     }
 }

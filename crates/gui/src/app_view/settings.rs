@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use adamantine_app::data_dir::DEV_CHANNEL;
+use adamantine_app::data_dir::{DEV_CHANNEL, DataDirState};
 use adamantine_app::probes::{self, ConnectionReport};
 use adamantine_app::settings::{self, SettingChange, SettingsWriteError};
 use adamantine_config::ConfigError;
@@ -13,7 +13,6 @@ use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
 
 use super::modals::{Modal, Newcomer};
-use super::passkey_change::NOT_ENCRYPTED_NOTE;
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
@@ -411,10 +410,13 @@ impl AppView {
             .to_owned(),
         };
         let settings = self.settings.clone();
-        let passkey_locked = self.keys().is_none().then_some(NOT_ENCRYPTED_NOTE);
+        let directory = match self.keys() {
+            Some(_) => DataDirState::Encrypted,
+            None => DataDirState::Plaintext,
+        };
         let operations = self.data_operations.clone();
-        let modal = cx
-            .new(|cx| SettingsModal::new(about, settings, passkey_locked, operations, window, cx));
+        let modal =
+            cx.new(|cx| SettingsModal::new(about, settings, directory, operations, window, cx));
         let events = cx.subscribe_in(
             &modal,
             window,

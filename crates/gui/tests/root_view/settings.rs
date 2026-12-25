@@ -147,9 +147,9 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
         "Settings / Connection",
         &[
             Row::ApiUrl,
-            Row::Authentication,
             Row::TlsSkipVerify,
             Row::TestConnection,
+            Row::Authentication,
         ],
     ),
     (Section::Appearance, "Settings / Appearance", &[Row::Theme]),
@@ -180,15 +180,14 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
         Section::DataSecurity,
         "Settings / Data & security",
         &[
-            Row::Passkey,
-            Row::BackUpNow,
-            Row::BackupPoints,
             Row::BackupsEnabled,
+            Row::BackUpNow,
             Row::Number(NumberSetting::KeepAllDays),
             Row::Number(NumberSetting::KeepDailyDays),
             Row::Number(NumberSetting::KeepWeeklyDays),
             Row::Number(NumberSetting::RebaseThresholdPercent),
             Row::Number(NumberSetting::RebaseHardCeiling),
+            Row::BackupPoints,
         ],
     ),
     (
@@ -235,25 +234,14 @@ async fn the_settings_rail_moves_between_sections_with_the_arrow_keys(cx: &mut T
 }
 
 #[gpui::test]
-async fn general_describes_show_thinking_and_search_still_filters_settings(
-    cx: &mut TestAppContext,
-) {
+async fn a_search_filters_the_rows_of_the_open_section(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
 
-    let title = "settings-title-Show thinking by default";
-    let description = r#"settings-description-Expand "Thought for Ns" blocks when they arrive"#;
-    let row = rendered(&mut visual, "settings-row-show-thinking").expect("thinking row is shown");
-    let title_bounds = rendered(&mut visual, title).expect("thinking title is rendered");
-    let description_bounds =
-        rendered(&mut visual, description).expect("thinking description is rendered");
-    assert!(row.top() <= title_bounds.top());
-    assert!(title_bounds.bottom() <= description_bounds.top());
-    assert!(description_bounds.bottom() <= row.bottom());
-
     type_text(&mut visual, "thinking");
-    assert!(rendered(&mut visual, description).is_some());
+
+    assert!(row_shown(&mut visual, Row::ShowThinking));
     assert!(!row_shown(&mut visual, Row::SendWithEnter));
     assert!(!row_shown(&mut visual, Row::Theme));
 }
@@ -316,14 +304,11 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
     assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
 
-    let heading = shown("settings-heading-Sessions");
-    assert_eq!(heading.top(), nav.top() + px(56.) + px(8.));
-
     let enter = shown("settings-row-send-with-enter");
     let thinking = shown("settings-row-show-thinking");
     assert_eq!(enter.size, size(px(768.), px(60.)));
     assert_eq!(enter.left(), nav.right() + px(20.));
-    assert_eq!(enter.top(), heading.bottom() + px(4.));
+    assert_eq!(enter.top(), nav.top() + px(56.) + px(8.));
     assert_eq!(thinking.top(), enter.bottom() + px(4.));
 
     assert_eq!(shown(SEND_WITH_ENTER_SELECTOR).right(), enter.right());
@@ -337,11 +322,10 @@ async fn settings_rows_reserve_the_supporting_line_only_where_it_is_used(cx: &mu
 
     for (section, _, rows) in SECTION_ROWS {
         click(&mut visual, section_selector(section));
-        // A plaintext directory has no passkey to change, so that row also says why. The backup
-        // point list is as tall as its points.
+        // The backup point list is as tall as its points.
         for &row in rows
             .iter()
-            .filter(|&&row| !matches!(row, Row::Passkey | Row::BackupPoints | Row::Prompt(_)))
+            .filter(|&&row| !matches!(row, Row::BackupPoints | Row::Prompt(_)))
         {
             let bounds =
                 rendered(&mut visual, leak(settings_row_selector(row))).expect("row is shown");
@@ -400,17 +384,14 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
     assert!(rendered(&mut visual, on).is_none());
 }
 
+/// The headings of each section. A section whose rows are all one group names none.
 const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
-    (Section::General, &["settings-heading-Sessions"]),
+    (Section::General, &[]),
     (
         Section::Connection,
-        &[
-            "settings-heading-Server",
-            "settings-heading-Authentication",
-            "settings-heading-Verification",
-        ],
+        &["settings-heading-Server", "settings-heading-Authentication"],
     ),
-    (Section::Appearance, &["settings-heading-Look and layout"]),
+    (Section::Appearance, &[]),
     (
         Section::Generation,
         &[
@@ -424,19 +405,28 @@ const SECTION_HEADINGS: [(Section, &[&str]); 6] = [
     (
         Section::DataSecurity,
         &[
-            "settings-heading-Encryption",
             "settings-heading-Backups",
             "settings-heading-Retention",
+            "settings-heading-Backup points",
         ],
     ),
-    (Section::About, &["settings-heading-This build"]),
+    (Section::About, &[]),
 ];
 
 #[gpui::test]
-async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppContext) {
+async fn each_settings_section_names_its_groups_only_when_it_has_more_than_one(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
+    let sessions_and_the_like = [
+        "settings-heading-Sessions",
+        "settings-heading-Look and layout",
+        "settings-heading-This build",
+        "settings-heading-Verification",
+        "settings-heading-Encryption",
+    ];
 
     for (section, headings) in SECTION_HEADINGS {
         click(&mut visual, section_selector(section));
@@ -449,29 +439,25 @@ async fn each_settings_section_groups_its_rows_under_headings(cx: &mut TestAppCo
                 );
             }
         }
+        for heading in sessions_and_the_like {
+            assert_eq!(rendered(&mut visual, heading), None, "{section:?}");
+        }
     }
-
-    click(&mut visual, section_selector(Section::General));
-    let heading = rendered(&mut visual, "settings-heading-Sessions").expect("heading is rendered");
-    let first = rendered(&mut visual, "settings-row-send-with-enter").expect("row is shown");
-    assert!(heading.bottom() <= first.top());
 
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "tls");
-    assert!(rendered(&mut visual, "settings-heading-Verification").is_some());
-    assert!(rendered(&mut visual, "settings-heading-Server").is_none());
+    assert!(rendered(&mut visual, "settings-heading-Server").is_some());
+    assert!(rendered(&mut visual, "settings-heading-Authentication").is_none());
 }
 
 #[gpui::test]
-async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
-    cx: &mut TestAppContext,
-) {
+async fn searching_filters_rows_across_sections_and_the_header_names_none(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
 
     type_text(&mut visual, "preset");
-    assert_eq!(breadcrumb(&view, &visual), "Settings / Generation");
+    assert_eq!(breadcrumb(&view, &visual), "Settings");
     assert!(row_shown(
         &mut visual,
         Row::DefaultPreset(PresetKind::Instruct)
@@ -479,18 +465,21 @@ async fn searching_filters_rows_across_sections_and_the_breadcrumb_follows(
     assert!(!row_shown(&mut visual, Row::Theme));
 
     keys(&mut visual, "ctrl-a");
-    type_text(&mut visual, "VERI");
+    type_text(&mut visual, "VER");
     assert!(
         row_shown(&mut visual, Row::TlsSkipVerify),
-        "any case matches"
+        "any case matches, also a row's group heading"
     );
-    assert!(row_shown(&mut visual, Row::Verify), "sections are combined");
-    assert!(!row_shown(&mut visual, Row::ApiUrl));
-    assert_eq!(
-        breadcrumb(&view, &visual),
-        "Settings / Connection",
-        "the selection moves to the first section with a match"
+    assert!(
+        row_shown(&mut visual, Row::ServerTemplateMatch),
+        "sections are combined"
     );
+    assert!(!row_shown(&mut visual, Row::Theme));
+    assert_eq!(breadcrumb(&view, &visual), "Settings");
+
+    keys(&mut visual, "ctrl-a");
+    type_text(&mut visual, "restore");
+    assert!(row_shown(&mut visual, Row::BackupPoints));
 
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "no such setting");
@@ -515,6 +504,8 @@ async fn a_search_that_matches_the_open_section_keeps_it_selected(cx: &mut TestA
     keys(&mut visual, filter_shortcut());
 
     type_text(&mut visual, "ver");
+    keys(&mut visual, SELECT_ALL_KEYS);
+    keys(&mut visual, "backspace");
 
     assert_eq!(breadcrumb(&view, &visual), "Settings / About");
 }

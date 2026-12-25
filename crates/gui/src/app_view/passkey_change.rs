@@ -9,8 +9,6 @@ use super::{AppView, feedback};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings_modal::INDEX_UNAVAILABLE_NOTE;
 
-pub(super) const NOT_ENCRYPTED_NOTE: &str =
-    "This data directory is not encrypted, so there is no passkey to change.";
 const PASSKEY_WHILE_GENERATING_NOTE: &str =
     "Wait for the reply to finish before changing the passkey.";
 /// Why the chat cannot send or count while a passkey change has the database.
@@ -32,9 +30,7 @@ impl AppView {
         if modal.read(cx).passkey_form().is_some() {
             return;
         }
-        let refusal = if self.keys().is_none() {
-            Some(NOT_ENCRYPTED_NOTE)
-        } else if self.backup_index_unavailable() {
+        let refusal = if self.backup_index_unavailable() {
             Some(INDEX_UNAVAILABLE_NOTE)
         } else if self.chat.read(cx).is_generating() {
             Some(PASSKEY_WHILE_GENERATING_NOTE)

@@ -5,7 +5,7 @@ use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, Length, ParentElement, Pixels,
-    SharedString, Styled, div, prelude::FluentBuilder as _, px, relative,
+    SharedString, Styled, div, prelude::FluentBuilder as _, px, relative, transparent_black,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -18,7 +18,7 @@ use gpui_component::{
 
 use std::path::Path;
 
-use super::catalog::SendKey;
+use super::catalog::{AUTHENTICATION_HEADING, SendKey};
 use super::text::TextSetting;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
@@ -52,6 +52,15 @@ const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
 const ROW_DIVIDER: Pixels = px(1.);
 const ROW_TEXT_GAP: Pixels = px(2.);
+
+/// Whether a row is divided from the one below it.
+#[derive(Clone, Copy)]
+pub(super) enum Divider {
+    Below,
+    /// The last row of a group, which has nothing to be divided from. It stays as tall as the
+    /// others.
+    Omitted,
+}
 
 /// What a row says in place of its description: how an operation runs, how the last one ended,
 /// or why the row cannot act.
@@ -92,7 +101,7 @@ fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
     feedback_line(settings_status_selector(row), row.title(), text, tone)
 }
 
-/// A title over its description and any note, with the control at the right and a divider
+/// A title over its description and any note, with the control at the right and `divider`
 /// below. A `status` is drawn over the description, which keeps its space, so that the row is
 /// the same height with it and without.
 fn line(
@@ -101,6 +110,7 @@ fn line(
     status: Option<AnyElement>,
     note: Option<AnyElement>,
     control: impl IntoElement,
+    divider: Divider,
     cx: &App,
 ) -> gpui::Div {
     let title = title.into();
@@ -112,7 +122,10 @@ fn line(
         .gap_y(ROW_TEXT_GAP)
         .py(ROW_PADDING_Y)
         .border_b(ROW_DIVIDER)
-        .border_color(cx.theme().border)
+        .border_color(match divider {
+            Divider::Below => cx.theme().border,
+            Divider::Omitted => transparent_black(),
+        })
         .child(
             v_flex()
                 .flex_1()
@@ -235,7 +248,7 @@ fn value(text: &str) -> gpui::Div {
 }
 
 impl SettingsModal {
-    pub(super) fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn row(&self, row: Row, divider: Divider, cx: &mut Context<Self>) -> AnyElement {
         let title = row.title();
         let description = row.description(SendKey::of(self.sends_with_enter(cx)));
         let reserves_status = matches!(
@@ -332,7 +345,7 @@ impl SettingsModal {
                     SELECT_WIDTH,
                     Select::new(&self.auth_select)
                         .disabled(disabled)
-                        .accessibility_label(row.heading()),
+                        .accessibility_label(AUTHENTICATION_HEADING),
                 ),
             ),
             Row::ApiUrl => (
@@ -427,7 +440,7 @@ impl SettingsModal {
                             cx.emit(SettingsEvent::ForgetDismissedTemplates);
                         })),
                 );
-                return line(shown_title, description, None, None, forget, cx)
+                return line(shown_title, description, None, None, forget, divider, cx)
                     .debug_selector(move || settings_row_selector(row))
                     .into_any_element();
             }
@@ -549,11 +562,11 @@ impl SettingsModal {
                     cx,
                 ),
             ),
+            // The group's heading names the list, so the row draws no title of its own.
             Row::BackupPoints => {
-                return v_flex()
+                return div()
                     .w_full()
                     .debug_selector(move || settings_row_selector(row))
-                    .child(line(title, description, None, None, div(), cx))
                     .child(self.backup_point_list(cx))
                     .into_any_element();
             }
@@ -592,7 +605,7 @@ impl SettingsModal {
         };
         let status =
             status.map(|status| status_line(row, status).action(action).into_any_element());
-        line(title, description, status, extra, control, cx)
+        line(title, description, status, extra, control, divider, cx)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()
     }

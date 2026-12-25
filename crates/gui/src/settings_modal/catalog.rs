@@ -70,6 +70,11 @@ impl Section {
     }
 }
 
+/// The heading over the authentication rows, which also names their select, titled "Method".
+pub(super) const AUTHENTICATION_HEADING: &str = "Authentication";
+/// The heading over what makes, checks and replaces backups.
+pub(super) const BACKUPS_HEADING: &str = "Backups";
+
 /// What "Require OS sign-in to unlock" says it does: the check this platform runs, and that it
 /// stops this app only, not other programs that read the credential store (ADR-0026).
 #[cfg(target_os = "macos")]
@@ -169,15 +174,20 @@ impl Row {
         }
     }
 
-    /// The heading of the group this row belongs to. The rows of a group are next to each other
-    /// in their section.
-    pub(super) fn heading(self) -> &'static str {
-        match self {
-            Row::SendWithEnter | Row::ShowThinking | Row::DefaultPersona => "Sessions",
-            Row::Theme | Row::ChatWidth => "Look and layout",
-            Row::ApiUrl => "Server",
-            Row::Authentication | Row::AuthField(_) => "Authentication",
-            Row::TlsSkipVerify | Row::TestConnection => "Verification",
+    /// The heading of the group this row belongs to, or `None` in a section that is one group,
+    /// whose name already says what its rows are. The rows of a group are next to each other in
+    /// their section.
+    pub(super) fn heading(self) -> Option<&'static str> {
+        Some(match self {
+            Row::SendWithEnter
+            | Row::ShowThinking
+            | Row::DefaultPersona
+            | Row::Theme
+            | Row::ChatWidth
+            | Row::Version
+            | Row::UpdateChannel => return None,
+            Row::ApiUrl | Row::TlsSkipVerify | Row::TestConnection => "Server",
+            Row::Authentication | Row::AuthField(_) => AUTHENTICATION_HEADING,
             Row::DefaultPreset(_) => "Default presets",
             Row::ServerTemplateMatch | Row::DismissedTemplates => "Server template",
             Row::FilesEnabled
@@ -194,22 +204,22 @@ impl Row {
             Row::Number(NumberSetting::MaxConsecutiveReplies)
             | Row::Prompt(PromptKind::SpeakerNudge) => "Group chats",
             Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
-            Row::BackUpNow
+            Row::BackupsEnabled
+            | Row::BackUpNow
             | Row::Verify
             | Row::RebuildIndex
             | Row::ReplaceDatabase
-            | Row::ExportDatabase
-            | Row::BackupPoints => "Backups",
-            Row::BackupsEnabled
-            | Row::Number(
+            | Row::ExportDatabase => BACKUPS_HEADING,
+            Row::Number(
                 NumberSetting::KeepAllDays
                 | NumberSetting::KeepDailyDays
                 | NumberSetting::KeepWeeklyDays
                 | NumberSetting::RebaseThresholdPercent
                 | NumberSetting::RebaseHardCeiling,
             ) => "Retention",
-            Row::Version | Row::UpdateChannel => "This build",
-        }
+            // The list under it has no other title.
+            Row::BackupPoints => "Backup points",
+        })
     }
 
     /// The line under the title that says what the setting does. "Send with Enter" says what
@@ -307,11 +317,11 @@ impl Row {
         text.into()
     }
 
-    /// What a search matches besides the title.
+    /// What a search matches besides the title and the group's heading.
     fn keywords(self) -> &'static str {
         match self {
-            Row::Authentication | Row::AuthField(_) => self.heading(),
             Row::RememberedDevice => "Forget this device",
+            Row::BackupPoints => "restore",
             _ => "",
         }
     }
@@ -366,9 +376,13 @@ impl Row {
     }
 
     fn matches(self, lowercase_query: &str) -> bool {
-        [self.title(), self.keywords()]
-            .iter()
-            .any(|text| text.to_lowercase().contains(lowercase_query))
+        [
+            self.title(),
+            self.heading().unwrap_or_default(),
+            self.keywords(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(lowercase_query))
     }
 }
 
@@ -376,6 +390,8 @@ impl Row {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Conditions {
     pub(super) auth: AuthKind,
+    /// Whether the directory has a passkey.
+    pub(super) encrypted: bool,
     pub(super) device_remembered: bool,
 }
 
@@ -388,11 +404,15 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 .into_iter()
                 .filter(|field| field.belongs_to(conditions.auth))
                 .map(Row::AuthField);
-            [Row::ApiUrl, Row::Authentication]
-                .into_iter()
-                .chain(fields)
-                .chain([Row::TlsSkipVerify, Row::TestConnection])
-                .collect()
+            [
+                Row::ApiUrl,
+                Row::TlsSkipVerify,
+                Row::TestConnection,
+                Row::Authentication,
+            ]
+            .into_iter()
+            .chain(fields)
+            .collect()
         }
         Section::Appearance => vec![Row::Theme, Row::ChatWidth],
         Section::Generation => [
@@ -419,7 +439,10 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             Row::Prompt(PromptKind::SpeakerNudge),
         ])
         .collect(),
-        Section::DataSecurity => std::iter::once(Row::Passkey)
+        Section::DataSecurity => conditions
+            .encrypted
+            .then_some(Row::Passkey)
+            .into_iter()
             .chain(
                 conditions
                     .device_remembered
@@ -428,18 +451,19 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                     .flatten(),
             )
             .chain([
+                Row::BackupsEnabled,
                 Row::BackUpNow,
                 Row::Verify,
                 Row::RebuildIndex,
                 Row::ReplaceDatabase,
                 Row::ExportDatabase,
-                Row::BackupPoints,
-                Row::BackupsEnabled,
                 Row::Number(NumberSetting::KeepAllDays),
                 Row::Number(NumberSetting::KeepDailyDays),
                 Row::Number(NumberSetting::KeepWeeklyDays),
                 Row::Number(NumberSetting::RebaseThresholdPercent),
                 Row::Number(NumberSetting::RebaseHardCeiling),
+                // Last, so that a list that grows moves no row.
+                Row::BackupPoints,
             ])
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],
@@ -481,6 +505,7 @@ mod tests {
 
     const NOTHING: Conditions = Conditions {
         auth: AuthKind::None,
+        encrypted: false,
         device_remembered: false,
     };
 
@@ -507,25 +532,33 @@ mod tests {
             section_rows(Section::Connection, basic),
             [
                 Row::ApiUrl,
+                Row::TlsSkipVerify,
+                Row::TestConnection,
                 Row::Authentication,
                 Row::AuthField(Field::BasicUsername),
                 Row::AuthField(Field::BasicPassword),
-                Row::TlsSkipVerify,
-                Row::TestConnection,
             ]
         );
     }
 
     #[test]
-    fn a_remembered_device_adds_its_row_and_the_os_sign_in_row_below_it() {
+    fn the_encryption_rows_exist_only_for_what_the_directory_has() {
+        let encrypted = Conditions {
+            encrypted: true,
+            ..NOTHING
+        };
         let remembered = Conditions {
             device_remembered: true,
-            ..NOTHING
+            ..encrypted
         };
 
         assert_eq!(
-            section_rows(Section::DataSecurity, NOTHING)[..2],
-            [Row::Passkey, Row::BackUpNow]
+            section_rows(Section::DataSecurity, NOTHING)[0],
+            Row::BackupsEnabled
+        );
+        assert_eq!(
+            section_rows(Section::DataSecurity, encrypted)[..2],
+            [Row::Passkey, Row::BackupsEnabled]
         );
         assert_eq!(
             section_rows(Section::DataSecurity, remembered)[..4],
@@ -533,33 +566,54 @@ mod tests {
                 Row::Passkey,
                 Row::RememberedDevice,
                 Row::OsSignIn,
-                Row::BackUpNow
+                Row::BackupsEnabled
             ]
         );
     }
 
     #[test]
-    fn replace_database_from_file_follows_rebuild_index_in_the_backups_group() {
+    fn data_and_security_ends_with_retention_and_then_the_backup_points() {
         let rows = section_rows(Section::DataSecurity, NOTHING);
 
-        let at = rows
-            .iter()
-            .position(|&row| row == Row::ReplaceDatabase)
-            .expect("the row is listed");
-        assert_eq!(rows[at - 1], Row::RebuildIndex);
-        assert_eq!(Row::ReplaceDatabase.heading(), "Backups");
+        let titles: Vec<_> = rows.iter().map(|row| row.title()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Automatic backups",
+                "Back up now",
+                "Verify",
+                "Rebuild index",
+                "Replace database from file…",
+                "Export database…",
+                "Keep all (days)",
+                "Keep daily (days)",
+                "Keep weekly (days)",
+                "New full backup at (%)",
+                "Changes between full backups",
+                "Backup points",
+            ]
+        );
     }
 
     #[test]
-    fn export_database_follows_replace_database_from_file_in_the_backups_group() {
-        let rows = section_rows(Section::DataSecurity, NOTHING);
+    fn a_section_names_its_groups_only_when_it_has_more_than_one() {
+        let everything = Conditions {
+            auth: AuthKind::Basic,
+            encrypted: true,
+            device_remembered: true,
+        };
 
-        let at = rows
-            .iter()
-            .position(|&row| row == Row::ExportDatabase)
-            .expect("the row is listed");
-        assert_eq!(rows[at - 1], Row::ReplaceDatabase);
-        assert_eq!(Row::ExportDatabase.heading(), "Backups");
+        for section in Section::ALL {
+            let rows = section_rows(section, everything);
+            let headings: Vec<_> = rows
+                .chunk_by(|a, b| a.heading() == b.heading())
+                .map(|group| group[0].heading())
+                .collect();
+            match headings[..] {
+                [only] => assert_eq!(only, None, "{section:?}"),
+                _ => assert!(headings.iter().all(Option::is_some), "{section:?}"),
+            }
+        }
     }
 
     #[test]
@@ -579,6 +633,7 @@ mod tests {
                 "Context",
                 "Group chats"
             ]
+            .map(Some)
         );
         let server_template: Vec<_> = rows[3..5].iter().map(|row| row.title()).collect();
         assert_eq!(
@@ -619,6 +674,27 @@ mod tests {
                 vec![Row::Authentication, Row::AuthField(Field::BearerToken)]
             )]
         );
+    }
+
+    #[test]
+    fn a_search_matches_group_headings_and_restore() {
+        let encrypted = Conditions {
+            encrypted: true,
+            ..NOTHING
+        };
+        let found = |query| {
+            let matches = matching_rows(query, encrypted);
+            matches
+                .into_iter()
+                .flat_map(|(_, rows)| rows)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(found("encrypt"), [Row::Passkey]);
+        assert_eq!(found("restore"), [Row::BackupPoints]);
+        let backup = found("backup");
+        assert!(backup.contains(&Row::BackUpNow), "{backup:?}");
+        assert!(backup.contains(&Row::Verify), "{backup:?}");
     }
 
     #[test]

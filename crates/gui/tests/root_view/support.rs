@@ -3760,8 +3760,9 @@ pub(crate) fn settings_error(view: &Entity<AppView>, visual: &VisualTestContext)
     settings_modal(view, visual).read_with(visual, |settings, _| settings.error())
 }
 
-/// Room left under a row scrolled into view, clear of Settings' bottom padding.
-pub(crate) const SETTINGS_BOTTOM_MARGIN: f32 = 24.;
+/// Room left under a row scrolled into view. The page's end leaves no more than its bottom
+/// padding under the last one.
+const SETTINGS_BOTTOM_MARGIN: f32 = 4.;
 
 /// Waits until the open Settings lists `count` backup points, then scrolls Settings until the
 /// last of them is in view, so a click reaches every row.
@@ -3789,11 +3790,8 @@ pub(crate) fn show_listed_points(
         if overflow <= px(0.) {
             return;
         }
-        let over = rendered(visual, leak(settings_row_selector(Row::Verify)))
-            .unwrap_or(shown)
-            .center();
         visual.simulate_event(ScrollEvent {
-            position: over,
+            position: point(shown.right() - px(40.), shown.center().y),
             delta: ScrollDelta::Pixels(point(px(0.), -overflow)),
             ..ScrollEvent::default()
         });

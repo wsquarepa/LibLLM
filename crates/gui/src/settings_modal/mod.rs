@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
+use adamantine_app::data_dir::DataDirState;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
 use adamantine_app::probes::ConnectionReport;
@@ -533,8 +534,8 @@ pub struct SettingsModal {
     about: About,
     test: ConnectionTest,
     os_sign_in: OsSignIn,
-    /// Why there is no passkey to change, if there is none.
-    passkey_locked: Option<&'static str>,
+    /// Whether the directory has a passkey, which its row and some backup facts depend on.
+    encrypted: bool,
     passkey_form: Option<ShownPasskeyForm>,
     /// Where the focus returns when the passkey form is left.
     passkey_button_focus: FocusHandle,
@@ -566,13 +567,12 @@ impl Focusable for SettingsModal {
 }
 
 impl SettingsModal {
-    /// `passkey_locked` is why there is no passkey to change, if there is none. `operations` is the
-    /// app's data operation state, which decides whether Back up now can run and what it shows
-    /// meanwhile.
+    /// `directory` says whether the open directory has a passkey. `operations` is the app's data
+    /// operation state, which decides whether Back up now can run and what it shows meanwhile.
     pub(crate) fn new(
         about: About,
         settings: Entity<SettingsStore>,
-        passkey_locked: Option<&'static str>,
+        directory: DataDirState,
         operations: DataOperations,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -674,7 +674,7 @@ impl SettingsModal {
             about,
             test: ConnectionTest::Idle,
             os_sign_in: OsSignIn::default(),
-            passkey_locked,
+            encrypted: directory == DataDirState::Encrypted,
             passkey_form: None,
             passkey_button_focus: cx.focus_handle().tab_stop(true),
             backups: Backups::new(operations, cx),
@@ -708,18 +708,16 @@ impl SettingsModal {
         cx.notify();
     }
 
-    /// The trail naming what is on screen: the selected section, or the passkey form.
+    /// The trail naming what is on screen: the selected section, the passkey form, or only
+    /// Settings over the results of a search, which come from several sections.
     pub fn breadcrumb(&self, cx: &App) -> String {
         match self.passkey_form {
             Some(_) => format!(
                 "Settings / {} / Change passkey",
                 Section::DataSecurity.label()
             ),
-            None => self
-                .shown_section(cx)
-                .map_or("Settings".to_owned(), |section| {
-                    format!("Settings / {}", section.label())
-                }),
+            None if self.query(cx).is_empty() => format!("Settings / {}", self.section.label()),
+            None => "Settings".to_owned(),
         }
     }
 
@@ -922,13 +920,11 @@ impl SettingsModal {
     /// Why the control of `row` cannot be used, such as "Set by ADAMANTINE_API_URL".
     pub fn locked_reason(&self, row: Row, cx: &App) -> Option<String> {
         match row {
-            Row::Passkey => {
-                return self
-                    .passkey_locked
-                    .map(str::to_owned)
-                    .or_else(|| self.backups.index_unavailable_note());
-            }
-            Row::BackUpNow | Row::Verify | Row::RebuildIndex | Row::ReplaceDatabase => {
+            Row::Passkey
+            | Row::BackUpNow
+            | Row::Verify
+            | Row::RebuildIndex
+            | Row::ReplaceDatabase => {
                 return self.backups.index_unavailable_note();
             }
             Row::OsSignIn => {
@@ -1319,6 +1315,7 @@ impl SettingsModal {
     fn conditions(&self, cx: &App) -> Conditions {
         Conditions {
             auth: self.auth_kind(cx),
+            encrypted: self.encrypted,
             device_remembered: self.device_remembered(cx),
         }
     }

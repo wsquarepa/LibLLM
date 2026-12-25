@@ -3,6 +3,7 @@
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
+use super::rows::Divider;
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
     Row, RowStatus, SettingsModal,
@@ -63,24 +64,31 @@ impl SettingsModal {
             }))
     }
 
-    /// Rows that share a heading, under it. `rows` must not be empty.
+    /// Rows that share a heading, under it, with a divider between one row and the next. `rows`
+    /// must not be empty.
     fn group(&self, rows: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let heading = rows[0].heading();
+        let heading = rows[0].heading().map(|heading| {
+            div()
+                .debug_selector(move || format!("settings-heading-{heading}"))
+                .text_base()
+                .line_height(BASE_LINE_HEIGHT)
+                .font_semibold()
+                .child(heading)
+        });
+        let last = rows.len() - 1;
         let rows = rows
             .iter()
-            .map(|&row| self.row(row, cx))
+            .enumerate()
+            .map(|(at, &row)| {
+                let divider = if at < last {
+                    Divider::Below
+                } else {
+                    Divider::Omitted
+                };
+                self.row(row, divider, cx)
+            })
             .collect::<Vec<_>>();
-        v_flex()
-            .gap(BODY_GAP)
-            .child(
-                div()
-                    .debug_selector(move || format!("settings-heading-{heading}"))
-                    .text_base()
-                    .line_height(BASE_LINE_HEIGHT)
-                    .font_semibold()
-                    .child(heading),
-            )
-            .children(rows)
+        v_flex().gap(BODY_GAP).children(heading).children(rows)
     }
 
     pub(super) fn content(&self, cx: &mut Context<Self>) -> Div {

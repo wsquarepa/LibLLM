@@ -455,9 +455,7 @@ async fn restoring_an_archived_point_asks_for_its_passkey_and_keeps_the_current_
     let shown = capture_feedback(cx);
     let (view, mut visual, archived) = open_with_an_archived_session_chain(cx);
     open_settings_at(&mut visual, Section::DataSecurity);
-    wait_until(&mut visual, |visual| {
-        listed_point_count(&view, visual) == Some(2)
-    });
+    show_listed_points(&view, &mut visual, 2);
 
     // The row's context menu offers Restore… last.
     let row =

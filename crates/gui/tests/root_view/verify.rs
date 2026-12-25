@@ -195,6 +195,7 @@ async fn check_with_its_passkey_replays_one_archived_chain_and_refuses_a_wrong_p
     let shown = capture_feedback(cx);
     let (view, mut visual, [base, diff, current]) = open_with_an_archived_chain(cx);
     open_settings_at(&mut visual, Section::DataSecurity);
+    show_listed_points(&view, &mut visual, 3);
     assert!(rendered(&mut visual, leak(check_with_passkey_selector(&base))).is_some());
     assert_eq!(
         rendered(&mut visual, leak(check_with_passkey_selector(&current))),

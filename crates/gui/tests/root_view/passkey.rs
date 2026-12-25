@@ -238,19 +238,16 @@ async fn a_passkey_change_worker_panic_shows_the_fatal_screen_and_releases_the_l
 }
 
 #[gpui::test]
-async fn an_unencrypted_directory_locks_change_passkey_with_the_reason(cx: &mut TestAppContext) {
+async fn an_unencrypted_directory_lists_no_passkey_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::DataSecurity);
+    assert!(!row_shown(&mut visual, Row::Passkey));
 
-    let reason = settings_modal(&view, &visual)
-        .read_with(&visual, |s, cx| s.locked_reason(Row::Passkey, cx));
-    assert_eq!(
-        reason.as_deref(),
-        Some("This data directory is not encrypted, so there is no passkey to change.")
-    );
-    click(&mut visual, OPEN_PASSKEY_DIALOG_SELECTOR);
-    assert!(view.read_with(&visual, |view, cx| view.passkey_dialog(cx).is_none()));
+    keys(&mut visual, filter_shortcut());
+    type_text(&mut visual, "passkey");
+
+    assert!(!row_shown(&mut visual, Row::Passkey));
 }
 
 #[gpui::test]

@@ -59,7 +59,7 @@ async fn the_point_list_has_a_heading_a_labelled_restore_and_buttons_of_one_widt
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = data_and_security_with_one_point(cx);
 
-    let heading = bounds_of(&mut visual, "settings-title-Backup points");
+    let heading = bounds_of(&mut visual, "settings-heading-Backup points");
     let [point] = &indexed_points_newest_first()[..] else {
         panic!("one point is taken");
     };

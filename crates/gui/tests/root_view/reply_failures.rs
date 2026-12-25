@@ -19,7 +19,9 @@ use adamantine_gui::copy_feedback::COPIED_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, answer_quit_signal};
 use adamantine_storage::db::Database;
-use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+};
 use gpui_component::Root;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -495,6 +497,40 @@ async fn a_failure_the_connection_settings_set_right_opens_them_from_its_line(
             .read_with(&visual, |settings, cx| settings.breadcrumb(cx));
         assert_eq!(shown, "Settings / Connection");
     }
+}
+
+#[gpui::test]
+async fn open_settings_is_an_icon_where_its_label_would_leave_the_reason_no_room(
+    cx: &mut TestAppContext,
+) {
+    const LEAST_WORDS: Pixels = px(100.);
+    let _data_dir = isolated_data_dir();
+    cx.executor().allow_parking();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    send_message(&view, &mut visual, "Anyone home?");
+
+    let widths = [WIDE, NARROWEST].map(|window| {
+        resize(&mut visual, window);
+        let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
+        let details = bounds_of(&mut visual, leak(format!("{CHAT_ERROR_SELECTOR}-details")));
+        assert!(
+            details.left() - reason.left() >= LEAST_WORDS,
+            "{window:?} {reason:?} {details:?}"
+        );
+        assert!(
+            spoken(&mut visual, "Button")
+                .iter()
+                .any(|(name, _)| name == "Open Settings"),
+            "{window:?}"
+        );
+        let settings = bounds_of(&mut visual, FAILURE_SETTINGS_SELECTOR);
+        let retry = bounds_of(&mut visual, RETRY_SELECTOR);
+        assert_eq!(settings.size.height, retry.size.height, "{window:?}");
+        settings.size.width
+    });
+
+    let [labelled, icon] = widths;
+    assert!(labelled > icon * 2., "{widths:?}");
 }
 
 #[gpui::test]

@@ -7,7 +7,8 @@ use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, Window, container_query, div, hsla,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
@@ -27,6 +28,7 @@ use super::{
     START_CHARACTER_SELECTOR, STOP_SELECTOR, Thought, TurnState, UNANSWERED_SELECTOR,
     WRITING_ACTIVITY_SELECTOR, WRITING_STATUS_SELECTOR, duration_label,
 };
+use crate::composer_chips::LABELLED_ROW_MIN_WIDTH;
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::startup::MIN_WINDOW_HEIGHT;
 use crate::theme::type_scale::{CONTEXT_STRIP_SIZE, HEADING_SIZE, SECONDARY_SIZE};
@@ -85,6 +87,7 @@ const HINT_WIDTH: Pixels = px(270.);
 const COMPOSER_GAP: Pixels = px(6.);
 
 const FAILURE_REPORT_TITLE: &str = "What went wrong";
+const OPEN_SETTINGS: &str = "Open Settings";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
 /// What the empty composer of a group says, where `@` chooses who replies.
@@ -770,7 +773,8 @@ impl ChatView {
     /// reply can be asked for: the one that failed, else the one the last message still waits
     /// for. While the reply on screen is not saved, its Save stands there instead: a new reply
     /// would take that one's place. To the left of that button is Open Settings, when what sets the
-    /// failure right is on the Connection page.
+    /// failure right is on the Connection page. A narrow line shows its icon alone, which leaves
+    /// room for the words.
     fn failure_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         let failure = self.open.failure.as_ref()?;
         let button = if self.is_draft_unsaved() {
@@ -800,17 +804,24 @@ impl ChatView {
         )
         .two_lines();
         let settings = failure.set_right_in_connection_settings.then(|| {
-            let open = Button::new(FAILURE_SETTINGS_SELECTOR)
-                .label("Open Settings")
-                .on_click(
-                    cx.listener(|_, _, _, cx| cx.emit(ChatViewEvent::OpenConnectionSettings)),
-                );
-            (FAILURE_SETTINGS_SELECTOR, open)
+            Button::new(FAILURE_SETTINGS_SELECTOR)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatViewEvent::OpenConnectionSettings)))
         });
-        Some(line_with_buttons(
-            reason,
-            settings.into_iter().chain(button),
-        ))
+        let line = container_query(move |line, _, _| {
+            let settings = settings.map(|button| {
+                let button = if line.width >= LABELLED_ROW_MIN_WIDTH {
+                    button.label(OPEN_SETTINGS)
+                } else {
+                    button
+                        .icon(IconName::Settings)
+                        .tooltip(OPEN_SETTINGS)
+                        .accessibility_label(OPEN_SETTINGS)
+                };
+                (FAILURE_SETTINGS_SELECTOR, button)
+            });
+            line_with_buttons(reason, settings.into_iter().chain(button)).w_full()
+        });
+        Some(div().h(FAILURE_HEIGHT).child(line))
     }
 
     fn status_line(&self, [writer, activity]: [String; 2], cx: &mut Context<Self>) -> Div {

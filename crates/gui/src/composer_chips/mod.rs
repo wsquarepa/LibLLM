@@ -89,8 +89,9 @@ const SECOND_LINE_HEIGHT: Pixels = px(16.);
 const TEXT_LINES_GAP: Pixels = px(1.);
 const MENU_PORTRAIT_WIDTH: Pixels = px(24.);
 /// The narrowest row whose chips show their labels, which has room for the app's own names, such as
-/// "Default" and "Assistant". In a narrower one every chip shows just its icon.
-const LABELLED_ROW_MIN_WIDTH: Pixels = px(360.);
+/// "Default" and "Assistant". In a narrower one every chip shows just its icon, as does Open
+/// Settings in the failure line over the composer.
+pub(crate) const LABELLED_ROW_MIN_WIDTH: Pixels = px(360.);
 const CHIP_HEIGHT: Pixels = px(28.);
 const CHIP_RADIUS: Pixels = px(8.);
 const CHIP_PADDING_X: Pixels = px(3.);

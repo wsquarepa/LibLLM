@@ -14,9 +14,10 @@ use adamantine_gui::chat_view::{
     CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
     NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR,
     STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
-    attachment_chip_size_selector, author_selector, body_selector, display_rules_badge_selector,
-    drawer_name_selector, drawer_row_selector, edit_selector, header_portrait_selector,
-    message_selector, shown_actions_selector, thumbnail_selector,
+    attachment_chip_size_selector, author_selector, body_selector, covered_name_selector,
+    display_rules_badge_selector, drawer_name_selector, drawer_row_selector, edit_selector,
+    header_portrait_selector, message_selector, shown_actions_selector, thumbnail_selector,
+    timestamp_selector, uncovered_time_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -268,6 +269,42 @@ async fn the_display_rules_icon_sits_on_the_names_line_and_makes_the_header_no_h
             (icon.center().y - name.center().y).abs() <= px(0.5),
             "{window:?} {icon:?} {name:?}"
         );
+    }
+}
+
+#[gpui::test]
+async fn the_shown_pill_half_covers_neither_the_name_nor_the_time(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_chat_with(cx, "http://127.0.0.1:9/v1", &[LONG_NAME], &[]);
+    let header = |visual: &mut VisualTestContext| {
+        [author_selector(3), timestamp_selector(3), body_selector(3)]
+            .map(|selector| bounds_of(visual, leak(selector)))
+    };
+    for window in [NARROWEST, WIDE] {
+        resize(&mut visual, window);
+        hover(&mut visual, COMPOSER_SELECTOR);
+        let before = header(&mut visual);
+        assert_eq!(rendered(&mut visual, leak(covered_name_selector(3))), None);
+
+        hover(&mut visual, leak(message_selector(3)));
+        draw_again(&mut visual);
+
+        assert_eq!(header(&mut visual), before, "{window:?}: nothing moves");
+        let pill = bounds_of(&mut visual, leak(shown_actions_selector(3)));
+        let [name, time, _] = before;
+        let cut = rendered(&mut visual, leak(covered_name_selector(3)));
+        assert_eq!(cut.is_some(), pill.intersects(&name), "{window:?} {pill:?}");
+        if let Some(cut) = cut {
+            assert!(cut.right() <= pill.left(), "{window:?} {cut:?} {pill:?}");
+        }
+        let time_seen = rendered(&mut visual, leak(uncovered_time_selector(3))).is_some();
+        assert_eq!(time_seen, !pill.intersects(&time), "{window:?} {pill:?}");
+        if window == NARROWEST {
+            assert!(
+                cut.is_some(),
+                "the pill reaches the name: {pill:?} {name:?}"
+            );
+        }
     }
 }
 

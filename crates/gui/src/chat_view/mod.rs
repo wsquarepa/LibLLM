@@ -271,6 +271,18 @@ pub fn author_selector(index: usize) -> String {
     format!("chat-message-{index}-author")
 }
 
+/// Names the time in the header of message row `index` while the action pill leaves it to be
+/// seen.
+pub fn uncovered_time_selector(index: usize) -> String {
+    format!("chat-message-{index}-uncovered-time")
+}
+
+/// Names the shortened name that stands in for an author's while the action pill of row `index`
+/// reaches it.
+pub fn covered_name_selector(index: usize) -> String {
+    format!("chat-message-{index}-covered-name")
+}
+
 pub fn timestamp_selector(index: usize) -> String {
     format!("chat-message-{index}-timestamp")
 }
@@ -793,6 +805,8 @@ struct Row {
     /// The chip of each file.
     files: Vec<FocusHandle>,
     body: RowBody,
+    /// What the action pill would lie over in its header.
+    covered: message_row::Covered,
 }
 
 impl Row {
@@ -802,6 +816,7 @@ impl Row {
             portrait: cx.focus_handle().tab_stop(true),
             files: Vec::new(),
             body: RowBody::new(cx),
+            covered: message_row::Covered::default(),
         }
     }
 }

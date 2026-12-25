@@ -351,7 +351,7 @@ impl ChatView {
     }
 
     /// Whether row `index` is open in the row editor.
-    fn is_editing_row(&self, index: usize) -> bool {
+    pub(super) fn is_editing_row(&self, index: usize) -> bool {
         self.message_node(index).is_some_and(|node_id| {
             self.open
                 .editing

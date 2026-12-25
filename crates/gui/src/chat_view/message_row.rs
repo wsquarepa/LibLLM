@@ -1,10 +1,13 @@
 //! Stored message rows and the streaming reply in the chat pane.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use adamantine_app::message_header::{role_name, sent_label};
 use adamantine_core::config::ChatWidth;
 use adamantine_core::session::{Role, now_iso8601};
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, Bounds, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
     Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -22,10 +25,10 @@ use super::summary_row::UNSENT_OPACITY;
 use super::{
     ChatMessage, ChatView, DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR,
     DRAFT_REASONING_TOGGLE_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, Editing, MessageHeader,
-    UNSAVED_DRAFT_SELECTOR, author_selector, body_selector, display_rules_badge_selector,
-    header_portrait_selector, message_selector, raw_selector, reasoning_body_selector,
-    reasoning_toggle_selector, thought_brain_selector, thought_chevron_selector,
-    timestamp_selector,
+    UNSAVED_DRAFT_SELECTOR, author_selector, body_selector, covered_name_selector,
+    display_rules_badge_selector, header_portrait_selector, message_selector, raw_selector,
+    reasoning_body_selector, reasoning_toggle_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector, uncovered_time_selector,
 };
 use crate::markdown::read_only_markdown;
 use crate::portrait::{MonogramText, rounded_portrait};
@@ -168,6 +171,42 @@ fn users_indent() -> Pixels {
     PORTRAIT_WIDTH + PORTRAIT_GAP
 }
 
+/// What the shown action pill lies over in a row's header, as the row was last laid out. The pill
+/// floats over the header, so what it would half cover gives way to it and nothing moves: the time
+/// is not drawn, and the name ends before the pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Covered {
+    /// The width left to the name, where the pill reaches it.
+    name_room: Option<Pixels>,
+    time: bool,
+}
+
+impl Covered {
+    /// `mirrored` for the user's row, whose header ends at the right and has its pill at the left.
+    fn of(
+        name: Bounds<Pixels>,
+        time: Bounds<Pixels>,
+        pill: Bounds<Pixels>,
+        mirrored: bool,
+    ) -> Self {
+        let name_room = name.intersects(&pill).then(|| {
+            let room = if mirrored {
+                name.right() - pill.right()
+            } else {
+                pill.left() - name.left()
+            };
+            (room - HEADER_GAP).max(px(0.))
+        });
+        Self {
+            name_room,
+            time: time.intersects(&pill),
+        }
+    }
+}
+
+/// Where a header's name and time were last laid out.
+type HeaderPlaces = Rc<Cell<Option<[Bounds<Pixels>; 2]>>>;
+
 /// The name with the timestamp beside it, then the display rules `badge` and the chips of the
 /// message's files. What does not fit beside the name goes under it. The user's own header is the
 /// mirror image, ending at the right.
@@ -177,6 +216,8 @@ fn header_line(
     header: MessageHeader,
     badge: Option<gpui::Stateful<Div>>,
     chips: Option<Div>,
+    covered: Covered,
+    places: HeaderPlaces,
     cx: &App,
 ) -> Div {
     let MessageHeader {
@@ -189,6 +230,11 @@ fn header_line(
     let mirrored = |line: Div| line.when(users, |line| line.flex_row_reverse());
     let indent = if users { users_indent() } else { px(0.) };
     h_flex()
+        .on_children_prepainted(move |bounds, _, _| {
+            if let [name, time, ..] = bounds[..] {
+                places.set(Some([name, time]));
+            }
+        })
         .flex_wrap()
         .items_baseline()
         .gap_x(HEADER_GAP)
@@ -197,14 +243,34 @@ fn header_line(
         .map(mirrored)
         .child(
             div()
+                .relative()
                 .max_w_full()
-                .line_clamp(NAME_LINES)
-                .text_ellipsis()
+                .min_w_0()
                 .debug_selector(|| author_selector(index))
                 .text_size(cx.theme().font_size)
                 .font_semibold()
                 .when_some(name_colour, |name, colour| name.text_color(colour))
-                .child(name),
+                // The whole name stays laid out under its shortened form, so that the header
+                // keeps its size.
+                .child(
+                    div()
+                        .line_clamp(NAME_LINES)
+                        .text_ellipsis()
+                        .when(covered.name_room.is_some(), |whole| whole.opacity(0.))
+                        .child(name.clone()),
+                )
+                .when_some(covered.name_room, |header, room| {
+                    header.child(
+                        div()
+                            .debug_selector(|| covered_name_selector(index))
+                            .absolute()
+                            .top_0()
+                            .map(|cut| if users { cut.right_0() } else { cut.left_0() })
+                            .w(room)
+                            .truncate()
+                            .child(name),
+                    )
+                }),
         )
         .child(
             div()
@@ -214,7 +280,17 @@ fn header_line(
                 .text_color(cx.theme().muted_foreground)
                 // A reply has no time before it has ended, and keeps the room of one.
                 .when(sent_at.is_none(), Styled::invisible)
-                .child(sent_at.unwrap_or_else(|| sent_label(&now_iso8601()))),
+                .child(
+                    div()
+                        .map(|time| {
+                            if covered.time {
+                                time.opacity(0.)
+                            } else {
+                                time.debug_selector(|| uncovered_time_selector(index))
+                            }
+                        })
+                        .child(sent_at.unwrap_or_else(|| sent_label(&now_iso8601()))),
+                ),
         )
         .when(badge.is_some() || chips.is_some(), |line| {
             line.child(
@@ -377,6 +453,7 @@ impl ChatView {
         selector: String,
         parts: Vec<AnyElement>,
         pill: Option<Div>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let label = self.row_label(index, cx);
@@ -396,6 +473,12 @@ impl ChatView {
             _ if file_row => Some(Self::file_row_heading(cx)),
             _ => None,
         };
+        let mirrored = role == Role::User;
+        let measured = self.open.rows[index].covered;
+        let pill_shown = self.is_editing_row(index) || self.shows_actions(index, window, cx);
+        let places = HeaderPlaces::default();
+        // Only a header can be half covered, and only by a pill.
+        let watched = (header.is_some() && pill.is_some()).then(|| places.clone());
         let head = match header {
             Some(header) => Some(header_line(
                 index,
@@ -403,11 +486,16 @@ impl ChatView {
                 header,
                 self.display_rules_badge(index, cx),
                 chips,
+                if pill_shown {
+                    measured
+                } else {
+                    Covered::default()
+                },
+                places,
                 cx,
             )),
             None => heading,
         };
-        let mirrored = role == Role::User;
         let node = message.and_then(|message| message.node_id);
         let edited = node.is_some() && node == self.edited_node();
         let pill = pill.map(|pill| {
@@ -461,6 +549,27 @@ impl ChatView {
             })
             .child(
                 v_flex()
+                    .when_some(watched, |column, places| {
+                        let view = cx.entity().downgrade();
+                        column.on_children_prepainted(move |bounds, window, cx| {
+                            // The head, then the pill over it.
+                            let (Some([name, time]), [_, pill, ..]) = (places.get(), &bounds[..])
+                            else {
+                                return;
+                            };
+                            let covered = Covered::of(name, time, *pill, mirrored);
+                            if covered != measured {
+                                let view = view.clone();
+                                window.defer(cx, move |_, cx| {
+                                    // A chat view that is gone has no row to draw again.
+                                    view.update(cx, |view, cx| {
+                                        view.set_covered(index, covered, cx)
+                                    })
+                                    .ok();
+                                });
+                            }
+                        })
+                    })
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -476,6 +585,15 @@ impl ChatView {
                             .children(parts),
                     ),
             )
+    }
+
+    fn set_covered(&mut self, index: usize, covered: Covered, cx: &mut Context<Self>) {
+        if let Some(row) = self.open.rows.get_mut(index)
+            && row.covered != covered
+        {
+            row.covered = covered;
+            cx.notify();
+        }
     }
 
     fn display_rules_badge(&self, index: usize, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
@@ -580,6 +698,7 @@ impl ChatView {
             message_selector(index),
             parts,
             self.action_pill(index, window, cx),
+            window,
             cx,
         );
         self.with_message_keys(row, index, window, cx)
@@ -681,6 +800,7 @@ impl ChatView {
             DRAFT_SELECTOR.to_owned(),
             parts,
             self.action_pill(index, window, cx),
+            window,
             cx,
         );
         Some(self.with_message_keys(row, index, window, cx))
@@ -700,5 +820,28 @@ mod tests {
         for mut part in slots.into_iter().chain([text_box()]) {
             assert_eq!(part.style().text.text_align, None);
         }
+    }
+
+    #[test]
+    fn a_name_the_pill_reaches_is_left_the_width_up_to_the_pill_on_either_side() {
+        let bounds = |x: f32, width: f32| {
+            Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(width), px(20.)))
+        };
+        // A reply's header starts at the left and its pill ends at the right.
+        let reply = Covered::of(
+            bounds(0., 150.),
+            bounds(158., 40.),
+            bounds(100., 100.),
+            false,
+        );
+        assert_eq!(reply.name_room, Some(px(100.) - HEADER_GAP));
+        assert!(reply.time);
+        // The user's is the mirror image.
+        let users = Covered::of(bounds(50., 150.), bounds(2., 40.), bounds(0., 100.), true);
+        assert_eq!(users.name_room, Some(px(100.) - HEADER_GAP));
+        assert!(users.time);
+
+        let short = Covered::of(bounds(0., 30.), bounds(38., 40.), bounds(100., 100.), false);
+        assert_eq!(short, Covered::default());
     }
 }

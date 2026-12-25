@@ -3530,6 +3530,21 @@ pub(crate) fn fill_of(visual: &mut VisualTestContext, area: Bounds<Pixels>) -> O
     })
 }
 
+/// Whether a portrait in `selector` is filled in, as initials are, in the frame drawn last:
+/// neither the empty tile nor a picture paints a 2:3 fill.
+pub(crate) fn shows_initials(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    let area = bounds_of(visual, selector);
+    visual.update(|window, _| {
+        let area = area.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            let size = quad.bounds.size;
+            area.union(&quad.bounds) == area
+                && size.height.as_f32() == size.width.as_f32() * 1.5
+                && !quad.background.is_transparent()
+        })
+    })
+}
+
 /// Stores a sampling preset with the built-in parameters and this temperature.
 pub(crate) fn store_preset(db: &Database, name: &str, temperature: f64) -> Uuid {
     let params = SamplingParams {

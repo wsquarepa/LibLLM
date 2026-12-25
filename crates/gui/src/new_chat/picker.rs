@@ -263,10 +263,6 @@ impl CardPicker {
         card.id.is_some() && card.id == self.default
     }
 
-    fn picture_of(&self, card: &LibraryEntry<CardId>) -> Option<Arc<Image>> {
-        self.grid.picture(card.id.as_ref()?).cloned()
-    }
-
     /// Why a card that cannot be read is refused.
     fn refusal(&self, problem: &str) -> SharedString {
         format!("{} cannot be read: {problem}", self.words.this_card).into()
@@ -310,15 +306,13 @@ impl CardPicker {
                 .into_any_element(),
             );
             if let Some(message) = &text.first_message {
-                let picture = self.picture_of(card);
+                let face = self.grid.face(card);
                 contents.push(detail_panel::divider(cx).into_any_element());
                 contents.push(section_label("First message", cx).into_any_element());
                 contents.push(
-                    detail_panel::first_message(
-                        &card.name, picture, message, &code_copy, window, cx,
-                    )
-                    .debug_selector(|| WIZARD_FIRST_MESSAGE_SELECTOR.to_owned())
-                    .into_any_element(),
+                    detail_panel::first_message(&card.name, face, message, &code_copy, window, cx)
+                        .debug_selector(|| WIZARD_FIRST_MESSAGE_SELECTOR.to_owned())
+                        .into_any_element(),
                 );
             }
         }

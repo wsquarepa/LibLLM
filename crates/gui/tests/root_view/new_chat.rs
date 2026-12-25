@@ -1902,6 +1902,31 @@ async fn an_unreadable_card_that_an_import_replaced_can_be_chosen(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn the_first_message_shows_no_initials_while_the_picture_is_read(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, _) = wizard_startup();
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let ada = character_id(ADA_NAME);
+    stored_database()
+        .set_character_picture(&ada, ADA_PICTURE)
+        .expect("the picture is stored");
+    press_new_chat_button(&mut visual);
+    allow_library_reads(&visual);
+    click_without_running_tasks(&mut visual, START_CHARACTER_SELECTOR);
+
+    // The first frame asks for the picture, which a later task brings.
+    wait_until_ticking(&mut visual, |visual, _| {
+        rendered(visual, WIZARD_FIRST_MESSAGE_SELECTOR).is_some()
+    });
+
+    let portrait = PortraitId::Character(ada);
+    assert_eq!(wizard_picture(&view, &visual, &portrait), None);
+    assert!(!shows_initials(&mut visual, WIZARD_FIRST_MESSAGE_SELECTOR));
+    settle_stored_work(&mut visual);
+    assert!(wizard_picture(&view, &visual, &portrait).is_some());
+}
+
+#[gpui::test]
 async fn a_character_replaced_by_an_import_shows_its_new_picture_in_the_library_and_the_wizard(
     cx: &mut TestAppContext,
 ) {

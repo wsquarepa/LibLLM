@@ -1487,21 +1487,6 @@ fn pictured_persona_startup() -> Startup {
     launch::acquire(&Target::explicit(&dir))
 }
 
-/// Whether the portrait on `card` is filled in, as initials are: neither the empty tile nor a
-/// picture paints a 2:3 fill.
-fn card_shows_initials(visual: &mut VisualTestContext, card: &'static str) -> bool {
-    draw_again(visual);
-    let card = scaled(visual, card);
-    visual.update(|window, _| {
-        window.painted_quads().into_iter().any(|quad| {
-            let size = quad.bounds.size;
-            card.union(&quad.bounds) == card
-                && size.height.as_f32() == size.width.as_f32() * 1.5
-                && !quad.background.is_transparent()
-        })
-    })
-}
-
 #[gpui::test]
 async fn a_card_shows_no_initials_while_its_picture_is_read(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -1511,8 +1496,8 @@ async fn a_card_shows_no_initials_while_its_picture_is_read(cx: &mut TestAppCont
 
     click_unsettled(&mut visual, leak(rail_selector(Kind::Persona)));
 
-    assert!(card_shows_initials(&mut visual, ida), "it has no picture");
-    assert!(!card_shows_initials(&mut visual, grace));
+    assert!(shows_initials(&mut visual, ida), "it has no picture");
+    assert!(!shows_initials(&mut visual, grace));
     drop(held);
     settle_stored_work(&mut visual);
     assert!(library_picture(&view, &visual, Kind::Persona, "Grace").is_some());
@@ -1534,7 +1519,7 @@ async fn a_card_whose_picture_cannot_be_read_ends_in_its_initials(cx: &mut TestA
     drop(held);
     settle_stored_work(&mut visual);
 
-    assert!(card_shows_initials(&mut visual, grace));
+    assert!(shows_initials(&mut visual, grace));
 }
 
 /// An edit begun outside the Library ends in a list that does not scroll to the card it selects.

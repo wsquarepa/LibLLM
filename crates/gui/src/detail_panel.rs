@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Image, Pixels, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Pixels, SharedString, Window,
+    div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use crate::code_block_header::CodeBlockHeader;
 use crate::copy_feedback::{Confirmation, confirm};
 use crate::markdown::read_only_markdown;
-use crate::portrait::{Face, MonogramText, face_tile, rounded_portrait};
+use crate::portrait::{Face, face_tile};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
@@ -234,10 +234,10 @@ pub(crate) fn divider(cx: &App) -> Div {
         .bg(cx.theme().border)
 }
 
-/// A first message beside the small picture of who says it.
+/// A first message beside `face`, the small portrait of who says it.
 pub(crate) fn first_message(
     name: &str,
-    picture: Option<Arc<Image>>,
+    face: Face,
     message: &Entity<TextViewState>,
     code_copy: &CodeCopy,
     window: &Window,
@@ -246,12 +246,12 @@ pub(crate) fn first_message(
     h_flex()
         .items_start()
         .gap(MESSAGE_GAP)
-        .child(rounded_portrait(
+        .child(face_tile(
             name,
-            picture,
+            face,
             SMALL_PICTURE_WIDTH,
             SMALL_PICTURE_RADIUS,
-            MonogramText::scaled(SMALL_PICTURE_WIDTH),
+            cx,
         ))
         .child(
             div()

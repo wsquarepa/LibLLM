@@ -414,6 +414,31 @@ async fn the_menu_of_a_text_field_lies_over_the_dialog_the_field_is_in(cx: &mut 
     }
 }
 
+/// The toolkit binds Shift+Insert too, and a menu names the key bound last.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn the_menu_of_a_text_field_names_ctrl_v_and_shift_insert_pastes_too(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    press(&mut visual, filter_shortcut());
+    paste_into_focus(&mut visual, "engine");
+    press(&mut visual, "shift-insert");
+    assert_eq!(
+        focused_field(&mut visual),
+        Some(("engineengine".to_owned(), String::new()))
+    );
+
+    press(&mut visual, "ctrl-a");
+    right_click(&mut visual, LIBRARY_FILTER_SELECTOR);
+    for key in ["ctrl-x", "ctrl-c", "ctrl-v", "ctrl-a"] {
+        let named = rendered(&mut visual, leak(format!("kbd:{key}")));
+        assert!(named.is_some(), "{key}");
+    }
+}
+
 /// Opens one modal, or one over another, from the sidebar row that has the focus.
 struct Opened {
     name: &'static str,

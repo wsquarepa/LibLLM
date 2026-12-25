@@ -2,7 +2,7 @@
 
 use gpui::{App, KeyBinding, KeystrokeEvent, Modifiers, NoAction, Window, actions};
 use gpui_component::WindowExt as _;
-use gpui_component::input::{AnyInputState, Delete, Escape};
+use gpui_component::input::{AnyInputState, Delete, Escape, Paste};
 
 use crate::app_view::{
     ATTACH_FILES_KEYS, AttachFiles, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
@@ -17,6 +17,8 @@ use crate::new_chat::NextStep;
 use crate::settings_modal::{FocusSearch, LeavePasskeyForm};
 
 pub(crate) const APP_CONTEXT: &str = "AppView";
+/// The toolkit's own context of a text field.
+const TEXT_FIELD_CONTEXT: &str = "Input";
 pub(crate) const SETTINGS_CONTEXT: &str = "Settings";
 pub(crate) const SETTINGS_RAIL_CONTEXT: &str = "SettingsRail";
 pub(crate) const SETTINGS_PASSKEY_CONTEXT: &str = "SettingsPasskeyForm";
@@ -247,9 +249,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextItem, Some(RADIO_CONTEXT)),
         KeyBinding::new("right", NextItem, Some(RADIO_CONTEXT)),
     ]);
-    // Only macOS shows the app menu that Quit is in.
     if cfg!(target_os = "macos") {
+        // Only macOS shows the app menu that Quit is in.
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    } else {
+        // The toolkit binds this key and then Shift+Insert, and a menu names the one bound last.
+        cx.bind_keys([KeyBinding::new("ctrl-v", Paste, Some(TEXT_FIELD_CONTEXT))]);
     }
     bind_new_chat_keys(cx);
     cx.intercept_keystrokes(delete_when_nothing_is_selected)

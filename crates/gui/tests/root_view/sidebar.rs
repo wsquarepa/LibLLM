@@ -50,6 +50,13 @@ fn stored_name(id: &str) -> String {
         .name
 }
 
+/// The last message the first row shows.
+fn first_preview(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
+    view.read_with(visual, |view, cx| {
+        view.sidebar().read(cx).sessions()[0].preview.clone()
+    })
+}
+
 fn double_click_row(visual: &mut VisualTestContext, id: &str) {
     double_click(visual, leak(row_selector(id)));
 }
@@ -384,10 +391,40 @@ async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) 
 
     send_message(&view, &mut visual, "Hello");
 
-    let preview = view.read_with(&visual, |view, cx| {
-        view.sidebar().read(cx).sessions()[0].preview.clone()
+    assert_eq!(first_preview(&view, &visual).as_deref(), Some("ok"));
+}
+
+#[gpui::test]
+async fn a_groups_row_previews_each_message_as_it_is_stored(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &[],
+        None,
+    );
+
+    send(&mut visual, "Hello");
+    wait_until(&mut visual, |visual| {
+        first_preview(&view, visual).as_deref() == Some("You: Hello")
     });
-    assert_eq!(preview.as_deref(), Some("ok"));
+    assert!(is_generating(&view, &visual));
+
+    replies.release();
+    wait_until(&mut visual, |visual| {
+        first_preview(&view, visual) == Some(format!("{ADA}: A1"))
+    });
+    assert!(is_generating(&view, &visual), "{BOB} has yet to reply");
+
+    replies.release();
+    wait_until(&mut visual, |visual| !is_generating(&view, visual));
+    settle_stored_work(&mut visual);
+    assert_eq!(first_preview(&view, &visual), Some(format!("{BOB}: B1")));
+    assert!(is_idle(&view, &mut visual));
 }
 
 #[gpui::test]

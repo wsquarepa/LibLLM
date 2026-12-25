@@ -2,8 +2,9 @@
 //! the session's chips in its footer and the next prompt's token count under it.
 //!
 //! The view owns what it shows and talks to the application crate's chat operations itself. It
-//! reports [`ChatViewEvent::Settled`] when a generation has ended so the owner can reload the
-//! stored session and hand it back through [`ChatView::show`].
+//! reports [`ChatViewEvent::Stored`] as a generation goes on, so the owner can list what is stored,
+//! and [`ChatViewEvent::Settled`] when it has ended, so the owner can reload the stored session and
+//! hand it back through [`ChatView::show`].
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -478,6 +479,9 @@ pub enum ChatViewEvent {
     /// A message was submitted with no session open. The owner creates one and submits the
     /// composer again once it is shown.
     StartSession,
+    /// The turn that runs stored a message or a reply. The owner lists the sessions again, and the
+    /// chat keeps showing the messages of the turn.
+    Stored,
     /// A generation ended: the reply, the partial reply or only the user message is stored.
     Settled,
     /// The user saved an edit made in its row, or a reply that could not be stored. The owner

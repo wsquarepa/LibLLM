@@ -126,6 +126,7 @@ impl ChatView {
                 if let Some(running) = self.open.turn.running_mut() {
                     running.posted = true;
                 }
+                cx.emit(ChatViewEvent::Stored);
                 cx.notify();
             }
             TurnEvent::Condensing => {
@@ -228,6 +229,7 @@ impl ChatView {
                 attachments: Vec::new(),
             });
         }
+        cx.emit(ChatViewEvent::Stored);
         cx.notify();
     }
 

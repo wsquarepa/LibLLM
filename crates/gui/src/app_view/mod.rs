@@ -381,6 +381,7 @@ impl AppView {
             window,
             |view, _, event: &ChatViewEvent, window, cx| match *event {
                 ChatViewEvent::StartSession => view.create_session_for_draft(cx),
+                ChatViewEvent::Stored => view.relist_sessions(cx),
                 ChatViewEvent::Settled | ChatViewEvent::Condensed => view.refresh_open_session(cx),
                 ChatViewEvent::Save(ref save) => view.save(save.clone(), cx),
                 ChatViewEvent::SwitchBranch { node_id, direction } => {

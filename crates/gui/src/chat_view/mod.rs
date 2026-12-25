@@ -87,7 +87,7 @@ use self::unsent::{AtRisk, Unsent};
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::markdown::prepare;
+use crate::markdown::{prepare, without_trailing_line_endings};
 use crate::panes::CHAT_SELECTOR;
 use crate::row_menu::RowMenu;
 use crate::sidebar::message_hits::UnopenedHit;
@@ -2372,10 +2372,9 @@ impl ChatView {
         }
         if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
             let shown = draft.show(session.as_ref(), &self.display);
-            let text = if shown.text.is_empty() {
-                WAITING_FOR_REPLY
-            } else {
-                &shown.text
+            let text = match without_trailing_line_endings(&shown.text) {
+                "" => WAITING_FOR_REPLY,
+                text => text,
             };
             row.body.show(text, cx);
             draft.shown = Some(shown);

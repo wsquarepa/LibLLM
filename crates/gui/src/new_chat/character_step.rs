@@ -11,10 +11,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::{Disableable as _, v_flex};
 
 use super::picker::{CardPicker, PickerWords};
-use super::{
-    NewChatWizard, Step, WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR,
-    WIZARD_WITHOUT_CHARACTER_SELECTOR, WizardEvent,
-};
+use super::{NewChatWizard, Step, WIZARD_CREATE_SELECTOR, WIZARD_IMPORT_SELECTOR, WizardEvent};
 use crate::cast::{Cast, CastMember};
 use crate::dialog_controls::{labelled_button, tab_stop_focus};
 use crate::library::{CardKind, portrait_entries};
@@ -34,9 +31,8 @@ pub(super) struct CharacterStep {
     pub(super) picker: Entity<CardPicker>,
     /// The chosen characters. The filter can hide them without dropping them.
     pub(super) cast: Cast,
-    /// The focus of "Start without a character", which the step starts on while no character is
-    /// stored.
-    pub(super) without_character: FocusHandle,
+    /// The focus of the first way on, which the step starts on while no character is stored.
+    pub(super) first_way_on: FocusHandle,
     _picked: Subscription,
 }
 
@@ -47,7 +43,7 @@ impl CharacterStep {
         Self {
             picker,
             cast: Cast::default(),
-            without_character: tab_stop_focus(cx),
+            first_way_on: tab_stop_focus(cx),
             _picked: picked,
         }
     }
@@ -142,21 +138,14 @@ impl NewChatWizard {
             v_flex()
                 .w(WAYS_ON_WIDTH)
                 .gap(WAYS_ON_GAP)
-                .child(
-                    way_on(
-                        WIZARD_WITHOUT_CHARACTER_SELECTOR,
-                        "Start without a character",
-                        || WizardEvent::StartWithoutCharacter,
-                    )
-                    .track_focus(&self.character.without_character)
-                    .primary(),
-                )
                 .child(tooltipped(
                     format!("{WIZARD_IMPORT_SELECTOR}-off"),
                     wait.clone(),
                     way_on(WIZARD_IMPORT_SELECTOR, "Import a character…", || {
                         WizardEvent::ImportCharacter
                     })
+                    .track_focus(&self.character.first_way_on)
+                    .primary()
                     .disabled(wait.is_some()),
                 ))
                 .child(way_on(

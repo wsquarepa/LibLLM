@@ -25,9 +25,8 @@ use adamantine_gui::new_chat::{
     WIZARD_CLOSE_SELECTOR, WIZARD_CREATE_SELECTOR, WIZARD_DETAIL_SELECTOR, WIZARD_ERROR_SELECTOR,
     WIZARD_FILTER_SELECTOR, WIZARD_FIRST_MESSAGE_SELECTOR, WIZARD_FOOTER_SELECTOR,
     WIZARD_HEADER_SELECTOR, WIZARD_IMPORT_SELECTOR, WIZARD_NEW_PRESET_SELECTOR,
-    WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR,
-    WIZARD_WITHOUT_CHARACTER_SELECTOR, new_chat_card_selector, new_chat_persona_selector,
-    new_chat_preset_selector,
+    WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR, WIZARD_SUMMARY_SELECTOR, new_chat_card_selector,
+    new_chat_persona_selector, new_chat_preset_selector,
 };
 use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::portrait_card::PICKED_BADGE_SELECTOR;
@@ -1459,7 +1458,7 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
 }
 
 #[gpui::test]
-async fn cancelling_create_returns_to_starting_without_a_character(cx: &mut TestAppContext) {
+async fn cancelling_create_returns_to_the_ways_on(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_wizard(&view, &mut visual);
@@ -1470,9 +1469,12 @@ async fn cancelling_create_returns_to_starting_without_a_character(cx: &mut Test
     assert!(library_closed(&view, &visual));
     activate_focused(&mut visual);
 
-    wait_until(&mut visual, |visual| !wizard_is_open(&view, visual));
-    assert!(composer_focused(&view, &mut visual));
-    assert!(stored_sessions().is_empty());
+    assert!(
+        visual.did_prompt_for_paths(),
+        "the focus is back on the first way on"
+    );
+    visual.simulate_path_prompt_response(|_| None);
+    assert!(wizard_is_open(&view, &visual));
 }
 
 /// Opens the Library at the cards of `kind` over the wizard's last step, whose "New preset" leads
@@ -1896,25 +1898,24 @@ async fn the_ways_on_without_a_character_are_one_aligned_column_at_every_window_
         let dialog = bounds_of(&mut visual, NEW_CHAT_WIZARD_SELECTOR);
         let header = bounds_of(&mut visual, WIZARD_HEADER_SELECTOR);
         let footer = bounds_of(&mut visual, WIZARD_FOOTER_SELECTOR);
-        let [without, import, create] = [
-            WIZARD_WITHOUT_CHARACTER_SELECTOR,
-            WIZARD_IMPORT_SELECTOR,
-            WIZARD_CREATE_SELECTOR,
-        ]
-        .map(|selector| bounds_of(&mut visual, selector));
+        let [import, create] = [WIZARD_IMPORT_SELECTOR, WIZARD_CREATE_SELECTOR]
+            .map(|selector| bounds_of(&mut visual, selector));
 
-        assert!(without.top() > header.bottom() && create.bottom() < footer.top());
+        assert!(import.top() > header.bottom() && create.bottom() < footer.top());
         assert_eq!(rendered(&mut visual, WIZARD_NEXT_SELECTOR), None);
         assert_eq!(rendered(&mut visual, WIZARD_SUMMARY_SELECTOR), None);
         assert_eq!(footer.size.height, px(57.), "the bar keeps its height");
-        assert_eq!(
-            import.top() - without.bottom(),
-            create.top() - import.bottom()
-        );
-        for choice in [without, import, create] {
-            assert_eq!(choice.size, without.size);
+        assert_eq!(create.size, import.size);
+        for choice in [import, create] {
             assert_eq!(choice.center().x, dialog.center().x);
         }
-        assert!(without.left() > dialog.left());
+        assert!(import.left() > dialog.left());
     }
+
+    activate_focused(&mut visual);
+    assert!(
+        visual.did_prompt_for_paths(),
+        "the step starts on the first way on"
+    );
+    visual.simulate_path_prompt_response(|_| None);
 }

@@ -53,7 +53,6 @@ pub const WIZARD_FILTER_SELECTOR: &str = "new-chat-filter";
 pub const WIZARD_DETAIL_SELECTOR: &str = "new-chat-detail";
 pub const WIZARD_ERROR_SELECTOR: &str = "new-chat-error";
 /// The ways on from a Library without characters.
-pub const WIZARD_WITHOUT_CHARACTER_SELECTOR: &str = "new-chat-without-character";
 pub const WIZARD_IMPORT_SELECTOR: &str = "new-chat-import";
 pub const WIZARD_CREATE_SELECTOR: &str = "new-chat-create";
 pub const WIZARD_SUMMARY_SELECTOR: &str = "new-chat-summary";
@@ -120,8 +119,6 @@ pub(crate) enum ChosenCast {
 }
 
 pub(crate) enum WizardEvent {
-    /// Answered by closing the wizard and returning to the start screen.
-    StartWithoutCharacter,
     /// Answered, as [`Self::CreateCharacter`] is, by [`NewChatWizard::list_cards`].
     ImportCharacter,
     CreateCharacter,
@@ -394,9 +391,7 @@ impl NewChatWizard {
     /// The control the current step starts on.
     pub(crate) fn step_focus(&self, cx: &App) -> FocusHandle {
         match self.step {
-            Step::Character if self.has_no_characters(cx) => {
-                self.character.without_character.clone()
-            }
+            Step::Character if self.has_no_characters(cx) => self.character.first_way_on.clone(),
             Step::Character => self.character.picker.read(cx).filter_focus(cx),
             Step::Persona => self.persona.picker.read(cx).filter_focus(cx),
             Step::Finalize => self.finalize_focus(cx),

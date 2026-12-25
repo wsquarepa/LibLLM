@@ -145,9 +145,6 @@ impl AppView {
                         view.create_chosen_chat(&wizard, chosen.clone(), window, cx);
                     });
                 }
-                WizardEvent::StartWithoutCharacter => {
-                    view.close_new_chat(wizard, window, cx);
-                }
                 WizardEvent::ImportCharacter => view.choose_import_files(None, window, cx),
                 WizardEvent::CreateCharacter => view.open_new_character(cx),
                 WizardEvent::NewSamplingPreset => {

@@ -71,9 +71,7 @@ For a session with a character, select **Choose a character…** below the compo
 2. Choose a persona. The default persona is preselected; without one the wizard starts on **No persona**.
 3. Choose the sampling preset, which starts on Default. **Create session** opens the new session with the character's greeting.
 
-Escape or the close button closes the wizard without creating anything. While no character is stored, the first step offers **Start without a character**, **Import a character…** and **Create a character…** instead of the grid.
-
-**Start without a character** returns to the start screen without saving a session.
+Escape or the close button closes the wizard without creating anything. While no character is stored, the first step offers **Import a character…** and **Create a character…** instead of the grid.
 
 The character and persona are the session's for good: the prompt is built from the current card at every turn and the messages do not record who spoke, so changing either later would rewrite the conversation. The one exception is a deleted character, which the banner's **Choose a character…** button replaces.
 

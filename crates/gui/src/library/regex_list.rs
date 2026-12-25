@@ -1,5 +1,5 @@
 //! The Regex rules of the Library's list: the rules in the order they run, with an enabled switch
-//! and a drag handle per row, and above the rows why the last change to them was not stored.
+//! and a drag handle per row, and below the rows why the last change to them was not stored.
 
 use adamantine_core::regex_rules::{RegexRule, Scope, StoredRegexRule, Target};
 use gpui::{
@@ -214,7 +214,7 @@ impl Library {
     }
 
     /// `list`, the list box of the rows, as the group that holds `rows`, the rules or what stands
-    /// in their place, with room above for why the last change failed.
+    /// in their place, with room below for why the last change failed.
     pub(super) fn regex_list(
         &self,
         list: Stateful<Div>,
@@ -233,15 +233,16 @@ impl Library {
                 library.toggle_regex_rule(cx);
             }))
             .child(rows);
-        // The error stands above the list rather than in it, which holds only rows.
+        // The error stands under the list rather than in it, which holds only rows, so that the
+        // first rule lines up with the first row of every other kind.
         v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
+            .child(list)
             .child(kept_line(self.note().cloned().map(|error| {
                 feedback_line(REGEX_ERROR_SELECTOR, "Regex rules", error, Tone::Failed)
             })))
-            .child(list)
             .into_any_element()
     }
 

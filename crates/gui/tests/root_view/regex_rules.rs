@@ -23,8 +23,9 @@ use adamantine_gui::library::regex_editor::{
 use adamantine_gui::library::regex_list::{REGEX_ERROR_SELECTOR, regex_rule_switch_selector};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR, IMPORT_SELECTOR, Kind,
-    LIBRARY_SELECTOR, NEW_SELECTOR, object_selector, rail_selector,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, EMPTY_SELECTOR,
+    FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR, IMPORT_SELECTOR, Kind, LIBRARY_SELECTOR,
+    NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::ordered_list::{
     handle_selector as ordered_handle_selector, row_selector as ordered_row_selector,
@@ -348,7 +349,7 @@ async fn after_deleting_the_focused_rule_the_keys_act_on_the_rule_that_took_its_
 }
 
 #[gpui::test]
-async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut TestAppContext) {
+async fn a_failed_write_reverts_the_row_and_says_why_below_the_list(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
     click(&mut visual, rule_row(ids[0]));
@@ -377,7 +378,12 @@ async fn a_failed_write_reverts_the_row_and_says_why_above_the_list(cx: &mut Tes
     );
     let shown = rendered(&mut visual, REGEX_ERROR_SELECTOR).expect("the error is drawn");
     let first_row = rendered(&mut visual, rule_row(ids[0])).expect("the row is drawn");
-    assert!(shown.bottom() <= first_row.top(), "{shown:?} {first_row:?}");
+    let filter = bounds_of(&mut visual, LIBRARY_FILTER_SELECTOR);
+    assert!(
+        first_row.top() - filter.bottom() < px(16.),
+        "no room is kept above the rules: {filter:?} {first_row:?}"
+    );
+    assert!(shown.top() >= first_row.bottom(), "{shown:?} {first_row:?}");
     assert_eq!(shown_texts(&view, &visual), SHOWN_WITH_THE_SPELLING_RULE);
 
     click(&mut visual, rule_row(ids[1]));

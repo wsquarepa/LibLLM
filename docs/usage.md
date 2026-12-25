@@ -27,7 +27,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Delete / Backspace | Remove the focused attachment |
 | **Sidebar** | |
 | Up / Down | Move between sessions without opening one |
-| Ctrl+N | New session |
+| Ctrl+N | Open the start screen |
 | F2 / Delete | Rename the session, or ask to delete it |
 | **Messages** | |
 | Up / Down | Move between messages |
@@ -61,7 +61,11 @@ The search field filters the rows by name as you type. From three characters it 
 
 ## New Sessions
 
-The **New session** button opens a wizard with three steps:
+Choose **New session** (+) in the sidebar, press Ctrl+N there or run `/clear` to open the start screen. Your previous session keeps its unsent message. On launch, the app reopens the last session or shows the start screen if there are no sessions.
+
+Under **What should we chat about today?**, type a message and send it. This creates a session with the Assistant system prompt and the default persona, if set. The composer moves to the bottom once the session is saved.
+
+For a session with a character, select **Choose a character…** below the composer. The wizard has three steps.
 
 1. Choose a character from the grid of cards; in a wide window the About text and first message of the card at the cursor are beside it. Choosing two to eight starts a [group chat](#group-chats), whose cast is in the order picked.
 2. Choose a persona. The default persona is preselected; without one the wizard starts on **No persona**.
@@ -69,7 +73,7 @@ The **New session** button opens a wizard with three steps:
 
 Escape or the close button closes the wizard without creating anything. While no character is stored, the first step offers **Start without a character**, **Import a character…** and **Create a character…** instead of the grid.
 
-`/clear`, or sending a message with no session open, starts an empty session.
+**Start without a character** returns to the start screen without saving a session.
 
 The character and persona are the session's for good: the prompt is built from the current card at every turn and the messages do not record who spoke, so changing either later would rewrite the conversation. The one exception is a deleted character, which the banner's **Choose a character…** button replaces.
 
@@ -98,7 +102,7 @@ Type `/` into an empty composer, or press Ctrl+K, to list the commands. Type to 
 
 | Command | What it does |
 |---|---|
-| `/clear` | Start an empty session |
+| `/clear` | Open the start screen without creating a session |
 | `/retry` | Ask for another version of the last reply |
 | `/continue`, `/cont` | Go on from where the last reply stops |
 | `/macro <name> <args>`, `/m` | Send a [macro](#macros) |

@@ -12,7 +12,8 @@ use gpui_component::dialog::DialogId;
 
 use super::AppView;
 use super::feedback::{self, ReportAnswer};
-use super::work::EveryTime;
+use super::sessions::SessionWrite;
+use super::work::{EveryTime, Then};
 use crate::chat_view::Unkept;
 use crate::confirm;
 use crate::library::editing::Leave;
@@ -69,6 +70,9 @@ pub(super) struct Closing {
     /// The last question or report that asked whether to close all the same. While it is open,
     /// which [`is_open`] says, only its answer or a signal begins another attempt.
     question: Option<DialogId>,
+    /// What goes on once the message sent on the start screen is sent in the session about to
+    /// open for it.
+    after_first_send: Option<Then>,
 }
 
 impl AppView {
@@ -91,7 +95,9 @@ impl AppView {
     /// taken, or, when none is, before the window closes, which then waits for the writes under
     /// way. An interactive request, the first or a further one, that finds an edit or a reply on
     /// screen that is neither stored nor being stored, or a message not sent anywhere, keeps the
-    /// window open and asks whether to discard it. Discarding makes the request again, which goes
+    /// window open and asks whether to discard it. A message sent on the start screen is not asked
+    /// about while its session is being stored and opened: every interactive request waits until
+    /// the message is stored there. Discarding makes the request again, which goes
     /// on without what the question named and asks again about anything else.
     ///
     /// Whatever is asked, here or by the guard below, first ends the close that waits, with what
@@ -156,7 +162,12 @@ impl AppView {
                 self.closing.progress,
                 CloseProgress::NotStarted | CloseProgress::BackupAttempted
             );
-        if !(self.input_blocked() || begins && self.work.is_writing())
+        let sends_first = self.is_sending_first_message();
+        if sends_first && !begins && interactive {
+            tracing::info!(result = "waits", "app_view.close");
+            return false;
+        }
+        if !(self.input_blocked() || begins && (sends_first || self.work.is_writing()))
             && let Some(unkept) = self.unkept(cx)
         {
             self.ask_to_discard(unkept, window, cx);
@@ -186,12 +197,31 @@ impl AppView {
             }
             CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
                 self.hand_over_unstored(window, cx);
-                if self.work.is_writing() {
+                if sends_first || self.work.is_writing() {
                     self.finish_after_writes(cx);
                     return false;
                 }
                 true
             }
+        }
+    }
+
+    /// Whether the message sent on the start screen is on its way to a session of its own, which is
+    /// being stored or opened. Until it is sent there, the composer still holds it.
+    fn is_sending_first_message(&self) -> bool {
+        self.is_opening_for_draft()
+            || self
+                .work
+                .asked()
+                .any(|asked| matches!(asked, SessionWrite::CreateForDraft))
+    }
+
+    /// Goes on with a close that waited for the message sent on the start screen.
+    pub(super) fn close_after_first_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_opening_for_draft()
+            && let Some(then) = self.closing.after_first_send.take()
+        {
+            then(self, window, cx);
         }
     }
 
@@ -517,6 +547,10 @@ impl AppView {
             self.closing.held = true;
             return;
         }
+        if self.is_opening_for_draft() {
+            self.closing.after_first_send = Some(Box::new(Self::finish_close));
+            return;
+        }
         let unstored = self.holds_unstored(cx);
         if unstored {
             self.hand_over_unstored(window, cx);
@@ -551,14 +585,7 @@ impl AppView {
         self.keep_old_index_on_close(window, cx);
         cx.notify();
         let operations = self.data_operations.clone();
-        let hand_over = self.while_closing(|view, operation, window, cx| {
-            view.hand_over_unstored(window, cx);
-            let back_up = view.while_closing(Self::take_close_backup);
-            view.after_writes(
-                move |view, window, cx| back_up(view, operation, window, cx),
-                cx,
-            );
-        });
+        let hand_over = self.while_closing(Self::back_up_once_stored);
         cx.spawn_in(window, async move |this, cx| {
             let operation = operations.begin_when_free(DataOperation::Backup).await;
             // The database is back from any loan by now, so the note and the reply can be written,
@@ -571,6 +598,20 @@ impl AppView {
         .detach();
     }
 
+    fn back_up_once_stored(
+        &mut self,
+        operation: DataOperationGuard,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hand_over_unstored(window, cx);
+        let back_up = self.while_closing(Self::take_close_backup);
+        self.after_writes(
+            move |view, window, cx| back_up(view, operation, window, cx),
+            cx,
+        );
+    }
+
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
     /// 3.x did after a session, off the foreground thread. A directory whose database could not be
     /// opened again after a loan is not backed up, and neither is one whose backup index cannot
@@ -581,6 +622,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_opening_for_draft() {
+            self.closing.after_first_send = Some(Box::new(move |view, window, cx| {
+                view.back_up_once_stored(operation, window, cx);
+            }));
+            return;
+        }
         cx.notify();
         self.closing.held = false;
         if let Some(unkept) = self.unkept(cx) {

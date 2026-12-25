@@ -442,6 +442,7 @@ impl AppView {
                 view.sessions_opening = None;
                 view.publish_opening(cx);
                 view.sessions_read(read, on_failure, window, cx);
+                view.close_after_first_send(window, cx);
             },
             cx,
         );
@@ -612,6 +613,12 @@ impl AppView {
             },
             cx,
         );
+    }
+
+    /// Whether the session created for the message sent on the start screen is being read, after
+    /// which the message is sent there.
+    pub(super) fn is_opening_for_draft(&self) -> bool {
+        self.session_for_draft.is_some() && self.work.is_reading(&Read::Sessions)
     }
 
     /// Opens session `id`, just created from the start screen, with the message typed there. While

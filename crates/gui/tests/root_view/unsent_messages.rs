@@ -609,6 +609,71 @@ async fn a_first_send_is_sent_once_when_another_session_is_opened_before_its_own
     }
 }
 
+/// The session of a first message is stored and then opened before the message is sent there. A
+/// close asked for at any point of that, and a further one, wait for the message.
+#[gpui::test]
+async fn closing_after_a_first_send_stores_the_message_and_asks_nothing(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let feedback = capture_feedback(cx);
+    for asks_again in [false, true] {
+        for steps in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)] {
+            let _data_dir = isolated_data_dir();
+            let (startup, ids) = two_chats();
+            let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
+            press_new_chat_button(&mut visual);
+            type_message(&mut visual, "Hello");
+            let held = steps.is_none().then(hold_write_lock);
+            visual.update(|window, cx| {
+                let enter = Keystroke::parse("enter").expect("the key parses");
+                window.dispatch_keystroke(enter, cx);
+            });
+            if let Some(steps) = steps {
+                while stored_sessions().len() == ids.len() {
+                    if !visual.executor().tick() {
+                        std::thread::sleep(WAIT_STEP);
+                    }
+                }
+                for _ in 0..steps {
+                    std::thread::sleep(WAIT_STEP);
+                    visual.executor().tick();
+                }
+            }
+            if open_id(&view, &visual).is_some() {
+                break;
+            }
+            let case = format!("{steps:?}, asks again: {asks_again}");
+
+            for _ in 0..1 + usize::from(asks_again) {
+                assert!(!visual.simulate_close(), "{case}");
+            }
+            if let Some((release, holder)) = held {
+                release.send(()).expect("the lock holder is waiting");
+                holder.join().expect("the lock holder ends");
+            }
+            wait_until(&mut visual, |_| {
+                cx.update(|cx| cx.windows().is_empty()) || !last_question(&feedback).is_empty()
+            });
+
+            assert_eq!(last_question(&feedback), "", "{case}");
+            let created: Vec<_> = stored_sessions()
+                .into_iter()
+                .map(|session| session.id)
+                .filter(|id| !ids.contains(id))
+                .collect();
+            let [created] = created.as_slice() else {
+                panic!("{case}: {created:?}");
+            };
+            assert_eq!(
+                stored_messages(created).first(),
+                Some(&(Role::User, "Hello".to_owned())),
+                "{case}"
+            );
+        }
+    }
+}
+
 #[gpui::test]
 async fn a_first_send_that_fails_behind_another_session_says_where_the_message_is(
     cx: &mut TestAppContext,

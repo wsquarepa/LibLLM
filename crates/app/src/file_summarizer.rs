@@ -143,8 +143,8 @@ pub enum SummaryProgress {
     Ended(FileSummary),
 }
 
-/// Shared with the queries under way, the last of which closes it. The fields drop in this order, so
-/// the guard outlives the open database.
+/// Shared with the queries under way, the last of which closes it. The fields drop in this order,
+/// so the guard outlives the open database.
 struct Connection {
     db: tokio::sync::Mutex<Database>,
     _guard: Option<ConnectionGuard>,

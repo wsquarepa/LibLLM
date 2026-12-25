@@ -81,8 +81,8 @@ pub(super) fn basename(path: &Path) -> String {
     )
 }
 
-/// The settings `connection` reads now, read on the runtime's blocking pool. `reading` is held until
-/// the connection to the database is closed, even once nobody waits for the settings.
+/// The settings `connection` reads now, read on the runtime's blocking pool. `reading` is held
+/// until the connection to the database is closed, even once nobody waits for the settings.
 pub(super) async fn read_context(
     connection: ChatConnection,
     reading: Option<ConnectionGuard>,

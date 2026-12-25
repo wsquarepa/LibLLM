@@ -17,7 +17,7 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 use gpui_base::TextSelection;
-use gpui_component::{ActiveTheme as _, v_flex};
+use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 use super::held_row::Place;
 use super::{
@@ -559,19 +559,37 @@ impl ChatView {
         }
     }
 
-    /// The row that is open in its editor when the list did not draw it. The list draws a row out
-    /// of view only while the focus is in it, and an editor that is not drawn has no place in the
-    /// Tab order.
-    pub(super) fn edited_row_not_drawn(
+    /// Remembers which row has the focus, for as long as a dialog has it instead.
+    pub(super) fn note_focused_row(&mut self, window: &mut Window, cx: &mut App) {
+        let mut rows = self.open.rows.iter().map(|row| &row.focus);
+        let focused = rows.find(|focus| focus.contains_focused(window, cx));
+        if focused.is_some() || self.open.focused_row.is_some() && !window.has_active_dialog(cx) {
+            self.open.focused_row = focused.cloned();
+        }
+    }
+
+    /// The rows that the list left out but that have to be drawn: the one open in its editor, which
+    /// would have no place in the Tab order, and the one a dialog gives the focus back to, which
+    /// could not take it. The list draws a row out of view only while the focus is in it.
+    pub(super) fn kept_rows_not_drawn(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let node_id = self.open.editing.as_ref()?.node_id;
-        let row = self.row_of(node_id)?;
-        self.drawn_row(row)
-            .is_none()
-            .then(|| self.list_item(row, window, cx))
+    ) -> Vec<AnyElement> {
+        let editing = self.open.editing.as_ref();
+        let edited = editing.and_then(|editing| self.row_of(editing.node_id));
+        let focused = self.open.focused_row.as_ref().and_then(|focus| {
+            let mut rows = self.open.rows.iter();
+            rows.position(|row| row.focus == *focus)
+        });
+        let kept = edited
+            .into_iter()
+            .chain(focused.filter(|_| focused != edited));
+        kept.filter(|&row| self.drawn_row(row).is_none())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|row| self.list_item(row, window, cx))
+            .collect()
     }
 }
 

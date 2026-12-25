@@ -1,6 +1,7 @@
 //! A chat of more messages than fit in view: only those in view are drawn, and what depends on the
 //! others goes on as if they were.
 
+use adamantine_core::files::build_snapshot_body;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
@@ -247,6 +248,21 @@ async fn long_summaries_scroll_into_view_as_high_as_they_are(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn an_open_editor_out_of_view_keeps_its_place_in_the_tab_order(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_messages(cx, NO_SERVER, 100);
+    focus_message(&mut visual, 51);
+    keys(&mut visual, "e");
+    focus_composer(&mut visual);
+
+    wheel(&mut visual, 100_000.);
+
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let editor = bounds_of(&mut visual, EDITOR_SELECTOR);
+    assert!(editor.top() >= list.bottom(), "{editor:?} {list:?}");
+}
+
+#[gpui::test]
 async fn the_rail_marks_where_a_scroll_came_to_rest_without_another_event(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_view, mut visual) = open_messages(cx, NO_SERVER, 40);
@@ -274,4 +290,28 @@ async fn the_rail_marks_where_a_scroll_came_to_rest_without_another_event(cx: &m
     let (first, _) = rows_in_view(&mut visual, 40)[0];
     assert!(first < 30, "{first}");
     assert_eq!(marked(&mut visual), Some(first / 2 * 2));
+}
+
+#[gpui::test]
+async fn a_chip_that_left_the_view_under_its_viewer_gets_the_focus_back(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let snapshot = build_snapshot_body("notes.md", "Some notes");
+    let mut messages = vec![(Role::User, TEXT); 24];
+    messages.insert(4, (Role::System, &snapshot));
+    let (view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    resize(&mut visual, WIDE);
+    let chip_focused = |visual: &mut VisualTestContext| {
+        let chat = view.read_with(visual, |view, _| view.chat().clone());
+        visual.update(|window, cx| chat.read(cx).chip_focused(4, 0, window))
+    };
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "down down down down tab");
+    assert!(chip_focused(&mut visual));
+    activate_focused(&mut visual);
+    assert!(dialog_open(&mut visual));
+
+    resize(&mut visual, NARROWEST);
+    keys(&mut visual, "escape");
+
+    assert!(chip_focused(&mut visual));
 }

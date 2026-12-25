@@ -891,6 +891,8 @@ struct Open {
     /// The role problem whose banner the user closed.
     dismissed_role_problem: Option<SharedString>,
     editing: Option<Editing>,
+    /// The row with the focus, or the one that had it when a dialog took it.
+    focused_row: Option<FocusHandle>,
     /// The rows of the list, the reply streaming in last, kept in step with the messages as the
     /// view renders.
     rows: Vec<Row>,
@@ -2450,6 +2452,7 @@ impl Render for ChatView {
         }
         self.sync_rows(cx);
         self.sync_draft();
+        self.note_focused_row(window, cx);
         self.drop_stale_hold(window);
         let held = self.held_row(window, cx);
         let (rail, drawn_rail) = self.prompt_rail(cx).unzip();
@@ -2554,31 +2557,30 @@ impl Render for ChatView {
     }
 }
 
-/// What is done once the messages are laid out, ahead of painting them. It draws the row that is
-/// open in its editor out of view, under the list, when the list left it out. `rail` is what this
+/// What is done once the messages are laid out, ahead of painting them. It draws the rows that have
+/// to be drawn, and that the list left out, out of view under it. `rail` is what this
 /// frame drew of the prompt rail.
 fn after_the_list(view: Entity<ChatView>, rail: Option<RailLayout>) -> impl IntoElement {
     gpui::canvas(
         move |bounds, window, cx| {
-            let edited = view.update(cx, |view, cx| {
+            let mut kept = view.update(cx, |view, cx| {
                 view.list_laid_out(window, cx);
-                view.edited_row_not_drawn(window, cx)
+                view.kept_rows_not_drawn(window, cx)
             });
-            let edited = edited.map(|mut row| {
-                let space = gpui::size(bounds.size.width.into(), AvailableSpace::MinContent);
+            let space = gpui::size(bounds.size.width.into(), AvailableSpace::MinContent);
+            for row in &mut kept {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     row.prepaint_as_root(bounds.bottom_left(), space, window, cx);
                 });
-                row
-            });
+            }
             view.update(cx, |view, cx| {
                 view.keep_caret_in_view(window, cx);
                 view.keep_rail_in_step(rail.as_ref(), window, cx);
             });
-            edited
+            kept
         },
-        |bounds, edited, window, cx| {
-            if let Some(mut row) = edited {
+        |bounds, kept, window, cx| {
+            for mut row in kept {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     row.paint(window, cx);
                 });

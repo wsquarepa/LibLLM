@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, ScrollHandle, SharedString,
-    Size, Styled, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
+    SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
@@ -20,6 +20,8 @@ use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex, window_paddings,
 };
 use gpui_kit_assets::IconName;
+
+use crate::theme::type_scale::HEADING_SIZE;
 
 pub(crate) const CONTROL_SIZE: Pixels = px(32.);
 pub(crate) const CONTROL_ICON_SIZE: Pixels = px(14.);
@@ -33,6 +35,7 @@ const BAR_PADDING_X: Pixels = px(16.);
 /// Centres the controls of a bar in its 56 px.
 const BAR_PADDING_Y: Pixels = px(12.);
 const BAR_GAP: Pixels = px(8.);
+const CRUMB_GAP: Pixels = px(4.);
 const COLUMN_GAP: Pixels = px(24.);
 const COLUMN_MIN_WIDTH: Pixels = px(340.);
 
@@ -127,6 +130,46 @@ fn bar(cx: &App) -> Div {
         .px(BAR_PADDING_X)
         .py(BAR_PADDING_Y)
         .border_color(cx.theme().border)
+}
+
+/// The way back a dialog's view offers, the same in its header as in its footer.
+pub(crate) fn back_button(selector: &'static str) -> Button {
+    labelled_button(selector, Some(IconName::ArrowLeft), "Back", None).ghost()
+}
+
+/// A header's title for a view inside a dialog's section: what leads to it, muted and the first
+/// to be cut short, then its own name. Named `selector` for headless tests and read out as one
+/// label.
+pub(crate) fn breadcrumb(
+    selector: &'static str,
+    leading: &str,
+    name: SharedString,
+    cx: &App,
+) -> Stateful<Div> {
+    let leading = format!("{leading} /");
+    h_flex()
+        .id(selector)
+        .debug_selector(|| selector.to_owned())
+        .role(Role::Label)
+        .aria_label(format!("{leading} {name}"))
+        .min_w_0()
+        .gap(CRUMB_GAP)
+        .text_size(HEADING_SIZE)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(leading),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w_full()
+                .truncate()
+                .font_semibold()
+                .child(name),
+        )
 }
 
 /// The top of a dialog: `title` in the room that `close`, the button at the end, leaves it. A title

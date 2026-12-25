@@ -4,7 +4,6 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Div, Entity, Subscription, Window, prelude::*};
-use gpui_component::button::Button;
 use uuid::Uuid;
 
 use super::editor::{DraftHead, EditorEvent, EditorForm, EditorId, LibraryEditor, Refusal};
@@ -12,7 +11,7 @@ use super::sampling_editor::PresetDraft;
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
 use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
-use crate::dialog_controls::room;
+use crate::dialog_controls::{back_button, room};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
 use crate::settings_modal::Section;
@@ -119,6 +118,11 @@ impl OpenEditor {
     }
 }
 
+/// What the open editor's breadcrumb reads before the draft's name.
+fn editor_leading(editor: &OpenEditor) -> String {
+    format!("Library / {}", editor.form.kind().label())
+}
+
 impl Library {
     /// The form of the open editor, while it is an `E`.
     pub fn editor<E: 'static>(&self) -> Option<Entity<E>> {
@@ -134,8 +138,8 @@ impl Library {
     pub fn breadcrumb(&self, cx: &App) -> Option<String> {
         let editor = self.editor.as_ref()?;
         Some(format!(
-            "Library / {} / {}",
-            editor.form.kind().label(),
+            "{} / {}",
+            editor_leading(editor),
             editor.form.head(cx).title()
         ))
     }
@@ -474,13 +478,12 @@ impl Library {
     /// The breadcrumb and, when Cancel goes elsewhere, the way to the list.
     pub(super) fn editor_header(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {
         let back = (editor.arrival != Arrival::List).then(|| {
-            Button::new(EDITOR_BACK_SELECTOR)
-                .debug_selector(|| EDITOR_BACK_SELECTOR.to_owned())
-                .on_click(cx.listener(|library, _, window, cx| {
-                    library.request_leave(Leave::ToList, window, cx);
-                }))
+            back_button(EDITOR_BACK_SELECTOR).on_click(cx.listener(|library, _, window, cx| {
+                library.request_leave(Leave::ToList, window, cx);
+            }))
         });
-        self.breadcrumb_header(back, self.breadcrumb(cx).unwrap_or_default(), cx)
+        let name = editor.form.head(cx).title().to_owned().into();
+        self.breadcrumb_header(back, &editor_leading(editor), name, cx)
     }
 
     pub(super) fn editor_body(&self, editor: &OpenEditor, cx: &Context<Self>) -> Div {

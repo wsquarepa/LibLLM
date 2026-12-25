@@ -7,13 +7,12 @@ use adamantine_app::import::ImportKind;
 use adamantine_storage::ObjectKind;
 use gpui::{
     App, Context, Div, DragMoveEvent, Entity, ExternalPaths, Focusable as _, Stateful, Window,
-    prelude::*,
 };
 use gpui_component::Disableable as _;
-use gpui_component::button::Button;
 
 use super::editing::{Arrival, Leave};
 use super::{Kind, Library, LibraryEvent};
+use crate::dialog_controls::back_button;
 use crate::import_view::{DropAction, ImportView, drop_overlay};
 
 pub const IMPORT_BACK_SELECTOR: &str = "library-import-back";
@@ -221,12 +220,11 @@ impl Library {
     /// The header over the Import view, with the way back to the list.
     pub(super) fn import_header(&self, open: &OpenImport, cx: &Context<Self>) -> Div {
         let finished = open.finished();
-        let back = Button::new(IMPORT_BACK_SELECTOR)
-            .debug_selector(|| IMPORT_BACK_SELECTOR.to_owned())
+        let back = back_button(IMPORT_BACK_SELECTOR)
             .disabled(open.view.read(cx).is_committing())
             .on_click(cx.listener(move |library, _, window, cx| {
                 library.leave_import(finished, window, cx);
             }));
-        self.breadcrumb_header(Some(back), "Library / Import".to_owned(), cx)
+        self.breadcrumb_header(Some(back), "Library", "Import".into(), cx)
     }
 }

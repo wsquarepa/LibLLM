@@ -6,14 +6,13 @@ use adamantine_app::message_header::role_name;
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::session::Role;
 use gpui::{AnyElement, AppContext as _, Context, Div, Entity, Window, div, prelude::*, px};
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
 
 use super::{
-    BACK_SELECTOR, CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library,
-    PICTURE_ERROR_SELECTOR, chat_count_label,
+    CHANGE_PICTURE_SELECTOR, CardKind, FIRST_MESSAGE_SELECTOR, Library, PICTURE_ERROR_SELECTOR,
+    chat_count_label,
 };
 use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
@@ -115,21 +114,6 @@ impl Library {
             |library| &mut library.code_copied,
             cx,
         )
-    }
-
-    /// The way out of the details shown as a view of their own.
-    pub(super) fn detail_back(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        // The row keeps the button at its own width in a panel that stretches what it stacks.
-        h_flex().child(marked(
-            BACK_SELECTOR,
-            Button::new("library-back")
-                .ghost()
-                .label("Back")
-                .track_focus(&self.back_focus)
-                .on_click(cx.listener(|library, _, window, cx| {
-                    library.close_detail_view(window, cx);
-                })),
-        ))
     }
 
     /// The details of the card at the cursor, `entry` of `kind`.

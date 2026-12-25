@@ -57,9 +57,9 @@ use gpui::{
     FocusHandle, Focusable, Image, Pixels, Render, Role, ScrollHandle, SharedString, Size,
     Subscription, Window, actions, div, prelude::*, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{StyledExt as _, h_flex, v_flex};
 use uuid::Uuid;
 
 use self::actions::Act;
@@ -83,7 +83,8 @@ use self::world_book_editor::WorldBookEditor;
 use crate::copy_feedback::Confirmation;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
-    DIALOG_BORDER, close_button, dialog_size, header_bar, inner_corner, room, tab_stop_focus,
+    DIALOG_BORDER, back_button, breadcrumb, close_button, dialog_size, header_bar, inner_corner,
+    room, tab_stop_focus,
 };
 use crate::import_view::file_drop_layer;
 use crate::keyboard::{LIBRARY_CONTEXT, LIBRARY_DETAIL_VIEW_CONTEXT};
@@ -792,7 +793,9 @@ impl Library {
     /// left at the cursor to show the details of.
     fn adapt_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         self.layout = layout;
-        let in_details = self.detail_focus.contains_focused(window, cx);
+        // Back is in the header, outside the panel, and belongs to the details all the same.
+        let in_details =
+            self.detail_focus.contains_focused(window, cx) || self.back_focus.is_focused(window);
         if !self.has_selection() {
             self.detail_view = false;
             if in_details {
@@ -821,30 +824,35 @@ impl Library {
         header_bar(title, close, cx)
     }
 
-    /// The header over the open editor or import, with an optional way to the list.
-    fn breadcrumb_header(&self, back: Option<Button>, trail: String, cx: &Context<Self>) -> Div {
-        let trail = SharedString::from(trail);
+    /// The header over a view inside a section: the open editor, the import or a narrow window's
+    /// details, with an optional way back.
+    fn breadcrumb_header(
+        &self,
+        back: Option<Button>,
+        leading: &str,
+        name: SharedString,
+        cx: &Context<Self>,
+    ) -> Div {
         let title = h_flex()
             .gap(HEADER_GAP)
-            .children(back.map(|back| {
-                back.small()
-                    .ghost()
-                    .flex_shrink_0()
-                    .icon(IconName::ArrowLeft)
-                    .label("Back")
-            }))
-            .child(
-                div()
-                    .id("library-breadcrumb")
-                    .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-                    .role(Role::Label)
-                    .aria_label(trail.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(trail),
-            );
+            .children(back.map(|back| back.flex_shrink_0()))
+            .child(breadcrumb(BREADCRUMB_SELECTOR, leading, name, cx).flex_1());
         self.header(title, cx)
+    }
+
+    /// The header over the details shown as a view of their own, whose Escape it answers too.
+    fn detail_header(&self, cx: &Context<Self>) -> Div {
+        let back = back_button(BACK_SELECTOR)
+            .track_focus(&self.back_focus)
+            .on_click(cx.listener(|library, _, window, cx| {
+                library.close_detail_view(window, cx);
+            }));
+        let name = self.browser.kind.label().into();
+        self.breadcrumb_header(Some(back), "Library", name, cx)
+            .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+            .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
+                library.close_detail_view(window, cx);
+            }))
     }
 
     /// The rail, the filtered cards or rows, and the details of the one at the cursor.
@@ -859,7 +867,7 @@ impl Library {
                 }))
                 .size_full()
                 .child(
-                    self.details(Layout::Narrow, window, cx)
+                    self.details(window, cx)
                         .w_full()
                         .border_l_0()
                         .rounded_bl(corner),
@@ -888,7 +896,7 @@ impl Library {
                     .child(self.items(items_width, layout, cx)),
             )
             .when(layout == Layout::Wide, |body| {
-                body.child(self.details(Layout::Wide, window, cx))
+                body.child(self.details(window, cx))
             })
             .into_any_element()
     }
@@ -934,9 +942,8 @@ impl Library {
             .into_any_element()
     }
 
-    /// The detail panel in `layout`, empty without anything at the cursor. In the narrow layout, a
-    /// view of its own, the details start with Back.
-    fn details(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
+    /// The detail panel, empty without anything at the cursor.
+    fn details(&self, window: &Window, cx: &Context<Self>) -> Div {
         let panel = detail_panel::column(DETAIL_WIDTH, cx)
             .track_focus(&self.detail_focus)
             .rounded_br(inner_corner(cx));
@@ -952,12 +959,9 @@ impl Library {
                 (item.selector(kind), contents)
             }),
         };
-        let Some((selector, mut contents)) = described else {
+        let Some((selector, contents)) = described else {
             return panel;
         };
-        if layout == Layout::Narrow {
-            contents.insert(0, self.detail_back(cx).into_any_element());
-        }
         // Without its own id every object would share one scroll position.
         let scroll = SharedString::from(format!("{selector}-details"));
         panel
@@ -1047,6 +1051,10 @@ impl Render for Library {
             (None, Some(import)) => (
                 self.import_header(import, cx),
                 room().child(import.view.clone()),
+            ),
+            (None, None) if layout == Layout::Narrow && self.detail_view => (
+                self.detail_header(cx),
+                room().child(self.browser(layout, window, cx)),
             ),
             (None, None) => (
                 self.header(

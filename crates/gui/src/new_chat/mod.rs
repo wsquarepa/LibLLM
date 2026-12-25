@@ -34,7 +34,7 @@ pub use self::persona_step::PersonaPick;
 use self::persona_step::PersonaStep;
 pub use self::picker::CardPicker;
 use self::picker::PickerEvent;
-use crate::dialog_controls::{close_button, footer_bar, header_bar, labelled_button};
+use crate::dialog_controls::{back_button, close_button, footer_bar, header_bar, labelled_button};
 use crate::feedback_line::{Tone, cut_line};
 use crate::group_settings::GroupChoices;
 use crate::keyboard::NEW_CHAT_CONTEXT;
@@ -490,17 +490,11 @@ impl NewChatWizard {
 
     fn footer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let back = self.step.previous().map(|previous| {
-            labelled_button(
-                WIZARD_BACK_SELECTOR,
-                Some(IconName::ArrowLeft),
-                "Back",
-                None,
-            )
-            .ghost()
-            .disabled(self.creating)
-            .on_click(cx.listener(move |wizard, _, window, cx| {
-                wizard.go_to(previous, window, cx);
-            }))
+            back_button(WIZARD_BACK_SELECTOR)
+                .disabled(self.creating)
+                .on_click(cx.listener(move |wizard, _, window, cx| {
+                    wizard.go_to(previous, window, cx);
+                }))
         });
         let (leading, label, trailing) = match self.step {
             Step::Finalize => (Some(IconName::Check), "Create session", None),

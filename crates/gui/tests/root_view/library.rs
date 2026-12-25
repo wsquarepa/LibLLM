@@ -22,7 +22,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::Act;
-use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
+use adamantine_gui::library::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR};
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
 };
@@ -729,6 +729,35 @@ async fn library_grid_is_virtualized_reflows_and_follows_the_arrow_keys(cx: &mut
         "the cursor stays in view"
     );
     assert!(rendered(&mut visual, character_card("Card 000")).is_none());
+}
+
+#[gpui::test]
+async fn library_narrow_details_keep_back_in_the_header_beside_the_breadcrumb(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, NARROW_WINDOW);
+    let close = bounds_of(&mut visual, LIBRARY_CLOSE_SELECTOR);
+
+    click(&mut visual, character_card(ADA_NAME));
+
+    let back = bounds_of(&mut visual, LIBRARY_BACK_SELECTOR);
+    let details = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    assert!(
+        back.bottom() <= details.top(),
+        "Back does not scroll with the details"
+    );
+    assert!(bounds_of(&mut visual, BREADCRUMB_SELECTOR).left() > back.right());
+    assert_eq!(
+        bounds_of(&mut visual, LIBRARY_CLOSE_SELECTOR),
+        close,
+        "the header keeps its height"
+    );
+
+    press(&mut visual, "escape");
+
+    assert!(rendered(&mut visual, LIBRARY_BACK_SELECTOR).is_none());
 }
 
 #[gpui::test]

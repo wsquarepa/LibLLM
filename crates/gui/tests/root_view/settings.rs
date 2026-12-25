@@ -318,6 +318,30 @@ async fn edit_buttons_stand_left_of_their_select_while_it_ends_the_row(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_select_with_edit_comes_first_exactly_when_its_row_wraps(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+    let edit_selector = leak(preset_edit_selector(PresetKind::Instruct));
+    let mut seen = Vec::new();
+
+    // The window widths across which the row starts to wrap.
+    for width in 690_u16..=790 {
+        visual.simulate_resize(size(px(f32::from(width)), px(800.)));
+        visual.run_until_parked();
+        let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+        let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+        let edit = bounds_of(&mut visual, edit_selector);
+        // A control on a line of its own starts it; beside its text it ends the row.
+        let wrapped = select.left().min(edit.left()) == row.left();
+        assert_eq!(select.left() < edit.left(), wrapped, "width {width}");
+        seen.push(wrapped);
+    }
+
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+}
+
+#[gpui::test]
 async fn every_edit_button_says_what_it_opens(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_with_themes(cx, Config::default(), [paper()]);

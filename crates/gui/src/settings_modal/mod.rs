@@ -69,7 +69,7 @@ use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
 pub(crate) use self::text::{blocking_text, write_failure_text};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
-use crate::dialog_controls::{dialog_size, room, tab_stop_focus};
+use crate::dialog_controls::{DIALOG_BORDER, dialog_size, room, tab_stop_focus};
 use crate::feedback_line::{self, Tone};
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -1428,7 +1428,7 @@ impl SettingsModal {
 impl Render for SettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.backups
-            .fit(dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width);
+            .fit(dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width - DIALOG_BORDER * 2.);
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
         let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
         let page = v_flex()

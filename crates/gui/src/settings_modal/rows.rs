@@ -20,13 +20,14 @@ use gpui_component::{
 use std::path::Path;
 
 use super::catalog::{AUTHENTICATION_HEADING, BACKUPS_HEADING, SendKey};
+use super::navigation::NAV_WIDTH;
 use super::text::TextSetting;
 use super::{
     AUTH_SELECTOR, BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, CHAT_WIDTH_SELECTOR,
     CONDENSING_ENABLED_SELECTOR, ConnectionReport, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
     DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EXPORT_DATABASE_SELECTOR,
     FILES_ENABLED_SELECTOR, FORGET_DEVICE_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field,
-    OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, REBUILD_INDEX_SELECTOR,
+    OPEN_PASSKEY_DIALOG_SELECTOR, OS_SIGN_IN_SELECTOR, PAGE_PADDING_X, REBUILD_INDEX_SELECTOR,
     REPLACE_DATABASE_SELECTOR, Row, SEND_WITH_ENTER_SELECTOR, SERVER_TEMPLATE_MATCH_SELECTOR,
     SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
     THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
@@ -60,6 +61,17 @@ const ROW_WRAP_GAP: Pixels = px(8.);
 const CONTROL_GAP: Pixels = px(8.);
 /// Wide enough for "Collapse", so that "Expand" turning into it moves nothing.
 const EXPAND_WIDTH: Pixels = px(96.);
+/// Wide enough for "Edit…", and fixed so that [`narrow_below`] is known.
+const EDIT_WIDTH: Pixels = px(58.);
+/// The least a row's text takes before its control goes to a line of its own.
+const TEXT_MIN_WIDTH: Pixels = px(140.);
+
+/// The width of Settings, inside its frame, below which a row's widest control, a select with its Edit… button,
+/// goes to a line of its own.
+pub(super) fn narrow_below() -> Pixels {
+    let widest_control = SELECT_WIDTH + CONTROL_GAP + EDIT_WIDTH;
+    NAV_WIDTH + PAGE_PADDING_X * 2. + TEXT_MIN_WIDTH + ROW_GAP + widest_control
+}
 
 /// What the Edit… buttons say on hover: what they open, or why they are greyed.
 const EDIT_IN_LIBRARY: &str = "Edit in the Library";
@@ -144,7 +156,7 @@ fn line(
         .child(
             v_flex()
                 .flex_1()
-                .min_w(px(140.))
+                .min_w(TEXT_MIN_WIDTH)
                 .gap(ROW_TEXT_GAP)
                 .child(
                     div()
@@ -261,6 +273,7 @@ fn edit_button(
     let selector = selector.into();
     let button = Button::new(selector.clone())
         .label("Edit…")
+        .w(EDIT_WIDTH)
         .accessibility_label(format!("Edit the {title}"))
         .disabled(disabled)
         .on_click(on_click);

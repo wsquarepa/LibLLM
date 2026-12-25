@@ -14,7 +14,7 @@ use crate::keyboard::{
 };
 use crate::theme::{self, type_scale::BASE_LINE_HEIGHT};
 
-const NAV_WIDTH: Pixels = px(210.);
+pub(super) const NAV_WIDTH: Pixels = px(210.);
 const NAV_BORDER: Pixels = px(1.);
 const NAV_PADDING: Pixels = px(12.);
 const NAV_GAP: Pixels = px(2.);

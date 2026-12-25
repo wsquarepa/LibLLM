@@ -26,6 +26,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::rows::narrow_below;
 use super::{SettingsEvent, SettingsModal};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
@@ -52,8 +53,6 @@ const NARROW_POINT_ROW_HEIGHT: Pixels = px(56.);
 /// Inside a point's row, on each side. The list reaches this far past the rows above it, so
 /// that its text and buttons line up with theirs.
 const POINT_ROW_PADDING: Pixels = px(4.);
-/// Below this width of Settings a point's buttons take a line of their own.
-const NARROW_BELOW: Pixels = px(640.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
 const COLUMN_GAP: Pixels = px(8.);
@@ -174,9 +173,10 @@ impl Backups {
         }
     }
 
-    /// Gives each row the height that its text takes in Settings of this `width`.
+    /// Gives each row the height that its text takes in Settings of this `width`. A narrow
+    /// Settings, below [`narrow_below`], gives a point's buttons a line of their own.
     pub(super) fn fit(&mut self, width: Pixels) {
-        self.row_height = if width < NARROW_BELOW {
+        self.row_height = if width < narrow_below() {
             NARROW_POINT_ROW_HEIGHT
         } else {
             POINT_ROW_HEIGHT

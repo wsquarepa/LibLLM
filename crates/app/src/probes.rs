@@ -75,7 +75,7 @@ pub enum ConnectionProblem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerRefusal {
     pub status: u16,
-    /// The reason it gave, empty when it gave none that reads as a sentence.
+    /// The reason it gave, empty when it gave none.
     pub said: String,
 }
 
@@ -226,6 +226,18 @@ mod tests {
             matches!(&problem, ConnectionProblem::Refused(refusal) if refusal.said == "Internal error"),
             "{problem:?}"
         );
+    }
+
+    #[test]
+    fn a_refusal_gives_a_string_detail_as_its_reason_and_quotes_no_other_json() {
+        for (body, said) in [
+            (r#"{"detail":"Not found"}"#, "Not found"),
+            (r#"{"detail":[{"msg":"field required"}]}"#, ""),
+            (r#"{"status":"down"}"#, ""),
+            ("Not found", "Not found"),
+        ] {
+            assert_eq!(refusal_words(body), said, "{body}");
+        }
     }
 
     #[tokio::test]

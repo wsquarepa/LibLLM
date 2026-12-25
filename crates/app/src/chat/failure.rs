@@ -118,21 +118,23 @@ fn next_cause<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + '
 }
 
 /// The reason a server gave in the `body` of a refusal, on one line and cut when long, or empty
-/// when it gave none that reads as a sentence.
+/// when it gave none.
 pub(crate) fn refusal_words(body: &str) -> String {
     quoted(&refusal_reason(body))
 }
 
-/// The reason in the body of a refusal: the message of an API error, or the body itself unless
-/// it is a web page.
+/// The reason in the body of a refusal: in JSON, the message of an API error (`error.message`) or
+/// a `detail` that is a string, and empty for any other JSON. A body that is not JSON is the
+/// reason itself, unless it is a web page.
 fn refusal_reason(body: &str) -> String {
-    let message = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned));
-    match message {
-        Some(message) => message,
-        None if body.trim_start().starts_with('<') => String::new(),
-        None => body.to_owned(),
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(json) => json["error"]["message"]
+            .as_str()
+            .or_else(|| json["detail"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        Err(_) if body.trim_start().starts_with('<') => String::new(),
+        Err(_) => body.to_owned(),
     }
 }
 

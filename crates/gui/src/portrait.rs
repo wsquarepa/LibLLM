@@ -10,7 +10,7 @@ use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{
     App, Div, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement, Pixels, Rgba, Styled, StyledImage, div, img, rgb,
+    ParentElement, Pixels, Rgba, SharedString, Styled, StyledImage, div, img, rgb,
 };
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
@@ -175,7 +175,15 @@ pub(crate) fn rounded_portrait(
     let Some(picture) = picture else {
         return with_monogram(tile, name, monogram);
     };
-    let name = name.to_owned();
+    let name = SharedString::from(name.to_owned());
+    let stand_in = move |selector: &'static str| {
+        let name = name.clone();
+        move || {
+            with_monogram(div().size_full().rounded(radius), &name, monogram)
+                .debug_selector(move || selector.to_owned())
+                .into_any_element()
+        }
+    };
     tile.child(
         img(picture.clone())
             // An image keeps how long it has been loading only under an id.
@@ -183,11 +191,8 @@ pub(crate) fn rounded_portrait(
             .size_full()
             .rounded(radius)
             .object_fit(ObjectFit::Cover)
-            .with_loading(move || {
-                with_monogram(div().size_full().rounded(radius), &name, monogram)
-                    .debug_selector(|| "portrait-loading".to_owned())
-                    .into_any_element()
-            }),
+            .with_loading(stand_in("portrait-loading"))
+            .with_fallback(stand_in("portrait-broken")),
     )
 }
 
@@ -290,6 +295,22 @@ mod tests {
             .debug_bounds("portrait-loading")
             .expect("the monogram stands in");
         assert_eq!(loading.size, gpui::size(px(72.), px(108.)));
+    }
+
+    #[gpui::test]
+    fn a_picture_that_cannot_be_decoded_gives_way_to_the_monogram(cx: &mut TestAppContext) {
+        let (tile, visual) = cx.add_window_view(|_, _| Tile(None));
+        tile.update(visual, |tile, cx| {
+            tile.0 = Some(shown_picture(vec![0]));
+            cx.notify();
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+
+        let broken = visual
+            .debug_bounds("portrait-broken")
+            .expect("the monogram stands in");
+        assert_eq!(broken.size, gpui::size(px(72.), px(108.)));
     }
 
     #[test]

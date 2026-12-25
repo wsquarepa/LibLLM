@@ -504,7 +504,11 @@ mod tests {
             for lost in ["data.db", ".salt"] {
                 std::fs::remove_file(dir.path().join(lost)).expect("it is lost");
             }
+            // Beside the backups it would be refused.
+            let aside = dir.path().join("aside");
+            std::fs::rename(&backups, &aside).expect("the backups are moved out");
             set_up_plaintext(dir.path()).expect("the desktop app starts over as plaintext");
+            std::fs::rename(&aside, &backups).expect("the backups are put back");
 
             let refusal = rebuild_backup_index(dir.path(), None, &OperationProgress::default())
                 .expect_err(&case)

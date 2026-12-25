@@ -349,7 +349,7 @@ impl AppView {
                 LibraryEvent::Close => {
                     view.close_modal(library.entity_id(), window, cx);
                 }
-                LibraryEvent::CloseWindow => view.close_window(window, cx),
+                LibraryEvent::CloseWindow => view.close_after_library(window, cx),
                 LibraryEvent::OpenSettings(section) => {
                     // A save that leads there can end beneath a question, which Settings would
                     // take the place of. The Library then stays, on its list.

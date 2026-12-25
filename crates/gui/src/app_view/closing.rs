@@ -512,6 +512,15 @@ impl AppView {
         self.close(CloseRequest::Interactive, window, cx);
     }
 
+    /// Closes the window as the user asked of the Library, whose draft is now stored or discarded. A
+    /// close that a signal began meanwhile goes on by itself: this is no further request, which would
+    /// close at once and give up its backup.
+    pub(super) fn close_after_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_closing() {
+            self.close_window(window, cx);
+        }
+    }
+
     /// Quits after saving window geometry and attempting the close backup, without prompting.
     pub(crate) fn quit_from_signal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(CloseRequest::Signal, window, cx);

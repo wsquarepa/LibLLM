@@ -1,7 +1,8 @@
 //! The questions and the report on the way out of the app: each keeps the window as it is while
 //! what it was asked over goes on beneath it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
@@ -16,7 +17,9 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;
 use adamantine_gui::settings_modal::{Section, preset_edit_selector};
+use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, Keystroke, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui_component::Root;
 use uuid::Uuid;
 
 use crate::support::*;
@@ -544,4 +547,43 @@ async fn a_close_after_the_rest_is_discarded_does_not_wait_for_the_save(cx: &mut
     assert!(app.visual.simulate_close(), "asking again closes at once");
 
     store_what_waits(held, &mut app.visual);
+}
+
+/// The save asks for the close again when it ends, which must not count as the user's second
+/// request, on which the backup is given up.
+#[gpui::test]
+async fn a_quit_signal_over_a_save_that_closes_the_window_still_takes_the_backup(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::Save);
+    app.open_editor();
+    app.name_draft(SENT);
+    let held = hold_write_lock();
+    press_unsettled(&mut app.visual, SAVE_DRAFT_KEYS);
+    app.close();
+
+    let running_at_the_end = Rc::new(Cell::new(None));
+    let (view, seen) = (app.view.clone(), running_at_the_end.clone());
+    cx.update(|cx| {
+        cx.on_window_closed(move |cx, _| {
+            seen.set(Some(view.read(cx).data_operations().running()));
+        })
+        .detach();
+    });
+    let window = app.visual.windows()[0]
+        .downcast::<Root>()
+        .expect("the window shows the app");
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+    assert_eq!(answered, std::ops::ControlFlow::Continue(()));
+    store_what_waits(held, &mut app.visual);
+    wait_until(&mut app.visual, |visual| visual.windows().is_empty());
+
+    assert_eq!(
+        running_at_the_end.get(),
+        Some(None),
+        "the app would quit with the backup under way"
+    );
+    assert_eq!(indexed_points_newest_first().len(), 1);
 }

@@ -291,6 +291,8 @@ impl Toast {
         let mut notification = Notification::new()
             .p_0()
             .border_0()
+            // The card has a close button of its own, always shown.
+            .closable(false)
             .autohide(!stays && !counts_down);
         if let Some(id) = self.id {
             notification = notification.id1::<Self>(id);
@@ -308,9 +310,8 @@ impl Toast {
         }
     }
 
-    /// What the toast shows, over the whole of the toolkit's card, border included. It keeps the
-    /// pointer from that card, which would show a second close button while it is pointed at, and
-    /// so closes on a middle click itself. A screen reader still finds the toolkit's hidden button.
+    /// What the toast shows, over the whole of the toolkit's card, border included. It has the
+    /// close button and takes the middle click that closes, as the toolkit's card is not closable.
     fn card(
         &self,
         hovered: Rc<Cell<bool>>,
@@ -339,7 +340,6 @@ impl Toast {
                     toast.dismiss(window, cx);
                 }
             }))
-            .occlude()
             .w_full()
             .border_1()
             .border_color(cx.theme().border)
@@ -748,6 +748,27 @@ mod tests {
 
         assert!(visual.update(|window, cx| window.notifications(cx).is_empty()));
         assert!(!visual.dispatcher.advance_clock_to_next_timer());
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_finds_one_close_button_on_a_notification(cx: &mut TestAppContext) {
+        let mut visual = window_with_toast(cx);
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+
+        let tree = visual
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the window has an accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("the tree is JSON");
+        let nodes = tree["nodes"].as_object().expect("the tree has nodes");
+        let close_buttons = nodes
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Button" && aria["label"] == "Close")
+            .count();
+
+        assert_eq!(close_buttons, 1);
     }
 
     #[gpui::test]

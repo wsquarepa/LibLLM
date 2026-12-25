@@ -236,6 +236,27 @@ pub(crate) fn blocking_text(error: &anyhow::Error, row: Row) -> Option<String> {
     }
 }
 
+/// What a write of the settings called `asked` that failed with `error` left unsaved besides what
+/// [`blocking_text`] says of it for `row`, or `None` when that says it all.
+pub(crate) fn also_unsaved(
+    asked: &[&'static str],
+    error: &anyhow::Error,
+    row: Row,
+) -> Option<String> {
+    let texts: Vec<_> = match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => refusals
+            .iter()
+            .filter(|refusal| !row.reads(refusal.field()))
+            .map(refusal_text)
+            .collect(),
+        Some(SettingsWriteError::Config(_)) | None => {
+            let titles = asked.iter().map(|name| setting_title(name).to_owned());
+            titles.collect()
+        }
+    };
+    (!texts.is_empty()).then(|| texts.join("; "))
+}
+
 /// The input of a text setting.
 enum TextInput {
     Line(Entity<InputState>),

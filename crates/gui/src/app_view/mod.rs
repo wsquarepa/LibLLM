@@ -95,6 +95,7 @@ use self::restore::PendingDiscard;
 use self::row_operation::RunningRowOperation;
 use self::server_template::ServerTemplate;
 use self::sessions::{OpenSession, Opening};
+use self::settings::SettingsFailure;
 pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
 use self::work::Work;
 use crate::chat_view::{ChatView, ChatViewEvent};
@@ -227,6 +228,8 @@ pub struct AppView {
     probed_connection: Option<Connection>,
     /// The startup config error to restore over the composer after reconnect attempts.
     settings_load_error: Option<String>,
+    /// What the last toast about a settings failure is about, until the app withdraws it.
+    settings_failure: Option<SettingsFailure>,
     /// Applies what the latest probe reports. Replacing it closes the replaced probe's
     /// channels, so nothing a former server reports is applied.
     probe: Option<Task<()>>,
@@ -435,6 +438,7 @@ impl AppView {
             token_counter: None,
             probed_connection: None,
             settings_load_error: None,
+            settings_failure: None,
             probe: None,
             server_template: ServerTemplate::default(),
             modals: Vec::new(),

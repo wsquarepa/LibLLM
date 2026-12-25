@@ -68,7 +68,9 @@ pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
-pub(crate) use self::text::{blocking_text, left_unsaved, setting_title, unsaved_report};
+pub(crate) use self::text::{
+    also_unsaved, blocking_text, left_unsaved, setting_title, unsaved_report,
+};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{DIALOG_BORDER, TRAIL_SEPARATOR, dialog_size, room, tab_stop_focus};

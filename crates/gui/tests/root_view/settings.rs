@@ -3358,7 +3358,9 @@ async fn an_action_not_started_after_settings_closed_is_reported_under_that_titl
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    open_settings_at(&mut visual, Section::DataSecurity);
+    open_settings_at(&mut visual, Section::Connection);
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    click(&mut visual, section_selector(Section::DataSecurity));
     let held = HeldConfigWrite::new();
     let days = number_selector(NumberSetting::KeepAllDays);
     type_without_leaving(&mut visual, days, "many");
@@ -3374,6 +3376,7 @@ async fn an_action_not_started_after_settings_closed_is_reported_under_that_titl
         report.starts_with("Back up now: Keep all (days) must be "),
         "{report}"
     );
+    assert!(report.contains("Not saved: API URL must "), "{report}");
 }
 
 #[gpui::test]
@@ -3420,9 +3423,7 @@ async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn a_later_write_that_succeeds_withdraws_the_setting_not_saved_toast(
-    cx: &mut TestAppContext,
-) {
+async fn the_setting_not_saved_toast_goes_once_that_setting_is_saved(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
@@ -3435,15 +3436,39 @@ async fn a_later_write_that_succeeds_withdraws_the_setting_not_saved_toast(
     assert_eq!(toast_count(&mut visual), 1);
     assert_toast_text(&shown, "Setting not saved");
 
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.change_setting(SettingChange::Theme(ThemeChoice::Dark), window, cx);
+    let good_url = "http://localhost:8080".to_owned();
+    for (change, toasts) in [
+        (SettingChange::Theme(ThemeChoice::Dark), 1),
+        (SettingChange::ApiUrl(good_url), 0),
+    ] {
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| view.change_setting(change, window, cx));
         });
-    });
+        settle_stored_work(&mut visual);
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        assert_eq!(toast_count(&mut visual), toasts);
+    }
+}
+
+#[gpui::test]
+async fn a_change_saved_right_after_a_refused_one_leaves_the_toast_about_that(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let held = HeldConfigWrite::new();
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    click_unsettled(&mut visual, TLS_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    assert!(held.release());
     settle_stored_work(&mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
-    assert_eq!(toast_count(&mut visual), 0);
+    assert!(saved_config().tls_skip_verify);
+    let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
+    assert!(report.starts_with("API URL must "), "{report}");
 }
 
 #[gpui::test]

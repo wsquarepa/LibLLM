@@ -5,9 +5,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DOCKED_BANNER_SELECTOR, DRAWER_SELECTOR,
-    MESSAGE_LIST_SELECTOR, NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR,
-    drawer_row_selector, header_portrait_selector, speaker_choice_selector,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, DRAWER_SELECTOR, MESSAGE_LIST_SELECTOR,
+    NEXT_ROUND_SELECTOR, SpeakerChoices, WHO_SPEAKS_NEXT_STATUS_SELECTOR, drawer_row_selector,
+    header_portrait_selector, speaker_choice_selector,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -93,7 +93,7 @@ async fn in_directed_mode_the_banner_asks_who_speaks_and_a_member_button_forces_
 
     assert_eq!(replies.requests(), 0, "Directed never picks a speaker");
     assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
 
     click(&mut visual, leak(speaker_choice_selector(1)));
@@ -207,7 +207,7 @@ async fn with_everyone_muted_in_action_value_mode_the_banner_offers_no_next(
     assert_eq!(replies.requests(), 0);
     assert_eq!(stored_messages(&id).len(), 1);
     assert_eq!(who_speaks_next(&view, &visual), choices(&[ADA, BOB], false));
-    assert!(rendered(&mut visual, DOCKED_BANNER_SELECTOR).is_some());
+    assert!(rendered(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR).is_some());
     assert_eq!(rendered(&mut visual, NEXT_ROUND_SELECTOR), None);
 }
 
@@ -506,6 +506,62 @@ async fn a_note_stacks_over_the_banner_without_moving_the_messages(cx: &mut Test
     let banner = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
     assert!(note.bottom() <= banner.top(), "{note:?} {banner:?}");
     assert_eq!(bounds_of(&mut visual, MESSAGE_LIST_SELECTOR), list);
+}
+
+#[gpui::test]
+async fn a_name_that_takes_the_focus_is_scrolled_into_view(cx: &mut TestAppContext) {
+    const OTHERS: [&str; 24] = [
+        "Christopher",
+        "Dorothea",
+        "Emmanuelle",
+        "Ferdinand",
+        "Guinevere",
+        "Hildegard",
+        "Ignatius",
+        "Josephine",
+        "Katherine",
+        "Leopoldina",
+        "Maximilian",
+        "Nathaniel",
+        "Ophelia",
+        "Percival",
+        "Quentin",
+        "Rosalind",
+        "Sebastian",
+        "Theodora",
+        "Ursula",
+        "Valentine",
+        "Wilhelmina",
+        "Xanthippe",
+        "Yolanda",
+        "Zachariah",
+    ];
+    let runtime = Runtime::new().expect("test runtime starts");
+    let replies = ScriptedReplies::start(&runtime, &[]);
+    let _data_dir = isolated_data_dir();
+    let setup = GroupSetup {
+        others: &OTHERS,
+        ..directed()
+    };
+    let (view, mut visual, _) =
+        open_group_with(cx, Config::default(), &replies.api_url, setup, &[], None);
+    resize(&mut visual, NARROWEST);
+    send(&mut visual, "Hello all");
+    wait_for_idle_chat(&view, &mut visual);
+    draw_again(&mut visual);
+    let last = leak(speaker_choice_selector(OTHERS.len() + 1));
+    let question = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    let hidden = bounds_of(&mut visual, last);
+    assert!(hidden.top() >= question.bottom(), "{hidden:?} {question:?}");
+
+    visual.simulate_keystrokes("shift-tab");
+    draw_again(&mut visual);
+
+    let shown = bounds_of(&mut visual, last);
+    assert!(
+        shown.top() >= question.top() && shown.bottom() <= question.bottom(),
+        "{shown:?} {question:?}"
+    );
 }
 
 #[gpui::test]

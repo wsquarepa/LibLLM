@@ -4359,11 +4359,13 @@ pub(crate) fn capture_log_field(
 pub(crate) const ADA: &str = "Ada Lovelace";
 pub(crate) const BOB: &str = "Bob Builder";
 
-/// How a stored group of Ada Lovelace then Bob Builder is set up.
+/// How a stored group of Ada Lovelace, Bob Builder, then `others` is set up.
 pub(crate) struct GroupSetup {
     pub(crate) mode: ChatMode,
     /// Ada's then Bob's (talkativeness, action value).
     pub(crate) members: [(f32, f32); 2],
+    /// The names of the members after Bob.
+    pub(crate) others: &'static [&'static str],
 }
 
 impl Default for GroupSetup {
@@ -4372,6 +4374,7 @@ impl Default for GroupSetup {
         Self {
             mode: ChatMode::ActionValue,
             members: [(1.0, 0.0), (1.0, 0.5)],
+            others: &[],
         }
     }
 }
@@ -4401,8 +4404,15 @@ pub(crate) fn open_group_with(
             action_points,
             ..CharacterAttachment::new(id.clone())
         };
+    let others = setup.others.iter().map(|name| {
+        let card = json!({ "name": name, "first_mes": "" }).to_string();
+        member(&import_card(&db, &card), (1.0, 0.0))
+    });
     let mut session = Session {
-        characters: vec![member(&ada, ada_values), member(&bob, bob_values)],
+        characters: [member(&ada, ada_values), member(&bob, bob_values)]
+            .into_iter()
+            .chain(others)
+            .collect(),
         chat_mode: setup.mode,
         persona: Some(charles),
         ..Session::default()

@@ -393,7 +393,11 @@ async fn a_new_group_names_who_likely_replies_next_unless_it_is_a_draw(cx: &mut 
         ),
     ] {
         let _data_dir = isolated_data_dir();
-        let setup = GroupSetup { mode, members };
+        let setup = GroupSetup {
+            mode,
+            members,
+            ..GroupSetup::default()
+        };
         let (view, mut visual, _) =
             open_group_with(cx, Config::default(), NOWHERE, setup, &[], None);
         type_message(&mut visual, typed);

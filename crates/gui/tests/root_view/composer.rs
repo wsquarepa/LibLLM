@@ -1,6 +1,6 @@
 //! The composer card: Send, its hint and placeholder, the writing status line and layout.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -861,12 +861,32 @@ async fn the_clock_starts_again_for_each_speaker_of_a_group(cx: &mut TestAppCont
         Some(format!("{ADA} is writing\u{2026} 11s"))
     );
 
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+    let _observing = visual.update(|_, cx| {
+        let seen = seen.clone();
+        cx.observe(&chat, move |chat, cx| {
+            seen.borrow_mut().extend(chat.read(cx).writing_status(cx));
+        })
+    });
     replies.release();
     wait_for_draft(&view, &mut visual, "B1");
 
     assert_eq!(
         writing_status(&view, &visual),
         Some(format!("{BOB} is writing\u{2026} 0s"))
+    );
+    let choosing: Vec<String> = seen
+        .take()
+        .into_iter()
+        .filter(|status| status.starts_with("Choosing"))
+        .collect();
+    assert!(!choosing.is_empty());
+    assert!(
+        choosing
+            .iter()
+            .all(|status| status == "Choosing who speaks\u{2026} 0s"),
+        "{choosing:?}"
     );
     replies.release();
     wait_for_idle_chat(&view, &mut visual);

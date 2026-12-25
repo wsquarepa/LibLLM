@@ -217,6 +217,11 @@ impl DraftHead {
             ))
     }
 
+    /// Scrolls the page of the form to its end, once it is next drawn.
+    pub(super) fn scroll_to_end(&self) {
+        self.page.scroll_to_bottom();
+    }
+
     /// The form's `fields` as one page.
     pub(super) fn form(&self, fields: Div) -> Div {
         page(

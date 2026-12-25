@@ -14,15 +14,20 @@ use adamantine_gui::composer_chips::{
     CHARACTER_NEW_SELECTOR, CHIP_MENU_SELECTOR, character_edit_selector, character_option_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
-use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS};
+use adamantine_gui::keyboard::{
+    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
+};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::character_editor::{
-    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
+    CHARACTER_EDITOR_ADD_GREETING_SELECTOR, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+    CHARACTER_EDITOR_DEPTH_HINT_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
     CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, CharacterField,
     alternate_greeting_selector, remove_greeting_selector,
 };
-use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR};
+use adamantine_gui::library::editor::{
+    EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
+};
 use adamantine_gui::library::{
     BACK_SELECTOR, CLOSE_SELECTOR, DETAIL_SELECTOR, Kind, NEW_SELECTOR, rail_selector,
 };
@@ -30,6 +35,8 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::settings_modal::{DEFAULT_PERSONA_MARKER_SELECTOR, Section, section_selector};
 use adamantine_gui::sidebar::SETTINGS_BUTTON_SELECTOR;
+use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
+use gpui::size;
 use gpui::{
     App, Entity, Focusable as _, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     point, px,
@@ -1289,4 +1296,78 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
         "a deleted card is not offered Edit"
     );
     assert!(rendered(&mut visual, leak(character_option_selector(ada.uuid()))).is_none());
+}
+
+#[gpui::test]
+async fn a_depth_that_cannot_be_read_takes_the_place_of_its_hint_and_save_goes_to_it(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    edit_ada(&mut visual);
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        click_in_page(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "4");
+        let field = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        let hint = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_HINT_SELECTOR);
+
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "abc");
+
+        assert!(rendered(&mut visual, CHARACTER_EDITOR_DEPTH_HINT_SELECTOR).is_none());
+        let error = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR);
+        assert_eq!(error.left(), hint.left(), "{window:?}");
+        assert_eq!(error.size.height, hint.size.height, "{window:?}: one line");
+        assert!(error.right() <= px(window.0), "{window:?}: {error:?}");
+        assert_eq!(
+            bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR),
+            field,
+            "{window:?}: nothing moves"
+        );
+
+        let page = bounds_of(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+        visual.simulate_event(ScrollEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        click(&mut visual, EDITOR_NAME_SELECTOR);
+        press(&mut visual, SAVE_DRAFT_KEYS);
+
+        assert_eq!(
+            editor_error(&view, &visual).as_deref(),
+            Some("Insert at depth: enter a whole number from 0 to 999")
+        );
+        draw_again(&mut visual);
+        let page = bounds_of(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR);
+        let shown = bounds_of(&mut visual, CHARACTER_EDITOR_DEPTH_SELECTOR);
+        assert!(
+            shown.top() >= page.top() && shown.bottom() <= page.bottom(),
+            "{window:?}: {shown:?} in {page:?}"
+        );
+        press(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "7");
+        assert_eq!(
+            in_editor(&view, &visual, |editor, cx| editor.depth(cx)),
+            "7",
+            "{window:?}: the depth field has the focus"
+        );
+    }
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "abc");
+    click_in_page(&mut visual, CharacterField::AuthorsNote.selector());
+    press(&mut visual, EXPAND_FIELD_KEYS);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        in_editor(&view, &visual, |editor, cx| editor.expanded_field(cx)),
+        None,
+        "the field that filled the editor is left"
+    );
 }

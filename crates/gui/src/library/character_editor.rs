@@ -37,6 +37,7 @@ pub const CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR: &str = "character-editor-pict
 pub const CHARACTER_EDITOR_GREETINGS_SELECTOR: &str = "character-editor-alternate-greetings";
 pub const CHARACTER_EDITOR_ADD_GREETING_SELECTOR: &str = "character-editor-add-greeting";
 pub const CHARACTER_EDITOR_DEPTH_SELECTOR: &str = "character-editor-note-depth";
+pub const CHARACTER_EDITOR_DEPTH_HINT_SELECTOR: &str = "character-editor-note-depth-hint";
 pub const CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR: &str = "character-editor-note-depth-error";
 
 const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
@@ -45,6 +46,7 @@ const IDENTITY_SELECTORS: IdentitySelectors = IdentitySelectors {
 };
 const DEPTH_FIELD_WIDTH: Pixels = px(72.);
 const DEPTH_HINT: &str = "0 = top";
+const DEPTH_LABEL: &str = "Insert at depth";
 const NEW_CHARACTER_TITLE: &str = "New character";
 const GREETING_LABEL: &str = "Alternate greeting";
 const REMOVE_GREETING: &str = "Remove greeting";
@@ -560,30 +562,55 @@ impl CharacterEditor {
             .child(h_flex().child(add))
     }
 
+    /// Why the depth cannot be read takes the hint's place, so that it adds no line.
     fn note_placement(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let depth_error = self.depth_error(cx);
-        let depth = h_flex()
+        let error = editor_error(
+            CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
+            self.depth_error(cx).map(SharedString::from),
+            cx,
+        );
+        let hint = error.is_none().then(|| {
+            div()
+                .debug_selector(|| CHARACTER_EDITOR_DEPTH_HINT_SELECTOR.to_owned())
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(DEPTH_HINT)
+        });
+        h_flex()
             .gap_2()
             .items_center()
-            .child(field_label("Insert at depth"))
+            .child(field_label(DEPTH_LABEL))
             .child(
                 marked(
                     CHARACTER_EDITOR_DEPTH_SELECTOR,
-                    Input::new(&self.depth).aria_label("Insert at depth"),
+                    Input::new(&self.depth).aria_label(DEPTH_LABEL),
                 )
                 .w(DEPTH_FIELD_WIDTH),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(DEPTH_HINT),
-            );
-        v_flex().gap_2().child(depth).children(editor_error(
-            CHARACTER_EDITOR_DEPTH_ERROR_SELECTOR,
-            depth_error.map(SharedString::from),
-            cx,
-        ))
+            .children(hint)
+            .children(error.map(|error| div().whitespace_nowrap().child(error)))
+    }
+
+    /// Puts the focus in the depth field, the last of the page, and returns why its text refuses
+    /// a save.
+    fn refuse_depth(
+        &mut self,
+        error: &InvalidNoteDepth,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Refusal {
+        LibraryEditor::collapse(self, window, cx);
+        self.head.scroll_to_end();
+        self.depth.update(cx, |depth, cx| depth.focus(window, cx));
+        // The error is worded to stand by its field, so the footer names the field before it.
+        let reason = error.to_string();
+        let mut letters = reason.chars();
+        let start: String = letters
+            .next()
+            .into_iter()
+            .flat_map(char::to_lowercase)
+            .collect();
+        Refusal::Form(format!("{DEPTH_LABEL}: {start}{}", letters.as_str()))
     }
 
     /// The identity and the sections under it on one scrolling page.
@@ -630,12 +657,13 @@ impl LibraryEditor for CharacterEditor {
     fn save(
         &mut self,
         editor: EditorId,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LibraryEvent, Refusal> {
-        let card = self
-            .card(cx)
-            .map_err(|error| Refusal::Form(error.to_string()))?;
+        let card = match self.card(cx) {
+            Ok(card) => card,
+            Err(error) => return Err(self.refuse_depth(&error, window, cx)),
+        };
         let save = CharacterSave {
             id: self.id.clone(),
             document: card,

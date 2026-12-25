@@ -41,17 +41,18 @@ const ICON_GAP: Pixels = px(10.);
 const ICON_SIZE: Pixels = px(16.);
 const TITLE_SNIPPET_GAP: Pixels = px(1.);
 const NAME_AGE_GAP: Pixels = px(6.);
-/// Stands between the author and the snippet, as part of the author's share of the line.
-const AUTHOR_SNIPPET_GAP: Pixels = px(4.);
+/// Stands between the author and the message's text, as part of the author's share of the line.
+const AUTHOR_TEXT_GAP: Pixels = px(4.);
 /// The share of a hit's second line its author may take.
-const AUTHOR_SHARE: f32 = 0.4;
+const AUTHOR_SHARE: f32 = 0.3;
 /// What ends an author cut short, keeping the colon that says who it names.
 const CUT_AUTHOR_END: &str = "…:";
-/// The most characters of a snippet kept before its first match. The line holds about 20
-/// characters at the sidebar's narrowest, so a wider sidebar loses context it would have room
-/// for.
-const LEAD_CHARS: usize = 8;
-/// What stands for the start of a snippet cut off.
+/// The share of a hit's second line the text before the first match may take.
+const LEAD_SHARE: f32 = 0.25;
+/// How much more readily than the match the text before it gives up its width. Large enough that
+/// the match's part is lost in rounding, because losing a fraction of a pixel can cut it.
+const LEAD_SHRINK: f32 = 1e9;
+/// What stands for the text cut off before the first match.
 const CUT_START: &str = "…";
 /// How faint the hits of a query the field has left are drawn until the new answer.
 const STALE_OPACITY: f32 = 0.5;
@@ -177,8 +178,7 @@ pub struct HitRow {
     pub age: String,
     /// Who wrote the message, as its header names them.
     pub author: String,
-    /// The snippet of the stored text, its start cut off where the first match would stand late
-    /// in the line.
+    /// The snippet of the stored text.
     pub snippet: SnippetLine,
     /// What a screen reader announces for the row: `"<author> in <session>, <age>: <snippet>"`.
     pub label: String,
@@ -235,37 +235,6 @@ fn plain_char(c: char) -> Shown {
     }
 }
 
-/// `line` from near its first match, so that a line cut off at its end still shows the match.
-/// With more than [`LEAD_CHARS`] characters before it, the text starts at the last word that
-/// begins within them, or at the match itself, after [`CUT_START`].
-fn from_first_match(line: SnippetLine) -> SnippetLine {
-    let Some(first) = line.bold.first().map(|range| range.start) else {
-        return line;
-    };
-    let before = &line.text[..first];
-    // Where the characters that may stay begin; none are cut unless something stands before them.
-    let Some((kept, _)) = before.char_indices().rev().nth(LEAD_CHARS - 1) else {
-        return line;
-    };
-    if kept == 0 {
-        return line;
-    }
-    let word = before
-        .trim_end()
-        .char_indices()
-        .rfind(|(_, c)| c.is_whitespace())
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let start = if word >= kept { word } else { first };
-    SnippetLine {
-        text: format!("{CUT_START}{}", &line.text[start..]),
-        bold: line
-            .bold
-            .into_iter()
-            .map(|range| range.start - start + CUT_START.len()..range.end - start + CUT_START.len())
-            .collect(),
-    }
-}
-
 fn hit_row(authored: &AuthoredHit) -> HitRow {
     let hit = &authored.hit;
     let session = hit.session_name.clone();
@@ -276,43 +245,69 @@ fn hit_row(authored: &AuthoredHit) -> HitRow {
         session,
         age,
         author: authored.author.clone(),
-        snippet: from_first_match(snippet),
+        snippet,
         label,
     }
 }
 
-/// The second line of hit row `index`: who wrote the message, then its snippet.
+/// The second line of hit row `index`: who wrote the message, then its text.
 pub fn hit_line_selector(index: usize) -> String {
     format!("sidebar-message-hit-line-{index}")
 }
 
-/// The snippet on the second line of hit row `index`.
-pub fn hit_snippet_selector(index: usize) -> String {
-    format!("sidebar-message-hit-snippet-{index}")
-}
-
-/// A hit row's second line: its author, at most [`AUTHOR_SHARE`] of the line, then `snippet`.
-fn author_and_snippet(index: usize, author: &str, snippet: StyledText) -> Div {
+/// A hit row's second line, never wrapped: its author, at most [`AUTHOR_SHARE`] of the line, then
+/// `snippet` around its first match. The text before the match, at most [`LEAD_SHARE`] of the
+/// line, loses its start and gives way first; the match is cut only when it alone does not fit
+/// beside the author; the text after it takes the rest.
+fn hit_line(index: usize, author: &str, snippet: &SnippetLine, colours: SnippetColours) -> Div {
+    let SnippetLine { text, bold } = snippet;
+    let first = bold.first().cloned().unwrap_or(0..0);
+    let matched = HighlightStyle {
+        color: Some(colours.matched_text),
+        font_weight: Some(FontWeight::BOLD),
+        background_color: Some(colours.matched_background),
+        ..HighlightStyle::default()
+    };
+    let later = bold
+        .iter()
+        .skip(1)
+        .map(|range| (range.start - first.end..range.end - first.end, matched));
+    let rest = StyledText::new(text[first.end..].to_owned()).with_highlights(later);
     h_flex()
         .debug_selector(move || hit_line_selector(index))
+        .text_size(SECONDARY_SIZE)
+        .text_color(colours.text)
+        .whitespace_nowrap()
         .child(
             div()
                 .flex_shrink_0()
                 .max_w(relative(AUTHOR_SHARE))
-                .pr(AUTHOR_SNIPPET_GAP)
+                .pr(AUTHOR_TEXT_GAP)
                 .overflow_hidden()
-                .whitespace_nowrap()
                 .text_overflow(TextOverflow::Truncate(CUT_AUTHOR_END.into()))
                 .child(format!("{author}:")),
         )
         .child(
             div()
-                .debug_selector(move || hit_snippet_selector(index))
-                .flex_1()
+                .flex_shrink(LEAD_SHRINK)
+                .min_w_0()
+                .max_w(relative(LEAD_SHARE))
+                .overflow_hidden()
+                .text_overflow(TextOverflow::TruncateStart(CUT_START.into()))
+                // What a cut leaves of the width stands before the text, not before the match.
+                .text_right()
+                .child(text[..first.start].to_owned()),
+        )
+        .child(
+            div()
                 .min_w_0()
                 .truncate()
-                .child(snippet),
+                .font_weight(FontWeight::BOLD)
+                .text_color(colours.matched_text)
+                .bg(colours.matched_background)
+                .child(text[first].to_owned()),
         )
+        .child(div().flex_1().min_w_0().truncate().child(rest))
 }
 
 impl Sidebar {
@@ -575,18 +570,6 @@ impl Sidebar {
         };
         let on_key = open.clone();
         let colours = snippet_colours(cx);
-        let matched = HighlightStyle {
-            color: Some(colours.matched_text),
-            font_weight: Some(FontWeight::BOLD),
-            background_color: Some(colours.matched_background),
-            ..HighlightStyle::default()
-        };
-        let snippet = StyledText::new(row.snippet.text.clone()).with_highlights(
-            row.snippet
-                .bold
-                .iter()
-                .map(|range| (range.clone(), matched)),
-        );
         let element_id: ElementId = SharedString::from(format!("message-hit-{index}")).into();
         let element = div()
             .id(element_id)
@@ -661,11 +644,7 @@ impl Sidebar {
                                     .child(row.age),
                             ),
                     )
-                    .child(
-                        author_and_snippet(index, &row.author, snippet)
-                            .text_size(SECONDARY_SIZE)
-                            .text_color(colours.text),
-                    ),
+                    .child(hit_line(index, &row.author, &row.snippet, colours)),
             )
             .into_any_element()
     }
@@ -673,9 +652,6 @@ impl Sidebar {
 
 #[cfg(test)]
 mod tests {
-    use adamantine_core::session::Role;
-    use adamantine_storage::search::SearchHit;
-
     use super::*;
 
     fn segment(text: &str, matched: bool) -> HighlightSegment {
@@ -718,34 +694,77 @@ mod tests {
         }
     }
 
+    /// The widths a hit's second line has at the sidebar's narrowest and at its first width, on
+    /// the fonts the Linux app draws with.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_match_late_in_a_long_authors_snippet_starts_the_line_and_the_label_keeps_it_all() {
-        let author = "A".repeat(60);
-        let lead = "word ".repeat(8);
-        let authored = AuthoredHit {
-            hit: SearchHit {
-                session_id: "session".to_owned(),
-                session_name: "Coast".to_owned(),
-                message_id: 1,
-                role: Role::User,
-                speaker: None,
-                timestamp: SystemTime::now().into(),
-                snippet: vec![segment(&lead, false), segment("beacon", true)],
-                full_text: Vec::new(),
-                score: 0.,
-            },
-            author: author.clone(),
-        };
+    fn a_found_word_is_drawn_whole_in_the_apps_own_font() {
+        use std::sync::Arc;
 
-        let row = hit_row(&authored);
+        const LEADS: [&str; 4] = [
+            "",
+            "the glowing ",
+            "WWWWWWWW ",
+            "of WWWWWWWWWWWWWWWWWWWWWWWW",
+        ];
+        const AUTHORS: [&str; 2] = ["You", "Aurelia Vanterpool of the Northern Light"];
 
-        let first = row.snippet.bold[0].clone();
-        assert!(
-            row.snippet.text[..first.start].chars().count() <= 9,
-            "{row:?}"
-        );
-        assert_eq!(&row.snippet.text[first], "beacon");
-        assert_eq!(row.label, format!("{author} in Coast, now: {lead}beacon"));
+        struct Lines(Pixels);
+
+        impl gpui::Render for Lines {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let lines = AUTHORS.iter().flat_map(|author| {
+                    LEADS.map(|lead| {
+                        let snippet = snippet_line(&[
+                            segment(lead, false),
+                            segment("beacon", true),
+                            segment(" shines over the bay", false),
+                        ]);
+                        hit_line(0, author, &snippet, snippet_colours(cx))
+                    })
+                });
+                v_flex().w(self.0).children(lines.collect::<Vec<_>>())
+            }
+        }
+
+        let platform_text =
+            gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Noto Sans");
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(platform_text));
+        cx.update(|cx| crate::startup::init(cx).expect("GUI initialises"));
+        for width in [px(126.), px(186.)] {
+            let window = cx
+                .open_window(gpui::size(px(500.), px(400.)), |_, cx| {
+                    gpui::AppContext::new(cx, |_| Lines(width))
+                })
+                .expect("a window opens");
+            cx.run_until_parked();
+            let (word, drawn) = window
+                .update(&mut cx, |_, window, cx| {
+                    let run = gpui::TextRun {
+                        len: "beacon".len(),
+                        font: window.text_style().font().bold(),
+                        ..Default::default()
+                    };
+                    let word = window
+                        .text_system()
+                        .shape_line("beacon".into(), SECONDARY_SIZE, &[run], None)
+                        .width;
+                    let matched = gpui::Background::from(snippet_colours(cx).matched_background);
+                    let drawn: Vec<_> = window
+                        .painted_quads()
+                        .into_iter()
+                        .filter(|quad| quad.background == matched)
+                        .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds).size.width)
+                        .collect();
+                    (word.scale(window.scale_factor()).floor(), drawn)
+                })
+                .expect("the window is open");
+            assert_eq!(drawn.len(), AUTHORS.len() * LEADS.len());
+            assert!(
+                drawn.iter().all(|seen| *seen >= word),
+                "{drawn:?} of {word:?}"
+            );
+        }
     }
 
     #[test]

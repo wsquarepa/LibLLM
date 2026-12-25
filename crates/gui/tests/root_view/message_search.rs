@@ -19,7 +19,7 @@ use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::Section;
 use adamantine_gui::sidebar::message_hits::{
-    HitRow, SnippetLine, hit_line_selector, hit_snippet_selector, snippet_colours,
+    HitRow, SnippetLine, hit_line_selector, snippet_colours,
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
@@ -28,7 +28,8 @@ use adamantine_gui::sidebar::{
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px, size,
+    Background, Entity, Modifiers, ScaledPixels, TestAppContext, TextRun, VisualTestContext, point,
+    px, size,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
@@ -206,7 +207,10 @@ async fn a_hit_row_shows_its_session_age_and_one_plain_line_with_the_match_in_bo
     assert_eq!(row.session, "Coast");
     assert_eq!(row.age, "now");
     assert_eq!(row.author, "You");
-    assert_eq!(row.snippet.text, "…*the* beacon glows over the bay");
+    assert_eq!(
+        row.snippet.text,
+        "Line one [31m and *the* beacon glows over the bay"
+    );
     assert_eq!(bold_parts(&row.snippet), ["beacon"]);
     assert!(rendered(&mut visual, leak(hit_row_selector(0))).is_some());
 }
@@ -275,39 +279,90 @@ async fn each_hit_starts_with_its_author_as_the_message_header_names_it(cx: &mut
             "Ada Lovelace: The beacon burns bright.",
             "Assistant: The beacon burns bright.",
             "Charles: Is the beacon lit?",
-            "Summary: …the beacon.",
+            "Summary: They spoke of the beacon.",
             "System: The beacon rules apply.",
             "You: Is the beacon lit?",
         ]
     );
 }
 
+/// How much of the found word in hit row `index` is to be seen, by the background it is drawn
+/// on, which is rounded to whole device pixels.
+fn match_width(visual: &mut VisualTestContext, index: usize) -> ScaledPixels {
+    draw_again(visual);
+    let line = bounds_of(visual, leak(hit_line_selector(index)));
+    visual.update(|window, cx| {
+        let matched = Background::from(snippet_colours(cx).matched_background);
+        let line = line.scale(window.scale_factor());
+        let drawn = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == matched && line.intersects(&quad.bounds));
+        drawn.map_or_else(ScaledPixels::default, |quad| {
+            let seen = quad.bounds.intersect(&quad.content_mask.bounds);
+            seen.intersect(&line).size.width
+        })
+    })
+}
+
 #[gpui::test]
-async fn a_long_authors_name_leaves_a_hits_snippet_most_of_the_line(cx: &mut TestAppContext) {
+async fn a_found_word_shows_whole_behind_any_author_and_any_text_before_it(
+    cx: &mut TestAppContext,
+) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_with(|db| {
         let keeper = import_persona(db, "Aurelia Vanterpool of the Northern Light", "A keeper.");
-        let session = Session {
+        let named = Session {
             persona: Some(keeper),
             ..Session::default()
         };
-        let messages = [(Role::User, None, "The beacon glows over the bay")];
-        vec![("Coast", session_with(session, &messages))]
+        let messages = [
+            (Role::User, None, "the glowing beacon shines over the bay"),
+            (
+                Role::User,
+                None,
+                "那座古老灯塔上面 beacon shines over the bay",
+            ),
+            (Role::User, None, "beacon"),
+        ];
+        vec![
+            ("Coast", session_with(named, &messages)),
+            ("Harbour", session_with(Session::default(), &messages)),
+        ]
     });
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
-    resize(&mut visual, NARROWEST);
-
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "beacon");
+    let rows = hit_rows(&view, &visual);
+    assert_eq!(rows.len(), 6);
 
-    let row = bounds_of(&mut visual, leak(hit_row_selector(0)));
-    let line = bounds_of(&mut visual, leak(hit_line_selector(0)));
-    let snippet = bounds_of(&mut visual, leak(hit_snippet_selector(0)));
-    assert!(
-        snippet.left() - line.left() <= line.size.width * 0.4 + px(0.5),
-        "{snippet:?} in {line:?}"
-    );
-    assert!(snippet.size.width > line.size.width / 2., "{snippet:?}");
-    assert!(snippet.right() <= row.right(), "{snippet:?} in {row:?}");
+    for window in [(NARROWEST.0, WIDE.1), WIDE] {
+        resize(&mut visual, window);
+        let word = visual.update(|window, _| {
+            let run = TextRun {
+                len: "beacon".len(),
+                font: window.text_style().font().bold(),
+                ..TextRun::default()
+            };
+            window
+                .text_system()
+                .shape_line("beacon".into(), px(12.), &[run], None)
+                .width
+                .scale(window.scale_factor())
+                .floor()
+        });
+        let heights: Vec<_> = (0..rows.len())
+            .map(|index| {
+                bounds_of(&mut visual, leak(hit_row_selector(index)))
+                    .size
+                    .height
+            })
+            .collect();
+        assert!(heights.iter().all(|height| *height == heights[0]));
+        for (index, row) in rows.iter().enumerate() {
+            let seen = match_width(&mut visual, index);
+            assert!(seen >= word, "{seen:?} of {word:?} in {window:?}: {row:?}");
+        }
+    }
 }
 
 #[gpui::test]
@@ -342,9 +397,9 @@ async fn a_group_hit_names_the_member_who_spoke_once_and_its_label_reads_in_full
     assert_eq!(
         sorted_lines(&rows),
         [
-            format!("{ADA}: …the lantern is yours."),
+            format!("{ADA}: Not me, the lantern is yours."),
             format!("{BOB}: The lantern is mine."),
-            "Charles: …the lantern?".to_owned(),
+            "Charles: Who keeps the lantern?".to_owned(),
         ]
     );
     let bob_row = rows
@@ -1212,7 +1267,7 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     );
     assert_eq!(
         sorted_lines(&hit_rows(&view, &visual)),
-        ["You: …the beacon?"]
+        ["You: Where is the beacon?"]
     );
 }
 

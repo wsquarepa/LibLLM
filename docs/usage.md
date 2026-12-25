@@ -57,7 +57,7 @@ The app draws its own bar across the top of the window, with the sidebar toggle 
 
 The sidebar lists the saved sessions, the most recently changed first. A row shows the character's picture (a monogram where there is none), the session's name, the first line of its last message, and how long ago that message was sent or, after a week, on which date. Beside the search field are the **Library** and **New session** buttons, and the gear at the bottom opens Settings. Opening a session, by click or Enter, puts the keyboard in its composer. Right-click a row for **Rename**, **Export as** and **Delete**.
 
-The search field filters the rows by name as you type. From three characters it also lists, under **Messages**, at most 200 hits in the text of every stored message, on every branch, best first. It takes the [query language](#search) of `admc search`. A hit shows who wrote the message, a long name cut short, then its text from just before the first match. Enter on a hit opens its session at that message and keeps the query and results.
+The search field filters the rows by name as you type. From three characters it also lists, under **Messages**, at most 200 hits in the text of every stored message, on every branch, best first. It takes the [query language](#search) of `admc search`. A hit shows who wrote the message, then its text around the first match; a long name and the text on either side are cut short so that the match shows. Enter on a hit opens its session at that message and keeps the query and results.
 
 ## New Sessions
 

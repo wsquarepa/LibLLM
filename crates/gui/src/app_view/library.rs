@@ -61,7 +61,7 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
         Some(PresetSaveError::Database(error)) => Some(error),
         // The editor lists the errors; the error's own message is for where nothing does.
         Some(PresetSaveError::Blocked { .. }) => {
-            return Refusal::Form(FIX_THE_ERRORS.to_owned());
+            return Refusal::Listed(FIX_THE_ERRORS);
         }
         None => error.downcast_ref(),
     };

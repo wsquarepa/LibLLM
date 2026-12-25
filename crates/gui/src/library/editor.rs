@@ -14,6 +14,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::detail::marked;
+use super::grid::Layout;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{GAP, Kind, LibraryEvent, PADDING};
 use crate::dialog_controls::{field_label, footer_bar, labelled_button, page};
@@ -69,6 +70,8 @@ pub(crate) enum Refusal {
     /// Its name was refused, which the editor says at its Name field: what is wrong in short, and
     /// the whole reason in Details.
     Name(BadName, String),
+    /// Errors that the editor lists, which its footer sums up as this.
+    Listed(&'static str),
     /// Anything else, which the editor says in its footer.
     Form(String),
 }
@@ -77,6 +80,7 @@ impl Refusal {
     pub(super) fn into_reason(self) -> String {
         match self {
             Self::Name(_, reason) | Self::Form(reason) => reason,
+            Self::Listed(summary) => summary.to_owned(),
         }
     }
 }
@@ -177,6 +181,7 @@ impl DraftHead {
         self.clear();
         match refusal {
             Refusal::Name(wrong, reason) => self.name_error = Some((wrong, reason.into())),
+            Refusal::Listed(summary) => self.error = Some(summary.into()),
             Refusal::Form(reason) => self.error = Some(reason.into()),
         }
     }
@@ -385,10 +390,17 @@ impl<E: LibraryEditor> EditorForm for Entity<E> {
 
     fn refuse(&self, refusal: Refusal, window: &mut Window, cx: &mut App) {
         self.update(cx, |form, cx| {
-            if matches!(refusal, Refusal::Name(..)) {
-                form.collapse(window, cx);
-                form.head().page.set_offset(Point::default());
-                window.focus(&form.head().focus_handle(cx), cx);
+            match refusal {
+                Refusal::Name(..) => {
+                    form.collapse(window, cx);
+                    form.head().page.set_offset(Point::default());
+                    window.focus(&form.head().focus_handle(cx), cx);
+                }
+                // Where the Library is wide the list ends the page, and elsewhere it is in view.
+                Refusal::Listed(_) if Layout::of(window, cx) == Layout::Wide => {
+                    form.head().scroll_to_end();
+                }
+                Refusal::Listed(_) | Refusal::Form(_) => {}
             }
             form.head_mut().refuse(refusal);
             cx.notify();

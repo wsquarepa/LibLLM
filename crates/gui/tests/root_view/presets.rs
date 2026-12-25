@@ -61,8 +61,8 @@ use adamantine_gui::library::{
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Background, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
-    px, size,
+    Background, Bounds, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
@@ -1774,6 +1774,28 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
         row_labels(&view, &visual),
         ["Default, Default, Edited built-in"]
     );
+}
+
+#[gpui::test]
+async fn a_refused_save_shows_the_errors_in_a_wide_window_too_low_for_them(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = edit_default_context(cx);
+    visual.simulate_resize(size(px(WIDE_WINDOW), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+    click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
+    keys(&mut visual, SELECT_ALL_KEYS);
+    type_into_focus(&mut visual, "{{#if persona}}\n\n\n\n\n\n\n{{persona}}");
+    let error = leak(editor_diagnostic_selector(0));
+    let footer = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+    let hidden = |error: Bounds<Pixels>| error.bottom() > footer.top();
+    assert!(hidden(bounds_of(&mut visual, error)), "else nothing to do");
+
+    click(&mut visual, EDITOR_SAVE_SELECTOR);
+    visual.run_until_parked();
+
+    assert!(!hidden(bounds_of(&mut visual, error)));
 }
 
 fn edit_default_context(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {

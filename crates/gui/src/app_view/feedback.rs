@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use gpui_component::{
 
 use super::AppView;
 use crate::copy_feedback::CopyTextButton;
+use crate::library::Kind;
 use crate::open_dialogs::{close_top_dialog, open_dialog};
 use crate::panes::CHAT_MIN_WIDTH;
 use crate::settings_modal::Section;
@@ -126,11 +127,18 @@ const BACKUP_INDEX_UNAVAILABLE_NAME: &str = "backup-index-unavailable";
 
 type Click = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The one button of a toast.
+/// What a toast whose button was pressed waits for before it goes.
+type LeadsTo = Rc<RefCell<Option<Arrived>>>;
+
+/// Says whether what a toast's button leads to is on screen by now.
+type Arrived = Rc<dyn Fn(&App) -> bool>;
+
+/// The one button of a toast. A press gives what tells that its work is done, which closes the
+/// toast, or `None` when it could not begin.
 struct ToastAction {
     selector: &'static str,
     label: &'static str,
-    on_click: Click,
+    on_click: Rc<dyn Fn(&mut Window, &mut App) -> Option<Arrived>>,
 }
 
 impl ToastAction {
@@ -138,7 +146,10 @@ impl ToastAction {
         Self {
             selector: FEEDBACK_DETAILS_SELECTOR,
             label: "Details",
-            on_click: Rc::new(move |window, cx| show_report(title, report.clone(), window, cx)),
+            on_click: Rc::new(move |window, cx| {
+                show_report(title, report.clone(), window, cx);
+                Some(Rc::new(|_| true))
+            }),
         }
     }
 
@@ -146,19 +157,28 @@ impl ToastAction {
         Self {
             selector: FEEDBACK_REVEAL_SELECTOR,
             label: "Show in folder",
-            on_click: Rc::new(move |_, cx| reveal(&path, cx)),
+            on_click: Rc::new(move |_, cx| {
+                reveal(&path, cx);
+                Some(Rc::new(|_| true))
+            }),
         }
     }
 
     /// Runs `act` on `view` once the unsaved-changes guard has asked about a change in Edit
     /// group…. `act` opens a modal, so while none can open the button says what to wait for
-    /// instead.
+    /// instead. The modal may open later, once a read is over or a question about a draft is
+    /// answered, or not at all: `shown` says whether it shows what the button leads to.
     fn opens(
         view: WeakEntity<AppView>,
         selector: &'static str,
         label: &'static str,
         act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+        shown: impl Fn(&AppView, &App) -> bool + 'static,
     ) -> Self {
+        let arrived: Arrived = {
+            let view = view.clone();
+            Rc::new(move |cx| view.upgrade().is_some_and(|view| shown(view.read(cx), cx)))
+        };
         Self {
             selector,
             label,
@@ -171,38 +191,72 @@ impl ToastAction {
                         )
                         .id(WAIT_FOR_THE_SCREEN)
                         .show(window, cx);
+                        None
                     } else {
                         act(view, window, cx);
+                        Some(arrived.clone())
                     }
                 })
-                .ok();
+                .ok()
+                .flatten()
             }),
         }
     }
 
-    fn opens_themes(view: WeakEntity<AppView>, selector: &'static str) -> Self {
-        Self::opens(view, selector, "Open Themes", AppView::open_themes)
-    }
-
-    fn opens_data_security(view: WeakEntity<AppView>, selector: &'static str) -> Self {
-        Self::opens(view, selector, "Open Settings", |view, window, cx| {
-            view.open_settings(Section::DataSecurity, window, cx);
+    /// [`Self::opens`] for the Library's list of `kind`.
+    fn opens_list(
+        view: WeakEntity<AppView>,
+        selector: &'static str,
+        label: &'static str,
+        kind: Kind,
+        act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    ) -> Self {
+        Self::opens(view, selector, label, act, move |view, cx| {
+            view.library().is_some_and(|library| {
+                let library = library.read(cx);
+                library.kind() == kind && !library.holds_editor_or_import()
+            })
         })
     }
 
-    fn button(&self) -> Button {
+    fn opens_themes(view: WeakEntity<AppView>, selector: &'static str) -> Self {
+        Self::opens_list(
+            view,
+            selector,
+            "Open Themes",
+            Kind::Theme,
+            AppView::open_themes,
+        )
+    }
+
+    fn opens_data_security(view: WeakEntity<AppView>, selector: &'static str) -> Self {
+        Self::opens(
+            view,
+            selector,
+            "Open Settings",
+            |view, window, cx| view.open_settings(Section::DataSecurity, window, cx),
+            |view, _| view.settings_modal().is_some(),
+        )
+    }
+
+    /// The button, which hands `pressed` what each press gives.
+    fn button(&self, pressed: impl Fn(Option<Arrived>, &mut App) + 'static) -> Button {
         let (selector, on_click) = (self.selector, self.on_click.clone());
         Button::new(selector)
             .debug_selector(move || selector.to_owned())
             .label(self.label)
-            .on_click(move |_, window, cx| on_click(window, cx))
+            .on_click(move |_, window, cx| {
+                let arrived = on_click(window, cx);
+                pressed(arrived, cx);
+            })
     }
 }
 
 /// A toast as plain data, which [`Toast::show`] raises. Its `level` picks the icon, `heading`
 /// goes above `message`, and a toast with an `id` replaces the one of that name already shown.
 ///
-/// An error or a warning stays until it is closed. Any other toast hides by itself: after the
+/// A toast goes once its action has opened what it leads to, over which it would lie. An error or a
+/// warning stays until then or until it is closed. Any other toast hides by itself: after the
 /// toolkit's few seconds when it only says something, after [`ACTION_STAYS`] when it has an
 /// action.
 pub(crate) struct Toast {
@@ -302,9 +356,17 @@ impl Toast {
             notification = notification.id1::<Self>(id);
         }
         let (card_hovered, card_focus) = (hovered.clone(), focus.clone());
+        let leads_to: LeadsTo = Rc::default();
         window.push_notification(
-            notification.content(move |_, _, cx| {
-                self.card(card_hovered.clone(), &card_focus, cx)
+            notification.content(move |_, window, cx| {
+                // Asked as the card is drawn, which it is in each frame of the window, so also in
+                // the first one of what the action opened.
+                let arrived = leads_to.borrow().clone();
+                if arrived.is_some_and(|arrived| arrived(cx)) {
+                    leads_to.take();
+                    cx.defer_in(window, |toast, window, cx| toast.dismiss(window, cx));
+                }
+                self.card(card_hovered.clone(), &card_focus, &leads_to, cx)
                     .into_any_element()
             }),
             cx,
@@ -320,8 +382,16 @@ impl Toast {
         &self,
         hovered: Rc<Cell<bool>>,
         focus: &FocusHandle,
+        leads_to: &LeadsTo,
         cx: &Context<Notification>,
     ) -> impl IntoElement + use<> {
+        let action = self.action.as_ref().map(|action| {
+            let (toast, leads_to) = (cx.weak_entity(), leads_to.clone());
+            action.button(move |arrived, cx| {
+                leads_to.replace(arrived);
+                toast.update(cx, |_, cx| cx.notify()).ok();
+            })
+        });
         let icon = match self.level {
             Level::Info => Icon::new(IconName::Info).text_color(cx.theme().info),
             Level::Success => Icon::new(IconName::CircleCheck).text_color(cx.theme().success),
@@ -365,10 +435,7 @@ impl Toast {
                             .map(|heading| div().font_semibold().child(heading)),
                     )
                     .child(self.message.clone())
-                    .children(
-                        (self.action.as_ref())
-                            .map(|action| h_flex().pt_2().child(action.button().small())),
-                    ),
+                    .children(action.map(|button| h_flex().pt_2().child(button.small()))),
             )
             .child(div().absolute().top_1().right_1().child(close))
     }
@@ -424,7 +491,7 @@ pub(super) fn settings_failed(title: &'static str, report: impl Into<SharedStrin
 
 /// The toast action that reveals `path` in the platform's file manager.
 pub(crate) fn show_in_folder_button(path: &Path) -> Button {
-    ToastAction::show_in_folder(path.to_path_buf()).button()
+    ToastAction::show_in_folder(path.to_path_buf()).button(|_, _| ())
 }
 
 /// A renamed theme whose old file at `path` could not be removed still holds the theme under its
@@ -443,10 +510,11 @@ pub(super) fn theme_file_left_over(path: PathBuf) -> Toast {
 
 /// The toast for a commit that ended after the Library closed: what it did, as an error when a row
 /// failed or the commit was aborted, such as by a failed guarding backup. Its Details runs
-/// `details` to show the result again.
+/// `details` to show the result again, and `shown` says whether it is.
 pub(super) fn import_ended(
     (level, message): (Level, String),
     details: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    shown: impl Fn(&AppView, &App) -> bool + 'static,
     view: WeakEntity<AppView>,
 ) -> Toast {
     Toast::new(level, message).action(ToastAction::opens(
@@ -454,6 +522,7 @@ pub(super) fn import_ended(
         FEEDBACK_DETAILS_SELECTOR,
         "Details",
         details,
+        shown,
     ))
 }
 
@@ -518,10 +587,11 @@ pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
 pub(super) fn macros_migrated(report: &MacroMigrationReport, view: WeakEntity<AppView>) -> Toast {
     Toast::new(Level::Warning, report.lines().join("\n"))
         .heading("Macros were renamed or not imported")
-        .action(ToastAction::opens(
+        .action(ToastAction::opens_list(
             view,
             MACROS_MIGRATED_SELECTOR,
             "Open Macros",
+            Kind::Macro,
             AppView::open_macros,
         ))
 }
@@ -531,10 +601,12 @@ pub(super) fn macros_migrated(report: &MacroMigrationReport, view: WeakEntity<Ap
 /// (ADR-0012).
 pub(super) fn regex_rules_skipped(count: usize, view: WeakEntity<AppView>) -> Toast {
     let noun = if count == 1 { "rule" } else { "rules" };
-    Toast::new(Level::Warning, format!("{count} regex {noun} skipped")).action(ToastAction::opens(
+    let toast = Toast::new(Level::Warning, format!("{count} regex {noun} skipped"));
+    toast.action(ToastAction::opens_list(
         view,
         REGEX_RULES_SKIPPED_SELECTOR,
         "Open Regex rules",
+        Kind::RegexRule,
         AppView::open_regex_rules,
     ))
 }

@@ -369,8 +369,8 @@ async fn app_shortcuts_do_not_lead_out_of_a_changed_draft(cx: &mut TestAppContex
 
 /// Takes a changed preset draft by the remembered-device toast, which is drawn over the Library
 /// and opens Settings in place of every other dialog: cancels the guard once, then gives it
-/// `answer`, and returns the names of the presets stored afterwards. A test goes this way once,
-/// because after Settings has closed the headless toast no longer takes clicks over a Library.
+/// `answer`, and returns the names of the presets stored afterwards. The toast goes only once it
+/// has opened Settings.
 fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> Vec<String> {
     let (view, mut visual) =
         open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
@@ -387,12 +387,16 @@ fn leave_a_draft_by_the_toast(cx: &mut TestAppContext, answer: &'static str) -> 
     assert!(view.read_with(&visual, |view, _| view.settings_modal().is_none()));
     click(&mut visual, UNSAVED_CANCEL_SELECTOR);
     assert_eq!(editor_name(&view, &visual), "Terse");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 1);
 
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     click(&mut visual, answer);
 
     assert!(library_closed(&view, &visual));
     assert_eq!(breadcrumb(&view, &visual), "Settings / Data & security");
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
     keys(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
     press_library_button(&mut visual);

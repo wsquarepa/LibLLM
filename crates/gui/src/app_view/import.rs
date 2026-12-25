@@ -14,7 +14,7 @@ use adamantine_storage::ObjectKind;
 use adamantine_storage::db::Database;
 use anyhow::Context as _;
 use gpui::{
-    AppContext as _, Context, Div, Entity, ExternalPaths, PathPromptOptions, Stateful, Window,
+    App, AppContext as _, Context, Div, Entity, ExternalPaths, PathPromptOptions, Stateful, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::notification::NotificationType as Level;
@@ -439,10 +439,14 @@ impl AppView {
         // A replaced persona or World book can be one the open chat's prompt reads.
         self.chat.update(cx, |chat, cx| chat.recount_prompt(cx));
         self.relist_after_import(cx);
-        let shown = self
-            .library()
-            .is_some_and(|library| library.read(cx).import_view() == Some(&import));
-        if !shown {
+        let shown = {
+            let import = import.clone();
+            move |view: &Self, cx: &App| {
+                view.library()
+                    .is_some_and(|library| library.read(cx).import_view() == Some(&import))
+            }
+        };
+        if !shown(self, cx) {
             let ended = match aborted {
                 Some(reason) => (Level::Error, reason),
                 None => import.read(cx).result(),
@@ -450,7 +454,7 @@ impl AppView {
             let reopen = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.show_import(import.clone(), Arrival::Outside, window, cx);
             };
-            feedback::import_ended(ended, reopen, cx.weak_entity()).show(window, cx);
+            feedback::import_ended(ended, reopen, shown, cx.weak_entity()).show(window, cx);
         }
     }
 

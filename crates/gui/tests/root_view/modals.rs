@@ -223,6 +223,8 @@ async fn the_library_takes_the_place_of_settings(cx: &mut TestAppContext) {
     assert!(view.read_with(&visual, |view, _| {
         view.library().is_some() && view.settings_modal().is_none()
     }));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
     press(&mut visual, "escape");
     assert!(!dialog_open(&mut visual));
 }
@@ -330,6 +332,26 @@ async fn a_toasts_button_works_over_a_modal_opened_after_others(cx: &mut TestApp
     assert!(view.read_with(&visual, |view, _| {
         view.settings_modal().is_some() && view.library().is_none()
     }));
+}
+
+#[gpui::test]
+async fn a_toasts_button_pressed_by_key_leaves_the_keyboard_in_the_composer(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});
+    activate_window(&mut visual);
+    press_until_focused(&mut visual, "tab", "Open Settings");
+
+    activate_focused(&mut visual);
+
+    assert!(view.read_with(&visual, |view, _| view.settings_modal().is_some()));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
+    assert!(settings_has_focus(&view, &mut visual));
+    press(&mut visual, "escape");
+    assert!(!dialog_open(&mut visual));
+    assert!(composer_focused(&view, &mut visual));
 }
 
 /// The value of the text field that has the focus and what of it is selected.

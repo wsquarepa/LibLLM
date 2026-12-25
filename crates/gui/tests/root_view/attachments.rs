@@ -206,7 +206,11 @@ async fn a_refused_file_never_becomes_a_thumbnail_and_the_draft_is_untouched(
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| refusals(&view, visual).len() == 2);
 
-    wait_until(&mut visual, |visual| thumbnails(&view, visual).len() == 1);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            .iter()
+            .any(|label| label.ends_with("tokens"))
+    });
     assert_eq!(thumbnails(&view, &visual), ["notes.md, 5 B, 8 tokens"]);
     let mut shown = refusals(&view, &visual);
     shown.sort();
@@ -719,6 +723,7 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
     new_chat_with(&view, &mut visual, ADA_NAME);
     let id = open_id(&view, &visual).expect("the new chat is open");
     let greeting = stored_messages(&id);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.md", "NOTES TEXT")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -871,12 +876,12 @@ async fn a_long_file_name_in_the_viewers_title_stays_clear_of_the_close_button(
     const CLOSE_BUTTON_REACH: gpui::Pixels = gpui::px(8. + 24.);
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
-    let (_view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
     let name = format!("{}.md", "zebra ".repeat(30));
     let (_files, paths) = files_on_disk(&[(&name, "zebra")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
-        rendered(visual, leak(thumbnail_selector(0))).is_some()
+        chat_value(&view, visual, |chat, _| chat.thumbnail_read(0))
     });
 
     click(&mut visual, leak(thumbnail_selector(0)));
@@ -1110,12 +1115,13 @@ fn open_chat_over_stored_file(
     mount_replies(runtime, &server, &["Read it."]);
     cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
-    let (view, visual, id) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         config,
         &mock_backend_url(&server),
         &[(Role::System, &snapshot), (Role::User, "About notes")],
     );
+    wait_for_backend_probe(&view, &mut visual);
     (view, visual, id, server)
 }
 

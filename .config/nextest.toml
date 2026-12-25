@@ -1,5 +1,16 @@
+experimental = ["setup-scripts"]
+
 # These tests start real windows or hold a lock across several writes. Start them
 # early so other tests can use the remaining workers while they wait.
 [[profile.default.overrides]]
 filter = 'binary(signal_quit) | (binary(root_view) & test(=background_work::closing_waits_for_a_write_of_every_kind))'
 priority = 100
+
+[scripts.setup.test-root]
+command = "sh .config/nextest/use-test-root.sh"
+
+# Only the Linux TLS verifier reads the certificates from a file named by the environment.
+[[profile.default.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = "all()"
+setup = "test-root"

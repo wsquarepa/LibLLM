@@ -5,14 +5,15 @@
 use std::path::Path;
 
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
+use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
 
-use super::DbContext;
 use crate::data_dir::head_with_the_way_back;
 use crate::exit;
 use crate::interactive::{DefaultAnswer, ask};
 
-pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
+pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Result<()> {
+    let db_path = data_dir.join("data.db");
     if !path.exists() {
         anyhow::bail!("plaintext file does not exist: {}", path.display());
     }
@@ -31,7 +32,7 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     if !yes {
         let prompt = format!(
             "Replace contents of {} with {}?",
-            ctx.db_path.display(),
+            db_path.display(),
             path.display()
         );
         if !ask(&prompt, DefaultAnswer::No)? {
@@ -42,12 +43,13 @@ pub fn run(ctx: &DbContext, yes: bool, path: &Path) -> Result<()> {
     let backup_config = adamantine_config::load()
         .context("the [backup] settings for the pre-import backup could not be read")?
         .backup;
-    database_replace::replace_database(&ctx.data_dir, ctx.keys.as_ref(), path, &backup_config)
-        .map_err(|error| match error {
-            DatabaseReplaceError::Backup(_) => head_with_the_way_back(&ctx.data_dir, error.into()),
+    database_replace::replace_database(data_dir, keys, path, &backup_config).map_err(|error| {
+        match error {
+            DatabaseReplaceError::Backup(_) => head_with_the_way_back(data_dir, error.into()),
             other => other.into(),
-        })?;
+        }
+    })?;
 
-    eprintln!("Imported {} into {}", path.display(), ctx.db_path.display());
+    eprintln!("Imported {} into {}", path.display(), db_path.display());
     Ok(())
 }

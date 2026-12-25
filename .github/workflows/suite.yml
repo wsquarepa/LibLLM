@@ -1,0 +1,119 @@
+name: Suite
+
+# The full verification suite on Linux and the lint on Windows, split over several runners. check.yml
+# and release.yml both call it. `static`, `test-archive` and the shards that run the archive together
+# cover what `cargo xtask ci` covers, so a check is added there and not here.
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  # One set of caches takes about 7 of the 10 GB a repository gets, so other branches only read them.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/nextgen' || github.ref == 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    name: static checks
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install GPUI system libraries
+        run: packaging/linux/install-build-deps.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The action's own key leaves out the root manifest. Without this, a change to the build
+          # profiles restores the old cache as current and never saves one that fits. The other
+          # jobs here do the same.
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ env.SAVE_CACHE }}
+      - name: Run every check that is not a test
+        run: cargo xtask ci static
+      - name: Check the Linux tarball installer
+        run: packaging/linux/test-install.sh
+
+  windows-lint:
+    runs-on: windows-latest
+    name: windows lint
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ env.SAVE_CACHE }}
+      - name: Lint the code that only Windows compiles
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-archive:
+    runs-on: ubuntu-latest
+    name: build tests
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install GPUI system libraries
+        run: packaging/linux/install-build-deps.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ env.SAVE_CACHE }}
+      - name: Build the test archive and run the doctests
+        run: cargo xtask ci test-archive "$RUNNER_TEMP/tests.tar.zst"
+      # rust-embed reads its files from disk in debug builds, so the shards need the toolkit's icons.
+      - name: Pack the toolkit's icons
+        run: |
+          cd "$HOME"
+          tar -cf "$RUNNER_TEMP/icons.tar" .cargo/git/checkouts/gpui-kit-*/*/crates/assets/assets
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-archive
+          path: |
+            ${{ runner.temp }}/tests.tar.zst
+            ${{ runner.temp }}/icons.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  test:
+    needs: test-archive
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    name: tests ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the libraries the GUI tests link
+        run: packaging/linux/install-build-deps.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: test-archive
+          path: ${{ runner.temp }}
+      - name: Unpack the toolkit's icons
+        run: tar -C "$HOME" -xf "$RUNNER_TEMP/icons.tar"
+      # The tests have the absolute paths of their fixtures and of both binaries compiled in, so the
+      # checkout and the extracted target directory must sit where the archive was built.
+      # A quitting app has 200 ms to store what is unsaved, and the disk is still busy with the
+      # unpacked archive, so the tests keep their data directories in memory.
+      - name: Run this shard
+        env:
+          TMPDIR: /dev/shm
+        run: >-
+          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --extract-to . --workspace-remap .
+          --no-fail-fast --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}

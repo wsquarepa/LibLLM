@@ -174,6 +174,18 @@ impl MessageAuthors {
         self.cast.iter().position(|member| member.id == *id)
     }
 
+    /// Whose stored pictures the messages' portraits are, each once: the persona, the solo
+    /// character, a group's cast, and every recorded speaker, in the cast or not.
+    pub fn portraits(&self) -> impl Iterator<Item = PortraitOf<'_>> {
+        let members = self.character.iter().chain(&self.cast);
+        let characters: BTreeSet<_> = members
+            .map(|member| &member.id)
+            .chain(self.speakers.keys())
+            .collect();
+        let persona = self.persona.iter().map(|it| PortraitOf::Persona(&it.id));
+        persona.chain(characters.into_iter().map(PortraitOf::Character))
+    }
+
     /// A group's members in cast order, each with the name stored for it, live or deleted. Empty
     /// for a session that is not a group.
     pub fn cast_members(&self) -> Vec<(&CharacterId, &str)> {
@@ -528,6 +540,28 @@ mod tests {
         );
         let names = authors.role_names(Role::Assistant, None).unwrap();
         assert_eq!(names.fill("I am {{char}}"), "I am Bob");
+    }
+
+    #[test]
+    fn a_groups_portraits_are_its_persona_cast_and_departed_speakers_each_once() {
+        let (_dir, db) = crate::characters::tests::database();
+        let [ada, bob, eve] = ["Ada", "Bob", "Eve"].map(|name| import_card(&db, name, "", ""));
+        let user = PersonaId::generate();
+        let mut session = group_of(&[&ada, &bob]);
+        session.persona = Some(user.clone());
+        let mut parent = None;
+        for speaker in [&ada, &eve, &ada] {
+            let mut reply = Message::new(Role::Assistant, "Hi".to_owned());
+            reply.speaker = Some(speaker.clone());
+            parent = Some(session.tree.push(parent, reply));
+        }
+        let authors = MessageAuthors::of(&session, &db).unwrap();
+
+        let mut expected = [&ada, &bob, &eve];
+        expected.sort();
+        let mut portraits = authors.portraits();
+        assert_eq!(portraits.next(), Some(PortraitOf::Persona(&user)));
+        assert!(portraits.eq(expected.map(PortraitOf::Character)));
     }
 
     #[test]

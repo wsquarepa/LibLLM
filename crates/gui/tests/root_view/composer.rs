@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use adamantine_core::config::Config;
+use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
@@ -24,7 +24,7 @@ use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -890,4 +890,53 @@ async fn the_clock_starts_again_for_each_speaker_of_a_group(cx: &mut TestAppCont
     );
     replies.release();
     wait_for_idle_chat(&view, &mut visual);
+}
+
+fn caret_drawn(visual: &mut VisualTestContext) -> bool {
+    visual.update(|window, cx| {
+        let caret = gpui::Background::from(Theme::global(cx).caret);
+        let width = px(1.).scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|quad| quad.background == caret && quad.bounds.size.width == width)
+    })
+}
+
+/// How often the caret appears or disappears, each a redraw of the window, within `seconds`.
+fn caret_blinks(visual: &mut VisualTestContext, seconds: usize) -> usize {
+    const STEPS_PER_SECOND: usize = 10;
+    const STEP: Duration = Duration::from_millis(100);
+    let mut drawn = caret_drawn(visual);
+    let mut blinks = 0;
+    for _ in 0..seconds * STEPS_PER_SECOND {
+        advance_feedback_clock(visual, STEP);
+        let was_drawn = drawn;
+        drawn = caret_drawn(visual);
+        blinks += usize::from(drawn != was_drawn);
+    }
+    blinks
+}
+
+#[gpui::test]
+async fn the_caret_stops_blinking_while_no_one_types_and_a_key_starts_it_again(
+    cx: &mut TestAppContext,
+) {
+    const ACTIVE: usize = 5;
+    const IDLE: usize = 20;
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
+    activate_window(&mut visual);
+    focus_composer(&mut visual);
+
+    assert!(caret_blinks(&mut visual, ACTIVE) > 0);
+    caret_blinks(&mut visual, IDLE);
+    assert_eq!(caret_blinks(&mut visual, IDLE), 0, "after resting");
+    assert!(caret_drawn(&mut visual), "the resting caret is visible");
+
+    set_theme(cx, &view, ThemeChoice::Dark);
+    press(&mut visual, "a");
+    assert!(caret_blinks(&mut visual, ACTIVE) > 0, "after a key");
+    caret_blinks(&mut visual, IDLE);
+    assert_eq!(caret_blinks(&mut visual, IDLE), 0, "after a theme change");
 }

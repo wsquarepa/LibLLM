@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
 use adamantine_backup::index::{BackupEntry, BackupIndex, BackupType, chain_root, open_index};
+use adamantine_backup::restore::ChainReplayer;
 use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain, points_lost_with,
 };
@@ -310,8 +311,24 @@ impl TakenLabels {
     }
 }
 
-/// Checks `points` of `index`, the full backups before the points that need them, and otherwise in
-/// order: each file, then, when `replay` gives a key for the point (`Some(None)` for an
+/// `points` of `index` one chain after another, in the order of each chain's first point, with the
+/// full backup of a chain before the points that need it. A damaged one is then known before those
+/// points are checked, and [`ChainReplayer`], which keeps one, opens each once.
+fn chain_by_chain<'a>(index: &'a BackupIndex, points: &[&'a BackupEntry]) -> Vec<&'a BackupEntry> {
+    let root = |entry: &'a BackupEntry| chain_root(index, entry).id.as_str();
+    let mut first_points: HashMap<&str, usize> = HashMap::new();
+    for (position, entry) in points.iter().enumerate() {
+        first_points.entry(root(entry)).or_insert(position);
+    }
+    let mut ordered = points.to_vec();
+    ordered.sort_by_key(|entry| {
+        let is_diff = entry.entry_type == BackupType::Diff;
+        (first_points[root(entry)], is_diff)
+    });
+    ordered
+}
+
+/// Checks `points` of `index` in the order of [`chain_by_chain`]: each file, then, when `replay` gives a key for the point (`Some(None)` for an
 /// unencrypted chain), the point. One that needs a file found damaged is not replayed and has no
 /// error of its own, because that file's error counts it. Stops before the
 /// next point once `progress` is cancelled, the first included, so a point that has begun is
@@ -339,10 +356,9 @@ fn check_points<'k>(
         also_lost: String::new(),
     };
     let mut damaged: HashSet<&str> = HashSet::new();
-    let mut bases_first = points.to_vec();
-    bases_first.sort_by_key(|entry| entry.entry_type != BackupType::Base);
+    let mut replayer = ChainReplayer::new(backups_dir);
     progress.report(0, total);
-    for entry in bases_first {
+    for entry in chain_by_chain(index, points) {
         if progress.is_cancelled() {
             report.cancelled = true;
             break;
@@ -362,7 +378,7 @@ fn check_points<'k>(
                         .entries()
                         .any(|needed| damaged.contains(needed.id.as_str())) => {}
                 Ok(point) => {
-                    if let Err(problem) = check_point_replay(backups_dir, point, kek) {
+                    if let Err(problem) = check_point_replay(&mut replayer, point, kek) {
                         report.errors.push(finding(entry, problem.into()));
                     }
                 }
@@ -378,7 +394,7 @@ fn check_points<'k>(
 mod tests {
     use std::path::Path;
 
-    use adamantine_backup::index::{BackupIndex, BackupType, load_index, save_index};
+    use adamantine_backup::index::{BackupEntry, BackupIndex, BackupType, load_index, save_index};
     use adamantine_core::config::BackupConfig;
     use zeroize::Zeroizing;
 
@@ -386,7 +402,7 @@ mod tests {
 
     use super::{
         ArchivedChain, ChainPasskeyError, VerifyFinding, VerifyProblem, VerifyScope,
-        archived_chain_keys, check_archived_chain, verify_backups,
+        archived_chain_keys, chain_by_chain, check_archived_chain, verify_backups,
     };
     use crate::backup_points::{KeyStatus, back_up_now, list_backup_points, listed_when_label};
     use crate::data_dir::{read_salt, set_up_passkey, set_up_plaintext};
@@ -456,6 +472,26 @@ mod tests {
             .splice(0..0, earlier_index.entries.iter().cloned());
         save_index(&backups.join("index.json"), &index).expect("index saved");
         (keys, earlier_index.entries[1].id.clone())
+    }
+
+    #[test]
+    fn points_are_checked_one_chain_after_another_with_each_full_backup_first() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        current_and_archived_chain(dir.path());
+        let index = load_index(&dir.path().join("backups/index.json")).expect("index reads");
+        let [archived_base, archived_diff, current_base] = index.entries.as_slice() else {
+            panic!("two archived points and a current one: {:?}", index.entries);
+        };
+
+        let ordered = chain_by_chain(&index, &[archived_diff, current_base, archived_base]);
+
+        let ids = |entries: &[&BackupEntry]| -> Vec<String> {
+            entries.iter().map(|entry| entry.id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&ordered),
+            ids(&[archived_base, archived_diff, current_base])
+        );
     }
 
     #[test]

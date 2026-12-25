@@ -504,6 +504,7 @@ impl Sidebar {
                 first_match,
             });
             sidebar.error = None;
+            cx.notify();
         };
         let on_key = open.clone();
         let colours = snippet_colours(cx);

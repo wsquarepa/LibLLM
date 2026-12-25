@@ -129,10 +129,10 @@ pub(crate) fn open_read_only(
         open_for_reading(&data_dir, None)?
     } else {
         let resolved =
-            validation::resolve_derived_key(sources, &data_dir, passkey, KeyUse::ReadDatabase)?;
+            validation::resolve_database_key(sources, &data_dir, passkey, KeyUse::ReadDatabase)?;
         match resolved.database {
             Some(database) => database,
-            None => open_for_reading(&data_dir, Some(resolved.keys.db_key()))?,
+            None => open_for_reading(&data_dir, Some(&resolved.key))?,
         }
     };
     db.execute_batch("PRAGMA query_only = ON;")

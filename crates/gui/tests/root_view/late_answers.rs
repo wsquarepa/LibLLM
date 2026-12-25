@@ -19,7 +19,9 @@ use adamantine_gui::composer_chips::{
     SAMPLING_CHIP_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, sampling_duplicate_selector,
     sampling_edit_selector, world_book_edit_selector, world_book_option_selector,
 };
-use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+#[cfg(unix)]
+use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::keyboard::SAVE_DRAFT_KEYS;
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};

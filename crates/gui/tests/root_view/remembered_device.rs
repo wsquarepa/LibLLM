@@ -155,6 +155,7 @@ async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_la
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
     wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_until_remembered(&mut visual);
     assert!(remembered_entry_exists(&store));
     close_app(window, view, visual, cx);
 

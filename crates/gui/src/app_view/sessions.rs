@@ -1,7 +1,7 @@
 //! The sessions the sidebar lists and the one the chat pane shows: opening, creating, renaming,
 //! deleting and switching branches.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,10 +18,10 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::db::Database;
-use gpui::{App, Context, EntityId, Window};
+use gpui::{App, Context, EntityId, Image, Window};
 use uuid::Uuid;
 
-use super::roles::ReadPicture;
+use super::roles::{ReadPicture, read_pictures};
 use super::work::{Asked, Read};
 use super::{AppView, feedback};
 use crate::chat_view::{ChatMessage, MESSAGE_NOT_SENT, Save, ShownSession, visible_messages};
@@ -81,7 +81,7 @@ fn load_open_session(
 /// The session the chat pane shows.
 pub(super) struct OpenSession {
     pub(super) id: String,
-    character_deleted: bool,
+    pub(super) character_deleted: bool,
     next_speaker: NextSpeaker,
     message_count: usize,
     messages: Vec<ChatMessage>,
@@ -118,21 +118,23 @@ impl Opening {
 }
 
 /// The sessions as one read found them: the listing, the pictures its rows show by
-/// character, and the session to open with the outcome of loading it. `open` is `None` when the
-/// reading opens no session.
+/// character, and the session to open with the outcome of loading it and the portraits of its
+/// messages' authors. `open` is `None` when the reading opens no session.
 struct SessionsRead {
     sessions: Vec<SessionSummary>,
     pictures: Vec<ReadPicture<CharacterId>>,
     open: Option<Result<OpenSession, SessionStoreError>>,
+    portraits: Vec<ReadPicture<PortraitId>>,
 }
 
 /// Reads the sessions, the pictures of their characters and of the cast members their rows show,
-/// as [`ReadPicture::read`] reads them for the keys in `live`, and the session `opening` asks for.
+/// and the session `opening` asks for with the portraits of its authors. The pictures are read as
+/// [`ReadPicture::read`] reads them for the keys in `live`, those of the rows first.
 fn read_sessions(
     db: &Database,
     opening: &Opening,
     display: &DisplaySettings,
-    live: &HashSet<String>,
+    mut live: HashSet<String>,
 ) -> Result<SessionsRead, SessionStoreError> {
     let sessions = sessions_store::list_sessions(db, display)?;
     let mut read = HashSet::new();
@@ -157,17 +159,23 @@ fn read_sessions(
                 &PortraitId::Character(character.clone()),
                 key.clone(),
                 character.clone(),
-                live,
+                &mut live,
             )
         })
         .collect();
     let open = opening
         .choose(&sessions)
         .map(|id| load_open_session(db, id, display));
+    let authors: Vec<PortraitId> = match &open {
+        Some(Ok(open)) => open.authors.portraits().map(PortraitId::from).collect(),
+        Some(Err(_)) | None => Vec::new(),
+    };
+    let portraits = read_pictures(db, authors.iter(), &mut live);
     Ok(SessionsRead {
         sessions,
         pictures,
         open,
+        portraits,
     })
 }
 
@@ -432,12 +440,11 @@ impl AppView {
             .clone()
             .map_or(opening, Opening::Session);
         let display = Arc::clone(&self.display);
-        let live = self.portraits.live_keys();
         self.sessions_opening = Some(opening.clone());
         self.publish_opening(cx);
-        self.read(
+        self.read_with_pictures(
             Read::Sessions,
-            move |db| read_sessions(db, &opening, &display, &live),
+            move |db, live| read_sessions(db, &opening, &display, live),
             move |view, read, window, cx| {
                 view.sessions_opening = None;
                 view.publish_opening(cx);
@@ -465,6 +472,7 @@ impl AppView {
             sessions,
             pictures,
             open,
+            portraits,
         } = match read {
             Ok(read) => read,
             Err(error) => {
@@ -475,7 +483,7 @@ impl AppView {
                         .update(cx, |chat, cx| chat.reload_failed(window, cx)),
                     FailedListing::ShowsNone => {
                         self.open = None;
-                        self.show_in_sidebar(Vec::new(), Vec::new(), cx);
+                        self.show_in_sidebar(Vec::new(), HashMap::new(), cx);
                         self.search_messages_again(cx);
                         self.chat.update(cx, |chat, cx| chat.show(None, window, cx));
                     }
@@ -512,7 +520,10 @@ impl AppView {
                 None
             }
         };
-        self.publish_sessions(sessions, pictures, left.as_deref(), window, cx);
+        // In the order they were read: a portrait may take its image from a row's.
+        let pictures = self.cache_pictures(pictures);
+        let portraits = self.cache_pictures(portraits);
+        self.publish_sessions(sessions, pictures, portraits, left.as_deref(), window, cx);
         if let Some(focus) = focus_after_delete {
             window.focus(&focus, cx);
         } else if left.as_deref() != self.open_session_id() {
@@ -675,11 +686,13 @@ impl AppView {
         );
     }
 
-    /// Shows `sessions` and the open one in both panes. `left` is the session shown until now.
+    /// Shows `sessions` with their characters' `pictures` and the open one with its authors'
+    /// `portraits` in both panes. `left` is the session shown until now.
     fn publish_sessions(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<ReadPicture<CharacterId>>,
+        pictures: HashMap<CharacterId, Arc<Image>>,
+        portraits: HashMap<PortraitId, Arc<Image>>,
         left: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -694,6 +707,7 @@ impl AppView {
                     message_count: open.message_count,
                     messages: open.messages.clone(),
                     authors: open.authors.clone(),
+                    portraits,
                     speaker_mode: open.speaker_mode,
                     next_speaker: open.next_speaker.clone(),
                     character_deleted: open.character_deleted,
@@ -713,7 +727,7 @@ impl AppView {
         }
         self.show_in_sidebar(sessions, pictures, cx);
         self.search_messages_again(cx);
-        self.publish_roles(cx);
+        self.publish_replacements(cx);
         self.publish_sampling_chip(cx);
         self.publish_prompt_chip(cx);
         self.publish_world_book_chip(cx);
@@ -723,11 +737,10 @@ impl AppView {
     fn show_in_sidebar(
         &mut self,
         sessions: Vec<SessionSummary>,
-        pictures: Vec<ReadPicture<CharacterId>>,
+        pictures: HashMap<CharacterId, Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         let open_id = self.open.as_ref().map(|open| open.id.clone());
-        let pictures = self.cache_pictures(pictures);
         self.portraits.prune();
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.show(sessions, open_id, pictures, cx)

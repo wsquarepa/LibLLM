@@ -261,6 +261,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "gpui_renderer_wgpu",
+ "image",
  "interprocess",
  "markdown",
  "raw-window-handle",

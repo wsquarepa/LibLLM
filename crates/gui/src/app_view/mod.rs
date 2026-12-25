@@ -1,6 +1,7 @@
 //! The root view: the screens that open the data directory, then the three-pane layout, its
 //! persisted state, and the connection to the application crate's backend probes.
 
+mod age_redraw;
 mod backend;
 mod backup_index;
 mod backups;
@@ -304,6 +305,7 @@ pub struct AppView {
     _screen_subscription: Option<Subscription>,
     focus_availability: Option<FocusAvailability>,
     focus_requests: Option<Task<()>>,
+    _age_redraws: Task<()>,
 }
 
 impl AppView {
@@ -468,6 +470,7 @@ impl AppView {
             _screen_subscription: None,
             focus_availability: None,
             focus_requests: None,
+            _age_redraws: Self::redraw_ages(window, cx),
         };
         view.watch_themes(theme_changes, cx);
         view.start(startup, window, cx);

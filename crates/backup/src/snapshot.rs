@@ -19,11 +19,13 @@ use crate::index::{
     backup_file_ids, backup_filename, backup_id_time, generate_backup_id, is_safe_backup_filename,
     load_index, open_index, parse_backup_filename,
 };
+use crate::restore::ChainReplayer;
 
 /// Creates a new backup snapshot (base or diff) of the database at `data_dir/data.db`.
 ///
 /// Automatically decides between a base and diff snapshot based on the rebase threshold
-/// and hard ceiling in `config`. Runs retention thinning after writing the snapshot.
+/// and hard ceiling in `config`, and writes a base when a diff could not be restored. Runs
+/// retention thinning after writing the snapshot.
 pub fn create_snapshot(
     data_dir: &Path,
     keys: Option<&KeySet>,
@@ -186,14 +188,12 @@ fn build_payload(
     chain: Option<(&BackupEntry, Option<[u8; 32]>)>,
     config: &BackupConfig,
 ) -> Result<(BackupFileKind, Vec<u8>)> {
-    let compress_as_base = || crate::diff::compress(plaintext);
-
     let Some((latest_base, chain_dek)) = chain else {
-        return Ok((BackupFileKind::Base, compress_as_base()?));
+        return base_payload(plaintext);
     };
 
     if index.diffs_since_last_base() >= config.rebase_hard_ceiling as usize {
-        return Ok((BackupFileKind::Base, compress_as_base()?));
+        return base_payload(plaintext);
     }
 
     let base_file_path = backups_dir.join(&latest_base.filename);
@@ -214,20 +214,57 @@ fn build_payload(
     };
     let base_plaintext = crate::diff::decompress(&decrypted)?;
 
-    let patch = crate::diff::compute_diff(&base_plaintext, plaintext)?;
+    let patch = crate::diff::compute_diff(&base_plaintext, plaintext);
     let compressed_patch = crate::diff::compress(&patch)?;
+    drop(patch);
 
     let threshold = (latest_base.plaintext_size * config.rebase_threshold_percent as u64) / 100;
     if compressed_patch.len() as u64 > threshold {
-        return Ok((BackupFileKind::Base, compress_as_base()?));
+        return base_payload(plaintext);
     }
-
-    Ok((
-        BackupFileKind::Diff {
-            base_id: latest_base.id.clone(),
-        },
+    checked_diff_payload(
+        &latest_base.id,
+        &base_plaintext,
         compressed_patch,
-    ))
+        plaintext,
+        crate::diff::MAX_DECOMPRESSED_BYTES,
+    )
+}
+
+fn base_payload(plaintext: &[u8]) -> Result<(BackupFileKind, Vec<u8>)> {
+    Ok((BackupFileKind::Base, crate::diff::compress(plaintext)?))
+}
+
+/// Returns `compressed_patch` as a diff of the base `base_id`, or `plaintext` as a new base when a
+/// restore that accepts at most `restore_cap` decompressed bytes could not rebuild `plaintext`
+/// from the patch. The base stays the same until a new one is stored, so an error in its place
+/// would come back at every later snapshot. Errors as [`crate::diff::check_patch`] does otherwise.
+fn checked_diff_payload(
+    base_id: &str,
+    base_plaintext: &[u8],
+    compressed_patch: Vec<u8>,
+    plaintext: &[u8],
+    restore_cap: u64,
+) -> Result<(BackupFileKind, Vec<u8>)> {
+    match crate::diff::check_patch(base_plaintext, &compressed_patch, plaintext, restore_cap) {
+        Ok(()) => Ok((
+            BackupFileKind::Diff {
+                base_id: base_id.to_owned(),
+            },
+            compressed_patch,
+        )),
+        Err(error @ (BackupError::DiffMismatch | BackupError::DecompressTooLarge { .. })) => {
+            tracing::warn!(
+                error = %error_chain(&error),
+                base_id,
+                patch_bytes = compressed_patch.len(),
+                database_bytes = plaintext.len(),
+                "backup.snapshot.diff_unusable"
+            );
+            base_payload(plaintext)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Reconstructs `backups/index.json` from the on-disk backup files, as
@@ -317,6 +354,7 @@ pub fn rebuild_index_stepwise<B>(
         old_index,
         index: BackupIndex::new(),
     };
+    let mut replayer = ChainReplayer::new(backups_dir);
     let mut warnings = Vec::new();
     let mut salt_missing = false;
     let files = backup_files(backups_dir, &mut warnings)?;
@@ -325,7 +363,7 @@ pub fn rebuild_index_stepwise<B>(
         if let ControlFlow::Break(stopped) = step(done, files.len()) {
             return Ok(ControlFlow::Break(stopped));
         }
-        match rebuild.entry_of(&files, done) {
+        match rebuild.entry_of(&files, done, &mut replayer) {
             Ok(entry) => rebuild.index.entries.push(entry),
             Err(skipped) => {
                 salt_missing |= matches!(skipped, Skipped::SaltMissing(_));
@@ -475,6 +513,7 @@ impl Rebuild<'_> {
         &self,
         files: &[BackupFile],
         position: usize,
+        replayer: &mut ChainReplayer<'_>,
     ) -> std::result::Result<BackupEntry, Skipped> {
         let file = &files[position];
         let stored = std::fs::read(self.backups_dir.join(&file.name))
@@ -485,7 +524,7 @@ impl Rebuild<'_> {
             BackupFileKind::UnnamedBaseDiff => None,
         };
         let base = self.base_of_diff(named_base, files, position)?;
-        self.diff(file, stored, base)
+        self.diff(file, stored, base, replayer)
     }
 
     /// The key that encrypted files need, or `None` in a plaintext directory.
@@ -588,6 +627,7 @@ impl Rebuild<'_> {
         file: &BackupFile,
         mut stored: Vec<u8>,
         base: &BackupEntry,
+        replayer: &mut ChainReplayer<'_>,
     ) -> std::result::Result<BackupEntry, Skipped> {
         if base.kek_fingerprint == Some(FingerprintField::Unknown) {
             // It cannot be read before the chain's passkey is given.
@@ -617,7 +657,8 @@ impl Rebuild<'_> {
                 }
             }
         };
-        let base_plaintext = crate::restore::replay(self.backups_dir, Point::of_base(base), kek)
+        let base_plaintext = replayer
+            .replay(Point::of_base(base), kek)
             .map_err(because("its full backup cannot be read"))?;
         let patch = crate::diff::decompress(&compressed).map_err(because(UNREADABLE))?;
         let plaintext =
@@ -780,6 +821,26 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_that_could_not_be_restored_becomes_a_base() {
+        let (base, database) = (b"one".as_slice(), b"two".as_slice());
+        let patch = |new| crate::diff::compress(&crate::diff::compute_diff(base, new)).unwrap();
+        let payload = |patch, cap| checked_diff_payload("id", base, patch, database, cap);
+        let cap = crate::diff::MAX_DECOMPRESSED_BYTES;
+
+        let (kind, _) = payload(patch(database), cap).unwrap();
+        assert_eq!(kind.backup_type(), BackupType::Diff);
+
+        for (unusable, cap) in [(patch(b"six"), cap), (patch(database), 1)] {
+            let (kind, stored) = payload(unusable, cap).unwrap();
+            assert_eq!(kind.backup_type(), BackupType::Base);
+            assert_eq!(crate::diff::decompress(&stored).unwrap(), database);
+        }
+
+        let other = payload(b"not compressed".to_vec(), cap);
+        assert!(matches!(other, Err(BackupError::Payload { .. })));
+    }
+
+    #[test]
     fn hard_ceiling_forces_rebase() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = setup_test_db(dir.path());
@@ -926,7 +987,7 @@ mod tests {
         let after_diff_plain = std::fs::read(after_db.path()).unwrap();
 
         let base_compressed = crate::diff::compress(&base_plain).unwrap();
-        let patch = crate::diff::compute_diff(&base_plain, &after_diff_plain).unwrap();
+        let patch = crate::diff::compute_diff(&base_plain, &after_diff_plain);
         let patch_compressed = crate::diff::compress(&patch).unwrap();
 
         let base_id = "20260615T000000.000Z".to_string();
@@ -1183,7 +1244,7 @@ mod tests {
                 && crate::verify::check_point_file(&backups_dir, diff).is_ok()
         );
         let replay_check = crate::verify::check_point_replay(
-            &backups_dir,
+            &mut ChainReplayer::new(&backups_dir),
             rebuilt.point(&diff.id).unwrap(),
             Some(before.backup_key()),
         );
@@ -1559,7 +1620,7 @@ mod tests {
     }
 
     fn patch() -> Vec<u8> {
-        packed(&crate::diff::compute_diff(ONE, TWO).unwrap())
+        packed(&crate::diff::compute_diff(ONE, TWO))
     }
 
     /// Every kind of file an encrypted directory can hold, oldest first.
@@ -1774,6 +1835,31 @@ mod tests {
             warning.starts_with("skipping 19700101T000000.001Z-base.bak: it cannot be read: "),
             "{warning}"
         );
+    }
+
+    #[test]
+    fn a_rebuild_opens_the_base_of_a_chain_once_for_all_its_diffs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        setup_test_db(dir.path());
+        for _ in 0..3 {
+            create_snapshot(dir.path(), None, &BackupConfig::default()).unwrap();
+        }
+        let backups_dir = dir.path().join("backups");
+        let base = backups_dir.join(&load_test_index(dir.path()).entries[0].filename);
+
+        let finished = rebuild_index_stepwise(&backups_dir, None, |done, _| {
+            if done == 2 {
+                std::fs::remove_file(&base).unwrap();
+            }
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+
+        let ControlFlow::Continue(rebuilt) = finished else {
+            panic!("nothing stopped it");
+        };
+        assert!(rebuilt.warnings.is_empty(), "{:?}", rebuilt.warnings);
+        assert_eq!(rebuilt.index.entries.len(), 3);
     }
 
     #[test]

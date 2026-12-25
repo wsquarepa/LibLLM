@@ -23,7 +23,6 @@ use adamantine_app::session_prompt::PromptChoices;
 use adamantine_app::worldbooks::SessionBook;
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
-use adamantine_core::persona::PersonaId;
 use adamantine_core::system_prompt::SystemPrompt;
 use gpui::{
     Anchor, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Image,
@@ -60,7 +59,6 @@ pub use self::world_books::{
     world_book_edit_selector, world_book_every_session_selector, world_book_option_selector,
 };
 use crate::feedback_line::{Tone, feedback_line};
-use crate::portrait::PortraitId;
 use crate::theme::{self, type_scale::SECONDARY_SIZE};
 use crate::tooltip::tooltipped;
 
@@ -80,6 +78,7 @@ const PROMPTS_LOADING: &str = "The system prompts are loading";
 const NO_SYSTEM_PROMPT: &str = "No prompt";
 const NO_SAMPLING_PRESET: &str = "No preset";
 const WORLD_BOOKS_UNLISTED: &str = "The World books cannot be listed";
+const CHARACTERS_LOADING: &str = "The characters are loading";
 const WORLD_BOOKS_LOADING: &str = "The World books are loading";
 /// The gap between a chip and the menu that opens above it.
 const MENU_OFFSET: Pixels = px(9.);
@@ -205,18 +204,11 @@ pub enum ChipEvent {
     },
 }
 
-/// The stored pictures of the choices. A choice without one draws a monogram.
-#[derive(Default)]
-pub struct RolePictures {
-    pub characters: HashMap<CharacterId, Arc<Image>>,
-    pub personas: HashMap<PersonaId, Arc<Image>>,
-}
-
-/// The character listing and both kinds of stored role portraits.
-#[derive(Default)]
-struct Roles {
+/// The stored characters that may replace a deleted one, and their pictures. One without a
+/// picture draws a monogram.
+struct Replacements {
     characters: Vec<CharacterEntry>,
-    pictures: RolePictures,
+    pictures: HashMap<CharacterId, Arc<Image>>,
 }
 
 /// What a chip offers when it is read anew for each session.
@@ -301,7 +293,8 @@ pub struct ComposerChips {
     composer_focus: FocusHandle,
     /// In the order of [`ChipKind::ALL`].
     focus: [FocusHandle; ChipKind::ALL.len()],
-    roles: Result<Roles, SharedString>,
+    /// Held only while the open session's character is deleted.
+    replacements: Loadable<Replacements>,
     session_open: bool,
     character_deleted: bool,
     replacement_focus: FocusHandle,
@@ -333,7 +326,7 @@ impl ComposerChips {
         Self {
             composer_focus,
             focus: std::array::from_fn(|_| cx.focus_handle()),
-            roles: Ok(Roles::default()),
+            replacements: Loadable::Loading { failed: None },
             session_open: false,
             character_deleted: false,
             replacement_focus: cx.focus_handle(),
@@ -364,15 +357,9 @@ impl ComposerChips {
     }
 
     pub fn characters(&self) -> &[CharacterEntry] {
-        self.roles.as_ref().map_or(&[], |roles| &roles.characters)
-    }
-
-    pub fn picture(&self, portrait: &PortraitId) -> Option<&Arc<Image>> {
-        let pictures = &self.roles.as_ref().ok()?.pictures;
-        match portrait {
-            PortraitId::Character(id) => pictures.characters.get(id),
-            PortraitId::Persona(id) => pictures.personas.get(id),
-        }
+        self.replacements
+            .loaded()
+            .map_or(&[], |replacements| &replacements.characters)
     }
 
     /// The sampling presets on offer, or `None` when they could not be listed.
@@ -390,7 +377,7 @@ impl ComposerChips {
     pub fn error(&self) -> Option<&str> {
         self.refused
             .as_ref()
-            .or(self.roles.as_ref().err())
+            .or(self.replacements.failure())
             .or(self.sampling.as_ref().err())
             .or(self.world_books.failure())
             .or(self.prompt.failure())
@@ -553,29 +540,32 @@ impl ComposerChips {
         }
         self.session_open = open;
         self.character_deleted = deleted;
-        self.close_disabled_menu(cx);
-        cx.notify();
-    }
-
-    /// Replaces the stored characters on offer and the role portraits.
-    pub fn show(
-        &mut self,
-        characters: Vec<CharacterEntry>,
-        pictures: RolePictures,
-        cx: &mut Context<Self>,
-    ) {
-        self.roles = Ok(Roles {
-            characters,
-            pictures,
-        });
+        if !deleted {
+            self.replacements = Loadable::Loading { failed: None };
+        }
         self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
     }
 
-    /// Shows why the stored characters and personas could not be listed.
+    /// Replaces the characters on offer in place of the deleted one.
+    pub fn show(
+        &mut self,
+        characters: Vec<CharacterEntry>,
+        pictures: HashMap<CharacterId, Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.replacements = Loadable::Loaded(Replacements {
+            characters,
+            pictures,
+        });
+        self.close_disabled_menu(cx);
+        cx.notify();
+    }
+
+    /// Shows why the characters that may replace the deleted one could not be listed.
     pub fn show_unavailable(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.roles = Err(message.into());
+        self.replacements = Loadable::Failed(message.into());
         self.refused = None;
         self.close_disabled_menu(cx);
         cx.notify();
@@ -664,7 +654,7 @@ impl ComposerChips {
     fn close_disabled_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.as_ref().is_some_and(|menu| match menu.target {
             MenuTarget::Chip(kind) => self.disabled_reason(kind).is_some(),
-            MenuTarget::ReplaceCharacter => !self.character_deleted || self.roles.is_err(),
+            MenuTarget::ReplaceCharacter => self.replacements.loaded().is_none(),
         }) {
             self.drop_menu(cx);
         }
@@ -688,7 +678,12 @@ impl ComposerChips {
         cx: &App,
     ) -> AnyElement {
         let button = focus_button(button, &self.replacement_focus, window, cx);
-        if let Err(reason) = &self.roles {
+        let unavailable = match &self.replacements {
+            Loadable::Loading { .. } => Some(CHARACTERS_LOADING.into()),
+            Loadable::Loaded(_) => None,
+            Loadable::Failed(reason) => Some(reason.clone()),
+        };
+        if let Some(reason) = unavailable {
             return tooltipped(
                 "replacement-unavailable",
                 Some(reason.clone()),
@@ -735,7 +730,7 @@ impl ComposerChips {
 
     fn contents(&self, target: MenuTarget, cx: &App) -> Option<Menu> {
         match target {
-            MenuTarget::ReplaceCharacter => self.roles.as_ref().ok().map(roles::menu),
+            MenuTarget::ReplaceCharacter => self.replacements.loaded().map(roles::menu),
             MenuTarget::Chip(kind) => self.chip_contents(kind, cx),
         }
     }
@@ -1089,19 +1084,26 @@ mod tests {
     /// Keys and what they report.
     type Press = (&'static str, Option<ChipEvent>);
 
-    /// The chips at the bottom right of a window, as the composer places them.
+    /// The chips at the bottom right of a window, as the composer places them, below the button
+    /// that replaces a deleted character.
     struct Host(Entity<ComposerChips>);
 
     impl Render for Host {
-        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let smallest = window.viewport_size().width <= px(SMALLEST_WINDOW.0);
             let row = if smallest { SMALLEST_ROW } else { NORMAL_ROW };
+            let chips = self.0.read(cx);
+            let replacement = chips.character_deleted().then(|| {
+                let choose = Button::new("choose").label("Choose");
+                chips.replacement_button(choose, self.0.downgrade(), window, cx)
+            });
             v_flex()
                 .size_full()
                 .justify_end()
                 .items_end()
                 .pb(px(40.))
                 .px(px(16.))
+                .children(replacement)
                 .child(div().w(row).child(self.0.clone()))
         }
     }
@@ -1364,6 +1366,32 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_replacement_button_waits_for_the_characters(cx: &mut TestAppContext) {
+        init(cx);
+        let (chips, mut visual) = window_showing(show_ready, None, NORMAL_WINDOW, cx);
+        let choose = "Button \"Choose\" expanded=false".to_owned();
+        let loading = format!("Button \"{CHARACTERS_LOADING}\"");
+
+        chips.update_in(&mut visual, |chips, window, cx| {
+            chips.show_session(true, true, window, cx);
+        });
+        let told = announced(&mut visual);
+        assert!(
+            told.contains(&loading) && !told.contains(&choose),
+            "{told:?}"
+        );
+
+        chips.update(&mut visual, |chips, cx| {
+            chips.show(Vec::new(), HashMap::new(), cx);
+        });
+        let told = announced(&mut visual);
+        assert!(
+            told.contains(&choose) && !told.contains(&loading),
+            "{told:?}"
+        );
+    }
+
+    #[gpui::test]
     fn the_chips_and_their_menus_keep_their_layout_and_names(cx: &mut TestAppContext) {
         init(cx);
         let chips = chip_selectors();
@@ -1574,40 +1602,51 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_reading_stays_said_until_its_own_reading_succeeds(cx: &mut TestAppContext) {
+        type Step = fn(&mut ComposerChips, &mut Window, &mut Context<ComposerChips>);
         fn unreadable<T>(message: &'static str) -> anyhow::Result<T> {
             Err(anyhow::Error::msg(message))
         }
-        fn show_roles(chips: &mut ComposerChips, cx: &mut Context<ComposerChips>) {
-            chips.show(Vec::new(), RolePictures::default(), cx);
-        }
         let chips = cx.new(|cx| ComposerChips::new(cx.focus_handle(), cx));
-        let steps: [(&str, Show, Option<&str>); 9] = [
+        let visual = cx.add_empty_window();
+        let steps: [(&str, Step, Option<&str>); 9] = [
             (
                 "the World books fail",
-                |chips, cx| chips.show_world_books(unreadable("books"), cx),
+                |chips, _, cx| chips.show_world_books(unreadable("books"), cx),
                 Some("books"),
             ),
-            ("the characters land", show_roles, Some("books")),
+            (
+                "the characters land",
+                |chips, _, cx| chips.show(Vec::new(), HashMap::new(), cx),
+                Some("books"),
+            ),
             (
                 "another session's World books are read",
-                |chips, cx| chips.forget_world_books(cx),
+                |chips, _, cx| chips.forget_world_books(cx),
                 Some("books"),
             ),
             (
                 "the presets fail too",
-                |chips, cx| chips.show_sampling(unreadable("presets"), cx),
+                |chips, _, cx| chips.show_sampling(unreadable("presets"), cx),
                 Some("presets"),
             ),
-            ("the presets land", show_presets, Some("books")),
+            (
+                "the presets land",
+                |chips, _, cx| show_presets(chips, cx),
+                Some("books"),
+            ),
             (
                 "a change is refused",
-                |chips, cx| chips.fail("refused", cx),
+                |chips, _, cx| chips.fail("refused", cx),
                 Some("refused"),
             ),
-            ("the session is shown again", show_roles, Some("books")),
+            (
+                "the session is shown again",
+                |chips, window, cx| chips.show_session(true, true, window, cx),
+                Some("books"),
+            ),
             (
                 "a change is refused and a reading fails after it",
-                |chips, cx| {
+                |chips, _, cx| {
                     chips.fail("refused", cx);
                     chips.show_world_books(unreadable("books"), cx);
                 },
@@ -1615,13 +1654,15 @@ mod tests {
             ),
             (
                 "the World books land",
-                |chips, cx| chips.show_world_books(Ok(Vec::new()), cx),
+                |chips, _, cx| chips.show_world_books(Ok(Vec::new()), cx),
                 None,
             ),
         ];
         for (step, change, expected) in steps {
-            chips.update(cx, change);
-            let said = chips.read_with(cx, |chips, _| chips.error().map(str::to_owned));
+            visual.update(|window, cx| {
+                chips.update(cx, |chips, cx| change(chips, window, cx));
+            });
+            let said = chips.read_with(visual, |chips, _| chips.error().map(str::to_owned));
             assert_eq!(said.as_deref(), expected, "{step}");
         }
     }

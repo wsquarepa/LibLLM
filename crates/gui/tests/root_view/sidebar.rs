@@ -2,6 +2,7 @@
 //! and delete.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,12 +22,13 @@ use adamantine_gui::keyboard::{NEW_ITEM_KEYS, NextItem, PANE_FOCUS_KEYS};
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::LIBRARY_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::portrait::Thumbnail;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_ERROR_SELECTOR,
     RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SESSION_LIST_SELECTOR, SETTINGS_BUTTON_SELECTOR,
-    age_selector, member_portrait_selector, portrait_selector, preview_selector, row_selector,
-    title_selector,
+    Sidebar, age_selector, member_portrait_selector, portrait_selector, preview_selector,
+    row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -135,7 +137,7 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
         gpui::ImageFormat::Png,
         png.to_vec(),
     ));
-    assert!(view.read_with(&visual, |_, cx| source.is_asset_cached(cx)));
+    assert!(view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&source)));
 
     // Setting the picture re-encodes the imported PNG without the card metadata.
     let replacement = view.read_with(&visual, |view, _| {
@@ -146,9 +148,9 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     });
     assert_ne!(replacement, png);
     let new_source = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, replacement));
-    assert!(!view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+    assert!(!view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&new_source)));
     click_row(&mut visual, &id);
-    assert!(view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+    assert!(view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&new_source)));
 }
 
 #[gpui::test]
@@ -308,6 +310,44 @@ async fn a_row_shows_its_portrait_title_last_message_and_age(cx: &mut TestAppCon
             (Some("You: message 1".to_owned()), "now".to_owned())
         ]
     );
+}
+
+#[gpui::test]
+async fn an_age_moves_on_within_a_minute_while_nothing_else_redraws_the_window(
+    cx: &mut TestAppContext,
+) {
+    const UNTIL_THE_CARET_RESTS: u32 = 15;
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 0)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    activate_window(&mut visual);
+    wait_seconds(&visual, UNTIL_THE_CARET_RESTS);
+    view.read_with(&visual, |view, _| {
+        view.database()
+            .expect("the database is open")
+            .execute_batch(
+                "UPDATE sessions SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-52 seconds')",
+            )
+            .expect("the session is aged");
+    });
+    let sidebar = view.read_with(&visual, |view, _| view.sidebar().clone());
+    sidebar.update(&mut visual, |sidebar, cx| {
+        sidebar.show(stored_sessions(), None, HashMap::new(), cx);
+    });
+    visual.run_until_parked();
+    let age = leak(age_selector(&ids[0]));
+    let drawn_as_now = bounds_of(&mut visual, age).size.width;
+    // Ages follow the real clock, which the test's own does not move.
+    wait_until(&mut visual, |visual| {
+        sidebar.read_with(visual, |sidebar, _| {
+            sidebar.sessions()[0].age_label() == "1m"
+        })
+    });
+    assert_eq!(bounds_of(&mut visual, age).size.width, drawn_as_now);
+
+    advance_feedback_clock(&visual, Duration::from_secs(60));
+
+    assert_ne!(bounds_of(&mut visual, age).size.width, drawn_as_now);
 }
 
 #[gpui::test]
@@ -1267,8 +1307,7 @@ async fn a_session_opened_after_another_stays_open_when_the_first_reading_finish
     assert_eq!(open_id(&view, &visual), Some(ids[2].clone()));
 
     for id in [&ids[0], &ids[1]] {
-        let row = rendered(&mut visual, leak(row_selector(id))).expect("the row renders");
-        visual.simulate_click(row.center(), Modifiers::none());
+        click_without_running_tasks(&mut visual, leak(row_selector(id)));
     }
     settle_stored_work(&mut visual);
     // A reading of Alpha that was not dropped would still be running on the runtime.
@@ -1537,4 +1576,54 @@ async fn deleting_from_the_keyboard_moves_it_to_the_neighbouring_row_then_the_se
 
     assert!(listed_names(&view, &visual).is_empty());
     assert!(typing_goes_to_the_search_field(&view, &mut visual));
+}
+
+/// Swaps in an empty sidebar behind the window's back, which only a sidebar drawn again shows.
+fn empty_undrawn_sidebar(sidebar: &Entity<Sidebar>, visual: &mut VisualTestContext) {
+    sidebar.update_in(visual, |sidebar, window, cx| {
+        *sidebar = Sidebar::new(window, cx);
+    });
+}
+
+#[gpui::test]
+async fn a_change_in_the_chat_alone_does_not_draw_the_sidebar_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = seeded_startup(&[("Alpha", 1)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    let row = leak(row_selector(&ids[0]));
+    let (chat, sidebar) = view.read_with(&visual, |view, _| {
+        (view.chat().clone(), view.sidebar().clone())
+    });
+    empty_undrawn_sidebar(&sidebar, &mut visual);
+
+    chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, row).is_some());
+
+    sidebar.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, row).is_none());
+}
+
+#[gpui::test]
+async fn a_screen_reader_keeps_the_session_rows_while_only_the_chat_changes(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_startup(&[("Alpha", 1), ("Beta", 1)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    visual.simulate_accessibility_activation();
+    draw_again(&mut visual);
+    let chat = view.read_with(&visual, |view, _| view.chat().clone());
+
+    chat.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+
+    let spoken = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    assert!(
+        spoken.contains("Alpha") && spoken.contains("Beta"),
+        "{spoken}"
+    );
 }

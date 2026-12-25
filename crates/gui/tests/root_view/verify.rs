@@ -450,6 +450,7 @@ async fn closing_the_window_cancels_a_running_verify_and_takes_the_closing_backu
         )
         .expect("a point is taken");
     }
+    import_persona(&stored_database(), "Alice", "newer than every point");
     // The first diff: the closing backup reads only the base, so the FIFO is read once.
     let mut held = HeldFile::new(point_file(1));
     let (view, mut visual) = open_visual_app_with(cx, startup);

@@ -1610,3 +1610,63 @@ fn dump_onto_the_live_database_is_refused_before_asking_to_overwrite() {
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     assert_eq!(std::fs::read(&db_path).unwrap(), before);
 }
+
+/// Runs `admc` with `args` on `data_dir`, unlocked by `test-passkey`, and returns how many keys
+/// its timings report says it derived.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helper: a failed setup step should panic at its call site"
+)]
+fn derived_keys(data_dir: &std::path::Path, args: &[&str]) -> usize {
+    let reports = common::temp_dir();
+    let timings = reports.path().join("timings.log");
+    let output = Command::new(client_bin())
+        .env("ADAMANTINE_PASSKEY", "test-passkey")
+        .env_remove("ADAMANTINE_ASKPASS")
+        .stdin(Stdio::null())
+        .arg("-d")
+        .arg(data_dir)
+        .arg("--debug")
+        .arg(reports.path().join("debug.log"))
+        .arg("--timings")
+        .arg(&timings)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::read_to_string(&timings)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("crypto.derive "))
+        .map_or(0, |row| {
+            row.split_whitespace().next().unwrap().parse().unwrap()
+        })
+}
+
+#[test]
+fn only_a_command_that_touches_backups_derives_the_backup_key() {
+    let dir = common::temp_dir();
+    let key = common::test_key(dir.path());
+    drop(Database::open(&dir.path().join("data.db"), Some(&key)).unwrap());
+    let copies = common::temp_dir();
+    let copy = copies.path().join("copy.db");
+    let copy = copy.to_str().unwrap();
+
+    for args in [
+        &["search", "anything"][..],
+        &["preset", "list", "--kind", "instruct"],
+        &["preset", "duplicate", "--kind", "instruct", "Alpaca"],
+        &["db", "sql", "SELECT 1;"],
+        &["db", "sql", "--write", "SELECT 1;"],
+        &["db", "dump", copy],
+    ] {
+        assert_eq!(derived_keys(dir.path(), args), 1, "{args:?}");
+    }
+    for args in [&["db", "import", "--yes", copy][..], &["recover", "list"]] {
+        assert_eq!(derived_keys(dir.path(), args), 2, "{args:?}");
+    }
+}

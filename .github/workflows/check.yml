@@ -1,8 +1,8 @@
 name: Check
 
+# Pushes to these branches run the suite and the same release builds in release.yml. That run also
+# saves the caches that the jobs here only read.
 on:
-  push:
-    branches: [nextgen, master]
   pull_request:
     branches: [nextgen, master]
 
@@ -13,52 +13,36 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
-    name: linux
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install GPUI system libraries
-        run: packaging/linux/install-build-deps.sh
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: Swatinem/rust-cache@v2
-      - name: Run the full suite
-        run: cargo xtask ci
-      - name: Check the Linux tarball installer
-        run: packaging/linux/test-install.sh
+    name: suite
+    uses: ./.github/workflows/suite.yml
 
-  macos:
-    runs-on: macos-latest
-    name: macos
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binaries
-        run: cargo build --release -p adamantine-cli -p adamantine-gui
-
-  windows:
-    runs-on: windows-latest
-    name: windows
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+          shared-key: ${{ matrix.target }}
+          save-if: false
+      # Without this, the C dependencies are built for the macOS version of the runner's SDK.
+      # release.yml sets the same, or the caches it saved would not fit this build.
+      - name: Build C code for the macOS version Rust targets
+        if: runner.os == 'macOS'
+        run: rustc --print deployment-target --target ${{ matrix.target }} >> "$GITHUB_ENV"
       - name: Build release binaries
-        run: cargo build --release -p adamantine-cli -p adamantine-gui
+        run: cargo build --release --target ${{ matrix.target }} -p adamantine-cli -p adamantine-gui

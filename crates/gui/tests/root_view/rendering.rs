@@ -1127,6 +1127,47 @@ async fn a_streaming_reply_keeps_its_single_line_breaks(cx: &mut TestAppContext)
     wait_for_idle_chat(&view, &mut visual);
 }
 
+#[gpui::test]
+async fn text_selected_in_a_streaming_reply_stays_selected_past_a_line_break(
+    cx: &mut TestAppContext,
+) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(
+        &runtime,
+        vec![phase(&["one"]), phase(&["\n"]), phase(&["two"])],
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "one");
+    visual.run_until_parked();
+    let body = rendered(&mut visual, DRAFT_BODY_SELECTOR).expect("the draft renders");
+    let first_word = body.origin + point(px(4.), px(6.));
+    for click_count in [1, 2] {
+        click_at(&mut visual, first_word, click_count);
+    }
+
+    stream.release();
+    wait_for_draft(&view, &mut visual, "one\n");
+    visual.run_until_parked();
+    stream.release();
+    wait_for_draft(&view, &mut visual, "one\ntwo");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("secondary-c");
+
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|copied| copied.text())
+            .as_deref(),
+        Some("one")
+    );
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+}
+
 /// Clicks the first characters of the rendered message `index`, where a message that is only a
 /// link has its link text.
 fn click_start_of_message(visual: &mut VisualTestContext, index: usize) {

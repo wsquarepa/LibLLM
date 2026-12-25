@@ -124,7 +124,7 @@ fn a_data_field_that_is_not_an_object_is_no_card_signature() {
 #[test]
 fn a_png_is_a_character_card_by_extension_and_keeps_its_bytes_as_the_picture() {
     let dir = tempfile::tempdir().unwrap();
-    let original = include_bytes!("../../cli/tests/fixtures/ada-card.png");
+    let original = include_bytes!("../../../cli/tests/fixtures/ada-card.png");
     let path = write(&dir, "ada.png", original);
 
     let parsed = read_file(&path, ReadAs::Detected, ImportSurface::DesktopApp).unwrap();
@@ -156,7 +156,7 @@ fn a_png_cards_preview_says_it_has_a_picture() {
         preview_of(
             &dir,
             "ada.png",
-            include_bytes!("../../cli/tests/fixtures/ada-card.png")
+            include_bytes!("../../../cli/tests/fixtures/ada-card.png")
         ),
         "0 greetings, picture"
     );
@@ -168,7 +168,7 @@ fn a_png_with_both_chunks_is_read_from_ccv3_and_reports_what_it_drops() {
     let path = write(
         &dir,
         "ada.png",
-        include_bytes!("../../cli/tests/fixtures/ada-card-v3.png"),
+        include_bytes!("../../../cli/tests/fixtures/ada-card-v3.png"),
     );
 
     let parsed = read_file(&path, ReadAs::Detected, ImportSurface::DesktopApp).unwrap();
@@ -733,7 +733,7 @@ fn replacing_a_png_card_with_a_json_card_keeps_its_identity_and_clears_the_pictu
     let png = write(
         &dir,
         "ada.png",
-        include_bytes!("../../cli/tests/fixtures/ada-card.png"),
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
     );
     let json = write(
         &dir,
@@ -1098,7 +1098,7 @@ fn a_text_persona_replacing_one_with_a_picture_keeps_its_identity_and_clears_the
     );
     db.set_persona_picture(
         &persona_of(&stored),
-        include_bytes!("../../cli/tests/fixtures/ada-card.png"),
+        include_bytes!("../../../cli/tests/fixtures/ada-card.png"),
     )
     .unwrap();
     let session = create_session_with(&mut db, Some(&persona_of(&stored))).unwrap();
@@ -1403,12 +1403,12 @@ fn a_replace_row_whose_stored_item_is_gone_fails_alone() {
     assert_eq!(names(&db, ObjectKind::Character), ["Bob"]);
 }
 
-const INSTRUCT_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-instruct.json");
-const CONTEXT_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-context.json");
-const REASONING_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-reasoning.json");
-const SAMPLING_FIXTURE: &str = include_str!("../../cli/tests/fixtures/preset-sampling.json");
+const INSTRUCT_FIXTURE: &str = include_str!("../../../cli/tests/fixtures/preset-instruct.json");
+const CONTEXT_FIXTURE: &str = include_str!("../../../cli/tests/fixtures/preset-context.json");
+const REASONING_FIXTURE: &str = include_str!("../../../cli/tests/fixtures/preset-reasoning.json");
+const SAMPLING_FIXTURE: &str = include_str!("../../../cli/tests/fixtures/preset-sampling.json");
 const MASTER_EXPORT_FIXTURE: &str =
-    include_str!("../../cli/tests/fixtures/preset-master-export.json");
+    include_str!("../../../cli/tests/fixtures/preset-master-export.json");
 
 const PRESET_KINDS: [ImportKind; 4] = [INSTRUCT, CONTEXT, REASONING, SAMPLING];
 

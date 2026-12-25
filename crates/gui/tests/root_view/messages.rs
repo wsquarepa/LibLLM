@@ -1,6 +1,7 @@
 //! A message row: keys, fork, unsaved replies, headers and layout, the action pill and the
 //! message menu.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use adamantine_core::config::Config;
@@ -9,10 +10,10 @@ use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     COMPOSER_SELECTOR, DOCK_SELECTOR, DRAFT_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR,
     EDITOR_SELECTOR, MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, MessageHeader,
-    PORTRAIT_VIEWER_SELECTOR, SAVE_UNSAVED_SELECTOR, STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR,
-    body_selector, copy_selector, edit_selector, fork_selector, header_portrait_selector,
-    message_selector, raw_toggle_selector, reasoning_body_selector, retry_row_selector,
-    shown_actions_selector,
+    PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR, SAVE_UNSAVED_SELECTOR,
+    STOP_SELECTOR, UNSAVED_DRAFT_SELECTOR, body_selector, copy_selector, edit_selector,
+    fork_selector, header_portrait_selector, message_selector, raw_toggle_selector,
+    reasoning_body_selector, retry_row_selector, shown_actions_selector,
 };
 use adamantine_gui::composer_chips::{ChipKind, SAMPLING_CHIP_SELECTOR};
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
@@ -20,7 +21,8 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    Entity, Image, ImageFormat, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use tokio::runtime::Runtime;
 
@@ -771,6 +773,71 @@ async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothin
     );
     activate_focused(&mut visual);
     assert!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_picture_is_decoded_whole_only_while_its_viewer_is_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(&["Ada Lovelace"], None, &[(Role::Assistant, None)]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.set_character_picture(&character_id("Ada Lovelace"), ADA_PICTURE)
+        .expect("the character picture is stored");
+    drop(db);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    // gpui knows a decoded picture by its bytes.
+    let picture = Arc::new(Image::from_bytes(ImageFormat::Png, ADA_PICTURE.to_vec()));
+    let decoded_whole =
+        |visual: &mut VisualTestContext| visual.update(|_, cx| picture.is_asset_cached(cx));
+    assert!(!decoded_whole(&mut visual), "a tile needs only a thumbnail");
+
+    click(&mut visual, leak(header_portrait_selector(0)));
+    assert!(decoded_whole(&mut visual));
+
+    keys(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+    assert!(!decoded_whole(&mut visual), "closing the viewer drops it");
+}
+
+#[gpui::test]
+async fn a_portrait_with_damaged_pixels_opens_at_its_shape_and_the_reason_is_shown_and_logged_once(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(&["Ada Lovelace"], None, &[(Role::Assistant, None)]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    // Cut off where its pixels start, the picture never decodes, so its tile never loads.
+    let pixels = ADA_PICTURE
+        .windows(4)
+        .position(|tag| tag == b"IDAT")
+        .expect("the picture has pixels");
+    db.set_character_picture(&character_id("Ada Lovelace"), &ADA_PICTURE[..pixels + 4])
+        .expect("the character picture is stored");
+    drop(db);
+    let (logged, _guard) = capture_log_messages();
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+
+    click(&mut visual, leak(header_portrait_selector(0)));
+
+    let shown = bounds_of(&mut visual, PORTRAIT_VIEWER_SELECTOR).size;
+    assert!(
+        (shown.width - shown.height * 2.).abs() < px(1.),
+        "{shown:?} has the shape of a 4 by 2 picture"
+    );
+    let failure = bounds_of(&mut visual, PORTRAIT_VIEWER_FAILURE_SELECTOR).size;
+    assert!(
+        failure.width <= shown.width && failure.height <= shown.height,
+        "{failure:?} fits in the room of the picture, {shown:?}"
+    );
+    keys(&mut visual, "escape");
+    activate_focused(&mut visual);
+    assert!(rendered(&mut visual, PORTRAIT_VIEWER_FAILURE_SELECTOR).is_some());
+    let logged = logged.lock().expect("the log is not poisoned");
+    let unreadable = logged
+        .iter()
+        .filter(|message| *message == "chat_view.portrait_unreadable");
+    assert_eq!(unreadable.count(), 1, "{logged:?}");
 }
 
 #[gpui::test]

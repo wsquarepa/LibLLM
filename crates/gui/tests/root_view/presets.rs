@@ -2287,19 +2287,24 @@ async fn a_restore_refused_after_the_library_closed_says_so_in_a_toast(cx: &mut 
     });
     click(&mut visual, instruct_row(chatml_id()));
 
-    for (restore, says) in [
+    for (restore, asks_first, says) in [
         (
             action(Kind::InstructPreset, Act::Restore),
+            true,
             "Could not restore the preset",
         ),
         (
             GLOBAL_PRESET_RESTORE_DELETED_SELECTOR,
+            false,
             "Could not restore the built-in presets",
         ),
     ] {
         let held = hold_write_lock();
         click_unsettled(&mut visual, restore);
-        if rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some() {
+        if asks_first {
+            wait_until(&mut visual, |visual| {
+                rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+            });
             click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         }
         click_unsettled(&mut visual, LIBRARY_CLOSE_SELECTOR);

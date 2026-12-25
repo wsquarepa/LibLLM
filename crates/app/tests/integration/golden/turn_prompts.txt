@@ -547,7 +547,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -596,7 +596,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -652,7 +652,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -705,7 +705,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -765,7 +765,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -801,7 +801,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -844,7 +844,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -874,7 +874,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -911,7 +911,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -956,7 +956,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1008,7 +1008,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1055,7 +1055,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1095,7 +1095,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1137,7 +1137,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1190,7 +1190,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1237,7 +1237,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1287,7 +1287,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1338,7 +1338,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1377,7 +1377,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1423,7 +1423,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1459,7 +1459,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1502,7 +1502,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1534,7 +1534,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1573,7 +1573,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1601,7 +1601,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1636,7 +1636,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1671,7 +1671,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1713,7 +1713,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1750,7 +1750,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1786,7 +1786,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1818,7 +1818,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1861,7 +1861,7 @@ A grumpy dwarf.
 [Personality for Alice]
 Alice never hurries Trav, says Alice.
 [Personality for Bob]
-Alice never hurries Trav, says Bob.
+Bob never hurries Trav, says Bob.
 [Scenario]
 A tavern at night.
 A traveller with a lantern.<|im_end|>
@@ -1898,7 +1898,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]
@@ -1938,7 +1938,7 @@ A wandering bard.
 [Description for Bob]
 A grumpy dwarf.
 [Personality for Alice]
-Bob never hurries Trav, says Alice.
+Alice never hurries Trav, says Alice.
 [Personality for Bob]
 Bob never hurries Trav, says Bob.
 [Scenario]

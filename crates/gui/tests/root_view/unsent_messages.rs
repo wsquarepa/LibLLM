@@ -38,6 +38,7 @@ async fn an_unsent_message_and_its_files_wait_in_the_session_they_were_made_in(
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
     click_row(&mut visual, &ids[0]);
+    wait_for_backend_probe(&view, &mut visual);
     type_message(&mut visual, "For the first");
     attach(&mut visual, &paths);
     visual.run_until_parked();
@@ -73,6 +74,7 @@ async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut T
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let (_files, paths) = files_on_disk(&[("notes.md", "zebra")]);
     click_row(&mut visual, &ids[0]);
+    wait_for_backend_probe(&view, &mut visual);
     click(&mut visual, ATTACH_SELECTOR);
 
     click_row(&mut visual, &ids[1]);
@@ -641,6 +643,10 @@ async fn closing_after_a_first_send_stores_the_message_and_asks_nothing(cx: &mut
                 }
             }
             if open_id(&view, &visual).is_some() {
+                // The next round waits for every window to be gone.
+                settle_stored_work(&mut visual);
+                visual.update(|window, _| window.remove_window());
+                visual.run_until_parked();
                 break;
             }
             let case = format!("{steps:?}, asks again: {asks_again}");

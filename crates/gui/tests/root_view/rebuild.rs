@@ -321,6 +321,7 @@ async fn closing_the_window_cancels_a_running_rebuild_and_takes_the_closing_back
     let shown = capture_feedback(cx);
     let startup = plaintext_startup();
     take_points(2);
+    import_persona(&stored_database(), "Alice", "newer than every point");
     // The diff: the closing backup reads only the base, so the FIFO is read once.
     let mut held = HeldFile::new(point_file(1));
     let (view, mut visual) = open_visual_app_with(cx, startup);
@@ -515,6 +516,7 @@ async fn closing_the_window_while_a_smaller_rebuild_asks_keeps_the_old_index(
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     take_points(3);
+    import_persona(&stored_database(), "Alice", "newer than every point");
     std::fs::remove_file(point_file(2)).expect("a point's file is removed");
     let (view, mut visual) = open_visual_app_with(cx, startup);
     open_settings_at(&mut visual, Section::DataSecurity);

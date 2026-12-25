@@ -155,8 +155,8 @@ fn read_with_askpass(
     data_dir: &Path,
     database: &Path,
 ) -> Result<Lookup> {
-    let keys = validation::derive_keys(data_dir, sources.read_current_passkey()?)?;
-    let read = match read_with_key(database, Some(keys.db_key())) {
+    let key = validation::derive_database_key(data_dir, sources.read_current_passkey()?)?;
+    let read = match read_with_key(database, Some(&key)) {
         Ok(read) => read,
         Err(error) => {
             warn_lookup_failed(&error);

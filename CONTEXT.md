@@ -128,7 +128,7 @@ A named template with positional placeholders (`{{1}}`, `{{2..}}`, `{{}}`), run 
 _Avoid_: snippet, quick reply
 
 **Name placeholder**:
-`{{char}}` or `{{user}}` in stored text, replaced with the character's and persona's names each time the text is shown, built into a turn prompt or exported, and only in sessions with a character card. Never stored substituted.
+`{{char}}` or `{{user}}` in stored text, replaced with the character's and persona's names each time the text is shown, built into a turn prompt or exported, and only in sessions with a character card. In a group prompt `{{char}}` is the speaker, except in the cast's descriptions, personalities and examples, where it is the member described. Never stored substituted.
 _Avoid_: macro, template variable
 
 ### Files and condensing
@@ -164,7 +164,7 @@ The secret from which the key set is derived.
 _Avoid_: password, passphrase
 
 **Key set**:
-The database key and the backup key derived from the passkey and salt. Unlocking yields a key set; the passkey itself is discarded.
+The database key and the backup key derived from the passkey and salt. Unlocking yields a key set, or only its database key in an `admc` command that touches no backup; the passkey itself is discarded.
 
 **Askpass program**:
 An executable named by `ADAMANTINE_ASKPASS` that prints the passkey, used instead of a prompt.
@@ -181,7 +181,7 @@ _Avoid_: biometric lock, app lock
 The exclusive lock a process holds on a data directory while it may write to it. The desktop app holds it for its lifetime.
 
 **Backup point**:
-One entry in the backup set: a base holding the whole database, or a diff against the base before it, which the app calls "Full" and "Changes". Taken on close, hourly when the database changed, before a risky operation, or on demand.
+One entry in the backup set: a base holding the whole database, or a diff against the base before it, which the app calls "Full" and "Changes". Taken on close and hourly when the database changed since the newest point, before a risky operation, or on demand.
 _Avoid_: snapshot
 
 **Chain**:

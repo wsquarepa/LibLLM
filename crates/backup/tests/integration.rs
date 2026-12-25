@@ -451,6 +451,40 @@ fn restore_encrypted_chain_without_passkey_fails_with_clear_error() {
     );
 }
 
+/// The copy that a point of an encrypted database holds is rebuilt table by table, so a longer
+/// `notes` table moves every page of the pictures after it.
+#[test]
+fn a_small_edit_that_moves_the_pictures_stays_a_small_diff() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = setup_encrypted_db(dir.path(), "secret");
+    let conn = common::open_encrypted_conn(&db_path, &dir.path().join(".salt"), "secret");
+    conn.execute_batch(
+        "CREATE TABLE pictures (png BLOB);
+         INSERT INTO pictures VALUES (randomblob(300000)), (randomblob(300000));",
+    )
+    .unwrap();
+    drop(conn);
+    let keys = key_set(dir.path(), "secret");
+    let config = BackupConfig::default();
+
+    snapshot::create_snapshot(dir.path(), Some(&keys), &config).unwrap();
+    insert_note_encrypted(&db_path, &"a long note ".repeat(1000), "secret");
+    snapshot::create_snapshot(dir.path(), Some(&keys), &config).unwrap();
+    insert_note_encrypted(&db_path, "undone by the restore", "secret");
+
+    let idx = index::load_index(&dir.path().join("backups/index.json")).unwrap();
+    let diff = &idx.entries[1];
+    assert_eq!(diff.entry_type, BackupType::Diff);
+    assert!(
+        diff.stored_size < diff.plaintext_size / 50,
+        "{} bytes stored for a database of {}",
+        diff.stored_size,
+        diff.plaintext_size
+    );
+    restore::restore_to_point(dir.path(), &diff.id, Some(&keys), None).unwrap();
+    assert_eq!(count_notes_encrypted(&db_path, "secret"), 2);
+}
+
 #[test]
 fn rebase_threshold_triggers_new_base() {
     let dir = tempfile::TempDir::new().unwrap();

@@ -1,8 +1,4 @@
 //! Askpass and passkey-source behaviour against real shell scripts.
-//!
-//! These spawn child processes, so they live in their own test binary: a fork in the library's
-//! unit-test process would let the child briefly inherit writer-lock descriptors held by
-//! concurrent tests.
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,

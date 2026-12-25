@@ -329,7 +329,7 @@ fn open_chat_with_sent_file(
     mount_replies(runtime, &server, &["Read it again."]);
     cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", "NOTES TEXT");
-    let (view, visual, id) = open_chat_configured(
+    let (view, mut visual, id) = open_chat_configured(
         cx,
         config,
         &mock_backend_url(&server),
@@ -339,6 +339,7 @@ fn open_chat_with_sent_file(
             (Role::Assistant, "Read it."),
         ],
     );
+    wait_for_backend_probe(&view, &mut visual);
     (view, visual, id, server)
 }
 

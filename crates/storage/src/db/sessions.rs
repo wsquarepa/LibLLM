@@ -35,7 +35,6 @@ pub struct SessionListEntry {
     pub characters: Vec<CharacterId>,
     /// The session's persona, if it has one.
     pub persona: Option<PersonaId>,
-    pub message_count: usize,
     pub updated_at: String,
     /// The message at the session's head, which ends the branch a chat shows. `None` for a
     /// session with no message there.
@@ -290,11 +289,11 @@ fn path_to(conn: &Connection, session_id: &str, leaf: NodeId) -> Result<Vec<i64>
              )
              SELECT id FROM path ORDER BY steps DESC",
         )
-        .map_err(&failed)?;
+        .map_err(failed)?;
     let rows = statement
         .query_map(params![session_id, leaf as i64], |row| row.get(0))
-        .map_err(&failed)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(&failed)
+        .map_err(failed)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(failed)
 }
 
 /// Copies the messages of `path` into the session `fork_id` as one branch, numbered from zero
@@ -311,14 +310,14 @@ fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) ->
              SELECT ?1, ?2, ?3, ?4, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points
              FROM messages WHERE session_id = ?5 AND id = ?6",
         )
-        .map_err(&failed)?;
+        .map_err(failed)?;
     for (position, &source_node) in path.iter().enumerate() {
         let id = position as i64;
         let parent = (position > 0).then(|| id - 1);
         let child = (position + 1 < path.len()).then(|| id + 1);
         statement
             .execute(params![id, fork_id, parent, child, source_id, source_node])
-            .map_err(&failed)?;
+            .map_err(failed)?;
     }
     Ok(())
 }
@@ -1140,16 +1139,13 @@ impl Database {
     pub fn list_sessions(&self) -> Result<Vec<SessionListEntry>> {
         adamantine_core::timed_result!(tracing::Level::INFO, "db.session.list", ; {
             // Each session's last message comes with its whole content, so a listing reads as much
-            // as those messages hold. Cut the content here if listing ever measures slow.
+            // as those messages hold. Cut the content here if this read ever measures slow.
             let mut stmt = self.conn
                 .prepare(
                     "SELECT s.id, COALESCE(s.custom_name, s.display_name), s.updated_at,
-                            COUNT(m.id) AS message_count, s.persona_id,
-                            last.role, last.content, last.timestamp, last.speaker_id
+                            s.persona_id, last.role, last.content, last.timestamp, last.speaker_id
                      FROM sessions s
-                     LEFT JOIN messages m ON m.session_id = s.id
                      LEFT JOIN messages last ON last.session_id = s.id AND last.id = s.head_id
-                     GROUP BY s.id
                      ORDER BY s.updated_at DESC, s.rowid DESC",
                 )
                 .map_err(query_error("failed to prepare list_sessions query"))?;
@@ -1159,17 +1155,15 @@ impl Database {
                     let id: String = row.get(0)?;
                     let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
                     let updated_at: String = row.get(2)?;
-                    let message_count: i64 = row.get(3)?;
-                    let persona = super::read_optional_uuid(row, 4)?.map(PersonaId::from_uuid);
-                    let speaker = super::read_optional_uuid(row, 8)?.map(CharacterId::from_uuid);
+                    let persona = super::read_optional_uuid(row, 3)?.map(PersonaId::from_uuid);
+                    let speaker = super::read_optional_uuid(row, 7)?.map(CharacterId::from_uuid);
                     let last_message =
-                        read_last_message(&id, row.get(5)?, row.get(6)?, row.get(7)?, speaker);
+                        read_last_message(&id, row.get(4)?, row.get(5)?, row.get(6)?, speaker);
                     Ok(SessionListEntry {
                         id,
                         name,
                         characters: Vec::new(),
                         persona,
-                        message_count: message_count as usize,
                         updated_at,
                         last_message,
                     })
@@ -2182,12 +2176,10 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].id, "sess-2");
         assert_eq!(entries[0].name, "Assistant");
-        assert_eq!(entries[0].message_count, 0);
         assert_eq!(entries[0].updated_at, "2026-01-02T00:00:00Z");
 
         assert_eq!(entries[1].id, "sess-1");
         assert_eq!(entries[1].name, "TestChar");
-        assert_eq!(entries[1].message_count, 2);
         assert_eq!(entries[1].updated_at, "2026-01-01T00:00:00Z");
     }
 
@@ -2243,7 +2235,6 @@ mod tests {
             })
         );
         assert_eq!(entry("talked").persona.as_ref(), Some(&persona("charles")));
-        assert_eq!(entry("talked").message_count, 2);
         assert_eq!(entry("blank").last_message, None);
         assert_eq!(entry("blank").persona, None);
     }

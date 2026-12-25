@@ -380,7 +380,7 @@ mod tests {
         write_atomic(&backups_dir.join(&base_filename), &base_blob).unwrap();
 
         let final_plain = b"base-database-bytes-with-diff";
-        let patch = crate::diff::compute_diff(base_plain, final_plain).unwrap();
+        let patch = crate::diff::compute_diff(base_plain, final_plain);
         let diff_compressed = crate::diff::compress(&patch).unwrap();
         let diff_payload = encrypt_payload(&diff_compressed, &dek).unwrap();
         let diff_id = "20260421T040001.000Z".to_string();

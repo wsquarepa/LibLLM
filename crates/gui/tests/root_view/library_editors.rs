@@ -25,6 +25,9 @@ use adamantine_gui::library::editor::{
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 #[cfg(unix)]
 use adamantine_gui::library::persona_editor::{PERSONA_EDITOR_PICTURE_SELECTOR, PersonaEditor};
+use adamantine_gui::library::turn_prompt_preview::{
+    TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_TOKENS_SELECTOR,
+};
 use adamantine_gui::library::{
     CLOSE_SELECTOR, EMPTY_SELECTOR, Kind, LIBRARY_SELECTOR, NEW_SELECTOR, rail_selector,
 };
@@ -363,6 +366,11 @@ async fn a_save_that_runs_shows_nothing_of_it(cx: &mut TestAppContext) {
 
     let changed = STORED_KINDS.map(|(kind, _)| {
         name_a_new_one(&mut visual, kind);
+        if rendered(&mut visual, TURN_PROMPT_PREVIEW_SELECTOR).is_some() {
+            wait_until(&mut visual, |visual| {
+                rendered(visual, TURN_PROMPT_PREVIEW_TOKENS_SELECTOR).is_some()
+            });
+        }
         press_unsettled(&mut visual, "left");
         let before = painted(&mut visual);
         let held = hold_write_lock();
@@ -556,20 +564,21 @@ async fn copies_asked_for_in_other_sections_while_one_is_stored_are_all_stored(
 ) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
-    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
     for kind in COPIED_AT_ONCE {
         name_a_new_one(&mut visual, kind);
         press(&mut visual, SAVE_DRAFT_KEYS);
     }
 
-    let held = hold_write_lock();
+    let held = view.update(&mut visual, |view, cx| view.hold_writes(cx));
     for kind in COPIED_AT_ONCE {
         click_unsettled(&mut visual, leak(rail_selector(kind)));
         press_unsettled(&mut visual, filter_shortcut());
         visual.simulate_input("Kept");
         press_unsettled(&mut visual, DUPLICATE_ITEM_KEYS);
     }
-    store_what_waits(held, &mut visual);
+    drop(held);
+    settle_stored_work(&mut visual);
 
     assert_eq!(COPIED_AT_ONCE.map(kept_count), [2; 6]);
 }

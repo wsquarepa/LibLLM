@@ -68,8 +68,8 @@ use self::held_row::Place;
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
 use self::pending_attachments::PendingAttachments;
-pub(crate) use self::pending_write::PendingWrite;
-pub use self::portrait_viewer::PORTRAIT_VIEWER_SELECTOR;
+pub(crate) use self::pending_write::{PendingWrite, WriteDone};
+pub use self::portrait_viewer::{PORTRAIT_VIEWER_FAILURE_SELECTOR, PORTRAIT_VIEWER_SELECTOR};
 pub use self::prompt_rail::{PROMPT_PREVIEW_SELECTOR, PROMPT_RAIL_SELECTOR, prompt_tick_selector};
 use self::row_edit::Editing;
 pub use self::row_edit::{EDIT_SAVE_WAITS, RowEdit};
@@ -89,8 +89,9 @@ use self::unsent::Unsent;
 use crate::composer_chips::ComposerChips;
 use crate::copy_feedback::Confirmation;
 use crate::keyboard::{CursorDirection, MESSAGES_CONTEXT, NextItem, PreviousItem, cursor_step};
-use crate::markdown::prepare;
+use crate::markdown::{prepare, without_trailing_line_endings};
 use crate::panes::CHAT_SELECTOR;
+use crate::portrait::PortraitId;
 use crate::row_menu::RowMenu;
 use crate::sidebar::message_hits::UnopenedHit;
 use crate::theme;
@@ -445,6 +446,8 @@ pub struct ShownSession {
     pub messages: Vec<ChatMessage>,
     /// Who the message headers name, and the names that fill each message's macros.
     pub authors: MessageAuthors,
+    /// The stored pictures of the `authors`. One without a picture draws a monogram.
+    pub portraits: HashMap<PortraitId, Arc<Image>>,
     /// How a group picks its next speaker; `None` for a session that is not a group.
     pub(crate) speaker_mode: Option<ChatMode>,
     /// Who speaks first in a new round of the group's turn chain.
@@ -1326,11 +1329,12 @@ impl ChatView {
             }
         };
         let nobody = MessageAuthors::default();
-        let authors = self.shown().map_or(&nobody, |shown| &shown.authors);
+        let shown = self.shown();
+        let authors = shown.map_or(&nobody, |shown| &shown.authors);
         let author = authors.author(role, speaker);
         let picture = author
             .portrait
-            .and_then(|portrait| self.chips.read(cx).picture(&portrait.into()).cloned());
+            .and_then(|portrait| shown?.portraits.get(&portrait.into()).cloned());
         let name_colour = speaker
             .filter(|_| role == Role::Assistant)
             .and_then(|speaker| authors.cast_position(speaker))
@@ -2210,12 +2214,17 @@ impl ChatView {
             self.open.context_limit = None;
             return;
         }
-        if self.tokenizer_state == TokenizerState::Failed {
-            cx.emit(ChatViewEvent::TokenizerFailed);
-        }
         self.open.count_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNT_DEBOUNCE).await;
-            let Ok(Some(read)) = this.update(cx, |view, cx| view.read_next_prompt(cx)) else {
+            // The state from before the probe this asks for, which resets it: a tokenizer that has
+            // failed is not asked again until a probe answers.
+            let Ok((tokenizer, Some(read))) = this.update(cx, |view, cx| {
+                let tokenizer = view.tokenizer_state;
+                if tokenizer == TokenizerState::Failed {
+                    cx.emit(ChatViewEvent::TokenizerFailed);
+                }
+                (tokenizer, view.read_next_prompt(cx))
+            }) else {
                 return;
             };
             let prompt = match read.await {
@@ -2240,7 +2249,7 @@ impl ChatView {
             // replaced, along with any request it is waiting for.
             let (_superseded_by_next_count, replaced) = oneshot::channel::<()>();
             let Ok(counting) = this.update(cx, |view, cx| {
-                let (tokenizer, last_drop) = (view.tokenizer_state, view.open.last_drop);
+                let last_drop = view.open.last_drop;
                 tokio_bridge::spawn(cx, async move {
                     tokio::select! {
                         _ = replaced => None,
@@ -2253,7 +2262,10 @@ impl ChatView {
             match counting.await {
                 Ok(Some(counted)) => {
                     this.update(cx, |view, cx| {
-                        view.tokenizer_state = counted.state;
+                        // A probe may have failed during this count, which an answer must not hide.
+                        if counted.state == TokenizerState::Failed {
+                            view.tokenizer_failed();
+                        }
                         view.open.last_drop = counted.dropped;
                         view.open.prompt_tokens = Some(counted.count);
                         view.open.context_limit = Some(context_limit);
@@ -2431,10 +2443,13 @@ impl ChatView {
         }
         if let (Some(draft), Some(row)) = (turn.draft_mut(), rows.get_mut(messages.len())) {
             let shown = draft.show(session.as_ref(), &self.display);
-            let text = match (shown.text.is_empty(), draft.reasoning.is_empty()) {
-                (false, _) => &shown.text,
-                (true, true) => WAITING_FOR_REPLY,
-                (true, false) => LINE_FOR_THE_TEXT,
+            let text = match (
+                without_trailing_line_endings(&shown.text),
+                draft.reasoning.is_empty(),
+            ) {
+                ("", true) => WAITING_FOR_REPLY,
+                ("", false) => LINE_FOR_THE_TEXT,
+                (text, _) => text,
             };
             row.body.show(text, cx);
             draft.shown = Some(shown);
@@ -2629,6 +2644,7 @@ mod tests {
             message_count: messages.len(),
             messages,
             authors: MessageAuthors::default(),
+            portraits: HashMap::new(),
             speaker_mode: None,
             next_speaker: NextSpeaker::Nobody,
             character_deleted: false,

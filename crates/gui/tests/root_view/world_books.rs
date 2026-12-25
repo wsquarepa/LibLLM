@@ -23,9 +23,7 @@ use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, CONFIRM_ERROR_SELECTOR,
     UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
-use adamantine_gui::import_view::{
-    IMPORT_COMMIT_SELECTOR, collision_option_selector, collision_select_selector,
-};
+use adamantine_gui::import_view::{collision_option_selector, collision_select_selector};
 use adamantine_gui::keyboard::{
     DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
 };
@@ -2101,11 +2099,7 @@ async fn a_name_collision_defaults_to_rename_and_skip_stores_nothing(cx: &mut Te
         collision_option_selector(0, 0, CollisionChoice::Skip),
     );
     let before = row_labels(&view, &visual);
-    click(&mut visual, IMPORT_COMMIT_SELECTOR);
-    settle_stored_work(&mut visual);
-    wait_until(&mut visual, |visual| {
-        view.read_with(visual, |view, _| view.data_operations().running().is_none())
-    });
+    commit_import(&view, &mut visual);
     assert_eq!(row_labels(&view, &visual), before);
     assert_eq!(stored_database().list_worldbooks().unwrap().len(), 4);
 }

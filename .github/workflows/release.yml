@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: ['**']
+    branches: [master, nextgen]
     tags: ['v*.*.*']
 
 env:
@@ -13,29 +13,10 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
-    name: linux
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install GPUI system libraries
-        run: packaging/linux/install-build-deps.sh
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: Swatinem/rust-cache@v2
-      - name: Run the full suite
-        run: cargo xtask ci
+    name: suite
+    uses: ./.github/workflows/suite.yml
 
   build:
-    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +25,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-15-intel
+          - os: macos-latest
             target: x86_64-apple-darwin
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -71,7 +52,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          shared-key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/nextgen' || github.ref == 'refs/heads/master' }}
 
       - name: Validate tag format
         if: startsWith(github.ref, 'refs/tags/')
@@ -134,8 +116,32 @@ jobs:
             Write-Warning "Defender exclusion did not apply (Tamper Protection may be blocking)"
           }
 
+      # Without this, the C dependencies are built for the macOS version of the runner's SDK.
+      - name: Build C code for the macOS version Rust targets
+        if: runner.os == 'macOS'
+        run: rustc --print deployment-target --target ${{ matrix.target }} >> "$GITHUB_ENV"
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p adamantine-cli -p adamantine-gui
+
+      # The x86_64 build is cross-compiled, and its admc runs here under Rosetta.
+      - name: Check the macOS binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          EXPECTED="${{ matrix.target }}"
+          EXPECTED="${EXPECTED%%-*}"
+          if [[ "$EXPECTED" == aarch64 ]]; then
+            EXPECTED=arm64
+          fi
+          for binary in admc adamantine; do
+            ACTUAL=$(lipo -archs "target/${{ matrix.target }}/release/$binary")
+            if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+              echo "::error::$binary is built for $ACTUAL, expected $EXPECTED"
+              exit 1
+            fi
+          done
+          "target/${{ matrix.target }}/release/admc" --version
 
       - name: Collect the admc release asset
         shell: bash
@@ -189,7 +195,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [linux, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -209,8 +215,10 @@ jobs:
             exit 1
           fi
 
+      # Everything downloaded here is published, and the suite uploads its test archive to the same run.
       - uses: actions/download-artifact@v8
         with:
+          pattern: binaries-*
           path: artifacts
           merge-multiple: true
 
@@ -283,8 +291,24 @@ jobs:
             mv shortened.md notes.md
           fi
 
+      # Runs of one branch can finish out of order, and GitHub has refused to create a prerelease for a
+      # commit that was no longer the newest, after the step below had deleted the previous one.
+      - name: Check that this is still the newest commit
+        id: newest
+        shell: bash
+        run: |
+          PUBLISH=true
+          if [[ "$GITHUB_REF" == refs/heads/* ]]; then
+            NEWEST=$(git ls-remote origin "$GITHUB_REF" | cut -f1)
+            if [[ "$NEWEST" != "$GITHUB_SHA" ]]; then
+              PUBLISH=false
+              echo "::notice::Not published: $GITHUB_REF_NAME has moved on from $GITHUB_SHA to ${NEWEST:-a deleted branch}"
+            fi
+          fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
       - name: Delete existing prerelease
-        if: steps.params.outputs.prerelease == 'true'
+        if: steps.newest.outputs.publish == 'true' && steps.params.outputs.prerelease == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -294,6 +318,7 @@ jobs:
           fi
 
       - name: Create release
+        if: steps.newest.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

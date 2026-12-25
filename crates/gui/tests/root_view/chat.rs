@@ -1155,8 +1155,11 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
     wait_for_strip_reading(&view, &mut visual, "22 / 4,096 tokens");
 
     held.release();
-    // The slow server's probe goes on to its last request; nothing it reports may land.
-    wait_until(&mut visual, |_| requests_to(&runtime, &slow, "/props") > 0);
+    // The slow server's probe goes on to its last request, or ended already if the client's
+    // timeout came before the release; nothing it reports may land.
+    wait_until(&mut visual, |_| {
+        held.abandoned() || requests_to(&runtime, &slow, "/props") > 0
+    });
     for _ in 0..20 {
         visual.executor().advance_clock(COUNT_PAUSE);
         visual.run_until_parked();
@@ -1263,6 +1266,43 @@ async fn a_server_down_at_startup_is_probed_again_at_the_next_count(cx: &mut Tes
         backend(&view, &visual).model,
         ModelStatus::Ready(MOCK_MODEL.to_owned())
     );
+}
+
+#[gpui::test]
+async fn typing_while_the_server_is_down_probes_it_once_per_pause(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    mock_models(&runtime, &server, ResponseTemplate::new(503));
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
+    let wait_for_failed_probe = |visual: &mut VisualTestContext| {
+        wait_until(visual, |visual| {
+            matches!(backend(&view, visual).model, ModelStatus::Failed(_))
+        });
+    };
+    wait_for_failed_probe(&mut visual);
+    wait_for_strip(&view, &mut visual, |strip| strip_count(strip).is_some());
+    wait_for_failed_probe(&mut visual);
+
+    // Each pause must probe, so a count may not hide that the probe it asked for failed.
+    for _ in 0..2 {
+        let probes = requests_to(&runtime, &server, "/v1/models");
+        let counted = context_strip(&view, &visual);
+        for _ in 0..20 {
+            type_message(&mut visual, "a");
+            wait_for_failed_probe(&mut visual);
+        }
+        wait_for_strip(&view, &mut visual, |strip| {
+            Some(strip) != counted.as_deref()
+        });
+        wait_for_failed_probe(&mut visual);
+        assert_eq!(
+            requests_to(&runtime, &server, "/v1/models") - probes,
+            1,
+            "probes for 20 characters and one pause"
+        );
+    }
 }
 
 #[gpui::test]

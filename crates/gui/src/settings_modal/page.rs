@@ -1,54 +1,41 @@
 //! Settings' page: the header with the breadcrumb, and the grouped rows below it.
 
 use gpui::{Context, Div, Pixels, div, prelude::*, px};
-use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, v_flex};
 
 use super::rows::Divider;
 use super::{
     BODY_PADDING_Y, BREADCRUMB_SELECTOR, CLOSE_SELECTOR, EMPTY_SEARCH_SELECTOR, PAGE_PADDING_X,
     Row, RowStatus, SettingsModal,
 };
-use crate::dialog_controls::{CONTROL_SIZE, close_button, header_bar, page};
+use crate::dialog_controls::{CONTROL_SIZE, breadcrumb, close_button, header_bar, page};
 use crate::feedback_line::{beside, feedback_line};
 use crate::theme::type_scale::{BASE_LINE_HEIGHT, HEADING_SIZE, SECONDARY_SIZE};
 
 /// Names the line of the header for what no row owns.
 pub const NOTICE_SELECTOR: &str = "settings-notice";
 const HEADER_GAP: Pixels = px(8.);
-const CRUMB_GAP: Pixels = px(4.);
 /// Between a heading and its rows, and between rows.
 const BODY_GAP: Pixels = px(4.);
 const GROUP_GAP: Pixels = px(16.);
 
 impl SettingsModal {
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        // What leads to the shown page is cut short before the page's own name.
+        // The trail is cut before the page's own name. Over search results there is no trail.
         let trail = self.breadcrumb(cx);
-        let (leading, name) = trail
-            .rsplit_once(" / ")
-            .map_or((None, trail.as_str()), |(leading, name)| {
-                (Some(format!("{leading} /")), name)
-            });
-        let title = h_flex()
-            .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
-            .min_w_0()
-            .gap(CRUMB_GAP)
-            .text_size(HEADING_SIZE)
-            .children(leading.map(|leading| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(leading)
-            }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .max_w_full()
-                    .truncate()
-                    .font_semibold()
-                    .child(name.to_owned()),
-            );
+        let title = match trail.rsplit_once(" / ") {
+            Some((leading, name)) => {
+                breadcrumb(BREADCRUMB_SELECTOR, leading, name.to_owned().into(), cx)
+                    .into_any_element()
+            }
+            None => div()
+                .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
+                .text_size(HEADING_SIZE)
+                .font_semibold()
+                .truncate()
+                .child(trail)
+                .into_any_element(),
+        };
         header_bar(title, close_button(CLOSE_SELECTOR, cx), cx)
             .relative()
             .px(PAGE_PADDING_X)

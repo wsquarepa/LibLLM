@@ -1444,7 +1444,7 @@ impl Render for SettingsModal {
         self.backups
             .fit(dialog_size(DIALOG_MINIMUM_SIZE, window, cx).width - DIALOG_BORDER * 2.);
         let shown_form = self.passkey_form.as_ref().map(|shown| shown.form.clone());
-        let navigation = shown_form.is_none().then(|| self.navigation(window, cx));
+        let navigation = shown_form.is_none().then(|| self.navigation(cx));
         let page = v_flex()
             .flex_1()
             .min_w_0()

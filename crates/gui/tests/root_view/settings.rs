@@ -3270,3 +3270,18 @@ async fn a_text_refused_after_settings_closed_is_reported_as_not_saved(cx: &mut 
         assert!(error.contains(says), "{error}");
     }
 }
+
+#[gpui::test]
+async fn the_settings_search_has_a_button_that_clears_it(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "summary");
+
+    let field = bounds_of(&mut visual, SEARCH_SELECTOR);
+    let clear = point(field.right() - px(20.), field.center().y);
+    click_at(&mut visual, clear, 1);
+
+    let settings = settings_modal(&view, &visual);
+    assert_eq!(settings.read_with(&visual, |s, cx| s.query(cx)), "");
+}

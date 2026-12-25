@@ -3,12 +3,10 @@
 //! adds the id, role and handlers that make it a control. No state changes a card's size or moves
 //! what it draws.
 
-use std::sync::Arc;
-
-use gpui::{App, Div, Image, Pixels, SharedString, div, prelude::*, px};
+use gpui::{App, Div, Pixels, SharedString, StyledText, TextLayout, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _};
 
-use crate::portrait::{MonogramText, PORTRAIT_ASPECT, rounded_portrait};
+use crate::portrait::{Face, PORTRAIT_ASPECT, face_tile};
 use crate::theme::type_scale::{SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
 /// Names the badge on a picked card so headless tests can find it.
@@ -41,16 +39,19 @@ pub(crate) struct CardState {
     pub(crate) mark: Option<bool>,
 }
 
-/// The tile for `name` at `width`. A missing picture draws the name's monogram.
+/// The tile for `name` at `width`, and the layout of the name under its picture, which tells
+/// whether it was cut off. A missing picture draws the name's monogram.
 pub(crate) fn portrait_card(
     name: &str,
-    picture: Option<Arc<Image>>,
+    face: Face,
     width: Pixels,
     state: CardState,
     cx: &App,
-) -> Div {
+) -> (Div, TextLayout) {
     let theme = cx.theme();
     let name = SharedString::from(name.to_owned());
+    let shown = StyledText::new(name.clone());
+    let layout = shown.layout().clone();
     let picked = state.mark == Some(true);
     let border = if state.highlighted {
         HIGHLIGHT_BORDER
@@ -66,7 +67,7 @@ pub(crate) fn portrait_card(
     } else {
         theme.border
     };
-    div()
+    let card = div()
         .relative()
         .flex()
         .flex_col()
@@ -81,13 +82,7 @@ pub(crate) fn portrait_card(
         .cursor_pointer()
         .when(picked, |card| card.bg(theme.accent))
         .hover(|card| card.bg(theme.accent))
-        .child(rounded_portrait(
-            &name,
-            picture,
-            PICTURE_WIDTH,
-            PICTURE_RADIUS,
-            MonogramText::scaled(PICTURE_WIDTH),
-        ))
+        .child(face_tile(&name, face, PICTURE_WIDTH, PICTURE_RADIUS, cx))
         .child(
             div()
                 .w_full()
@@ -96,11 +91,12 @@ pub(crate) fn portrait_card(
                 .line_height(SUPPORTING_LINE_HEIGHT)
                 .font_medium()
                 .truncate()
-                .child(name),
+                .child(shown),
         )
         .when(picked, |card| {
             card.child(picked_badge(BADGE_INSET - border, cx))
-        })
+        });
+    (card, layout)
 }
 
 /// The badge of a pick, `inset` from the inside of the card's top and right borders.

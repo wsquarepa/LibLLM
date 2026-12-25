@@ -18,7 +18,7 @@ use crate::detail_panel::{self, CodeCopy, IdentityShape, section_label};
 use crate::dialog_controls::labelled_button;
 use crate::feedback_line::{Tone, beside, feedback_line};
 use crate::markdown::prepare;
-use crate::portrait::PortraitId;
+use crate::portrait::{Face, PortraitId};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
 const IDENTITY: IdentityShape = IdentityShape {
@@ -179,8 +179,9 @@ impl Library {
         detail_panel::identity(
             IDENTITY,
             &entry.name,
-            picture,
+            Face::Of(picture),
             vec![chats.into_any_element(), change_picture.into_any_element()],
+            cx,
         )
         .items_start()
     }

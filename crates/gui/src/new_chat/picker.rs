@@ -27,7 +27,7 @@ use crate::library::grid::{
     picture_request, render_card_grid, request_pictures,
 };
 use crate::library::{CardKind, PictureRequest, card_label};
-use crate::portrait::PortraitId;
+use crate::portrait::{Face, PortraitId};
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 
 /// The panel beside the grid.
@@ -255,8 +255,11 @@ impl CardPicker {
                 .into_any_element()
         });
         let lines = default_mark.into_iter().collect();
-        detail_panel::identity(DETAIL_IDENTITY, &card.name, self.picture_of(card), lines)
-            .into_any_element()
+        let face = match card.id {
+            Some(_) => Face::Of(self.picture_of(card)),
+            None => Face::Nobody,
+        };
+        detail_panel::identity(DETAIL_IDENTITY, &card.name, face, lines, cx).into_any_element()
     }
 
     fn is_default(&self, card: &LibraryEntry<CardId>) -> bool {

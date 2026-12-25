@@ -16,8 +16,9 @@ use super::{
     CardKind, CursorDown, CursorLeft, CursorRight, CursorUp, EMPTY_SELECTOR, GAP, OpenCard,
     PictureRequest, ShowItemMenu, card_label,
 };
+use crate::cut_text::kept_cut;
 use crate::keyboard::{CARD_GRID_CONTEXT, PickCard};
-use crate::portrait::PortraitId;
+use crate::portrait::{Face, PortraitId};
 use crate::portrait_card::{self, CardState, portrait_card};
 use crate::theme;
 use crate::tooltip::tooltipped;
@@ -419,7 +420,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
             cx.entity(),
             "card-rows",
             Rc::new(vec![size(width, row_height); rows]),
-            move |host: &mut H, visible, _, cx| {
+            move |host: &mut H, visible, window, cx| {
                 let count = host.card_grid().filtered.len();
                 let (grid, entries) = (host.card_grid(), host.all_cards());
                 let drawn = (visible.start * columns..(visible.end * columns).min(count))
@@ -437,7 +438,7 @@ pub(crate) fn render_card_grid<H: CardGridHost>(
                             .gap(GAP)
                             .h(row_height)
                             .children((start..end).filter_map(|position| {
-                                card(host, cards, position, card_width, layout, cx)
+                                card(host, cards, position, card_width, layout, window, cx)
                             }))
                     })
                     .collect()
@@ -480,7 +481,8 @@ fn card<H: CardGridHost>(
     position: usize,
     width: Pixels,
     layout: Layout,
-    cx: &Context<H>,
+    window: &mut Window,
+    cx: &mut Context<H>,
 ) -> Option<impl IntoElement + use<H>> {
     let grid = host.card_grid();
     let entry = grid.entry(host.all_cards(), position)?;
@@ -491,18 +493,24 @@ fn card<H: CardGridHost>(
         mark,
     };
     let selector = host.card_element_selector(cards, &entry.id);
-    let portrait = entry.id.clone().into();
-    let picture = portrait.and_then(|id| grid.picture(&id).cloned());
+    let face = match entry.id.clone().into() {
+        Some(portrait) => Face::Of(grid.picture(&portrait).cloned()),
+        None => Face::Nobody,
+    };
     let (clicked, pressed) = (entry.id.clone(), entry.id.clone());
     let name = SharedString::from(entry.name.clone());
+    let label = host.card_label(entry);
+    let (tile, name_layout) = portrait_card(&entry.name, face, width, state, cx);
+    let cut_key = SharedString::from(format!("{selector}-cut"));
+    let (name_is_cut, watch) = kept_cut(cut_key.into(), name_layout, name.clone(), window, cx);
     Some(tooltipped(
         format!("{selector}-name"),
-        Some(name),
-        portrait_card(&entry.name, picture, width, state, cx)
+        name_is_cut.then_some(name),
+        tile.child(watch)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::GridCell)
-            .aria_label(host.card_label(entry))
+            .aria_label(label)
             .aria_selected(mark.unwrap_or(at_cursor))
             .on_click(
                 cx.listener(move |host: &mut H, event: &ClickEvent, window, cx| {

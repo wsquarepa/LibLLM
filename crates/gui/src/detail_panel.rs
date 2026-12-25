@@ -15,7 +15,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use crate::code_block_header::CodeBlockHeader;
 use crate::copy_feedback::{Confirmation, confirm};
 use crate::markdown::read_only_markdown;
-use crate::portrait::{MonogramText, rounded_portrait};
+use crate::portrait::{Face, MonogramText, face_tile, rounded_portrait};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
@@ -171,18 +171,19 @@ pub(crate) fn heading(name: &str) -> Div {
 pub(crate) fn identity(
     shape: IdentityShape,
     name: &str,
-    picture: Option<Arc<Image>>,
+    face: Face,
     remarks: Vec<AnyElement>,
+    cx: &App,
 ) -> Div {
     h_flex()
         .flex_shrink_0()
         .gap(shape.gap)
-        .child(rounded_portrait(
+        .child(face_tile(
             name,
-            picture,
+            face,
             shape.picture_width,
             shape.picture_radius,
-            MonogramText::scaled(shape.picture_width),
+            cx,
         ))
         .child(
             v_flex()

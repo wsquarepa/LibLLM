@@ -42,7 +42,7 @@ use adamantine_gui::portrait::PortraitId;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Focusable as _, Modifiers, Pixels, ScaledPixels, ScrollDelta, ScrollEvent,
+    Bounds, Entity, Focusable as _, Modifiers, Pixels, ScaledPixels, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::Theme;
@@ -612,11 +612,128 @@ async fn library_draws_objects_as_the_shared_card(cx: &mut TestAppContext) {
     assert!(at_cursor.size.width >= px(92.), "{at_cursor:?}");
     assert_eq!(at_cursor.size.height, px(152.));
     assert_eq!(at_rest.size, at_cursor.size);
+}
 
-    hover(&mut visual, character_card(ADA_NAME));
-    visual.executor().advance_clock(Duration::from_secs(1));
-    visual.run_until_parked();
-    assert!(rendered(&mut visual, ADA_NAME).is_some());
+#[gpui::test]
+async fn a_card_names_itself_in_a_tooltip_only_where_its_name_is_cut(cx: &mut TestAppContext) {
+    const LONG: &str = "Bartholomew Ansel-Whittington the Younger";
+    let _data_dir = isolated_data_dir();
+    let startup = startup_after(|db| {
+        import_card(db, r#"{"name": "Bo"}"#);
+        import_card(db, &format!(r#"{{"name": "{LONG}"}}"#));
+    });
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    // Whether a name was cut is known once a frame has drawn it.
+    draw_next_frame(&mut visual);
+
+    for (name, named) in [(LONG, true), ("Bo", false)] {
+        hover(&mut visual, character_card(name));
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+
+        assert_eq!(rendered(&mut visual, name).is_some(), named, "{name}");
+    }
+}
+
+#[gpui::test]
+async fn escape_in_the_library_filter_empties_it_before_it_closes_the_library(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let all = card_labels(&view, &visual);
+    type_text(&mut visual, "zzz");
+    assert!(card_labels(&view, &visual).is_empty());
+
+    keys(&mut visual, "escape");
+
+    assert!(dialog_open(&mut visual));
+    assert_eq!(card_labels(&view, &visual), all);
+
+    keys(&mut visual, "escape");
+
+    assert!(!dialog_open(&mut visual));
+}
+
+/// Where the focus ring's colour is painted as a border.
+fn ringed(visual: &mut VisualTestContext) -> Vec<Bounds<ScaledPixels>> {
+    draw_again(visual);
+    let ring = visual.update(|_, cx| Theme::global(cx).ring);
+    let mut ringed: Vec<_> = visual.update(|window, _| {
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.border_color == ring)
+            .map(|quad| quad.bounds)
+            .collect()
+    });
+    ringed.dedup();
+    ringed
+}
+
+fn scaled(visual: &mut VisualTestContext, selector: &'static str) -> Bounds<ScaledPixels> {
+    let bounds = bounds_of(visual, selector);
+    visual.update(|window, _| bounds.scale(window.scale_factor()))
+}
+
+#[gpui::test]
+async fn under_keyboard_focus_the_selected_entry_alone_wears_the_ring(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _, creative) = startup_with_preset();
+    store_rules(&[
+        display_rule("one", "1", RuleTarget::User),
+        display_rule("two", "2", RuleTarget::User),
+    ]);
+    let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let sampling = leak(rail_selector(Kind::SamplingPreset));
+    let instruct = leak(rail_selector(Kind::InstructPreset));
+
+    click(&mut visual, sampling);
+    assert_eq!(ringed(&mut visual), [], "the pointer shows no ring");
+    let at_rest = bounds_of(&mut visual, instruct);
+    press(&mut visual, "down");
+    let chosen = scaled(&mut visual, instruct);
+    assert_eq!(ringed(&mut visual), [chosen], "the rail's entry");
+    assert_eq!(bounds_of(&mut visual, instruct), at_rest);
+    press(&mut visual, "up");
+
+    let creative_row = leak(object_selector(Kind::SamplingPreset, creative));
+    let default_row = leak(object_selector(
+        Kind::SamplingPreset,
+        DEFAULT_SAMPLING_PRESET_ID,
+    ));
+    click(&mut visual, creative_row);
+    assert_eq!(ringed(&mut visual), []);
+    let rows = [creative_row, default_row].map(|row| bounds_of(&mut visual, row));
+    press(&mut visual, "down");
+    let selected = scaled(&mut visual, default_row);
+    assert_eq!(ringed(&mut visual), [selected], "the selected row");
+    assert_eq!(
+        [creative_row, default_row].map(|row| bounds_of(&mut visual, row)),
+        rows
+    );
+
+    hover(&mut visual, creative_row);
+    let hovered = fill_of(&mut visual, rows[0]).expect("the hovered row is filled");
+    let selected = fill_of(&mut visual, rows[1]).expect("the selected row is filled");
+    assert_ne!(hovered, selected);
+
+    click(&mut visual, leak(rail_selector(Kind::RegexRule)));
+    let labels = row_labels(&view, &visual);
+    let [first, second] =
+        [0, 1].map(|at| leak(adamantine_gui::ordered_list::row_selector(&labels[at])));
+    let first_id = stored_database().list_regex_rules().expect("the rules")[0].id;
+    click(
+        &mut visual,
+        leak(object_selector(Kind::RegexRule, first_id)),
+    );
+    assert_eq!(ringed(&mut visual), []);
+    let at_rest = bounds_of(&mut visual, first);
+    press(&mut visual, "down");
+    let selected = scaled(&mut visual, second);
+    assert_eq!(ringed(&mut visual), [selected], "the selected rule");
+    assert_eq!(bounds_of(&mut visual, first), at_rest);
 }
 
 #[gpui::test]

@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use crate::app_view::feedback::{show_code_report, show_report};
-use crate::cut_text::watch_cut;
+use crate::cut_text::kept_cut;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE};
 
 const DETAILS_GAP: Pixels = px(8.);
@@ -135,19 +135,13 @@ impl RenderOnce for FeedbackLine {
             show,
         } = self;
         let details = SharedString::from(details_selector(&selector));
-        let cut = window.use_keyed_state(details.clone(), cx, |_, _| false);
-        let is_cut = *cut.read(cx);
         let shown = StyledText::new(summary.clone());
-        let watch = watch_cut(
+        let (is_cut, watch) = kept_cut(
+            details.clone().into(),
             shown.layout().clone(),
             summary.clone(),
-            is_cut,
-            move |now_cut, cx| {
-                cut.update(cx, |cut, cx| {
-                    *cut = now_cut;
-                    cx.notify();
-                });
-            },
+            window,
+            cx,
         );
         let line = h_flex()
             .id(ElementId::Name(selector.clone()))

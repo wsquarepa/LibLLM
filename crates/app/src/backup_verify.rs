@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use adamantine_backup::BackupError;
 use adamantine_backup::crypto::{compute_kek_fingerprint, resolve_backup_key};
 use adamantine_backup::index::{BackupEntry, BackupIndex, chain_root, open_index};
+use adamantine_backup::restore::ChainReplayer;
 use adamantine_backup::verify::{
     VerifyError, check_point_file, check_point_replay, key_opens_chain,
 };
@@ -248,6 +249,7 @@ fn check_points<'k>(
         cancelled: false,
     };
     let mut damaged: HashSet<&str> = HashSet::new();
+    let mut replayer = ChainReplayer::new(backups_dir);
     progress.report(0, total);
     for entry in points {
         if progress.is_cancelled() {
@@ -266,7 +268,7 @@ fn check_points<'k>(
                         .entries()
                         .any(|needed| damaged.contains(needed.id.as_str())) => {}
                 Ok(point) => {
-                    if let Err(problem) = check_point_replay(backups_dir, point, kek) {
+                    if let Err(problem) = check_point_replay(&mut replayer, point, kek) {
                         report.errors.push(problem.into());
                     }
                 }

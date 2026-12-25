@@ -23,7 +23,7 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::SEND_WITH_ENTER_SELECTOR;
 use adamantine_gui::sidebar::row_selector;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
@@ -939,4 +939,32 @@ async fn the_caret_stops_blinking_while_no_one_types_and_a_key_starts_it_again(
     assert!(caret_blinks(&mut visual, ACTIVE) > 0, "after a key");
     caret_blinks(&mut visual, IDLE);
     assert_eq!(caret_blinks(&mut visual, IDLE), 0, "after a theme change");
+}
+
+/// Off macOS the toolkit has these keys cut whatever is selected, nothing too.
+#[gpui::test]
+async fn shift_delete_cuts_a_selection_and_otherwise_deletes_one_character(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = startup_with_roles(&[]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    focus_composer(&mut visual);
+    type_text(&mut visual, "abc");
+    press(&mut visual, "home");
+    visual.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+
+    press(&mut visual, "shift-delete");
+    assert_eq!(composer_text(&view, &visual), "bc");
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some("kept"));
+
+    press(&mut visual, SELECT_ALL_KEYS);
+    press(&mut visual, "shift-delete");
+    assert_eq!(composer_text(&view, &visual), "");
+    let cut = if cfg!(target_os = "macos") {
+        "kept"
+    } else {
+        "bc"
+    };
+    assert_eq!(clipboard_text(&mut visual).as_deref(), Some(cut));
 }

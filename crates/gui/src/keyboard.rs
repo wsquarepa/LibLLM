@@ -1,7 +1,8 @@
 //! Application keybindings, registered once by startup alongside the component toolkit's bindings.
 
-use gpui::{App, KeyBinding, NoAction, actions};
-use gpui_component::input::Escape;
+use gpui::{App, KeyBinding, KeystrokeEvent, Modifiers, NoAction, Window, actions};
+use gpui_component::WindowExt as _;
+use gpui_component::input::{AnyInputState, Delete, Escape};
 
 use crate::app_view::{
     ATTACH_FILES_KEYS, AttachFiles, OPEN_COMMAND_DRAWER_KEYS, OPEN_SETTINGS_KEYS,
@@ -250,6 +251,27 @@ pub(crate) fn bind_keys(cx: &mut App) {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     }
     bind_new_chat_keys(cx);
+    cx.intercept_keystrokes(delete_when_nothing_is_selected)
+        .detach();
+}
+
+/// Has Shift+Delete delete the next character of a text field in which nothing is selected. The
+/// toolkit binds it to Cut off macOS, which would replace the clipboard with nothing. It is not a
+/// binding because a key context does not tell whether anything is selected.
+fn delete_when_nothing_is_selected(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    if event.keystroke.key != "delete" || event.keystroke.modifiers != Modifiers::shift() {
+        return;
+    }
+    let selected = match window.focused_input(cx) {
+        Some(AnyInputState::Input(field)) => field.read(cx).selected_range(),
+        Some(AnyInputState::Textarea(field)) => field.read(cx).selected_range(),
+        Some(AnyInputState::Editor(field)) => field.read(cx).selected_range(),
+        Some(AnyInputState::Otp(_)) | None => return,
+    };
+    if selected.is_empty() {
+        window.dispatch_action(Box::new(Delete), cx);
+        cx.stop_propagation();
+    }
 }
 
 fn bind_new_chat_keys(cx: &mut App) {

@@ -1330,7 +1330,7 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("tab");
     activate_focused(&mut visual);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert!(rendered(&mut visual, CHAT_SELECTOR).is_some());
     assert!(listed_names(&view, &visual).is_empty());
 

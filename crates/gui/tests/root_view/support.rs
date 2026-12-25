@@ -619,6 +619,12 @@ pub(crate) fn showing_layout(view: &Entity<AppView>, visual: &VisualTestContext)
     view.read_with(visual, |view, _| matches!(view.screen(), Screen::Main))
 }
 
+/// Waits for the layout and for the first listing, before which the chat pane is blank.
+pub(crate) fn wait_for_layout(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| showing_layout(view, visual));
+    settle_stored_work(visual);
+}
+
 pub(crate) fn unlock_error(view: &Entity<AppView>, visual: &VisualTestContext) -> Option<String> {
     unlock_screen(view, visual).read_with(visual, |screen, _| screen.error().map(str::to_owned))
 }
@@ -1653,7 +1659,7 @@ pub(crate) fn unlock_remembering(view: &Entity<AppView>, visual: &mut VisualTest
     assert!(unlock_screen(view, visual).read_with(visual, |screen, _| screen.remember()));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(visual, |visual| showing_layout(view, visual));
+    wait_for_layout(view, visual);
     wait_until_remembered(visual);
 }
 

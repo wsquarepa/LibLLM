@@ -66,7 +66,7 @@ async fn unlocking_without_the_checkbox_remembers_nothing(cx: &mut TestAppContex
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(!remembered_entry_exists(&store));
 }
@@ -88,7 +88,7 @@ async fn remembering_on_unlock_lets_the_next_launch_open_straight_into_the_layou
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
@@ -120,7 +120,7 @@ async fn the_chat_connects_after_a_remembered_device_unlocks_like_after_a_typed_
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     new_blank_chat(&view, &mut visual);
     type_message(&mut visual, "Are you there?");
     press_enter(&mut visual);
@@ -154,13 +154,13 @@ async fn remembering_on_first_run_lets_the_next_launch_open_straight_into_the_la
     visual.update(|window, cx| confirmation.focus(window, cx));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     wait_until_remembered(&mut visual);
     assert!(remembered_entry_exists(&store));
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
 }
@@ -204,7 +204,7 @@ async fn a_keyring_that_waits_for_the_user_holds_up_neither_the_chats_nor_the_cl
         visual.simulate_keystrokes("enter");
         wait_until(&mut visual, |_| store.has_asked());
 
-        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        wait_for_layout(&view, &mut visual);
         settle_stored_work(&mut visual);
         open_settings(&mut visual);
         assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
@@ -253,7 +253,7 @@ async fn a_stale_entry_shows_its_reason_on_the_unlock_screen_and_typing_still_wo
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(60));
     assert_toast_mentions(
         &feedback,
@@ -286,7 +286,7 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     assert!(note.contains("no Secret Service"), "{note}");
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     visual.dispatch_action(ForgetThisDevice);
     wait_until(&mut visual, |visual| {
@@ -336,7 +336,7 @@ async fn a_missing_remembered_entry_offers_settings_after_unlocking(cx: &mut Tes
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
@@ -353,7 +353,7 @@ async fn an_app_without_a_configured_credential_store_offers_settings_after_unlo
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
     assert!(rendered(&mut visual, SETTINGS_SELECTOR).is_some());
@@ -455,7 +455,7 @@ async fn settings_offers_forget_this_device_only_when_one_is_remembered(cx: &mut
     wait_until(&mut visual, |visual| is_idle(&view, visual));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_settings_at(&mut visual, Section::DataSecurity);
     assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
 }
@@ -703,7 +703,7 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
     visual.run_until_parked();
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
@@ -724,7 +724,7 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
     visual.run_until_parked();
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_eq!(
         rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR),

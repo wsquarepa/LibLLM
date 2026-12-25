@@ -107,7 +107,7 @@ async fn a_passing_os_sign_in_opens_straight_into_the_layout(cx: &mut TestAppCon
     let passing = Arc::new(ScriptedAuthenticator::passing());
 
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_eq!(passing.checks(), 1);
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
@@ -162,7 +162,7 @@ fn askpass_after_failed_check(cx: &mut TestAppContext, outcome: OsReauthError) {
 
     let (_window, view, mut visual) =
         relaunch_authenticating(cx, &store, shared(&failing), Some(askpass));
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     advance_feedback_clock(&visual, Duration::from_secs(60));
 
     assert_eq!(failing.checks(), 1);
@@ -247,7 +247,7 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
     remembered_with_gate(cx, &store, Gate::Ungated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     open_data_and_security(&view, &mut visual);
 
@@ -285,7 +285,7 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
     let unavailable = unavailable();
     let (_window, view, mut visual) =
         relaunch_authenticating(cx, &store, shared(&unavailable), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     open_data_and_security(&view, &mut visual);
     click_in_settings(&mut visual, OS_SIGN_IN_SELECTOR);
@@ -317,7 +317,7 @@ async fn turning_os_sign_in_on_runs_the_check_and_a_failure_leaves_it_off_with_t
     remembered_with_gate(cx, &store, Gate::Ungated);
     let cancelled = Arc::new(ScriptedAuthenticator::failing(OsReauthError::Cancelled));
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&cancelled), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     let height = row_height(&mut visual);
 
@@ -347,7 +347,7 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
     remembered_with_gate(cx, &store, Gate::Ungated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
 
     toggle(&view, &mut visual);
@@ -363,7 +363,7 @@ async fn turning_os_sign_in_on_checks_once_and_off_rewrites_the_entry_without_a_
     close_app(window, view, visual, cx);
 
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert_eq!(passing.checks(), 1, "an ungated launch runs no check");
 }
 
@@ -472,7 +472,7 @@ async fn forgetting_the_device_removes_the_os_sign_in_row(cx: &mut TestAppContex
     remembered_with_gate(cx, &store, Gate::Gated);
     let passing = Arc::new(ScriptedAuthenticator::passing());
     let (_window, view, mut visual) = relaunch_authenticating(cx, &store, shared(&passing), None);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     assert_eq!(row(&view, &visual).gate, Gate::Gated);
 
@@ -719,7 +719,7 @@ fn install_setup(
         None,
         Some(shared_installer),
     );
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     open_data_and_security(&view, &mut visual);
     InstallSetup {
         _window: window,

@@ -497,7 +497,7 @@ async fn changing_the_passkey_from_the_dialog_is_what_the_next_launch_asks_for(
     let error = unlock_error(&view, &visual).expect("the old passkey is refused");
     assert!(error.starts_with(WRONG_PASSKEY_MESSAGE), "{error}");
     unlock_with_typed_passkey(&view, &mut visual, NEW_PASSKEY);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
 }
 
@@ -751,7 +751,7 @@ async fn changing_the_passkey_forgets_the_remembered_device(cx: &mut TestAppCont
     assert!(saved_config().unlock.remember_device);
     close_app(window, view, visual, cx);
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     fill_passkey_dialog(&view, &mut visual, PASSKEY, NEW_PASSKEY, NEW_PASSKEY);
     submit_passkey_dialog(&view, &mut visual);

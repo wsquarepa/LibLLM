@@ -100,7 +100,7 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
     );
     assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
@@ -117,7 +117,7 @@ async fn unlocking_leaves_the_keyboard_to_an_open_dialog(cx: &mut TestAppContext
     visual.simulate_keystrokes("enter");
     visual.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(dialog_open(&mut visual));
     assert!(!composer_focused(&view, &mut visual));
@@ -203,7 +203,7 @@ async fn a_passkey_from_askpass_unlocks_straight_into_the_layout(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _tools) = open_with_askpass_script(cx, &format!("echo '{PASSKEY}'"));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
@@ -231,7 +231,7 @@ async fn a_failing_askpass_falls_through_to_the_unlock_screen_with_the_reason(
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 }
 
 #[cfg(unix)]
@@ -320,7 +320,7 @@ async fn first_run_passkey_setup_creates_an_encrypted_directory_and_opens_the_la
     visual.update(|window, cx| confirmation.focus(window, cx));
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let dir = adamantine_config::data_dir();
     assert!(dir.join(".salt").is_file());
@@ -379,7 +379,7 @@ async fn first_run_can_go_without_encryption(cx: &mut TestAppContext) {
         view.read_with(&visual, |view, cx| view.is_busy(cx)),
         "the database is created off the foreground"
     );
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let dir = adamantine_config::data_dir();
     assert!(showing_layout(&view, &visual));
@@ -787,7 +787,7 @@ async fn an_askpass_that_answers_after_the_user_typed_instead_changes_nothing(
 
         visual.simulate_input(PASSKEY);
         visual.simulate_keystrokes("enter");
-        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        wait_for_layout(&view, &mut visual);
         assert_unimported_presets_are_named(&mut visual, &feedback);
         close_app(window, view, visual, cx);
     }
@@ -867,7 +867,7 @@ async fn an_unlock_given_up_on_as_it_opens_the_database_reports_once_and_frees_t
             assert_eq!(*feedback.borrow(), []);
             visual.simulate_keystrokes("enter");
         }
-        wait_until(&mut visual, |visual| showing_layout(&view, visual));
+        wait_for_layout(&view, &mut visual);
         assert_unimported_presets_are_named(&mut visual, &feedback);
         close_app(window, view, visual, cx);
         WriterLock::acquire(data_dir.path()).expect("the lock is free again");
@@ -1090,7 +1090,7 @@ async fn a_stale_entry_is_reported_in_the_layout_when_askpass_unlocks_anyway(
     let (_window, view, mut visual) =
         open_with_config(cx, remembering_config(), startup, &store, Some(program));
 
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_toast_mentions(
@@ -1112,7 +1112,7 @@ async fn an_unlock_event_that_arrives_while_an_attempt_runs_is_ignored(cx: &mut 
         cx.emit(ScreenEvent::Unlock);
         cx.emit(ScreenEvent::Unlock);
     });
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert!(view.read_with(&visual, |view, _| view.keys().is_some()));
     assert_eq!(rendered(&mut visual, UNLOCK_SELECTOR), None);
@@ -1170,7 +1170,7 @@ async fn unlocking_with_a_passkey_names_the_preset_files_that_were_not_imported(
 
     visual.simulate_input(PASSKEY);
     visual.simulate_keystrokes("enter");
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
 }
@@ -1189,7 +1189,7 @@ async fn a_remembered_device_unlock_names_the_preset_files_that_were_not_importe
     leave_unimportable_presets_for_the_next_open();
 
     let (_window, view, mut visual) = relaunch_with_store(cx, &store);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_unimported_presets_are_named(&mut visual, &feedback);
 }
@@ -1213,7 +1213,7 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
     std::fs::write(&config, table).expect("the config is written");
 
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     let saved: Vec<PathBuf> = std::fs::read_dir(&directory)
         .expect("the data directory is listed")
@@ -1260,7 +1260,7 @@ async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_op
     std::fs::write(&config, "[macros]\nlate = \"Say {{1}}\"\n").expect("the config is written");
 
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
 
     assert_eq!(
         std::fs::read_to_string(&config).expect("the config is read"),
@@ -1320,7 +1320,7 @@ async fn plaintext_startup_shows_busy_until_the_database_opens(cx: &mut TestAppC
     });
 
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    wait_until(&mut visual, |visual| showing_layout(&view, visual));
+    wait_for_layout(&view, &mut visual);
     assert!(view.read_with(&visual, |view, _| view.database().is_some()));
 }
 

@@ -582,6 +582,25 @@ pub(crate) fn wait_until(
     panic!("the view did not settle within {WAIT_STEPS} polls");
 }
 
+/// [`wait_until`] that runs one task at a time, and tells `done` whether there was one to run.
+pub(crate) fn wait_until_ticking(
+    visual: &mut VisualTestContext,
+    mut done: impl FnMut(&mut VisualTestContext, bool) -> bool,
+) {
+    let mut idle_steps = 0;
+    while idle_steps < WAIT_STEPS {
+        let ran = visual.executor().tick();
+        if done(visual, ran) {
+            return;
+        }
+        if !ran {
+            idle_steps += 1;
+            std::thread::sleep(WAIT_STEP);
+        }
+    }
+    panic!("the view did not settle within {WAIT_STEPS} polls");
+}
+
 pub(crate) fn is_idle(view: &Entity<AppView>, visual: &mut VisualTestContext) -> bool {
     !view.read_with(visual, |view, cx| view.is_busy(cx))
 }

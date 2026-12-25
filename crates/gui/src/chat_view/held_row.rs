@@ -48,6 +48,7 @@ pub(super) struct HeldRow {
 }
 
 /// A row to scroll into view, which the first frame does that has the texts it would show parsed.
+/// A chat not drawn before starts there without waiting, and is scrolled again once they are.
 #[derive(Clone, Copy)]
 pub(super) enum Reveal {
     /// To the top edge of the list.
@@ -259,6 +260,7 @@ impl ChatView {
         let dock_grew = placed.is_some_and(|placed| bounds.size.height < placed.size.height);
         let covers_end = dock_grew && self.is_at_bottom();
         let reveal = self.open.reveal.map(|reveal| self.reveal_top(reveal));
+        let chat_is_new = self.first_row_in_view().is_none();
         self.list_bounds = Some(bounds);
         self.list.begin_frame(
             placed.is_none_or(|placed| placed.size.width != bounds.size.width),
@@ -273,13 +275,18 @@ impl ChatView {
             window,
             cx,
         };
+        let mut waits_for_text = false;
         let revealed = reveal.flatten().and_then(|(row, edge)| {
             let offset = rows.offset_revealing(row, edge);
-            rows.are_parsed_at(offset).then_some(offset)
+            waits_for_text = !rows.are_parsed_at(offset);
+            // A chat not drawn yet has no other place to show until the texts are parsed.
+            (chat_is_new || !waits_for_text).then_some(offset)
         });
         if revealed.is_some() || matches!(reveal, Some(None)) {
-            self.open.reveal = None;
             self.open.place = Place::Scrolled;
+            if !waits_for_text {
+                self.open.reveal = None;
+            }
         }
 
         let in_composer = self.composer_edit_node().and_then(|node| self.row_of(node));

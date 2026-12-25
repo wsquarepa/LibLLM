@@ -3401,6 +3401,46 @@ async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &m
 }
 
 #[gpui::test]
+async fn a_text_whose_whole_write_failed_is_marked_in_its_row_until_it_is_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    let config = std::fs::read(adamantine_config::config_path()).unwrap_or_default();
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+    let url = "http://typed.test/v1";
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), url);
+    let places = |visual: &mut VisualTestContext| {
+        [Row::ApiUrl, Row::TlsSkipVerify]
+            .map(|row| bounds_of(visual, leak(settings_row_selector(row))))
+    };
+    let before = places(&mut visual);
+    keys(&mut visual, "tab");
+    settle_stored_work(&mut visual);
+    std::fs::write(adamantine_config::config_path(), config).expect("config is repaired");
+
+    click(&mut visual, TLS_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    let refusal = |view, visual: &VisualTestContext| {
+        settings_modal(view, visual).read_with(visual, |settings, _| {
+            settings.refusal(Row::ApiUrl).map(str::to_owned)
+        })
+    };
+    let reason = refusal(&view, &visual).expect("the row says that the text is not saved");
+    assert!(reason.starts_with("API URL: failed to parse "), "{reason}");
+    assert_eq!(shown_field(&view, &visual, Field::ApiUrl), url);
+    assert_eq!(places(&mut visual), before, "no row moves");
+
+    click(&mut visual, Field::ApiUrl.selector());
+    keys(&mut visual, "tab");
+    settle_stored_work(&mut visual);
+    assert_eq!(refusal(&view, &visual), None);
+    assert_eq!(saved_config().api_url.as_deref(), Some(url));
+}
+
+#[gpui::test]
 async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);

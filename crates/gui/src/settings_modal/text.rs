@@ -164,7 +164,7 @@ fn chosen_settings() -> impl Iterator<Item = (SettingChange, Row)> {
     .chain(presets)
 }
 
-/// A refused text, as said where the row of its input is in view and where it is not.
+/// Why a text is not saved, as said where the row of its input is in view and where it is not.
 #[derive(Clone)]
 pub(super) struct Refusal {
     /// With the row's title and the typed text, for where the message stands alone.
@@ -173,6 +173,8 @@ pub(super) struct Refusal {
     pub(super) in_row: SharedString,
     /// What the row's line reads out, which does not read the title above it along.
     pub(super) spoken: SharedString,
+    /// Whether the write failed as a whole, so that the same text may be saved the next time.
+    pub(super) worth_retrying: bool,
 }
 
 impl Refusal {
@@ -182,6 +184,18 @@ impl Refusal {
             full: refusal_text(refusal).into(),
             in_row: sentence_case(&requirement).into(),
             spoken: format!("{} {requirement}", refused_title(refusal)).into(),
+            worth_retrying: false,
+        }
+    }
+
+    /// For the text of `setting`, whose whole write failed with `error`.
+    pub(super) fn of_failed_write(setting: TextSetting, error: &anyhow::Error) -> Self {
+        let reason = write_failure_text(error);
+        Self {
+            full: unsaved_report(&[setting.name()], error).into(),
+            in_row: format!("Not saved: {reason}").into(),
+            spoken: format!("{} is not saved: {reason}", setting.row().title()).into(),
+            worth_retrying: true,
         }
     }
 }
@@ -272,10 +286,8 @@ pub(super) struct TextEntry {
     /// Whether the user typed into the input since its text was last committed, or set from the
     /// settings.
     pub(super) typed: bool,
-    /// Why the text last committed was refused, until text is committed again.
+    /// Why the text last committed was not saved, until text is committed again.
     pub(super) refusal: Option<Refusal>,
-    /// Whether the text last committed could not be written at all, until text is committed again.
-    pub(super) unwritten: bool,
     _events: Subscription,
 }
 
@@ -318,7 +330,6 @@ impl TextEntry {
             expanded: false,
             typed: false,
             refusal: None,
-            unwritten: false,
             _events: events,
         }
     }
@@ -348,17 +359,16 @@ impl TextEntry {
         }
     }
 
-    /// Whether the input holds text of the user's own: typed and not committed yet, refused, or
-    /// not written. Any other input shows what the settings say.
+    /// Whether the input holds text of the user's own: typed and not committed yet, or not saved.
+    /// Any other input shows what the settings say.
     pub(super) fn is_unsaved(&self) -> bool {
-        self.typed || self.refusal.is_some() || self.unwritten
+        self.typed || self.refusal.is_some()
     }
 
     /// Sets the input to `saved`, what the settings say.
     pub(super) fn show(&mut self, saved: String, window: &mut Window, cx: &mut App) {
         self.typed = false;
         self.refusal = None;
-        self.unwritten = false;
         // Setting the text moves the caret, so an input that holds it already is left alone.
         if self.text(cx) != saved {
             self.set_text(saved, window, cx);

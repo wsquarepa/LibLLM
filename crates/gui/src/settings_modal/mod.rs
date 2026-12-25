@@ -1207,7 +1207,6 @@ impl SettingsModal {
             if asked.contains(&name) {
                 let refusal = refusals.iter().find(|refusal| refusal.field() == name);
                 entry.typed = false;
-                entry.unwritten = false;
                 entry.refusal = refusal.map(Refusal::of);
             }
         }
@@ -1223,8 +1222,8 @@ impl SettingsModal {
 
     /// Shows how the write of the settings called `asked` went: a refusal beside the text it is
     /// about, or in the header once that is not on offer or not what the input holds. A write that
-    /// failed as a whole is said in the header, and the inputs keep the texts it was to store. A
-    /// setting asked for again since is answered by that later write alone.
+    /// failed as a whole is said in the header, and beside each text it was to store. A setting
+    /// asked for again since is answered by that later write alone.
     pub(crate) fn settings_written(
         &mut self,
         asked: &[&'static str],
@@ -1244,7 +1243,9 @@ impl SettingsModal {
                     for entry in &mut self.texts {
                         let name = entry.setting.name();
                         if asked.contains(&name) && !settings.is_asked(name) {
-                            entry.unwritten = entry.text(cx) != entry.setting.saved(settings);
+                            let is_lost = entry.text(cx) != entry.setting.saved(settings);
+                            entry.refusal =
+                                is_lost.then(|| Refusal::of_failed_write(entry.setting, error));
                         }
                     }
                     return;
@@ -1268,7 +1269,7 @@ impl SettingsModal {
         }
     }
 
-    /// Why the last change of the setting of `row` was refused, until it is written again.
+    /// Why the last change of the setting of `row` was not saved, until it is written again.
     pub fn refusal(&self, row: Row) -> Option<&str> {
         Some(&self.row_refusal(row)?.full)
     }
@@ -1351,7 +1352,8 @@ impl SettingsModal {
     /// be written before.
     fn commit(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
         let entry = self.entry(setting);
-        if entry.typed || entry.unwritten {
+        let retries = entry.refusal.as_ref().is_some_and(|it| it.worth_retrying);
+        if entry.typed || retries {
             cx.emit(SettingsEvent::Change(setting.change(entry.text(cx))));
         }
     }

@@ -318,6 +318,7 @@ impl AppView {
             this.update(cx, |view, cx| view.close_requested(window, cx))
                 .unwrap_or(true)
         });
+        window_geometry::add_shadow_to_opened_size(window);
         let subscriptions = vec![
             cx.subscribe(&panes, |view, panes, _: &ResizablePanelEvent, cx| {
                 view.save_sidebar_width(&panes, cx);

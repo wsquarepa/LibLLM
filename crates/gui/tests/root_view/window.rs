@@ -447,6 +447,57 @@ async fn a_quit_from_the_platform_saves_a_geometry_change_still_waiting_to_be_wr
     assert_eq!((saved.width, saved.height), (1000.0, 700.0));
 }
 
+/// The size a window opens with does not count the shadow it draws around itself.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn the_saved_geometry_leaves_out_the_shadow_on_the_sides_that_have_one(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view) = open_app(cx, Config::default());
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let origin = visual.update(|window, _| window.bounds().origin);
+    let left_tiled = Tiling {
+        left: true,
+        ..Tiling::default()
+    };
+
+    for (tiling, outer, inner, x) in [
+        (Tiling::default(), 1240., 1200., 20.),
+        (left_tiled, 1340., 1320., 0.),
+    ] {
+        cx.simulate_window_decorations_change(window.into(), Decorations::Client { tiling });
+        draw_again(&mut visual);
+        cx.simulate_window_resize(window.into(), size(px(outer), px(840.)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle_config_writes(cx);
+
+        let saved = saved_config().window;
+        assert_eq!((saved.width, saved.height), (inner, 800.));
+        assert_eq!(saved.x, Some(origin.x.as_f32() + x));
+        assert_eq!(saved.y, Some(origin.y.as_f32() + 20.));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn a_window_opens_at_the_saved_size_without_counting_its_shadow(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (window, _view, mut visual) = open_visual_app(cx, Config::default());
+    cx.simulate_window_decorations_change(
+        window.into(),
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+
+    draw_next_frame(&mut visual);
+
+    let outer = visual.update(|window, _| window.bounds().size);
+    assert_eq!(outer, size(px(1240.), px(840.)));
+}
+
 #[gpui::test]
 async fn a_quit_signal_for_a_window_that_is_gone_ends_the_watch(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

@@ -4,6 +4,10 @@
 //! text field from the root of the window, at a priority beneath every dialog. The menu then takes
 //! the focus unseen. [`FieldMenu`] takes such a menu over and draws it above the dialogs. Once the
 //! toolkit draws its fallback menu (`native_menu/fallback.rs`) above them itself, this file goes.
+//!
+//! Its limit: the hex field of the theme editor is in a popover, which the toolkit draws one round
+//! of deferred layers deeper than the menu. The menu is painted over it, but where the two overlap
+//! the popover gets some of the clicks.
 
 use gpui::{
     AppContext as _, Context, DismissEvent, Entity, Focusable as _, IntoElement, Pixels, Point,

@@ -22,7 +22,7 @@ use super::{
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
     PLACEHOLDER_SELECTOR, REPLYING_STATUS_SELECTOR, RETRY_SELECTOR, SEND_HINT_SELECTOR,
     SEND_SELECTOR, START_CHARACTER_SELECTOR, STOP_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    WRITING_STATUS_SELECTOR,
+    WRITING_STATUS_SELECTOR, duration_label,
 };
 use crate::feedback_line::{Tone, summed_up_line};
 use crate::startup::MIN_WINDOW_HEIGHT;
@@ -178,20 +178,20 @@ impl ChatView {
         if self.open.summarizing {
             return Some([String::new(), CONDENSING_STATUS.to_owned()]);
         }
-        let seconds = cx
+        let elapsed = cx
             .background_executor()
             .now()
-            .saturating_duration_since(running.started_at)
-            .as_secs();
+            .saturating_duration_since(running.started_at);
+        let waited = duration_label(elapsed.as_secs());
         if running.draft.is_none() && self.answerer() == Answerer::Cast {
-            let choosing = format!("Choosing who speaks\u{2026} {seconds}s");
+            let choosing = format!("Choosing who speaks\u{2026} {waited}");
             return Some([String::new(), choosing]);
         }
         let authors = &self.shown()?.authors;
         let writer = authors.author(Role::Assistant, self.draft_speaker());
         Some([
             writer.name.to_owned(),
-            format!(" is writing\u{2026} {seconds}s"),
+            format!(" is writing\u{2026} {waited}"),
         ])
     }
 

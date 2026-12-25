@@ -277,6 +277,12 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
         drawn_writing_status(&view, &visual).as_deref(),
         Some("Ada Lovelace is writing\u{2026} 13s")
     );
+    visual.executor().advance_clock(Duration::from_secs(112));
+    visual.run_until_parked();
+    assert_eq!(
+        drawn_writing_status(&view, &visual).as_deref(),
+        Some("Ada Lovelace is writing\u{2026} 2m 5s")
+    );
 
     visual.simulate_keystrokes("escape");
     wait_for_idle_chat(&view, &mut visual);

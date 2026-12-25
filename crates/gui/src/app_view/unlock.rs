@@ -412,6 +412,7 @@ impl AppView {
         self.focus_shown_chat(window, cx);
         self.report_skipped_imports(window, cx);
         self.report_skipped_regex_rules(window, cx);
+        self.raise_theme_toasts(window, cx);
         self.check_for_update(cx);
         self.open_backup_index_after_unlock(window, cx);
         self.start_hourly_backups(cx);

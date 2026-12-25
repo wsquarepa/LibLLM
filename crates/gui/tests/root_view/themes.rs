@@ -982,6 +982,32 @@ async fn a_missing_custom_theme_falls_back_to_the_system_built_in_with_a_sticky_
     );
 }
 
+/// The button of a theme's toast opens the Library, which the screens before the main one cannot.
+#[gpui::test]
+async fn theme_toasts_wait_for_the_main_screen(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    let _data_dir = isolated_data_dir();
+    let startup = encrypted_dir_startup();
+    let mut config = Config::default();
+    config.appearance.theme = custom("Paper");
+    adamantine_config::save(&config).expect("config.toml is saved");
+    let folder = adamantine_config::data_dir().join("themes");
+    fs::create_dir_all(&folder).expect("the themes folder is created");
+    fs::write(folder.join("broken.json"), "{").expect("the theme file is written");
+    let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    assert_eq!(toasts(&shown), Vec::<String>::new());
+
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+
+    assert_eq!(
+        toasts(&shown),
+        [
+            "1 theme could not be loaded",
+            r#"The theme "Paper" is missing, so Light is shown"#
+        ]
+    );
+}
+
 #[gpui::test]
 async fn an_invalid_custom_theme_falls_back_to_the_system_built_in_with_one_sticky_toast(
     cx: &mut TestAppContext,

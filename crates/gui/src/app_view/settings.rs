@@ -94,7 +94,13 @@ impl AppView {
             return;
         }
         match &fallback {
-            Some(fallback) => feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx),
+            Some(fallback) => {
+                self.raise_theme_toast(
+                    feedback::theme_fallback(fallback, cx.weak_entity()),
+                    window,
+                    cx,
+                );
+            }
             None => feedback::Toast::withdraw(feedback::THEME_FALLBACK, window, cx),
         }
         self.theme_fallback = fallback;
@@ -103,15 +109,29 @@ impl AppView {
         }
     }
 
-    /// The toasts about the themes read as the window opened: how many files could not be
+    /// Shows `toast` once the main screen is up: its button opens the Library, which the screens
+    /// before that cannot. [`Self::raise_theme_toasts`] makes up for what those held back.
+    pub(super) fn raise_theme_toast(
+        &self,
+        toast: feedback::Toast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.screen, Screen::Main) {
+            toast.show(window, cx);
+        }
+    }
+
+    /// The toasts about the themes as the main screen appears: how many files could not be
     /// loaded, if any, and the fallback, if the window shows one.
-    pub(super) fn raise_startup_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn raise_theme_toasts(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
         let count = self.reportable_invalid_theme_count();
         if count > 0 {
-            feedback::themes_not_loaded(count, cx.weak_entity()).show(window, cx);
+            self.raise_theme_toast(feedback::themes_not_loaded(count, view.clone()), window, cx);
         }
         if let Some(fallback) = &self.theme_fallback {
-            feedback::theme_fallback(fallback, cx.weak_entity()).show(window, cx);
+            self.raise_theme_toast(feedback::theme_fallback(fallback, view), window, cx);
         }
     }
 

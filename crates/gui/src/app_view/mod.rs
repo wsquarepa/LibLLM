@@ -346,10 +346,6 @@ impl AppView {
         let theme_changes = theme_store.watch();
         let themes = theme::load_custom(theme_store.list(), cx);
         let theme_fallback = theme::apply(&config.appearance, &themes, window, cx);
-        // Toasts need the window's root, which holds this view once it is made.
-        cx.defer_in(window, |view: &mut Self, window, cx| {
-            view.raise_startup_theme_toasts(window, cx);
-        });
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         // The reasoning preset and the regex rules live in the database, so they join when the
         // directory opens.

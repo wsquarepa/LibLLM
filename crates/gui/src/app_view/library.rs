@@ -48,6 +48,8 @@ fn role_name_refusal<Id: RoleId + Send + Sync + 'static>(error: &anyhow::Error) 
     }
 }
 
+const FIX_THE_ERRORS: &str = "Fix the errors to save.";
+
 /// What an editor says about its draft, which `error` kept from being stored.
 pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     let of_a_role =
@@ -57,7 +59,11 @@ pub(super) fn refusal(error: &anyhow::Error) -> Refusal {
     }
     let stored = match error.downcast_ref() {
         Some(PresetSaveError::Database(error)) => Some(error),
-        Some(PresetSaveError::Blocked { .. }) | None => error.downcast_ref(),
+        // The editor lists the errors; the error's own message is for where nothing does.
+        Some(PresetSaveError::Blocked { .. }) => {
+            return Refusal::Form(FIX_THE_ERRORS.to_owned());
+        }
+        None => error.downcast_ref(),
     };
     let reason = format!("{error:#}");
     match stored {

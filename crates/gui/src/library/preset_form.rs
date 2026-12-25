@@ -2,21 +2,25 @@
 //! the head of the form and the turn prompt preview beside it.
 
 use adamantine_app::preset_store::GlobalPreset;
-use adamantine_core::preset::NamedPreset as _;
+use adamantine_core::preset::{Diagnostic, NamedPreset as _};
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, EventEmitter, Render, Subscription, Window,
-    prelude::*,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, Render, Subscription,
+    Window, div, prelude::*,
 };
 use gpui_component::input::{InputEvent, TextareaState};
-use gpui_component::v_flex;
+use gpui_component::{ActiveTheme as _, v_flex};
 use uuid::Uuid;
 
-use super::editor::{DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal};
+use super::editor::{
+    DraftHead, EditorEvent, EditorId, LibraryEditor, Refusal, diagnostics_line, editor_diagnostics,
+    scrolling_notice,
+};
 use super::grid::Layout;
 use super::request::{AnyPreset, Draft, ItemId, LibraryRequest, RowItem};
 use super::turn_prompt_preview::{Pace, TurnPromptPreviewPane, editor_preview};
-use super::{Kind, LibraryEvent, PADDING};
+use super::{GAP, Kind, LibraryEvent, PADDING};
 use crate::dialog_controls::room;
+use crate::feedback_line::{beside, kept_line};
 
 const NEW_PRESET_TITLE: &str = "New preset";
 /// The lines a preset's text field shows at least and grows to.
@@ -156,9 +160,20 @@ impl<T> PresetForm<T> {
         }
     }
 
-    /// The one `field` that fills the form, beside the preview where the Library is wide.
-    pub(super) fn expanded(&self, field: impl IntoElement, window: &Window, cx: &App) -> Div {
-        let field = room().p(PADDING).child(field);
+    /// The one `field` that fills the form, over `under`, beside the preview where the Library is
+    /// wide.
+    pub(super) fn expanded(
+        &self,
+        field: impl IntoElement,
+        under: Option<AnyElement>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let field = room()
+            .p(PADDING)
+            .gap(GAP)
+            .child(field)
+            .children(under.map(|under| scrolling_notice(div().child(under))));
         match Layout::of(window, cx) {
             Layout::Wide => self.beside_preview(field),
             Layout::Narrow => field,
@@ -172,6 +187,72 @@ impl<T> PresetForm<T> {
             .child(column().child(form))
             .child(column().py(PADDING).pr(PADDING).child(self.preview.clone()))
     }
+}
+
+/// Where an editor shows what is wrong with its draft.
+pub(super) struct PlacedDiagnostics {
+    /// The list, under the form's fields, where the Library is wide. The preview beside it then
+    /// keeps its height.
+    pub(super) under_fields: Option<AnyElement>,
+    /// One line above the footer where the Library is narrow, kept whether or not there is
+    /// something to say, so that a diagnostic that comes or goes moves nothing.
+    pub(super) above_footer: Option<AnyElement>,
+}
+
+pub(super) fn placed_diagnostics(
+    diagnostics: &[Diagnostic],
+    window: &Window,
+    cx: &App,
+) -> PlacedDiagnostics {
+    match Layout::of(window, cx) {
+        Layout::Wide => PlacedDiagnostics {
+            under_fields: editor_diagnostics(diagnostics, cx),
+            above_footer: None,
+        },
+        Layout::Narrow => PlacedDiagnostics {
+            under_fields: None,
+            above_footer: Some(kept_line(diagnostics_line(diagnostics)).into_any_element()),
+        },
+    }
+}
+
+/// What is said beside the label of a value that holds nothing to see, such as "2 line breaks",
+/// or `None` for an empty value and one with something to see.
+fn unseen_value(value: &str) -> Option<String> {
+    let (mut breaks, mut tabs, mut spaces) = (0, 0, 0);
+    for character in value.replace("\r\n", "\n").chars() {
+        match character {
+            '\n' | '\r' => breaks += 1,
+            '\t' => tabs += 1,
+            other if other.is_whitespace() => spaces += 1,
+            _ => return None,
+        }
+    }
+    let counted: Vec<String> = [(breaks, "line break"), (tabs, "tab"), (spaces, "space")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, noun)| match count {
+            1 => format!("1 {noun}"),
+            _ => format!("{count} {noun}s"),
+        })
+        .collect();
+    (!counted.is_empty()).then(|| counted.join(", "))
+}
+
+/// `label` over the field named `selector` that holds `value`, saying beside it what a value holds
+/// that shows as an empty box.
+pub(super) fn value_label(label: Div, selector: &str, value: &str, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let selector = format!("{selector}-blank");
+    let unseen = unseen_value(value).map(|unseen| {
+        div()
+            .debug_selector(move || selector)
+            .truncate()
+            .text_sm()
+            .text_color(muted)
+            .child(unseen)
+    });
+    beside(label, unseen)
 }
 
 /// A text field of the preset editor `E`, holding `value`, and what tells the editor of its changes.
@@ -191,4 +272,23 @@ pub(super) fn text_input<E: LibraryEditor>(
         }
     });
     (input, changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unseen_value;
+
+    #[test]
+    fn a_value_that_shows_nothing_is_counted_and_one_that_shows_something_or_is_empty_is_not() {
+        let said = |value| unseen_value(value);
+
+        assert_eq!(said("\n\n").as_deref(), Some("2 line breaks"));
+        assert_eq!(said(" ").as_deref(), Some("1 space"));
+        assert_eq!(
+            said("\r\n\t  ").as_deref(),
+            Some("1 line break, 1 tab, 2 spaces")
+        );
+        assert_eq!(said(""), None);
+        assert_eq!(said("### Input:\n"), None);
+    }
 }

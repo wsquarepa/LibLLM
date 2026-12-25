@@ -248,9 +248,10 @@ impl TurnPromptPreviewPane {
                 .into_any_element(),
             Some(Ok(preview)) => {
                 let (text, preset) = visible_whitespace(preview.segments.segments());
+                // The accent all but vanishes on a light page; the secondary fill shows on both.
                 let tint = HighlightStyle {
-                    color: Some(theme.accent_foreground),
-                    background_color: Some(theme.accent),
+                    color: Some(theme.foreground),
+                    background_color: Some(theme.secondary),
                     ..HighlightStyle::default()
                 };
                 let highlights = preset.into_iter().map(|range| (range, tint));

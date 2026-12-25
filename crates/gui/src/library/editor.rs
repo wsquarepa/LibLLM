@@ -17,7 +17,7 @@ use super::detail::marked;
 use super::turn_prompt_preview::PreviewWanted;
 use super::{GAP, Kind, LibraryEvent, PADDING};
 use crate::dialog_controls::{field_label, footer_bar, labelled_button, page};
-use crate::feedback_line::{Tone, beside, cut_line, summed_up_line};
+use crate::feedback_line::{FeedbackLine, Tone, beside, cut_line, summed_up_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 
 pub const EDITOR_NAME_SELECTOR: &str = "library-editor-name";
@@ -26,6 +26,8 @@ pub const EDITOR_NAME_ERROR_SELECTOR: &str = "library-editor-name-error";
 pub const EDITOR_ERROR_SELECTOR: &str = "library-editor-error";
 pub const EDITOR_CANCEL_SELECTOR: &str = "library-editor-cancel";
 pub const EDITOR_SAVE_SELECTOR: &str = "library-editor-save";
+/// The one line a narrow editor keeps for what is wrong with its draft.
+const EDITOR_NOTICE_SELECTOR: &str = "library-editor-notice";
 
 /// Names the open editor that asked for a save, so that the answer reaches it and no editor opened
 /// since.
@@ -252,17 +254,17 @@ pub(super) fn editor_page<E: LibraryEditor>(
         .debug_selector(move || selector.to_owned())
         .size_full()
         .child(body)
-        .children(notice.map(|notice| {
-            div()
-                .flex_shrink_0()
-                .h_auto()
-                .max_h(NOTICE_MAX_HEIGHT)
-                .px(PADDING)
-                .pb(GAP)
-                .child(notice)
-                .overflow_y_scrollbar()
-        }))
+        .children(notice.map(|notice| scrolling_notice(div().px(PADDING).pb(GAP).child(notice))))
         .child(footer_bar(leading, refused, [cancel, save], cx))
+}
+
+/// `notice` in no more than [`NOTICE_MAX_HEIGHT`], beyond which it scrolls.
+pub(super) fn scrolling_notice(notice: Div) -> impl IntoElement {
+    notice
+        .flex_shrink_0()
+        .h_auto()
+        .max_h(NOTICE_MAX_HEIGHT)
+        .overflow_y_scrollbar()
 }
 
 /// The form of an editor the Library opens on a draft of one kind of object.
@@ -431,9 +433,10 @@ pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option
         .iter()
         .enumerate()
         .map(|(position, diagnostic)| {
-            let (label, colour) = match diagnostic.severity {
-                Severity::Error => ("Error", theme.danger),
-                Severity::Warning => ("Warning", theme.warning),
+            let label = severity_label(diagnostic.severity);
+            let colour = match diagnostic.severity {
+                Severity::Error => theme.danger,
+                Severity::Warning => theme.warning,
             };
             let selector = editor_diagnostic_selector(position);
             h_flex()
@@ -450,9 +453,81 @@ pub(super) fn editor_diagnostics(diagnostics: &[Diagnostic], cx: &App) -> Option
     Some(v_flex().gap_1().children(lines).into_any_element())
 }
 
+/// What one line says of `diagnostics`.
+#[derive(Debug, PartialEq)]
+struct SummedUp {
+    title: &'static str,
+    /// The first of them, errors before warnings.
+    summary: String,
+    /// All of them, one to a line.
+    report: String,
+    worst: Severity,
+}
+
+fn summed_up(diagnostics: &[Diagnostic]) -> Option<SummedUp> {
+    let mut ordered: Vec<&Diagnostic> = diagnostics.iter().collect();
+    ordered.sort_by_key(|diagnostic| diagnostic.severity != Severity::Error);
+    let lines: Vec<String> = ordered
+        .iter()
+        .map(|diagnostic| {
+            let label = severity_label(diagnostic.severity);
+            format!("{label}: {}", diagnostic.message)
+        })
+        .collect();
+    let worst = ordered.first()?.severity;
+    Some(SummedUp {
+        title: match worst {
+            Severity::Error => "Errors",
+            Severity::Warning => "Warnings",
+        },
+        summary: lines.first()?.clone(),
+        report: lines.join("\n"),
+        worst,
+    })
+}
+
+fn severity_label(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+    }
+}
+
+/// [`editor_diagnostics`] in one line, with the whole list behind Details.
+pub(super) fn diagnostics_line(diagnostics: &[Diagnostic]) -> Option<FeedbackLine> {
+    let said = summed_up(diagnostics)?;
+    let tone = match said.worst {
+        Severity::Error => Tone::Failed,
+        Severity::Warning => Tone::Warning,
+    };
+    Some(summed_up_line(
+        EDITOR_NOTICE_SELECTOR,
+        said.title,
+        said.summary.into(),
+        said.report.into(),
+        tone,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_says_an_error_before_a_warning_that_came_first_and_reports_both() {
+        let said = summed_up(&[Diagnostic::warning("odd"), Diagnostic::error("broken")]);
+
+        assert_eq!(
+            said,
+            Some(SummedUp {
+                title: "Errors",
+                summary: "Error: broken".to_owned(),
+                report: "Error: broken\nWarning: odd".to_owned(),
+                worst: Severity::Error,
+            })
+        );
+        assert_eq!(summed_up(&[]), None);
+    }
 
     #[test]
     fn an_error_that_blocks_save_is_an_alert_and_a_warning_a_status() {

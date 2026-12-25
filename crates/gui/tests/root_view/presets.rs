@@ -27,7 +27,9 @@ use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, UNSAVED_CANCEL_SELECTOR,
     UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR,
 };
-use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
+use adamantine_gui::keyboard::{
+    DUPLICATE_ITEM_KEYS, EXPAND_FIELD_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS,
+};
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::context_editor::{CONTEXT_EDITOR_STORY_SELECTOR, ContextEditor};
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
@@ -48,7 +50,9 @@ use adamantine_gui::library::row_list::{
 use adamantine_gui::library::sampling_editor::{
     EDITOR_RESET_SELECTOR, SamplingEditor, slider_selector,
 };
-use adamantine_gui::library::turn_prompt_preview::{PreviewSourceKind, TurnPromptPreviewPane};
+use adamantine_gui::library::turn_prompt_preview::{
+    PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TurnPromptPreviewPane,
+};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
     DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR, FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR, Kind,
@@ -57,8 +61,10 @@ use adamantine_gui::library::{
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
-    Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    Background, Entity, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+    px, size,
 };
+use gpui_component::Theme;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -1472,6 +1478,38 @@ fn instruct_preview(
 }
 
 #[gpui::test]
+async fn the_presets_own_text_is_marked_in_the_preview_with_the_secondary_fill(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(chatml_id()));
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
+    let preview = instruct_preview(&view, &visual);
+    wait_for_turn_prompt_preview(&mut visual, &preview, |_, text| {
+        text.contains("<|im_start|>user")
+    });
+
+    draw_again(&mut visual);
+    let pane = bounds_of(&mut visual, TURN_PROMPT_PREVIEW_SELECTOR);
+    let marked = visual.update(|window, cx| {
+        let theme = Theme::global(cx);
+        assert_ne!(
+            theme.secondary, theme.accent,
+            "the two fills can be told apart"
+        );
+        let fill = Background::from(theme.secondary);
+        let pane = pane.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|quad| quad.background == fill && pane.union(&quad.bounds) == pane)
+    });
+
+    assert!(marked);
+}
+
+#[gpui::test]
 async fn an_instruct_editors_preview_follows_its_draft(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_instruct_library(cx);
@@ -1673,8 +1711,7 @@ async fn off_has_no_edit_or_delete_and_the_context_default_has_no_delete(cx: &mu
     );
 }
 
-const BLOCKED_STORY_STRING: &str = "the context preset cannot be saved until its errors are \
-    fixed: {{#if}} has no {{/if}} after it, so the story string is not rendered as written.";
+const BLOCKED_STORY_STRING: &str = "Fix the errors to save.";
 
 #[gpui::test]
 async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown_variable_only_warns(
@@ -1739,34 +1776,102 @@ async fn a_broken_story_string_shows_its_error_and_is_not_saved_while_an_unknown
     );
 }
 
-#[gpui::test]
-async fn many_long_diagnostics_wrap_and_scroll_over_a_footer_that_stays(cx: &mut TestAppContext) {
-    let _data_dir = isolated_data_dir();
+fn edit_default_context(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestContext) {
     let (view, mut visual) = open_library_on(cx, Kind::ContextPreset);
     let default = object_selector(Kind::ContextPreset, DEFAULT_CONTEXT_PRESET_ID);
     click(&mut visual, leak(default));
     click(&mut visual, action(Kind::ContextPreset, Act::Edit));
-    visual.simulate_resize(size(px(480.), px(360.)));
-    visual.run_until_parked();
-    let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+    (view, visual)
+}
 
-    click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
-    keys(&mut visual, SELECT_ALL_KEYS);
-    type_into_focus(&mut visual, &"{{#if ocean}}{{/if}}".repeat(13));
-
-    assert_eq!(context_diagnostics(&view, &visual).len(), 13);
-    assert_eq!(bounds_of(&mut visual, EDITOR_SAVE_SELECTOR), save);
+#[gpui::test]
+async fn a_wide_window_lists_the_diagnostics_under_the_fields_and_the_preview_keeps_its_height(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_default_context(cx);
     let [first, last] = [0, 12].map(|position| leak(editor_diagnostic_selector(position)));
-    let line = bounds_of(&mut visual, first);
-    assert!(line.size.height > px(30.), "{line:?}");
-    visual.simulate_event(ScrollEvent {
-        position: line.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-        ..ScrollEvent::default()
-    });
-    visual.run_until_parked();
-    let end = bounds_of(&mut visual, last);
-    assert!(end.bottom() < save.top(), "{end:?} above {save:?}");
+    let broken = "{{#if ocean}}{{/if}}".repeat(13);
+
+    for expanded in [false, true] {
+        click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
+        keys(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, "{{persona}}");
+        if expanded {
+            keys(&mut visual, EXPAND_FIELD_KEYS);
+        }
+        let preview = bounds_of(&mut visual, TURN_PROMPT_PREVIEW_SELECTOR);
+        let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+        keys(&mut visual, SELECT_ALL_KEYS);
+        type_into_focus(&mut visual, &broken);
+
+        assert_eq!(context_diagnostics(&view, &visual).len(), 13);
+        assert_eq!(
+            bounds_of(&mut visual, TURN_PROMPT_PREVIEW_SELECTOR),
+            preview
+        );
+        assert_eq!(bounds_of(&mut visual, EDITOR_SAVE_SELECTOR), save);
+        let line = bounds_of(&mut visual, first);
+        assert!(
+            line.right() <= preview.left(),
+            "{line:?} beside {preview:?}"
+        );
+        assert!(rendered(&mut visual, last).is_some(), "the whole list");
+    }
+}
+
+#[gpui::test]
+async fn a_narrow_window_sums_the_diagnostics_up_in_a_line_kept_for_them(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = edit_default_context(cx);
+    let broken = format!("{{{{mood}}}}{}", "{{/if}}".repeat(13));
+
+    for window in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (480., 360.)] {
+        for expanded in [false, true] {
+            visual.simulate_resize(size(px(window.0), px(window.1)));
+            draw_again(&mut visual);
+            click(&mut visual, CONTEXT_EDITOR_STORY_SELECTOR);
+            keys(&mut visual, SELECT_ALL_KEYS);
+            type_into_focus(&mut visual, "{{persona}}");
+            if expanded {
+                keys(&mut visual, EXPAND_FIELD_KEYS);
+            }
+            // The field grows with its text unless it fills the form, so there only its place is
+            // the notice's to move.
+            let places = |visual: &mut VisualTestContext| {
+                let story = bounds_of(visual, CONTEXT_EDITOR_STORY_SELECTOR);
+                let save = bounds_of(visual, EDITOR_SAVE_SELECTOR);
+                (story.origin, expanded.then_some(story.size), save)
+            };
+            let before = places(&mut visual);
+            keys(&mut visual, SELECT_ALL_KEYS);
+            type_into_focus(&mut visual, &broken);
+
+            assert_eq!(context_diagnostics(&view, &visual).len(), 14);
+            assert_eq!(
+                places(&mut visual),
+                before,
+                "{window:?}, expanded {expanded}: nothing moves"
+            );
+            let line = bounds_of(&mut visual, "library-editor-notice");
+            assert!(line.size.height <= px(24.), "{line:?}");
+            assert!(line.bottom() < before.2.top(), "{line:?}");
+            click(&mut visual, "library-editor-notice-details");
+            assert_report_text(
+                &shown,
+                "Errors",
+                &[
+                    "Error: {{/if}}",
+                    "Warning: Unknown variable {{mood}} renders as nothing.",
+                ],
+            );
+            keys(&mut visual, "escape");
+            if expanded {
+                keys(&mut visual, "escape");
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -1797,7 +1902,7 @@ async fn a_reasoning_preset_with_only_a_prefix_warns_that_no_thinking_block_is_r
         reasoning_diagnostics(&view, &visual),
         [(
             Severity::Warning,
-            "No thinking block will be recognised.".to_owned()
+            "Thinking is recognised only with both Prefix and Suffix.".to_owned()
         )]
     );
     assert!(rendered(&mut visual, leak(editor_diagnostic_selector(0))).is_some());
@@ -2419,4 +2524,35 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
         Some("another instruct preset is named \"alpaca\"")
     );
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
+}
+
+#[gpui::test]
+async fn a_value_of_line_breaks_or_spaces_says_so_beside_its_label_and_moves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_instruct_library(cx);
+    click(&mut visual, instruct_row(alpaca_id()));
+    click(&mut visual, action(Kind::InstructPreset, Act::Edit));
+    let field = instruct_field_selector(InstructField::FirstInputSequence);
+    let note = "instruct-editor-first-input-sequence-blank";
+
+    assert!(rendered(&mut visual, "instruct-editor-input-suffix-blank").is_some());
+    assert!(rendered(&mut visual, "instruct-editor-input-sequence-blank").is_none());
+
+    for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        click_in_instruct_editor(&mut visual, field);
+        keys(&mut visual, SELECT_ALL_KEYS);
+        keys(&mut visual, "backspace");
+        assert!(rendered(&mut visual, note).is_none(), "an empty value");
+        let empty = bounds_of(&mut visual, field);
+
+        type_into_focus(&mut visual, " ");
+
+        let said = bounds_of(&mut visual, note);
+        assert!(said.bottom() <= empty.top(), "{said:?} above {empty:?}");
+        assert_eq!(bounds_of(&mut visual, field), empty, "{window:?}");
+    }
 }

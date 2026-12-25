@@ -7,8 +7,10 @@ use gpui::{App, Context, Entity, EventEmitter, Render, Subscription, Window, pre
 use gpui_component::v_flex;
 
 use super::Kind;
-use super::editor::{EditorEvent, editor_diagnostics, editor_page, long_text};
-use super::preset_form::{GlobalDraft, PresetEditor, PresetForm};
+use super::editor::{EditorEvent, editor_page, long_text};
+use super::preset_form::{
+    GlobalDraft, PlacedDiagnostics, PresetEditor, PresetForm, placed_diagnostics,
+};
 use super::request::Draft;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
@@ -89,20 +91,25 @@ impl PresetEditor for ContextEditor {
 
 impl Render for ContextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let PlacedDiagnostics {
+            under_fields,
+            above_footer,
+        } = placed_diagnostics(&self.diagnostics(cx), window, cx);
         let body = if self.story.read(cx).is_expanded() {
-            self.form.expanded(self.story.clone(), window, cx)
+            self.form
+                .expanded(self.story.clone(), under_fields, window, cx)
         } else {
             let fields = v_flex()
                 .child(self.form.head.name_field())
-                .child(self.story.clone());
+                .child(self.story.clone())
+                .children(under_fields);
             self.form.page(fields, window, cx)
         };
-        let notice = editor_diagnostics(&self.diagnostics(cx), cx);
         editor_page(
             CONTEXT_EDITOR_SELECTOR,
             &self.form.head,
             body,
-            notice,
+            above_footer,
             None,
             cx,
         )

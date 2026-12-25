@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 
 use super::Kind;
 use super::editor::{EditorEvent, LibraryEditor as _, editor_page};
-use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input};
+use super::preset_form::{GlobalDraft, PresetEditor, PresetForm, text_input, value_label};
 use super::request::Draft;
 use crate::dialog_controls::{add_button, field_label, remove_button};
 use crate::ordered_list::{Filtering, OrderedList, OrderedRow, RowMoved};
@@ -335,13 +335,15 @@ impl InstructEditor {
                 field,
                 InstructField::SystemSequence | InstructField::SystemSuffix
             );
+        let label = field_label(field.label()).when(disabled, |label| {
+            label.text_color(cx.theme().muted_foreground)
+        });
+        let value = self.fields[field.index()].read(cx).value();
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(field_label(field.label()).when(disabled, |label| {
-                label.text_color(cx.theme().muted_foreground)
-            }))
+            .child(value_label(label, selector, &value, cx))
             .child(
                 div().debug_selector(move || selector.to_owned()).child(
                     Textarea::new(&self.fields[field.index()])

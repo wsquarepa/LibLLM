@@ -91,8 +91,8 @@ pub(crate) fn markdown_state(markdown: &str, cx: &mut Context<TextViewState>) ->
     TextViewState::markdown(markdown, cx).hit_testable(true)
 }
 
-/// Draws `state`, a [`markdown_state`] whose text [`prepare`] made, as read-only Markdown, with `header` over each
-/// fenced code block.
+/// Draws `state`, a [`markdown_state`] whose text [`prepare`] made, as read-only Markdown, with
+/// `header` over each fenced code block.
 pub(crate) fn read_only_markdown(
     state: &Entity<TextViewState>,
     header: CodeBlockHeader,

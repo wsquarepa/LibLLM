@@ -1271,16 +1271,19 @@ impl HeldReplies {
         if holds(&request) {
             let mut closed = [0];
             tokio::select! {
+                // A client that left before the release counts as gone, even if both are seen at
+                // once.
+                biased;
+                // The client sends nothing after its one request, so a read ends as it leaves.
+                _ = client.read(&mut closed) => {
+                    abandoned.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
                 outcome = released.wait_for(|released| *released) => {
                     if outcome.is_err() {
                         // The test ended without releasing it.
                         return Ok(());
                     }
-                }
-                // The client sends nothing after its one request, so a read ends as it leaves.
-                _ = client.read(&mut closed) => {
-                    abandoned.store(true, Ordering::SeqCst);
-                    return Ok(());
                 }
             }
         }

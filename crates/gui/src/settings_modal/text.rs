@@ -4,12 +4,14 @@
 use adamantine_app::settings::{
     NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
 };
-use adamantine_core::config::AuthKind;
+use adamantine_core::config::{AuthKind, ChatWidth, ServerTemplateMatch, ThemeChoice};
+use adamantine_core::preset::PresetKind;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString,
     Styled, Subscription, Window, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use uuid::Uuid;
 
 use super::catalog::sentence_case;
 use super::field::Field;
@@ -116,10 +118,49 @@ fn refused_title(refusal: &SettingRefusal) -> &'static str {
     setting_title(refusal.field())
 }
 
-/// The title of the row of the setting called `name`, or `name` for one that is not typed as text.
+/// The title of the row of the setting called `name`, or `name` for one that has no row.
 fn setting_title(name: &'static str) -> &'static str {
-    let setting = TextSetting::all().find(|setting| setting.name() == name);
-    setting.map_or(name, |setting| setting.row().title())
+    let typed = TextSetting::all().map(|setting| (setting.name(), setting.row()));
+    let chosen = chosen_settings().map(|(change, row)| (change.field(), row));
+    let mut settings = typed.chain(chosen);
+    let found = settings.find(|(field, _)| *field == name);
+    found.map_or(name, |(_, row)| row.title())
+}
+
+/// Each setting that is switched or picked rather than typed, as a change of it, with its row.
+fn chosen_settings() -> impl Iterator<Item = (SettingChange, Row)> {
+    let presets = [
+        PresetKind::Instruct,
+        PresetKind::Context,
+        PresetKind::Reasoning,
+    ];
+    let presets = presets.map(|kind| {
+        (
+            SettingChange::DefaultPreset(kind, Uuid::nil()),
+            Row::DefaultPreset(kind),
+        )
+    });
+    [
+        (SettingChange::TlsSkipVerify(false), Row::TlsSkipVerify),
+        (SettingChange::AuthKind(AuthKind::None), Row::Authentication),
+        (SettingChange::SendWithEnter(false), Row::SendWithEnter),
+        (SettingChange::ShowThinking(false), Row::ShowThinking),
+        (SettingChange::Theme(ThemeChoice::Default), Row::Theme),
+        (SettingChange::ChatWidth(ChatWidth::Medium), Row::ChatWidth),
+        (SettingChange::DefaultPersona(None), Row::DefaultPersona),
+        (
+            SettingChange::ServerTemplateMatch(ServerTemplateMatch::Ask),
+            Row::ServerTemplateMatch,
+        ),
+        (SettingChange::BackupsEnabled(false), Row::BackupsEnabled),
+        (SettingChange::FilesEnabled(false), Row::FilesEnabled),
+        (
+            SettingChange::CondensingEnabled(false),
+            Row::CondensingEnabled,
+        ),
+    ]
+    .into_iter()
+    .chain(presets)
 }
 
 /// A refused text, as said where the row of its input is in view and where it is not.

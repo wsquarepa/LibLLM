@@ -25,8 +25,8 @@ use adamantine_gui::library::persona_editor::PersonaEditor;
 use adamantine_gui::library::reasoning_editor::ReasoningEditor;
 use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::settings_modal::{
-    BACK_UP_NOW_SELECTOR, BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR,
-    CONDENSING_ENABLED_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
+    BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR,
+    CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
     DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
     FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row,
     SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
@@ -3313,6 +3313,26 @@ async fn a_write_that_fails_whole_after_settings_closed_names_the_setting(cx: &m
 
     let report = sidebar_error(&view, &visual).expect("the failure is reported");
     assert!(report.starts_with("API URL: failed to parse "), "{report}");
+}
+
+#[gpui::test]
+async fn a_switch_that_could_not_be_saved_is_named_by_its_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let held = HeldConfigWrite::new();
+    click_unsettled(&mut visual, BACKUPS_ENABLED_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    // The write waits for the held one, so it finds the file damaged with Settings closed.
+    std::fs::write(adamantine_config::config_path(), "[backup\n").expect("config is damaged");
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    let report = sidebar_error(&view, &visual).expect("the failure is reported");
+    assert!(
+        report.starts_with("Automatic backups: failed to parse "),
+        "{report}"
+    );
 }
 
 #[gpui::test]

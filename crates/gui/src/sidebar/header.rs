@@ -6,12 +6,12 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::MoveDown;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 
 use crate::dialog_controls::{icon_button, search_field};
 use crate::keyboard::FILTER_KEYS_LABEL;
+use crate::tooltip::tooltip_beside_no_menu;
 
 use super::{
     LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR,
@@ -58,7 +58,7 @@ impl Sidebar {
                     .debug_selector(|| SEARCH_FIELD_SELECTOR.to_owned())
                     .flex_1()
                     .min_w(px(88.))
-                    .tooltip(|window, cx| Tooltip::element(|_, _| search_help()).build(window, cx))
+                    .tooltip(tooltip_beside_no_menu(search_help))
                     .capture_action(cx.listener(|sidebar, _: &MoveDown, window, cx| {
                         sidebar.enter_results(window, cx);
                     }))

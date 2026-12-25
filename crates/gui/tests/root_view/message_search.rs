@@ -583,6 +583,38 @@ async fn each_example_in_the_search_tooltip_finds_what_it_names_and_nothing_else
     }
 }
 
+/// Linux has no menu of its own for text fields, so the toolkit draws one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn the_help_of_the_search_field_stays_away_while_a_menu_is_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded(&[("Harbour", &HARBOUR)]);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let field = bounds_of(&mut visual, SEARCH_FIELD_SELECTOR);
+    let shown_after_a_rest = |visual: &mut VisualTestContext| {
+        visual.executor().advance_clock(Duration::from_secs(1));
+        visual.run_until_parked();
+        rendered(visual, SEARCH_TOOLTIP_SELECTOR).is_some()
+    };
+    let shown_at = |visual: &mut VisualTestContext, position| {
+        visual.simulate_mouse_move(position, None, Modifiers::none());
+        shown_after_a_rest(visual)
+    };
+    let beside_the_menu = point(field.left() + px(4.), field.center().y);
+
+    hover(&mut visual, SEARCH_FIELD_SELECTOR);
+    right_click_at(&mut visual, field.center());
+    assert!(!shown_after_a_rest(&mut visual));
+    assert!(!shown_at(&mut visual, beside_the_menu));
+
+    press(&mut visual, "escape");
+    assert!(!shown_at(
+        &mut visual,
+        field.bottom_left() + point(px(0.), px(200.))
+    ));
+    assert!(shown_at(&mut visual, beside_the_menu));
+}
+
 fn query(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
     view.read_with(visual, |view, cx| {
         view.sidebar().read(cx).query().to_owned()

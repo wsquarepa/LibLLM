@@ -179,7 +179,8 @@ impl ComposerChips {
             .collect()
     }
 
-    /// Drops the note handed over for the session `session_id`, which is deleted.
+    /// Drops the note handed over for the session `session_id`, which a later one replaces or which
+    /// goes with the session.
     pub(crate) fn forget_note(&mut self, session_id: &str) {
         self.pending_notes
             .retain(|pending| pending.session_id != session_id);

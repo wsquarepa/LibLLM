@@ -199,7 +199,7 @@ impl DamageAdvice {
         let steps = self.steps(app);
         let commands = match &self.way_back {
             Ok(RestoreCommands { list, restore }) => format!(
-                ".\n\nThis command shows the backups:\n{list}\n\nThis one brings one back:\n{restore}"
+                ". The first command shows the backups, the second brings one back:\n{list}\n{restore}"
             ),
             Err(_) => String::new(),
         };

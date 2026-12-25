@@ -995,9 +995,8 @@ async fn details_of_a_wrong_passkey_put_each_command_on_a_line_of_its_own(cx: &m
             "Check Caps Lock and the keyboard layout, and whether the passkey was changed.\n\n\
              If you are sure it is right, the database or its .salt file may be damaged. A \
              restore replaces your current sessions with those of the backup. To do that, close \
-             this app.\n\n\
-             This command shows the backups:\n{command} recover list\n\n\
-             This one brings one back:\n{command} recover restore <id>"
+             this app. The first command shows the backups, the second brings one back:\n\
+             {command} recover list\n{command} recover restore <id>"
         )
         .into(),
     };

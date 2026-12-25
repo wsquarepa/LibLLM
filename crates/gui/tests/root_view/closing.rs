@@ -348,13 +348,6 @@ fn assert_dismissed_over_what_ends<const N: usize>(
             assert_eq!(last_shown(&shown), Some(title), "{case}");
 
             running.end(&app.view, &mut app.visual);
-            eprintln!(
-                "DBG {case} {:?} draft {:?} lib {} shown {:?}",
-                stored_preset_names(),
-                app.draft_name(),
-                app.library_open(),
-                shown.borrow().last()
-            );
             if !dialog_open(&mut app.visual) {
                 failures.push(format!("{case}: the dialog is gone"));
                 app.visual.update(|window, _| window.remove_window());

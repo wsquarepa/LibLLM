@@ -59,7 +59,7 @@ pub struct VerifyFinding {
 }
 
 impl VerifyFinding {
-    /// "The backup point from 2026-12-24 19:23 is damaged: <file>": what the finding means for
+    /// `The backup point from 2026-12-24 19:23 is damaged: <file>`: what the finding means for
     /// the point, without the hashes and causes of [`Self::problem`].
     fn line(&self) -> String {
         let state = match &self.problem {
@@ -119,7 +119,7 @@ impl VerifyReport {
 
     /// The summary, then every archived chain left out ("Backup from 2026-11-30 11:05,
     /// Earlier passkey (1a2b3c4d): not checked in full, which needs the passkey it was made
-    /// with") and every error ("The backup point from 2026-11-30 11:05 is damaged: <file>"), one
+    /// with") and every error (`The backup point from 2026-11-30 11:05 is damaged: <file>`), one
     /// per line.
     pub fn details(&self) -> String {
         std::iter::once(self.summary())

@@ -356,7 +356,7 @@ pub struct RebuiltFiles {
 }
 
 /// A file a rebuild left out of the index, and why. `Display` is the line `admc` prints,
-/// "skipping <name>: <reason>". Names and system errors are not trusted, so neither that line nor
+/// `skipping <name>: <reason>`. Names and system errors are not trusted, so neither that line nor
 /// [`Self::listed`] holds a terminal control sequence.
 #[derive(Clone, Debug)]
 pub struct SkippedFile {
@@ -365,7 +365,7 @@ pub struct SkippedFile {
 }
 
 impl SkippedFile {
-    /// "<name>: <reason>", for a list whose heading says that the files are skipped.
+    /// `<name>: <reason>`, for a list whose heading says that the files are skipped.
     pub fn listed(&self) -> String {
         strip_terminal_controls(&format!("{}: {}", self.name, self.reason))
     }

@@ -2330,6 +2330,14 @@ pub(crate) fn wait_for_strip_reading(
     wait_for_strip(view, visual, |strip| strip == expected);
 }
 
+/// Waits for the context size, which the backend probe reports last. Until the probe reports the
+/// tokenizer just before it, every file attached is refused and every count is an estimate.
+pub(crate) fn wait_for_backend_probe(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    wait_until(visual, |visual| {
+        backend(view, visual).context_size.is_some()
+    });
+}
+
 /// The count a context strip shows, without the context size or the unit. `None` while the
 /// strip shows that the prompt is not counted yet.
 pub(crate) fn strip_count(strip: &str) -> Option<usize> {

@@ -724,6 +724,7 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
     new_chat_with(&view, &mut visual, ADA_NAME);
     let id = open_id(&view, &visual).expect("the new chat is open");
     let greeting = stored_messages(&id);
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("notes.md", "NOTES TEXT")]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {
@@ -1900,6 +1901,7 @@ async fn a_pending_thumbnail_shows_the_sessions_summary_of_the_same_text_and_off
     let (view, mut visual, id, server) =
         open_chat_over_stored_file(cx, &runtime, Config::default());
     seed_file_summary(&id, &done(FIRST_SUMMARY));
+    wait_for_backend_probe(&view, &mut visual);
     let (_files, paths) = files_on_disk(&[("again.md", STORED_TEXT)]);
     attach(&mut visual, &paths);
     wait_until(&mut visual, |visual| {

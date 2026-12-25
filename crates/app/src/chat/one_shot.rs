@@ -358,6 +358,7 @@ pub async fn send_one_shot(
         },
         group_chat: config.group_chat.clone(),
         file_summaries: SummariesInFlight::default(),
+        connection_guard: None,
     };
     let overrides = TurnOverrides {
         system_prompt: overrides.system_prompt,

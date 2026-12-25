@@ -135,7 +135,7 @@ fn show_library(visual: &mut VisualTestContext, kind: Kind) {
 }
 
 /// Opens Settings › Data & security over whatever is open, with writes left in flight.
-fn show_data_security(visual: &mut VisualTestContext) {
+pub(crate) fn show_data_security(visual: &mut VisualTestContext) {
     press_unsettled(visual, OPEN_SETTINGS_KEYS);
     click_unsettled(visual, section_selector(Section::DataSecurity));
 }
@@ -180,7 +180,7 @@ fn encrypted_startup() -> Startup {
 
 /// Lets the app run while the write lock is held, long enough for work that does not wait for
 /// the write to have gone ahead.
-fn run_while_held(visual: &mut VisualTestContext) {
+pub(crate) fn run_while_held(visual: &mut VisualTestContext) {
     let started = Instant::now();
     while started.elapsed() < HELD_FOR {
         visual.run_until_parked();
@@ -311,7 +311,7 @@ async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
 }
 
 /// The database a restore replaced, opened as the safety copy it left.
-fn safety_copy() -> Database {
+pub(crate) fn safety_copy() -> Database {
     let copies = adamantine_config::data_dir().join("pre_restore");
     let copy = std::fs::read_dir(copies)
         .expect("a safety copy was made")

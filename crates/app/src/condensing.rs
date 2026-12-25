@@ -505,6 +505,7 @@ impl CondensePlan {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use tokio::sync::mpsc::error::TryRecvError;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -987,6 +988,32 @@ mod tests {
         running.stop.stop();
 
         running.assert_ends_unanswered().await;
+    }
+
+    #[tokio::test]
+    async fn the_guard_is_held_until_a_planning_read_given_up_on_is_over() {
+        let store = store();
+        let (guard, mut closed) = mpsc::channel(1);
+        let ctx = ChatContext {
+            connection_guard: Some(guard),
+            ..context(&store, "http://unused")
+        };
+        let turn = turn(&store.session_id, Ask::Answer { speaker: None });
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let open = move || {
+            held.recv().ok();
+            Err(ChatError::EmptyMessage)
+        };
+        tokio::select! {
+            biased;
+            _ = plan_read(&ctx, &turn, open) => panic!("the read is held"),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(ctx);
+
+        assert_eq!(closed.try_recv(), Err(TryRecvError::Empty));
+        drop(release);
+        assert_eq!(closed.recv().await, None);
     }
 
     #[tokio::test]

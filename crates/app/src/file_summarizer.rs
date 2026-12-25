@@ -22,8 +22,8 @@ use adamantine_protocol::summarize::SAFETY_PAD;
 use adamantine_storage::DbError;
 use adamantine_storage::db::Database;
 
-use crate::chat::ChatContext;
 use crate::chat::failure::FrontEnd;
+use crate::chat::{ChatContext, ConnectionGuard};
 
 /// The reason a file whose summary request would not fit the context is failed with.
 const TOO_LARGE_TO_SUMMARIZE: &str = "Too large to summarize";
@@ -143,13 +143,20 @@ pub enum SummaryProgress {
     Ended(FileSummary),
 }
 
+/// Shared with the queries under way, the last of which closes it. The fields drop in this order, so
+/// the guard outlives the open database.
+struct Connection {
+    db: tokio::sync::Mutex<Database>,
+    _guard: Option<ConnectionGuard>,
+}
+
 /// Makes and reads the file summaries of the Sessions in one context's database, through one
 /// connection of its own: opening another by path to store an outcome, up to a minute later, could
 /// meet a database that a restore is just replacing. Every query runs on the runtime's blocking
 /// pool.
 pub struct FileSummarizer {
     ctx: ChatContext,
-    db: Arc<tokio::sync::Mutex<Database>>,
+    connection: Arc<Connection>,
     per_file_timeout: Duration,
 }
 
@@ -159,10 +166,17 @@ impl FileSummarizer {
     /// when the database cannot be opened.
     pub async fn open(ctx: ChatContext) -> Result<Self> {
         let (path, key) = (ctx.database_path.clone(), ctx.database_key.clone());
-        let db = blocking(move || Database::open_current(&path, key.as_ref())).await?;
+        let guard = ctx.connection_guard.clone();
+        let connection = blocking(move || {
+            Ok(Connection {
+                db: tokio::sync::Mutex::new(Database::open_current(&path, key.as_ref())?),
+                _guard: guard,
+            })
+        })
+        .await?;
         Ok(Self {
             ctx,
-            db: Arc::new(tokio::sync::Mutex::new(db)),
+            connection: Arc::new(connection),
             per_file_timeout: PER_FILE_TIMEOUT,
         })
     }
@@ -171,8 +185,8 @@ impl FileSummarizer {
         &self,
         query: impl FnOnce(&Database) -> std::result::Result<T, DbError> + Send + 'static,
     ) -> Result<T> {
-        let db = Arc::clone(&self.db);
-        blocking(move || query(&db.blocking_lock())).await
+        let connection = Arc::clone(&self.connection);
+        blocking(move || query(&connection.db.blocking_lock())).await
     }
 
     async fn stored(&self, file: &FileKey) -> Result<Option<FileSummary>> {
@@ -384,6 +398,7 @@ mod tests {
     use std::task::Poll;
 
     use serde_json::json;
+    use tokio::sync::mpsc;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -652,6 +667,37 @@ mod tests {
         assert_eq!(waiting.await.expect("the outcome is stored"), refused);
         assert_eq!(stored(&store), Some(refused));
         assert_eq!(requests(&server).await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_guard_is_held_until_a_write_given_up_on_has_closed_its_connection() {
+        let store = store();
+        let server = answering(&[reply("unused")]).await;
+        let (guard, mut closed) = mpsc::channel(1);
+        let too_small = open(ChatContext {
+            context_limit: 0,
+            connection_guard: Some(guard),
+            ..context(&store, &api_url(&server))
+        })
+        .await;
+        store
+            .reader
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock is held");
+        let file = notes();
+        {
+            let mut writing = pin!(too_small.regenerate(&store.session_id, &file));
+            assert!(poll_once(writing.as_mut()).await.is_pending());
+        }
+        drop(too_small);
+
+        assert!(poll_once(pin!(closed.recv())).await.is_pending());
+        store
+            .reader
+            .execute_batch("COMMIT")
+            .expect("the write lock is released");
+        assert_eq!(closed.recv().await, None);
+        assert_eq!(stored(&store), Some(failed(TOO_LARGE_TO_SUMMARIZE)));
     }
 
     #[tokio::test]

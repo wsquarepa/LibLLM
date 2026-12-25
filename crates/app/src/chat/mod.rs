@@ -9,6 +9,7 @@ mod group_turn;
 pub mod one_shot;
 pub mod turn;
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,7 +42,7 @@ use adamantine_protocol::tokenizer::{HeuristicTokenizer, TokenCounter, Tokenizer
 use adamantine_storage::DbError;
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::attachments::Attachment;
 use crate::characters::DeletedCast;
@@ -65,6 +66,10 @@ pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 pub fn system_clock() -> Clock {
     Arc::new(Instant::now)
 }
+
+/// Held by work that may have a connection to the database open. Nothing is ever sent on it: the
+/// receiving end hears that every clone is dropped, and with them every connection closed.
+pub type ConnectionGuard = mpsc::Sender<Infallible>;
 
 /// Everything a generation needs that outlives one message: where the data is and how to talk to
 /// the model. Cloning is cheap enough to do per message.
@@ -101,6 +106,9 @@ pub struct ChatContext {
     pub group_chat: GroupChatConfig,
     /// The file summaries being made in this database.
     pub file_summaries: SummariesInFlight,
+    /// Kept by every blocking step that opens the database for this context, since one goes on
+    /// after the work that asked for it was stopped. `None` when nobody waits for the connections.
+    pub connection_guard: Option<ConnectionGuard>,
 }
 
 impl ChatContext {
@@ -204,6 +212,7 @@ impl ChatConnection {
             summarization: config.summarization.clone(),
             group_chat: config.group_chat.clone(),
             file_summaries: self.file_summaries.clone(),
+            connection_guard: None,
         }
     }
 }
@@ -951,6 +960,7 @@ pub(crate) mod tests {
             summarization: SummarizationConfig::default(),
             group_chat: GroupChatConfig::default(),
             file_summaries: SummariesInFlight::default(),
+            connection_guard: None,
         }
     }
 

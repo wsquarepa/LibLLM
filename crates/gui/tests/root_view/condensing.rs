@@ -4,10 +4,13 @@
 
 use std::time::Duration;
 
+use adamantine_app::sessions_store;
 use adamantine_core::config::Config;
 use adamantine_core::files::{FileSummary, build_snapshot_body};
 use adamantine_core::session::{Message, Role};
-use adamantine_gui::app_view::{AppView, FEEDBACK_REPORT_SELECTOR};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_REPORT_SELECTOR, FeedbackText, LOAN_PROGRESS_SELECTOR,
+};
 use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, CONDENSE_DETAILS_SELECTOR, CONDENSE_RETRY_SELECTOR,
     DOCKED_BANNER_SELECTOR, EDIT_CANCEL_SELECTOR, EDIT_SAVE_SELECTOR, EDIT_SAVE_WAITS,
@@ -15,6 +18,8 @@ use adamantine_gui::chat_view::{
     body_selector, copy_selector, edit_selector, message_selector, raw_toggle_selector,
     summary_failure_selector, summary_regenerate_selector, summary_toggle_selector,
 };
+use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
+use adamantine_gui::settings_modal::restore_selector;
 use adamantine_storage::db::{Database, SessionChanges, Under};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -23,6 +28,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::background_work::{run_while_held, safety_copy, show_data_security};
 use crate::support::*;
 
 const CONDENSING_STATUS: &str = "Condensing the session\u{2026}";
@@ -510,6 +516,96 @@ async fn closing_the_window_while_a_send_waits_stores_its_message(cx: &mut TestA
     });
 
     waiting.assert_stored_and_not_answered();
+}
+
+/// Takes a backup point and asks to restore it, up to the button that confirms.
+fn ask_for_a_restore(view: &Entity<AppView>, visual: &mut VisualTestContext) {
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    show_data_security(visual);
+    show_listed_points(view, visual, 1);
+    click_unsettled(visual, leak(restore_selector(&point)));
+}
+
+#[gpui::test]
+async fn a_restore_stops_condensing_which_stores_nothing_in_the_restored_database(
+    cx: &mut TestAppContext,
+) {
+    let mut chat = WaitingSend::condensing(cx);
+    let feedback = capture_feedback(cx);
+    wait_for_idle_chat(&chat.view, &mut chat.visual);
+
+    ask_for_a_restore(&chat.view, &mut chat.visual);
+    click_unsettled(&mut chat.visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_for_restore(&chat.view, &mut chat.visual);
+    chat.held.release();
+    run_while_held(&mut chat.visual);
+
+    assert!(stored_summaries(&chat.id).is_empty());
+    assert_eq!(condense_failure(&chat.view, &chat.visual), None);
+    assert!(
+        !feedback
+            .borrow()
+            .iter()
+            .any(|shown| matches!(shown, FeedbackText::Report { .. }))
+    );
+
+    keys(&mut chat.visual, "escape");
+    send(&mut chat.visual, "Another");
+    wait_until(&mut chat.visual, |_| !stored_summaries(&chat.id).is_empty());
+}
+
+#[gpui::test]
+async fn a_restore_waits_for_the_summary_being_stored(cx: &mut TestAppContext) {
+    let mut chat = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&chat.view, &mut chat.visual);
+    ask_for_a_restore(&chat.view, &mut chat.visual);
+    let (release, holder) = hold_write_lock();
+    chat.held.release();
+    // The summary arrives meanwhile, and then waits for the write lock.
+    std::thread::sleep(Duration::from_millis(200));
+    let database = adamantine_config::data_dir().join("data.db");
+    let before = std::fs::read(&database).expect("the database reads");
+
+    click_unsettled(&mut chat.visual, CONFIRM_ACCEPT_SELECTOR);
+    run_while_held(&mut chat.visual);
+    let waited = rendered(&mut chat.visual, LOAN_PROGRESS_SELECTOR).is_some();
+    let unchanged = std::fs::read(&database).expect("the database reads") == before;
+    release.send(()).expect("the lock holder is waiting");
+    holder.join().expect("the lock holder ends");
+    wait_for_restore(&chat.view, &mut chat.visual);
+
+    assert!(waited, "the restore ended while the summary was stored");
+    assert!(unchanged, "the database was replaced under the writer");
+    assert!(stored_summaries(&chat.id).is_empty());
+    let replaced = sessions_store::open_session(&safety_copy(), &chat.id).expect("it opens");
+    let is_summary = |message: &&Message| message.role == Role::Summary;
+    assert_eq!(
+        replaced
+            .tree
+            .branch_path()
+            .into_iter()
+            .filter(is_summary)
+            .count(),
+        1,
+        "the summary was stored before the database was replaced"
+    );
+}
+
+#[gpui::test]
+async fn closing_the_window_during_condensing_does_not_wait_for_the_model(cx: &mut TestAppContext) {
+    let mut chat = WaitingSend::condensing(cx);
+    wait_for_idle_chat(&chat.view, &mut chat.visual);
+
+    assert!(
+        !chat.visual.simulate_close(),
+        "the window waits for the backup"
+    );
+    wait_until(&mut chat.visual, |_| {
+        cx.update(|cx| cx.windows().is_empty())
+    });
+
+    assert!(stored_summaries(&chat.id).is_empty());
 }
 
 #[gpui::test]

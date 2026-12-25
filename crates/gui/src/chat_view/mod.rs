@@ -17,8 +17,8 @@ use adamantine_app::attachments::Attachment;
 use adamantine_app::branches;
 use adamantine_app::chat::turn::{Ask, Storing, Turn, read_prompt, run_turn};
 use adamantine_app::chat::{
-    ChatConnection, ChatError, Direction, NextPrompt, SessionLane, StopHandle, TokenizerState,
-    TurnOverrides, UnsavedReply,
+    ChatConnection, ChatContext, ChatError, ConnectionGuard, Direction, NextPrompt, SessionLane,
+    StopHandle, TokenizerState, TurnOverrides, UnsavedReply,
 };
 use adamantine_app::conversation_export::ExportFormat;
 use adamantine_app::display::{DisplaySettings, ShownMessage};
@@ -67,7 +67,6 @@ pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector, attachment_chip_size_selector};
 use self::held_row::{Place, Reveal};
 pub(crate) use self::in_flight::InFlight;
-use self::in_flight::InFlightGuard;
 use self::message_list::{MessageList, Painted, RowKey};
 use self::pending_attachments::PendingAttachments;
 pub(crate) use self::pending_write::{PendingWrite, WriteDone};
@@ -764,7 +763,7 @@ struct Running {
     /// what it stored.
     next: Option<Asked>,
     /// Held until the view has followed the request to its end.
-    _in_flight: InFlightGuard,
+    _in_flight: ConnectionGuard,
     events: Task<()>,
     /// Whether another session was opened since, so that its events are no longer shown.
     left: Rc<Cell<bool>>,
@@ -1767,12 +1766,16 @@ impl ChatView {
         let lane = self.open.lane.clone();
         // Held until nothing of the turn is left to store, even once nobody follows it.
         let in_flight = self.in_flight.guard();
+        let connection_guard = in_flight.clone();
         // It runs whether or not the view is there to follow it, so what it posts is stored.
         let started = tokio_bridge::spawn_blocking(cx, move || {
             if let Some(write) = last_write {
                 write.wait();
             }
-            let context = connection.read_context()?;
+            let context = ChatContext {
+                connection_guard: Some(connection_guard),
+                ..connection.read_context()?
+            };
             let display = Arc::new(DisplaySettings::of_turn(&context));
             let (work, events) = run_turn(context, turn, lane, turn_stop);
             tokio::spawn(async move {
@@ -2304,9 +2307,13 @@ impl ChatView {
         }));
     }
 
-    /// Hands over the prompt reads and turns begun so far, to be waited for. Disconnect first
-    /// when no further one may open the database.
+    /// Hands over the prompt reads, turns and condensing begun so far, to be waited for. Condensing
+    /// on its own is stopped first, so that the wait is for the database and not for the model.
+    /// Disconnect first when no further work may open the database.
     pub(crate) fn take_in_flight(&mut self) -> InFlight {
+        if let Some(condensing) = &self.open.condensing {
+            condensing.stop.stop();
+        }
         std::mem::take(&mut self.in_flight)
     }
 

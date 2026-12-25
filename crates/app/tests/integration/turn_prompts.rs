@@ -192,6 +192,7 @@ async fn stage(chat: Chat, head: NodeId, context_limit: usize) -> Stage {
         },
         group_chat: GroupChatConfig::default(),
         file_summaries: SummariesInFlight::default(),
+        connection_guard: None,
     };
     Stage {
         _dir: dir,

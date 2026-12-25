@@ -1,20 +1,18 @@
 //! Tracks work on the database in flight, so that what must come after it can wait for it to end:
-//! the prompt reads and turns of the chat, and the window's other reads.
+//! the prompt reads, turns and condensing of the chat, and the window's other reads.
 
 use std::convert::Infallible;
 
+use adamantine_app::chat::ConnectionGuard;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-/// The work begun since this was made. Each piece holds an [`InFlightGuard`] until it has closed
+/// The work begun since this was made. Each piece holds a [`ConnectionGuard`] until it has closed
 /// its connection.
 pub(crate) struct InFlight {
-    guard: mpsc::Sender<Infallible>,
+    guard: ConnectionGuard,
     ended: mpsc::Receiver<Infallible>,
 }
-
-/// Nothing is ever sent on it: dropping it is what says that a piece of work has ended.
-pub(super) type InFlightGuard = mpsc::Sender<Infallible>;
 
 impl Default for InFlight {
     fn default() -> Self {
@@ -24,7 +22,7 @@ impl Default for InFlight {
 }
 
 impl InFlight {
-    pub(crate) fn guard(&self) -> InFlightGuard {
+    pub(crate) fn guard(&self) -> ConnectionGuard {
         self.guard.clone()
     }
 

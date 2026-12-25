@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use adamantine_app::chat::StopHandle;
 use adamantine_app::chat::failure::FrontEnd;
+use adamantine_app::chat::{ChatContext, StopHandle};
 use adamantine_app::condensing::{self, CondenseError, Condensed, Wanted};
 use adamantine_core::session::NodeId;
 use adamantine_core::text::error_chain;
@@ -103,17 +103,26 @@ impl ChatView {
             self.look_mut(node_id).summary_failure = None;
         }
         let last_write = self.last_write.clone();
+        // Held until nothing is left to store, even once condensing is stopped.
+        let in_flight = self.in_flight.guard();
+        let connection_guard = in_flight.clone();
         let read_context = move || {
             if let Some(write) = last_write {
                 write.wait();
             }
-            connection.read_context()
+            Ok(ChatContext {
+                connection_guard: Some(connection_guard),
+                ..connection.read_context()?
+            })
         };
         let stop = StopHandle::default();
         let (work, mut events) =
             condensing::run_condensing(read_context, session_id, wanted, stop.clone());
         // It is followed through its events; once dropped, it goes on on its own.
-        drop(tokio_bridge::spawn(cx, work));
+        drop(tokio_bridge::spawn(cx, async move {
+            let _in_flight = in_flight;
+            work.await;
+        }));
         let events = cx.spawn_in(window, async move |this, cx| {
             Self::follow(&this, &mut events, cx).await;
             this.update(cx, |view, cx| view.condensing_ended_without_result(cx))

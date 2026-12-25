@@ -74,6 +74,7 @@ fn data_dir(turns: &[&str]) -> DataDir {
         summarization: SummarizationConfig::default(),
         group_chat: GroupChatConfig::default(),
         file_summaries: SummariesInFlight::default(),
+        connection_guard: None,
     };
     DataDir { _dir: dir, context }
 }

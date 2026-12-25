@@ -534,15 +534,25 @@ impl ChatView {
     /// Ends a selection across messages once one that holds a part of it is out of view. The
     /// toolkit takes the order of the texts from the order they are painted in, and a row out of
     /// view is painted last or not at all, so that a copy would give other text than was marked.
-    fn end_selection_out_of_view(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn end_selection_out_of_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !TextSelection::has_selection(window, cx) {
             return;
         }
-        let holding: Vec<usize> = (0..self.open.rows.len())
-            .filter(|&row| {
-                let body = self.open.rows[row].body.as_ref();
-                body.is_some_and(|body| !body.state.read(cx).selected_text().is_empty())
-            })
+        let drawn_since = self.list.frame - 1;
+        for row in &mut self.open.rows {
+            // Asking for the selected text goes through all of a text, and a row takes up a
+            // selection only while it is drawn.
+            let drawn = row.painted.get();
+            if row.holds_selection || drawn.is_some_and(|(frame, _)| frame >= drawn_since) {
+                let body = row.body.as_ref();
+                row.holds_selection =
+                    body.is_some_and(|body| !body.state.read(cx).selected_text().is_empty());
+            }
+        }
+        let rows = self.open.rows.iter().enumerate();
+        let holding: Vec<usize> = rows
+            .filter(|(_, row)| row.holds_selection)
+            .map(|(row, _)| row)
             .collect();
         if holding.len() > 1 && !holding.iter().all(|&row| self.row_in_view(row)) {
             TextSelection::clear(window, cx);

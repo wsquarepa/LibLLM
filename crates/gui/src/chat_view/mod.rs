@@ -830,6 +830,8 @@ struct Row {
     body: Option<RowBody>,
     /// Where it was last painted.
     painted: Painted,
+    /// Whether it held a part of the selected text when that was last looked for.
+    holds_selection: bool,
     /// What the action pill would lie over in its header.
     covered: message_row::Covered,
 }
@@ -843,6 +845,7 @@ impl Row {
             files: Vec::new(),
             body: None,
             painted: Painted::default(),
+            holds_selection: false,
             covered: message_row::Covered::default(),
         }
     }

@@ -2937,6 +2937,29 @@ pub(crate) fn send_unavailable(
     })
 }
 
+/// The name and the description of every node of `role` that a screen reader finds now.
+pub(crate) fn spoken(visual: &mut VisualTestContext, role: &str) -> Vec<(String, String)> {
+    visual.simulate_accessibility_activation();
+    draw_again(visual);
+    let tree = visual
+        .update(|window, _| window.debug_a11y_tree_json())
+        .expect("the accessibility tree is built");
+    let tree: Value = serde_json::from_str(&tree).expect("the tree is JSON");
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    tree["nodes"]
+        .as_object()
+        .expect("the tree has nodes")
+        .values()
+        .filter(|node| node["aria"]["role"] == role)
+        .map(|node| {
+            (
+                text(&node["aria"]["label"]),
+                text(&node["aria"]["description"]),
+            )
+        })
+        .collect()
+}
+
 /// Types `text` into the focused composer after emptying it.
 pub(crate) fn type_anew(visual: &mut VisualTestContext, text: &str) {
     press_unsettled(visual, SELECT_ALL_KEYS);
@@ -2945,8 +2968,8 @@ pub(crate) fn type_anew(visual: &mut VisualTestContext, text: &str) {
     visual.run_until_parked();
 }
 
-/// Checks that with what the composer holds now Enter only says `reason`, and that Send and the
-/// hint say the same before the key is pressed.
+/// Checks that with what the composer holds now Enter only says `reason`, that Send and the hint
+/// say the same before the key is pressed, and that the hint is then announced, with no card.
 pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestContext, reason: &str) {
     let typed = composer_text(view, visual);
     assert_eq!(
@@ -2958,12 +2981,27 @@ pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestCont
     assert_eq!(chat_note(view, visual), None, "{typed:?}");
     press_enter(visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(view, visual).as_deref(),
-        Some(reason),
-        "{typed:?}"
-    );
+    assert_said_by_the_hint(view, visual, reason);
     assert_eq!(composer_text(view, visual), typed);
+}
+
+/// Names the Details button of the failure line.
+pub(crate) const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
+
+/// Checks that a refused Enter is told by the hint under the composer, which reads `reason` and is
+/// announced, with no card over the composer.
+pub(crate) fn assert_said_by_the_hint(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    reason: &str,
+) {
+    assert_eq!(chat_note(view, visual), None, "{reason}");
+    assert_eq!(send_hint(view, visual), reason);
+    let alerts = spoken(visual, "Alert");
+    assert!(
+        alerts.contains(&(reason.to_owned(), String::new())),
+        "{reason}: {alerts:?}"
+    );
 }
 
 pub(crate) fn highlighted_command(

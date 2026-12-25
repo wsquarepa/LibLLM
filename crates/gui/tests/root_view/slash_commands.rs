@@ -425,8 +425,5 @@ async fn escape_closes_the_suggestions_and_enter_then_submits_the_text(cx: &mut 
 
     press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /cl")
-    );
+    assert_said_by_the_hint(&view, &mut visual, "Unknown command /cl");
 }

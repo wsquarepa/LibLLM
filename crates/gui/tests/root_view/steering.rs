@@ -469,7 +469,7 @@ async fn a_note_floats_over_the_messages_without_moving_them(cx: &mut TestAppCon
     let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, "Hi")]);
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
 
-    submit(&mut visual, "/next");
+    press_enter(&mut visual);
 
     let note = bounds_of(&mut visual, COMMAND_NOTE_SELECTOR);
     let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);

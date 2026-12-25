@@ -7,13 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_core::config::{Config, ServerTemplateMatch};
+use adamantine_core::group_chat::ChatMode;
 use adamantine_core::preset::PresetKind;
 use adamantine_core::preset::{DEFAULT_INSTRUCT_PRESET_ID, builtin_instruct_presets};
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, ModelStatus};
 use adamantine_gui::chat_view::{
-    DOCKED_BANNER_SELECTOR, TEMPLATE_COMPARE_SELECTOR, TEMPLATE_DISMISS_SELECTOR,
-    TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
+    DOCKED_BANNER_SELECTOR, MESSAGE_LIST_SELECTOR, TEMPLATE_COMPARE_SELECTOR,
+    TEMPLATE_DISMISS_SELECTOR, TEMPLATE_OPEN_PRESETS_SELECTOR, TEMPLATE_SWITCH_SELECTOR,
+    WHO_SPEAKS_NEXT_STATUS_SELECTOR,
 };
 use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::instruct_editor::InstructEditor;
@@ -838,4 +840,52 @@ async fn choosing_always_switches_to_the_match_on_screen(cx: &mut TestAppContext
     wait_until(&mut visual, |_| instruct_default().is_some());
     assert_eq!(instruct_default(), Some(chatml().to_string()));
     wait_until(&mut visual, |visual| banner_text(&view, visual).is_none());
+}
+
+/// The question floats over what is left of the message list, so in a low window with a banner and
+/// files under it, it must not reach over the title bar.
+#[gpui::test]
+async fn who_speaks_next_stays_under_the_title_bar_in_the_smallest_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("runtime starts");
+    let server = template_server(&runtime, CHATML_TEMPLATE);
+    // Files are only attached once their tokens are counted.
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/tokenize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "tokens": [1] })))
+            .mount(&server),
+    );
+    let directed = GroupSetup {
+        mode: ChatMode::Directed,
+        ..GroupSetup::default()
+    };
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        matching(ServerTemplateMatch::Ask),
+        &mock_backend_url(&server),
+        directed,
+        &[],
+        None,
+    );
+    wait_for_banner(&view, &mut visual);
+    resize(&mut visual, NARROWEST);
+    send_message(&view, &mut visual, "Hello both");
+    let names: Vec<String> = (0..12).map(|number| format!("file-{number}.md")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+    let (_files, paths) = files_on_disk(&files);
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| thumbnails(&view, visual).len() == 12);
+    settle_stored_work(&mut visual);
+    draw_again(&mut visual);
+    draw_again(&mut visual);
+
+    let question = bounds_of(&mut visual, WHO_SPEAKS_NEXT_STATUS_SELECTOR);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let docked = bounds_of(&mut visual, DOCKED_BANNER_SELECTOR);
+    assert!(question.top() >= list.top(), "{question:?} {list:?}");
+    assert!(
+        question.bottom() <= docked.bottom(),
+        "{question:?} {docked:?}"
+    );
 }

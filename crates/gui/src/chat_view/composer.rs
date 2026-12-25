@@ -16,7 +16,9 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::attach::docked_files_height;
 use super::dock::{BANNER_GAP, CHOOSE_CHARACTER_LABEL, floating_layer, note_element};
+use super::steering::who_speaks_least_height;
 use super::{
     Answerer, Asked, CHAT_ERROR_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_SELECTOR,
     CONTEXT_STRIP_SELECTOR, ChatView, ChatViewEvent, DOCKED_ROWS, NO_SESSION, NO_SESSION_SELECTOR,
@@ -49,6 +51,10 @@ const START_MIN_ROWS: usize = 3;
 const START_MAX_ROWS: usize = 5;
 /// How many of those lines the files of a draft take.
 const START_FILE_ROWS: usize = 2;
+/// Names the room of the card that holds the files of the draft.
+const FILES_SELECTOR: &str = "composer-files";
+/// Names the line under the composer while it is the reason Enter did nothing.
+const REFUSED_HINT_ID: &str = "chat-refused-hint";
 const FOOTER_MIN_HEIGHT: Pixels = px(40.);
 const FOOTER_PADDING: Pixels = px(8.);
 const FOOTER_GAP: Pixels = px(4.);
@@ -63,7 +69,6 @@ const STATUS_PADDING_X: Pixels = px(6.);
 const STATUS_PADDING_BOTTOM: Pixels = px(8.);
 const STATUS_GAP: Pixels = px(6.);
 const STATUS_LINE_HEIGHT: Pixels = px(16.);
-const STATUS_DOT_SIZE: Pixels = px(6.);
 /// Two lines of words. What this is over [`STATUS_HEIGHT`] is less than a row keeps empty under
 /// its text.
 const FAILURE_HEIGHT: Pixels = px(36.);
@@ -81,8 +86,8 @@ const COMPOSER_GAP: Pixels = px(6.);
 const FAILURE_REPORT_TITLE: &str = "What went wrong";
 /// Stands in the context strip for a count not known yet.
 const UNCOUNTED: &str = "\u{2026}";
-/// What the placeholder says after naming the character.
-const PLACEHOLDER_HINTS: &str = "   / commands  \u{b7}  @ mention";
+/// What the empty composer of a group says, where `@` chooses who replies.
+const GROUP_PLACEHOLDER: &str = "Message, or @ to choose who replies";
 
 /// The height of the start screen's card, whatever it holds.
 pub(super) fn start_card_height(window: &Window) -> Pixels {
@@ -245,10 +250,13 @@ impl ChatView {
         }
     }
 
-    /// What the empty composer says, in a session with a character or in one without.
+    /// What the empty composer says: in a group how to choose who replies, and otherwise how to
+    /// run a command, after naming the session's character if it has one.
     pub fn composer_placeholder(&self) -> String {
-        let hints = self.addressee().map_or("", |_| PLACEHOLDER_HINTS);
-        format!("{}\u{2026}{hints}", self.composer_name())
+        match self.answerer() {
+            Answerer::Cast => GROUP_PLACEHOLDER.to_owned(),
+            Answerer::Solo => format!("{}, or / for commands", self.composer_name()),
+        }
     }
 
     /// Whether the composer's round button, Send or Stop, has the keyboard focus.
@@ -271,7 +279,7 @@ impl ChatView {
             // What the chat is at may have changed while the Macro was looked up.
             Ok(text) => match self.submitting(invocation, cx) {
                 Ok(_) => self.send_message(text, None, window, cx),
-                Err(blocked) => self.refuse(blocked, cx),
+                Err(blocked) => self.refuse_enter(blocked, cx),
             },
             Err(error) => self.show_note(error_chain(error.as_ref()), cx),
         }
@@ -293,6 +301,7 @@ impl ChatView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.keep_up_with_refusals(cx);
         let start = self.on_start_screen();
         let list = self.list_bounds;
         let room_over_card = list
@@ -301,15 +310,22 @@ impl ChatView {
         let status = self.writer_and_activity(cx);
         self.drawn_status = status.as_ref().map(|parts| parts.concat());
         let background = cx.theme().background;
-        // A docked banner can leave the list less than the line's height, as the list was last
-        // painted. The line then covers the top of the banner, not the title bar.
-        let over_list = |line: Div, height: Pixels| {
-            let missing = list.map_or(px(0.), |list| (height - list.size.height).max(px(0.)));
-            floating_layer().mb(-missing).bg(background).child(line)
-        };
-        let status = status.map(|status| over_list(self.status_line(status, cx), STATUS_HEIGHT));
         let failure = self.failure_line(cx).or_else(|| self.unanswered_line(cx));
-        let edit_line = self.composer_edit_line(cx);
+        let lines = self.floating_line_height(cx);
+        // A docked banner can leave the list less than the lines' height, as the list was last
+        // painted. They then cover the top of the banner, not the title bar.
+        let missing = list.map_or(px(0.), |list| (lines - list.size.height).max(px(0.)));
+        let over_list = |line: Div, under: Pixels| {
+            floating_layer()
+                .mb(under - missing)
+                .bg(background)
+                .child(line)
+        };
+        let under = self.edit_line_height();
+        let status = status.map(|status| over_list(self.status_line(status, cx), under));
+        let edit_line = self
+            .composer_edit_line(cx)
+            .map(|line| over_list(line, px(0.)));
         let mut note = self
             .open
             .note
@@ -322,47 +338,59 @@ impl ChatView {
                 .children(note.take())
                 .child(drawer)
         });
-        let (over_messages, failure) =
-            if start {
-                let said: Vec<AnyElement> =
-                    note.map(|note| note.flex_shrink_0().into_any_element())
-                        .into_iter()
-                        .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
-                        .chain(self.refusal_lines(cx).into_iter().map(|line| {
-                            line.flex_shrink_0().px(STATUS_PADDING_X).into_any_element()
-                        }))
-                        .collect();
-                let layer = floating_layer()
-                    .when_some(room_over_card, |layer, room| layer.max_h(room))
-                    .when(!said.is_empty(), |layer| {
-                        // In a short pane these scroll, so the headline keeps its place on the card.
-                        layer.child(
-                            v_flex()
-                                .id("start-said")
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .gap(BANNER_GAP)
-                                .children(said),
-                        )
-                    })
-                    .children(unavailable.take())
-                    .child(headline().flex_shrink_0());
-                (Some(layer), None)
-            } else {
-                let banner = over_card
-                    .is_none()
-                    .then(|| self.who_speaks_next_banner(cx))
-                    .flatten();
-                let shown = note.is_some() || banner.is_some();
-                let layer = floating_layer()
-                    .mb(self.floating_line_height(cx))
-                    .children(note)
-                    .children(banner);
-                (
-                    shown.then_some(layer),
-                    failure.map(|line| over_list(line, FAILURE_HEIGHT)),
-                )
-            };
+        let (over_messages, failure) = if start {
+            let said: Vec<AnyElement> = note
+                .map(|note| note.flex_shrink_0().into_any_element())
+                .into_iter()
+                .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
+                .chain(self.refusal_list(cx).map(|list| {
+                    list.flex_shrink_0()
+                        .gap(BANNER_GAP)
+                        .px(STATUS_PADDING_X)
+                        .into_any_element()
+                }))
+                .collect();
+            let layer = floating_layer()
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
+                .when(!said.is_empty(), |layer| {
+                    // In a short pane these scroll, so the headline keeps its place on the card.
+                    layer.child(
+                        v_flex()
+                            .id("start-said")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.rooms.said)
+                            .gap(BANNER_GAP)
+                            .children(said),
+                    )
+                })
+                .children(unavailable.take())
+                .child(headline().flex_shrink_0());
+            (Some(layer), None)
+        } else {
+            let banner = over_card
+                .is_none()
+                .then(|| self.who_speaks_next_banner(cx))
+                .flatten();
+            let shown = note.is_some() || banner.is_some();
+            // The banner stays under the title bar: its names scroll in what room the list
+            // leaves, and it covers the docked banner by what that is short of one row of them.
+            let room = list
+                .filter(|_| banner.is_some())
+                .map(|list| list.size.height - lines);
+            let short = room.map_or(px(0.), |room| {
+                (who_speaks_least_height() - room).max(px(0.))
+            });
+            let layer = floating_layer()
+                .mb(lines - short)
+                .when_some(room, |layer, room| layer.max_h(room + short))
+                .children(note.map(|note| note.flex_shrink_0()))
+                .children(banner);
+            (
+                shown.then_some(layer),
+                failure.map(|line| over_list(line, under)),
+            )
+        };
         let card_top = self.card_top.clone();
         v_flex()
             .gap(COMPOSER_GAP)
@@ -433,11 +461,21 @@ impl ChatView {
             && self.holds_request(cx).is_none()
     }
 
-    /// The height of the line over the composer, which the banner and the note stand clear of.
+    /// The height of the lines over the composer, the edit's under the one about the reply,
+    /// which the banner and the note stand clear of.
     fn floating_line_height(&self, cx: &App) -> Pixels {
-        if self.open.failure.is_some() || self.is_unanswered(cx) {
+        let about_the_reply = if self.open.failure.is_some() || self.is_unanswered(cx) {
             FAILURE_HEIGHT
         } else if self.drawn_status.is_some() {
+            STATUS_HEIGHT
+        } else {
+            px(0.)
+        };
+        about_the_reply + self.edit_line_height()
+    }
+
+    fn edit_line_height(&self) -> Pixels {
+        if self.composer_edit.is_some() {
             STATUS_HEIGHT
         } else {
             px(0.)
@@ -454,11 +492,7 @@ impl ChatView {
     fn composer_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let start = self.on_start_screen();
         let paste = self.paste_row(cx);
-        let refusals = if start {
-            Vec::new()
-        } else {
-            self.refusal_lines(cx)
-        };
+        let refusals = if start { None } else { self.refusal_list(cx) };
         let attachments = self.attachment_area(refusals, cx);
         let rows = if !start {
             DOCKED_ROWS
@@ -509,20 +543,24 @@ impl ChatView {
             )
             .child(self.composer_body(cx).when(start, |body| body.flex_1()))
             .map(|card| {
-                if start {
-                    card.child(
-                        v_flex()
-                            .id("start-files")
-                            .flex_shrink_0()
-                            .max_h(START_FILE_ROWS * TYPED_LINE_HEIGHT)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.files_scroll)
-                            .children(paste)
-                            .children(attachments),
-                    )
+                // The start screen's card has one height, where the offer to attach a long paste
+                // scrolls with the files.
+                let (over_files, among_files, most) = if start {
+                    (None, paste, START_FILE_ROWS * TYPED_LINE_HEIGHT)
                 } else {
-                    card.children(paste).children(attachments)
-                }
+                    (paste, None, docked_files_height())
+                };
+                card.children(over_files).child(
+                    v_flex()
+                        .id(FILES_SELECTOR)
+                        .debug_selector(|| FILES_SELECTOR.to_owned())
+                        .flex_shrink_0()
+                        .max_h(most)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.rooms.files)
+                        .children(among_files)
+                        .children(attachments),
+                )
             })
             .child(self.composer_footer(cx));
         self.with_drop_prompt(card, cx)
@@ -634,7 +672,7 @@ impl ChatView {
         } else {
             theme.muted_foreground
         };
-        let disabled_fill = theme.foreground;
+        let disabled_fill = theme.secondary;
         let button = self
             .round_button(SEND_SELECTOR)
             .primary()
@@ -737,13 +775,6 @@ impl ChatView {
             .line_height(STATUS_LINE_HEIGHT)
             .text_color(theme.muted_foreground)
             .child(
-                div()
-                    .size(STATUS_DOT_SIZE)
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(theme.success),
-            )
-            .child(
                 h_flex()
                     .min_w_0()
                     .child(div().min_w_0().truncate().child(writer))
@@ -794,8 +825,24 @@ impl ChatView {
                     .truncate()
                     .text_right()
                     .debug_selector(|| SEND_HINT_SELECTOR.to_owned())
-                    .child(self.enter_hint(window, cx)),
+                    .child(self.hint_line(window, cx)),
             )
+    }
+
+    /// What Enter does, or, as an alert in the warning colour, why it just did nothing.
+    fn hint_line(&self, window: &Window, cx: &App) -> AnyElement {
+        let hint = self.enter_hint(window, cx);
+        if self.open.refused.as_ref() != Some(&hint) {
+            return hint.into_any_element();
+        }
+        div()
+            .id(REFUSED_HINT_ID)
+            .role(gpui::Role::Alert)
+            .aria_label(hint.clone())
+            .truncate()
+            .text_color(cx.theme().warning)
+            .child(hint)
+            .into_any_element()
     }
 }
 

@@ -12,6 +12,7 @@ use adamantine_protocol::error::user_text;
 use gpui::{Context, Task, Window};
 use tokio::sync::OwnedMutexGuard;
 
+use super::enter::Blocked;
 use super::{ChatView, ChatViewEvent};
 use crate::app_view::feedback::show_report;
 use crate::tokio_bridge;
@@ -97,7 +98,18 @@ impl ChatView {
     /// Whether condensing, or saving an unsaved reply or an edit, can start now: none of them nor a
     /// request is running, since each stores messages.
     pub(super) fn can_condense(&self) -> bool {
-        self.open.condensing.is_none() && !self.is_generating() && self.saving().is_none()
+        self.condense_blocked().is_none()
+    }
+
+    /// Why no Summary can be made now, or `None` while one can.
+    pub(super) fn condense_blocked(&self) -> Option<Blocked> {
+        if self.open.condensing.is_some() {
+            Some(Blocked::Condensing)
+        } else if self.is_generating() {
+            Some(Blocked::Replying)
+        } else {
+            self.saving()
+        }
     }
 
     /// Shows how making a Summary ended, on its own or in a turn.

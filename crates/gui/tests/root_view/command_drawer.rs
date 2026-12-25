@@ -183,13 +183,10 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     assert!(!drawer_open(&view, &visual), "nothing matches");
     press_enter(&mut visual);
     visual.run_until_parked();
-    assert_eq!(
-        chat_note(&view, &visual).as_deref(),
-        Some("Unknown command /zzz")
-    );
+    assert_said_by_the_hint(&view, &mut visual, "Unknown command /zzz");
 }
 
-/// Lists the commands that match "res", `/retry` and then `/continue`, has `take` take `/continue`,
+/// Lists the commands that match "re", `/retry` and then `/continue`, has `take` take `/continue`,
 /// and expects it to have run.
 fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestContext)) {
     let runtime = Runtime::new().expect("test runtime starts");

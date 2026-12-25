@@ -10,15 +10,14 @@ use adamantine_core::session::{Message, MessageTree, Role, Session, generate_ses
 use adamantine_gui::app_view::{AppView, OPEN_SETTINGS_KEYS, TOGGLE_SIDEBAR_KEYS};
 use adamantine_gui::chat_view::{
     ATTACH_REFUSAL_SELECTOR, ATTACH_SELECTOR, ATTACHMENTS_SELECTOR, CHAT_ERROR_SELECTOR,
-    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR,
-    CONTEXT_STRIP_SELECTOR, DRAFT_BODY_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR,
-    MESSAGE_LIST_SELECTOR, NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR,
-    START_CHARACTER_SELECTOR, STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR,
-    attachment_chip_selector, attachment_chip_size_selector, author_selector, body_selector,
-    covered_name_selector, display_rules_badge_selector, drawer_name_selector, drawer_row_selector,
-    edit_selector, header_portrait_selector, message_selector, raw_selector,
-    shown_actions_selector, thumbnail_selector, timestamp_selector, uncovered_badge_selector,
-    uncovered_time_selector,
+    COMPOSER_CARD_SELECTOR, COMPOSER_EDIT_SELECTOR, COMPOSER_SELECTOR, CONTEXT_STRIP_SELECTOR,
+    DRAFT_BODY_SELECTOR, DRAFT_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
+    NO_SESSION_SELECTOR, SEND_HINT_SELECTOR, SEND_SELECTOR, START_CHARACTER_SELECTOR,
+    STOP_SELECTOR, UNAVAILABLE_SELECTOR, WRITING_ACTIVITY_SELECTOR, attachment_chip_selector,
+    attachment_chip_size_selector, author_selector, body_selector, covered_name_selector,
+    display_rules_badge_selector, drawer_name_selector, drawer_row_selector, edit_selector,
+    header_portrait_selector, message_selector, raw_selector, shown_actions_selector,
+    thumbnail_selector, timestamp_selector, uncovered_badge_selector, uncovered_time_selector,
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
@@ -815,7 +814,7 @@ async fn the_start_card_keeps_its_size_whatever_it_holds_and_keeps_a_failed_draf
         let fixed = start_places(&mut visual);
         submit(&mut visual, "/zzz");
         assert_eq!(start_places(&mut visual), fixed);
-        assert!(bounds_of(&mut visual, COMMAND_NOTE_SELECTOR).bottom() <= fixed[0].top());
+        assert_said_by_the_hint(&view, &mut visual, "Unknown command /zzz");
         select_all_and_clear(&mut visual);
         let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten";
         paste_into_composer(&mut visual, text);

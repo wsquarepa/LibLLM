@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -24,19 +24,19 @@ use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_SIZE};
 const SURFACE_INSET: Pixels = px(22.);
 const SURFACE_RADIUS: Pixels = px(12.);
 
-const BANNER_PADDING_TOP: Pixels = px(10.);
-const BANNER_PADDING_BOTTOM: Pixels = px(12.);
+pub(super) const BANNER_PADDING_TOP: Pixels = px(10.);
+pub(super) const BANNER_PADDING_BOTTOM: Pixels = px(12.);
 const BANNER_PADDING_X: Pixels = px(12.);
 const NOTE_PADDING_Y: Pixels = px(8.);
 pub(super) const BANNER_GAP: Pixels = px(8.);
 const BANNER_FILL_ALPHA: f32 = 0.08;
 const BANNER_BORDER_ALPHA: f32 = 0.35;
 const TITLE_GAP: Pixels = px(8.);
-const TITLE_LINE_HEIGHT: Pixels = px(18.);
+pub(super) const TITLE_LINE_HEIGHT: Pixels = px(18.);
 const WARNING_ICON_SIZE: Pixels = px(16.);
 const DISMISS_SIZE: Pixels = px(20.);
 const DISMISS_ICON_SIZE: Pixels = px(12.);
-const BUTTON_HEIGHT: Pixels = px(26.);
+pub(super) const BUTTON_HEIGHT: Pixels = px(26.);
 const BUTTON_PADDING_X: Pixels = px(10.);
 const BUTTON_RADIUS: Pixels = px(8.);
 /// The line height of the banner's description and of its button's label.
@@ -68,9 +68,12 @@ pub(super) fn floating_layer() -> Div {
 
 /// What the last command or action told the user, `note`, on a card of its own, since it floats
 /// over the messages.
-pub(super) fn note_element(note: SharedString, cx: &App) -> Div {
+pub(super) fn note_element(note: SharedString, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     div()
+        .id(COMMAND_NOTE_SELECTOR)
+        .role(gpui::Role::Alert)
+        .aria_label(note.clone())
         .debug_selector(|| COMMAND_NOTE_SELECTOR.to_owned())
         .mx(SURFACE_INSET)
         .px(BANNER_PADDING_X)
@@ -142,6 +145,7 @@ impl ChatView {
             .p_0()
             .rounded(BUTTON_RADIUS)
             .accessibility_label(DISMISS_LABEL)
+            .tooltip(DISMISS_LABEL)
             .child(
                 Icon::new(IconName::Close)
                     .with_size(DISMISS_ICON_SIZE)
@@ -181,13 +185,16 @@ impl ChatView {
         Some(banner(CHARACTER_DELETED, None, cx).child(h_flex().child(choose)))
     }
 
-    /// The banner about a condensing that failed, with Retry, disabled while a request or
-    /// condensing runs, and Details.
+    /// The banner about a condensing that failed, with Retry, disabled with the reason while
+    /// condensing cannot run, and Details.
     fn condense_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.condense_failure()?;
+        let waits = self.condense_blocked().map(|blocked| blocked.reason());
         let retry = banner_button(CONDENSE_RETRY_SELECTOR, RETRY_LABEL)
             .primary()
-            .disabled(!self.can_condense())
+            .disabled(waits.is_some())
+            // The toolkit gives a button its tooltip as its accessible description.
+            .when_some(waits, |button, reason| button.tooltip(reason))
             .on_click(cx.listener(|view, _, window, cx| view.retry_condensing(window, cx)));
         let details = banner_button(CONDENSE_DETAILS_SELECTOR, DETAILS_LABEL)
             .outline()

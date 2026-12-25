@@ -408,7 +408,7 @@ async fn a_kept_file_the_tokenizer_cannot_count_stays_and_the_edit_branches_unde
 }
 
 /// The thumbnail of the kept `notes.md` while it has no count.
-const UNCOUNTED_NOTES: &str = "notes.md, 10 B, tokens not counted";
+const UNCOUNTED_NOTES: &str = "notes.md, 10 B";
 
 #[gpui::test]
 async fn with_attachments_turned_off_an_edit_keeps_its_files_and_branches_under_them(

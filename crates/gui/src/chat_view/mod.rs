@@ -53,6 +53,7 @@ pub use self::attachment_viewer::{
 pub use self::code_blocks::CODE_BLOCK_GONE;
 use self::code_blocks::{Copied, CopyFeedback};
 use self::composer_edit::ComposerEdit;
+use self::composer_rooms::ComposerRooms;
 use self::condensing::ActiveCondensing;
 use self::drawer::{Beneath, MacroList};
 pub use self::drawer::{Drawer, NEW_MACRO_LABEL, Unlisted};
@@ -100,6 +101,7 @@ mod attachment_viewer;
 mod code_blocks;
 mod composer;
 mod composer_edit;
+mod composer_rooms;
 mod condensing;
 mod dock;
 mod drawer;
@@ -738,7 +740,8 @@ struct Running {
     request: Request,
     /// The messages shown before the request changed them, shown again if it is refused.
     before: Vec<ChatMessage>,
-    /// When the request was made, which the line over the composer counts from.
+    /// What the line over the composer counts from: when the request was made, and in a group when
+    /// the current speaker started or the choosing of the next one did.
     started_at: Instant,
     /// Whether what it posts is stored, after which it is no longer refused.
     posted: bool,
@@ -848,6 +851,9 @@ struct Open {
     /// What a slash command, or an action that cannot be done yet, wants to tell the user, shown
     /// floating over the composer until they type or send.
     note: Option<Note>,
+    /// Why Enter last did nothing, while the hint under the composer reads it and so says it in
+    /// place of a note.
+    refused: Option<SharedString>,
     /// Whether the "Who speaks next?" banner is shown.
     asking_who_speaks: bool,
     /// The room the list keeps at its end for that banner, as high as it was last drawn. It
@@ -978,10 +984,7 @@ pub struct ChatView {
     paste_row_focus: FocusHandle,
     /// The files attached to the draft, which a send stores ahead of its text.
     attachments: PendingAttachments,
-    /// The place of the files on the start screen, which scroll there.
-    files_scroll: ScrollHandle,
-    /// The file last scrolled into view, so that it is done once as it gets the focus.
-    revealed_file: Option<FocusHandle>,
+    rooms: ComposerRooms,
     /// The settings' `[files]`, as last read: whether attaching is on, and the per-message cap.
     files: FilesConfig,
     _subscriptions: Vec<Subscription>,
@@ -1066,8 +1069,7 @@ impl ChatView {
             paste_focus: cx.focus_handle().tab_stop(true),
             paste_row_focus: cx.focus_handle(),
             attachments: PendingAttachments::default(),
-            files_scroll: ScrollHandle::new(),
-            revealed_file: None,
+            rooms: ComposerRooms::default(),
             files: FilesConfig::default(),
             _subscriptions: vec![subscription, changed, chips_changed],
         }

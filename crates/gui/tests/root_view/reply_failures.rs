@@ -30,8 +30,6 @@ use crate::message_edits::{edit_row, two_chats};
 use crate::message_search::jump_to_first_hit;
 use crate::support::*;
 
-const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
-
 const SERVER_ERROR: &str =
     "data: {\"error\":{\"code\":500,\"message\":\"Model disconnected\"}}\n\n";
 

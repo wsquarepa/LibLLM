@@ -16,8 +16,8 @@ use adamantine_gui::chat_view::{
     ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR, ATTACHMENT_VIEWER_SUMMARY_SELECTOR,
     ATTACHMENT_VIEWER_TEXT_SELECTOR, AttachedFile, COMPOSER_CARD_SELECTOR, DROP_TO_ATTACH_SELECTOR,
     MESSAGE_LIST_SELECTOR, PASTE_AS_TEXT_SELECTOR, PASTE_ATTACH_SELECTOR, RETRY_SELECTOR,
-    STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector, thumbnail_selector,
-    timestamp_selector,
+    SEND_SELECTOR, STOP_SELECTOR, attachment_chip_selector, author_selector, body_selector,
+    thumbnail_selector, timestamp_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::copy_feedback::COPIED_SELECTOR;
@@ -2276,4 +2276,110 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
         .filter(|prompt| prompt.starts_with(FILE_REQUEST_START))
         .count();
     assert_eq!(file_requests, 1);
+}
+
+#[gpui::test]
+async fn a_long_name_is_cut_and_the_token_count_beside_it_never_is(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    resize(&mut visual, NARROWEST);
+    let name = format!("{}.md", "very-long-name-".repeat(8));
+    let (_files, paths) = files_on_disk(&[(&name, "zebra"), ("a.md", "zebra")]);
+
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| {
+        thumbnails(&view, visual)
+            == [
+                format!("{name}, 5 B, 8 tokens"),
+                "a.md, 5 B, 8 tokens".to_owned(),
+            ]
+    });
+    draw_again(&mut visual);
+
+    let chip = bounds_of(&mut visual, "chat-attachment-0");
+    let count = bounds_of(&mut visual, "chat-attachment-0-count");
+    let short = bounds_of(&mut visual, "chat-attachment-1-count");
+    assert_eq!(count.size, short.size);
+    assert!(
+        count.left() > chip.left() && count.right() <= chip.right(),
+        "{count:?} {chip:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_refused_files_line_goes_when_its_dismiss_button_is_pressed(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+    let (dir, paths) = files_on_disk(&[("one.bin", ""), ("two.bin", "")]);
+    for path in &paths {
+        std::fs::write(path, [0xff, 0xfe, 0x00]).expect("binary file is written");
+    }
+    type_message(&mut visual, "Keep me");
+    attach(&mut visual, &paths);
+    wait_until(&mut visual, |visual| refusals(&view, visual).len() == 2);
+    draw_again(&mut visual);
+    let second = refusals(&view, &visual)[1].clone();
+    let card = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    let dismissals = spoken(&mut visual, "Button")
+        .into_iter()
+        .filter(|(name, _)| name == "Dismiss")
+        .count();
+    assert_eq!(dismissals, 2);
+
+    click(&mut visual, "chat-attach-refusal-dismiss-0");
+
+    assert_eq!(refusals(&view, &visual), [second]);
+    let shorter = bounds_of(&mut visual, COMPOSER_CARD_SELECTOR);
+    assert!(
+        shorter.size.height < card.size.height,
+        "{shorter:?} {card:?}"
+    );
+    assert_eq!(composer_text(&view, &visual), "Keep me");
+    drop(dir);
+}
+
+#[gpui::test]
+async fn many_files_scroll_inside_the_card_which_keeps_send_in_the_window(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    for window in [NARROWEST, WIDE] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[]);
+        resize(&mut visual, window);
+        let names: Vec<String> = (0..30).map(|number| format!("file-{number}.md")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+        let (_files, mut paths) = files_on_disk(&files);
+        let (_binary, binary) = files_on_disk(&[("last.bin", "")]);
+        std::fs::write(&binary[0], [0xff, 0xfe, 0x00]).expect("binary file is written");
+        paths.extend(binary);
+
+        attach(&mut visual, &paths);
+        wait_until(&mut visual, |visual| {
+            thumbnails(&view, visual).len() == 30 && refusals(&view, visual).len() == 1
+        });
+        settle_stored_work(&mut visual);
+        draw_again(&mut visual);
+
+        let files = bounds_of(&mut visual, "composer-files");
+        assert!(files.size.height <= px(130.), "{window:?} {files:?}");
+        let send = bounds_of(&mut visual, SEND_SELECTOR);
+        assert!(send.bottom() <= px(window.1), "{window:?} {send:?}");
+        let refusal = bounds_of(&mut visual, ATTACH_REFUSAL_SELECTOR);
+        assert!(
+            refusal.top() >= files.top() && refusal.bottom() <= files.bottom(),
+            "{window:?} the new refusal is in view: {refusal:?} {files:?}"
+        );
+
+        focus_composer(&mut visual);
+        press(&mut visual, "tab");
+        draw_again(&mut visual);
+        draw_again(&mut visual);
+        assert!(thumbnail_focused(&view, &mut visual, 0), "{window:?}");
+        let first = bounds_of(&mut visual, "chat-attachment-0");
+        assert!(
+            first.top() >= files.top() && first.bottom() <= files.bottom(),
+            "{window:?} the focused file is in view: {first:?} {files:?}"
+        );
+    }
 }

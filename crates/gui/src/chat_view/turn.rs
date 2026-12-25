@@ -163,6 +163,7 @@ impl ChatView {
         if let Some(shown) = self.open.session.as_mut() {
             shown.authors.add_speaker(speaker.clone(), name);
         }
+        self.restart_speaker_clock(cx);
         if let Some(draft) = self.open.turn.streaming_draft() {
             // A continued reply streams after its stored text.
             *draft = Draft {
@@ -172,6 +173,16 @@ impl ChatView {
             };
         }
         cx.notify();
+    }
+
+    /// In a group, counts the line over the composer from now: each speaker, and the choosing of
+    /// the next one, has its own wait.
+    fn restart_speaker_clock(&mut self, cx: &App) {
+        if self.answerer() == Answerer::Cast
+            && let Some(running) = self.open.turn.running_mut()
+        {
+            running.started_at = cx.background_executor().now();
+        }
     }
 
     /// The member the reply on screen is by, in a group.
@@ -189,6 +200,7 @@ impl ChatView {
         let Some(draft) = running.draft.take() else {
             return;
         };
+        self.restart_speaker_clock(cx);
         self.look_mut(node_id).reasoning_open = draft.reasoning_open;
         let reply = draft.show(self.open.session.as_ref(), &self.display);
         let thought_seconds = match draft.thought {

@@ -8,15 +8,18 @@ use adamantine_core::character::CharacterId;
 use adamantine_core::group_chat::ChatMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Div, InteractiveElement as _, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Context, Div, InteractiveElement as _, ParentElement as _, Pixels, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::ChatView;
-use super::dock::{BANNER_GAP, banner_button, banner_with_icon, floating_banner};
+use super::dock::{
+    BANNER_GAP, BANNER_PADDING_BOTTOM, BANNER_PADDING_TOP, BUTTON_HEIGHT, TITLE_LINE_HEIGHT,
+    banner_button, banner_with_icon, floating_banner,
+};
 
 /// Names the live region that holds the "Who speaks next?" banner, which announces it.
 pub const WHO_SPEAKS_NEXT_STATUS_SELECTOR: &str = "who-speaks-next-status";
@@ -25,6 +28,8 @@ pub const NEXT_ROUND_SELECTOR: &str = "who-speaks-next-next";
 
 const TITLE: &str = "Who speaks next?";
 const NEXT_LABEL: &str = "Next";
+const CHOICES_ID: &str = "chat-who-speaks-choices";
+const BANNER_BORDER: Pixels = px(1.);
 
 /// Names the banner's button of the cast member at `index` in the cast.
 pub fn speaker_choice_selector(index: usize) -> String {
@@ -121,9 +126,18 @@ impl ChatView {
     /// The banner in a live region, so that its appearing is announced. While no reply can be asked
     /// for it stays, so the choice is still seen to be pending, but its buttons are disabled and say
     /// why.
-    pub(super) fn who_speaks_next_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn who_speaks_next_banner(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let announcement = self.who_speaks_next_announcement()?;
         let choices = self.who_speaks_next()?;
+        let buttons =
+            self.open.session.as_ref()?.authors.cast_members().len() + usize::from(choices.next);
+        self.rooms
+            .choice_focus
+            .resize_with(buttons, || cx.focus_handle().tab_stop(true));
+        let focus = self.rooms.choice_focus.clone();
         let shown = self.open.session.as_ref()?;
         let blocked = self.holds_request(cx).map(|blocked| blocked.reason());
         let available = |button: Button| {
@@ -142,6 +156,7 @@ impl ChatView {
                     speaker_choice_selector(index),
                     name.to_owned(),
                 ))
+                .track_focus(&focus[index])
                 .outline()
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.force_turn(speaker.clone(), window, cx);
@@ -150,21 +165,31 @@ impl ChatView {
             .collect::<Vec<_>>();
         let next = choices.next.then(|| {
             available(banner_button(NEXT_ROUND_SELECTOR, NEXT_LABEL))
+                .track_focus(&focus[buttons - 1])
                 .primary()
                 .on_click(cx.listener(|view, _, window, cx| view.next_round(window, cx)))
         });
         let icon_colour = cx.theme().muted_foreground;
         let banner = banner_with_icon(IconName::Users, icon_colour, TITLE, None, cx);
-        let banner = floating_banner(banner, cx).child(
-            h_flex()
-                .flex_wrap()
-                .gap(BANNER_GAP)
-                .children(members)
-                .children(next),
+        let names = h_flex()
+            .on_children_prepainted(self.reveal_focused(focus, self.rooms.choices.clone(), cx))
+            .flex_wrap()
+            .gap(BANNER_GAP)
+            .children(members)
+            .children(next);
+        // In a low pane the names scroll, under a title that stays.
+        let banner = floating_banner(banner, cx).min_h_0().child(
+            div()
+                .id(CHOICES_ID)
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.rooms.choices)
+                .child(names),
         );
         let (view, room) = (cx.entity(), self.open.who_speaks_room);
         Some(
             v_flex()
+                .min_h(who_speaks_least_height())
                 .on_children_prepainted(move |drawn, window, cx| {
                     if let Some(height) = drawn.first().map(|banner| banner.size.height)
                         && height != room
@@ -185,6 +210,16 @@ impl ChatView {
                 .child(banner),
         )
     }
+}
+
+/// The height of the banner with one row of names, under which it is not squeezed.
+pub(super) fn who_speaks_least_height() -> Pixels {
+    BANNER_BORDER
+        + BANNER_PADDING_TOP
+        + TITLE_LINE_HEIGHT
+        + BANNER_GAP
+        + BUTTON_HEIGHT
+        + BANNER_PADDING_BOTTOM
 }
 
 #[cfg(test)]

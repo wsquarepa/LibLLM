@@ -20,7 +20,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{body_partial_json, body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
@@ -669,6 +669,52 @@ async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestA
         .count();
     assert_eq!(replies, 2, "the stopped send stores no reply");
     assert_eq!(stored_summaries(&id).len(), 1);
+}
+
+#[gpui::test]
+async fn the_condensing_retry_says_why_it_waits(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = start_mock_backend(&runtime);
+    summaries(
+        &runtime,
+        &server,
+        ResponseTemplate::new(500).set_body_string("summarizer down"),
+        None,
+    );
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_partial_json(json!({ "stream": true })))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(600)))
+            .mount(&server),
+    );
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (first, second) = (long("one"), long("two"));
+    let (third, fourth) = (long("three"), long("four"));
+    let (view, mut visual, _) = open_chat_configured(
+        cx,
+        condensing(),
+        &mock_backend_url(&server),
+        &[
+            (Role::User, &first),
+            (Role::Assistant, &second),
+            (Role::User, &third),
+            (Role::Assistant, &fourth),
+        ],
+    );
+
+    send(&mut visual, "Go on");
+    wait_until(&mut visual, |visual| {
+        condense_failure(&view, visual).is_some()
+    });
+
+    let waits = "Wait for the reply, or press Esc to stop it.";
+    let retry = ("Retry".to_owned(), waits.to_owned());
+    let buttons = spoken(&mut visual, "Button");
+    assert!(buttons.contains(&retry), "{buttons:?}");
+    keys(&mut visual, "escape");
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

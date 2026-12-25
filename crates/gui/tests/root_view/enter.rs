@@ -6,8 +6,9 @@ use adamantine_core::group_chat::ChatMode;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, OPEN_COMMAND_DRAWER_KEYS};
 use adamantine_gui::chat_view::{
-    COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR, SEND_HINT_SELECTOR,
-    SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector, retry_row_selector,
+    COMMAND_NOTE_SELECTOR, COMPOSER_CARD_SELECTOR, CONTEXT_STRIP_SELECTOR, MESSAGE_LIST_SELECTOR,
+    SEND_HINT_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, edit_selector, previous_selector,
+    retry_row_selector,
 };
 use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -199,7 +200,9 @@ async fn while_a_reply_streams_and_is_stored_enter_keeps_the_text_and_says_what_
     visual.update(|window, cx| {
         window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("enter parses"), cx);
     });
-    assert_eq!(chat_note(&view, &visual).as_deref(), Some(STORING));
+    // The reply is stored as soon as the app is let run, so the alert cannot be read here.
+    assert_eq!(chat_note(&view, &visual), None);
+    assert_eq!(send_hint(&view, &visual), STORING);
     wait_for_idle_chat(&view, &mut visual);
 
     assert_eq!(composer_text(&view, &visual), "And then?");
@@ -362,19 +365,19 @@ async fn a_new_group_names_who_likely_replies_next_unless_it_is_a_draw(cx: &mut 
             ChatMode::ActionValue,
             ada_first,
             "Hello",
-            "Enter to send \u{b7} likely next: Ada Lovelace",
+            "Enter to send, next is likely Ada Lovelace",
         ),
         (
             ChatMode::ActionValue,
             tied,
             "Hello",
-            "Enter to send \u{b7} next speaker picked at random",
+            "Enter to send, next speaker picked at random",
         ),
         (
             ChatMode::WeightedRandom,
             tied,
             "Hello",
-            "Enter to send \u{b7} next speaker picked at random",
+            "Enter to send, next speaker picked at random",
         ),
         (
             ChatMode::Directed,
@@ -399,7 +402,7 @@ async fn a_new_group_names_who_likely_replies_next_unless_it_is_a_draw(cx: &mut 
             press_enter(&mut visual);
             assert_eq!(
                 send_hint(&view, &visual),
-                "Enter to send \u{b7} next: Bob Builder"
+                "Enter to send, next is Bob Builder"
             );
         }
     }
@@ -518,4 +521,55 @@ async fn enter_says_to_wait_while_a_chat_is_opened(cx: &mut TestAppContext) {
     wait_until(&mut visual, |visual| {
         shown_texts(&view, visual).first().map(String::as_str) == Some("Hello")
     });
+}
+
+/// The line under the composer says why Enter does nothing, so a card over the composer would say
+/// it twice.
+#[gpui::test]
+async fn a_refusal_the_hint_already_says_announces_the_hint_and_opens_no_card(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(cx, NOWHERE, &[]);
+
+    submit(&mut visual, "/next");
+
+    let said = "/next works only in a group chat.";
+    assert_eq!(rendered(&mut visual, COMMAND_NOTE_SELECTOR), None);
+    assert_eq!(
+        spoken(&mut visual, "Alert"),
+        [(said.to_owned(), String::new())]
+    );
+
+    type_message(&mut visual, "x");
+    assert_eq!(spoken(&mut visual, "Alert"), []);
+
+    // A reason that the line does not give still has its card, which is announced too.
+    type_anew(&mut visual, "");
+    press_enter(&mut visual);
+    assert!(rendered(&mut visual, COMMAND_NOTE_SELECTOR).is_some());
+    assert_eq!(
+        spoken(&mut visual, "Alert"),
+        [(EMPTY.to_owned(), String::new())]
+    );
+}
+
+#[gpui::test]
+async fn a_deleted_character_is_explained_by_the_banner_and_the_hint_alone(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) =
+        startup_with_deleted_character(&[(Role::User, "Hello"), (Role::Assistant, "Hi")], None);
+    let (view, mut visual) = open_chatting(cx, NOWHERE, startup);
+    let reason = "Choose a character: this session's was deleted.";
+    assert_eq!(send_hint(&view, &visual), reason);
+
+    submit(&mut visual, "Hello again");
+
+    assert_eq!(rendered(&mut visual, COMMAND_NOTE_SELECTOR), None);
+    assert_eq!(
+        spoken(&mut visual, "Alert"),
+        [(reason.to_owned(), String::new())]
+    );
 }

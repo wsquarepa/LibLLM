@@ -360,17 +360,12 @@ async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_ent
 ) {
     cx.executor().allow_parking();
     for (place, edited, other, hint) in [
-        (
-            Place::Row,
-            3,
-            2,
-            "Enter to save the edit \u{b7} Esc to cancel",
-        ),
+        (Place::Row, 3, 2, "Enter to save the edit, Esc to cancel"),
         (
             Place::Composer,
             2,
             3,
-            "Enter to send the edit \u{b7} Esc to cancel",
+            "Enter to send the edit, Esc to cancel",
         ),
     ] {
         let _data_dir = isolated_data_dir();

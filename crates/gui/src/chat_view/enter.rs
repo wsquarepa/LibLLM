@@ -270,7 +270,7 @@ impl ChatView {
     ) {
         let does = match decided {
             Ok(does) => does,
-            Err(blocked) => return self.refuse(blocked, cx),
+            Err(blocked) => return self.refuse_enter(blocked, cx),
         };
         match does {
             Does::Send(body) => {
@@ -313,8 +313,21 @@ impl ChatView {
         }
     }
 
-    /// Says why nothing is done, for as long as that holds.
+    /// Says why Enter did nothing: on the hint under the composer when that reads the same, and
+    /// otherwise as [`Self::refuse`] does.
+    pub(super) fn refuse_enter(&mut self, blocked: Blocked, cx: &mut Context<Self>) {
+        let reason = blocked.reason();
+        if reason != self.send_hint(cx) {
+            return self.refuse(blocked, cx);
+        }
+        self.open.note = None;
+        self.open.refused = Some(reason);
+        cx.notify();
+    }
+
+    /// Says why nothing is done, on a note over the composer, for as long as that holds.
     pub(super) fn refuse(&mut self, blocked: Blocked, cx: &mut Context<Self>) {
+        self.open.refused = None;
         self.open.note = Some(Note {
             text: blocked.reason(),
             blocked: Some(blocked),
@@ -324,6 +337,7 @@ impl ChatView {
 
     /// Shows `message` floating over the composer as the answer to what the user did.
     pub fn show_note(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.open.refused = None;
         self.open.note = Some(Note {
             text: message.into(),
             blocked: None,
@@ -333,6 +347,10 @@ impl ChatView {
 
     /// Takes back a reason that no longer holds.
     pub(super) fn drop_stale_note(&mut self, cx: &App) {
+        let refused = self.open.refused.as_ref();
+        if refused.is_some_and(|reason| *reason != self.send_hint(cx)) {
+            self.open.refused = None;
+        }
         let Some(blocked) = self.open.note.as_ref().and_then(|it| it.blocked.as_ref()) else {
             return;
         };
@@ -360,7 +378,7 @@ impl ChatView {
         if editing.is_some_and(|it| it.state.focus_handle(cx).is_focused(window)) {
             return self
                 .edit_waits()
-                .unwrap_or_else(|| "Enter to save the edit \u{b7} Esc to cancel".into());
+                .unwrap_or_else(|| "Enter to save the edit, Esc to cancel".into());
         }
         self.send_hint(cx)
     }
@@ -398,7 +416,7 @@ impl ChatView {
             .filter(|shown| shown.speaker_mode.is_some());
         let mention = self.draft_mention(&self.composer.read(cx).value(), body, cx);
         if self.composer_edit.is_some() {
-            return "to send the edit \u{b7} Esc to cancel".to_owned();
+            return "to send the edit, Esc to cancel".to_owned();
         }
         let Some(group) = group else {
             let new_line = if self.send_with_enter {
@@ -406,7 +424,7 @@ impl ChatView {
             } else {
                 "Enter"
             };
-            return format!("to send \u{b7} {new_line} for a new line");
+            return format!("to send, {new_line} for a new line");
         };
         let cast = group.authors.cast_members();
         let name = |speaker: &CharacterId| {
@@ -414,11 +432,11 @@ impl ChatView {
             member.map_or("", |(_, name)| *name)
         };
         match (&mention, &group.next_speaker) {
-            (Some(mention), _) => format!("to send \u{b7} next: {}", name(&mention.speaker)),
+            (Some(mention), _) => format!("to send, next is {}", name(&mention.speaker)),
             (None, NextSpeaker::Likely(likely)) => {
-                format!("to send \u{b7} likely next: {}", name(likely))
+                format!("to send, next is likely {}", name(likely))
             }
-            (None, NextSpeaker::Drawn) => "to send \u{b7} next speaker picked at random".to_owned(),
+            (None, NextSpeaker::Drawn) => "to send, next speaker picked at random".to_owned(),
             (None, NextSpeaker::Nobody) => "to send, then choose who speaks".to_owned(),
         }
     }

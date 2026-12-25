@@ -7,12 +7,13 @@
 use adamantine_app::chat::ChatConnection;
 use adamantine_core::session::NodeId;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, Div, FocusHandle, InteractiveElement as _, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
+use super::composer::STATUS_HEIGHT;
 use super::pending_attachments::PendingAttachments;
 use super::unsent::Unsent;
 use super::{COMPOSER_EDIT_CANCEL_SELECTOR, COMPOSER_EDIT_SELECTOR, ChatView};
@@ -21,7 +22,7 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 const EDITING_LABEL: &str = "Editing message";
 const CANCEL_LABEL: &str = "Cancel";
 const LINE_PADDING_X: Pixels = px(6.);
-const LINE_PADDING_BOTTOM: Pixels = px(8.);
+const LINE_PADDING_BOTTOM: Pixels = px(4.);
 const LINE_GAP: Pixels = px(6.);
 
 /// A user message open in the composer, and the draft it set aside.
@@ -123,7 +124,7 @@ impl ChatView {
     }
 
     /// The line over the composer card while it holds an edit: what it is, and Cancel.
-    pub(super) fn composer_edit_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn composer_edit_line(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.composer_edit.as_ref()?;
         let theme = cx.theme();
         let cancel = Button::new(COMPOSER_EDIT_CANCEL_SELECTOR)
@@ -138,25 +139,27 @@ impl ChatView {
                 window.focus(&view.composer_focus(cx), cx);
             }));
         Some(
-            h_flex()
-                .id(COMPOSER_EDIT_SELECTOR)
-                .debug_selector(|| COMPOSER_EDIT_SELECTOR.to_owned())
-                .role(gpui::Role::Status)
-                .aria_label(EDITING_LABEL)
-                .px(LINE_PADDING_X)
-                .pb(LINE_PADDING_BOTTOM)
-                .gap(LINE_GAP)
-                .items_center()
-                .text_size(SECONDARY_SIZE)
-                .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(EDITING_LABEL))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .debug_selector(|| COMPOSER_EDIT_CANCEL_SELECTOR.to_owned())
-                        .child(cancel),
-                )
-                .into_any_element(),
+            div().child(
+                h_flex()
+                    .id(COMPOSER_EDIT_SELECTOR)
+                    .debug_selector(|| COMPOSER_EDIT_SELECTOR.to_owned())
+                    .role(gpui::Role::Status)
+                    .aria_label(EDITING_LABEL)
+                    .h(STATUS_HEIGHT)
+                    .px(LINE_PADDING_X)
+                    .pb(LINE_PADDING_BOTTOM)
+                    .gap(LINE_GAP)
+                    .items_center()
+                    .text_size(SECONDARY_SIZE)
+                    .text_color(theme.muted_foreground)
+                    .child(div().min_w_0().truncate().child(EDITING_LABEL))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .debug_selector(|| COMPOSER_EDIT_CANCEL_SELECTOR.to_owned())
+                            .child(cancel),
+                    ),
+            ),
         )
     }
 }

@@ -589,10 +589,10 @@ async fn during_an_edit_no_command_runs(cx: &mut TestAppContext) {
     for typed in ["/retry", "/macro", "/mac"] {
         select_all_and_clear(&mut visual);
         submit(&mut visual, typed);
-        assert_eq!(
-            chat_note(&view, &visual).as_deref(),
-            Some("Finish or cancel the edit to run a command."),
-            "{typed}"
+        assert_said_by_the_hint(
+            &view,
+            &mut visual,
+            "Finish or cancel the edit to run a command.",
         );
         assert_eq!(composer_text(&view, &visual), typed, "the text is kept");
     }

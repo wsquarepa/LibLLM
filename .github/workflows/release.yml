@@ -116,6 +116,11 @@ jobs:
             Write-Warning "Defender exclusion did not apply (Tamper Protection may be blocking)"
           }
 
+      # Without this, the C dependencies are built for the macOS version of the runner's SDK.
+      - name: Build C code for the macOS version Rust targets
+        if: runner.os == 'macOS'
+        run: rustc --print deployment-target --target ${{ matrix.target }} >> "$GITHUB_ENV"
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p adamantine-cli -p adamantine-gui
 

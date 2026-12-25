@@ -408,8 +408,8 @@ pub(crate) fn failure(
     Toast::reported(Level::Error, title, report).show(window, cx);
 }
 
-/// The toast for something Settings asked for that failed once Settings was closed. The next such
-/// failure takes its place, and [`super::settings::SettingsFailure`] says when it is withdrawn.
+/// The toast for all that Settings asked for and that failed once Settings was closed, as
+/// [`super::settings_failures::SettingsFailures`] tells it.
 pub(super) fn settings_failed(title: &'static str, report: impl Into<SharedString>) -> Toast {
     Toast::reported(Level::Error, title, report).id(SETTINGS_FAILED)
 }

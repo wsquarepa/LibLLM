@@ -13,7 +13,7 @@ use gpui::{Context, Entity, Task, Window};
 use uuid::Uuid;
 
 use super::backend::ModelStatus;
-use super::settings::SettingsFailure;
+use super::settings_failures::SettingsFailure;
 use super::work::Read;
 use super::{AppView, feedback};
 use crate::chat_view::TemplateBannerAction;
@@ -360,13 +360,8 @@ impl AppView {
                 }
                 Err(error) => {
                     tracing::error!(error = %error_chain(error.as_ref()), "app_view.template_forget");
-                    view.show_settings_error(
-                        SettingsFailure::Action,
-                        "Could not forget the dismissed templates",
-                        error_chain(error.as_ref()),
-                        window,
-                        cx,
-                    );
+                    let reason = error_chain(error.as_ref());
+                    view.settings_failed([SettingsFailure::TemplatesKept(reason)], window, cx);
                 }
             },
             cx,

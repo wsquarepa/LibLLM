@@ -17,8 +17,8 @@ use adamantine_core::preset::{
 };
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
-    ATTACH_FILES_KEYS, AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FEEDBACK_DETAILS_SELECTOR,
-    FeedbackText, OPEN_SETTINGS_KEYS,
+    ATTACH_FILES_KEYS, AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FEEDBACK_CLOSE_SELECTOR,
+    FEEDBACK_DETAILS_SELECTOR, FeedbackText, OPEN_SETTINGS_KEYS,
 };
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
@@ -35,14 +35,14 @@ use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUPS_ENABLED_SELECTOR, BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR,
     CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR, ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR,
     DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
-    FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR, RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row,
-    SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    Section, TEST_CONNECTION_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
-    chat_width_option_selector, default_persona_option_selector, number_selector,
-    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
-    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
-    settings_row_selector, settings_status_details_selector, settings_status_selector,
-    theme_option_selector,
+    FILES_ENABLED_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field, NAV_SELECTOR,
+    RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR,
+    SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
+    THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector,
+    default_persona_option_selector, number_selector, option_title_selector, preset_edit_selector,
+    preset_option_selector, preset_select_selector, prompt_expand_selector, prompt_reset_selector,
+    prompt_selector, section_selector, settings_row_selector, settings_status_details_selector,
+    settings_status_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -3509,6 +3509,120 @@ async fn a_change_saved_right_after_a_refused_one_leaves_the_toast_about_that(
     assert!(saved_config().tls_skip_verify);
     let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
     assert!(report.starts_with("API URL must "), "{report}");
+}
+
+/// Saves `change` as a dialog other than Settings would, and lets a toast that is over fade.
+fn save_with_settings_closed(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    change: SettingChange,
+) {
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| view.change_setting(change, window, cx));
+    });
+    settle_stored_work(visual);
+    advance_feedback_clock(visual, Duration::from_secs(1));
+}
+
+fn keep_all_days(days: &str) -> SettingChange {
+    SettingChange::Number(NumberSetting::KeepAllDays, days.to_owned())
+}
+
+#[gpui::test]
+async fn the_toast_names_every_setting_not_saved_until_each_is_saved(cx: &mut TestAppContext) {
+    let shown = capture_feedback(cx);
+    for at_once in [true, false] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+        if at_once {
+            open_settings_at(&mut visual, Section::Connection);
+            let held = HeldConfigWrite::new();
+            type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+            click_unsettled(&mut visual, section_selector(Section::DataSecurity));
+            let days = number_selector(NumberSetting::KeepAllDays);
+            type_unsettled(&mut visual, days, "many");
+            press_unsettled(&mut visual, "escape");
+            assert!(held.release());
+            settle_stored_work(&mut visual);
+        } else {
+            let url = SettingChange::ApiUrl("localhost 8080".to_owned());
+            for refused in [url, keep_all_days("many")] {
+                save_with_settings_closed(&view, &mut visual, refused);
+            }
+        }
+
+        let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
+        let lines: Vec<_> = report.lines().collect();
+        assert_eq!(lines.len(), 2, "{report}");
+        assert!(lines[0].starts_with("API URL must start "), "{report}");
+        assert!(lines[1].starts_with("Keep all (days) must be "), "{report}");
+
+        save_with_settings_closed(&view, &mut visual, keep_all_days("7"));
+        let report = report_of_the_toast(&mut visual, &shown, "Setting not saved");
+        assert!(report.starts_with("API URL must start "), "{report}");
+        assert!(!report.contains("Keep all (days)"), "{report}");
+
+        let url = SettingChange::ApiUrl("http://localhost:8080".to_owned());
+        save_with_settings_closed(&view, &mut visual, url);
+        assert_eq!(toast_count(&mut visual), 0);
+    }
+}
+
+#[gpui::test]
+async fn a_toast_closed_by_hand_stays_closed_while_a_setting_it_named_is_saved(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let url = SettingChange::ApiUrl("localhost 8080".to_owned());
+    for refused in [url, keep_all_days("many")] {
+        save_with_settings_closed(&view, &mut visual, refused);
+    }
+    click(&mut visual, FEEDBACK_CLOSE_SELECTOR);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
+
+    save_with_settings_closed(&view, &mut visual, keep_all_days("7"));
+
+    assert_eq!(toast_count(&mut visual), 0);
+}
+
+#[gpui::test]
+async fn templates_not_forgotten_leave_a_setting_not_saved_in_the_toast(cx: &mut TestAppContext) {
+    const TITLE: &str = "Could not forget the dismissed templates";
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let db = stored_database();
+    db.record_template_dismissal("a template")
+        .expect("dismissed");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_forget BEFORE DELETE ON dismissed_template_prompts
+         BEGIN SELECT RAISE(ABORT, 'refused by test'); END;",
+    )
+    .expect("the trigger is created");
+    open_settings_at(&mut visual, Section::Connection);
+    let held = HeldConfigWrite::new();
+    type_unsettled(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    click_unsettled(&mut visual, section_selector(Section::Generation));
+    scroll_settings_to(&mut visual, FORGET_DISMISSED_TEMPLATES_SELECTOR);
+    click_unsettled(&mut visual, FORGET_DISMISSED_TEMPLATES_SELECTOR);
+    press_unsettled(&mut visual, "escape");
+    assert!(held.release());
+    settle_stored_work(&mut visual);
+
+    let report = report_of_the_toast(&mut visual, &shown, TITLE);
+    assert!(report.contains("refused by test"), "{report}");
+    assert!(
+        report.contains("\n\nNot saved: API URL must start "),
+        "{report}"
+    );
+
+    let url = SettingChange::ApiUrl("http://localhost:8080".to_owned());
+    save_with_settings_closed(&view, &mut visual, url);
+    let report = report_of_the_toast(&mut visual, &shown, TITLE);
+    assert!(report.contains("refused by test"), "{report}");
+    assert!(!report.contains("API URL"), "{report}");
 }
 
 #[gpui::test]

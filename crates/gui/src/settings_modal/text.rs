@@ -192,7 +192,7 @@ impl Refusal {
     pub(super) fn of_failed_write(setting: TextSetting, error: &anyhow::Error) -> Self {
         let reason = write_failure_text(error);
         Self {
-            full: unsaved_report(&[setting.name()], error).into(),
+            full: unsaved_report(&unsaved_settings(&[setting.name()], error)).into(),
             in_row: format!("Not saved: {reason}").into(),
             spoken: format!("{} is not saved: {reason}", setting.row().title()).into(),
             worth_retrying: true,
@@ -211,16 +211,61 @@ pub(crate) fn write_failure_text(error: &anyhow::Error) -> String {
     }
 }
 
-/// [`write_failure_text`] for where the settings asked for are not on screen: it names each of
-/// `asked` also when the failure is of the whole write.
-pub(crate) fn unsaved_report(asked: &[&'static str], error: &anyhow::Error) -> String {
+/// A setting that a write left unsaved, and why. It holds what was typed where the refusal quotes
+/// that, so it has no `Debug`.
+pub(crate) struct UnsavedSetting {
+    pub(crate) name: &'static str,
+    why: Unsaved,
+}
+
+enum Unsaved {
+    /// Refused, with [`refusal_text`], which names the setting.
+    Refused(String),
+    /// The whole write failed for this reason, which names no setting.
+    WriteFailed(String),
+}
+
+/// What a write of the settings called `asked` that failed with `error` left unsaved.
+pub(crate) fn unsaved_settings(
+    asked: &[&'static str],
+    error: &anyhow::Error,
+) -> Vec<UnsavedSetting> {
     match error.downcast_ref() {
-        Some(SettingsWriteError::Refused(_)) => write_failure_text(error),
-        Some(SettingsWriteError::Config(_)) | None => {
-            let names: Vec<_> = asked.iter().map(|name| setting_title(name)).collect();
-            format!("{}: {}", names.join(", "), write_failure_text(error))
-        }
+        Some(SettingsWriteError::Refused(refusals)) => refusals
+            .iter()
+            .map(|refusal| UnsavedSetting {
+                name: refusal.field(),
+                why: Unsaved::Refused(refusal_text(refusal)),
+            })
+            .collect(),
+        Some(SettingsWriteError::Config(_)) | None => asked
+            .iter()
+            .map(|name| UnsavedSetting {
+                name,
+                why: Unsaved::WriteFailed(write_failure_text(error)),
+            })
+            .collect(),
     }
+}
+
+/// A line for each of `settings` that names it by its title and says why it is not saved. Those
+/// next to each other that failed for the same reason share one.
+pub(crate) fn unsaved_report<'a>(settings: impl IntoIterator<Item = &'a UnsavedSetting>) -> String {
+    let settings: Vec<_> = settings.into_iter().collect();
+    let shares_a_line = |one: &&UnsavedSetting, next: &&UnsavedSetting| {
+        matches!(
+            (&one.why, &next.why),
+            (Unsaved::WriteFailed(one), Unsaved::WriteFailed(next)) if one == next
+        )
+    };
+    let lines = settings.chunk_by(shares_a_line).map(|alike| {
+        let titles: Vec<_> = alike.iter().map(|one| setting_title(one.name)).collect();
+        match &alike[0].why {
+            Unsaved::Refused(text) => text.clone(),
+            Unsaved::WriteFailed(reason) => format!("{}: {reason}", titles.join(", ")),
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Whether a write that failed with `error` left the setting called `name`, which it was to change,
@@ -250,25 +295,14 @@ pub(crate) fn blocking_text(error: &anyhow::Error, row: Row) -> Option<String> {
     }
 }
 
-/// What a write of the settings called `asked` that failed with `error` left unsaved besides what
-/// [`blocking_text`] says of it for `row`, or `None` when that says it all.
-pub(crate) fn also_unsaved(
-    asked: &[&'static str],
-    error: &anyhow::Error,
-    row: Row,
-) -> Option<String> {
-    let texts: Vec<_> = match error.downcast_ref() {
-        Some(SettingsWriteError::Refused(refusals)) => refusals
-            .iter()
-            .filter(|refusal| !row.reads(refusal.field()))
-            .map(refusal_text)
-            .collect(),
-        Some(SettingsWriteError::Config(_)) | None => {
-            let titles = asked.iter().map(|name| setting_title(name).to_owned());
-            titles.collect()
-        }
+/// Whether a write that failed with `error` left the setting called `name` unsaved and so keeps the
+/// action of `row` from starting, as [`blocking_text`] says.
+pub(crate) fn blocks(name: &str, error: &anyhow::Error, row: Row) -> bool {
+    let reads = match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(_)) => row.reads(name),
+        Some(SettingsWriteError::Config(_)) | None => true,
     };
-    (!texts.is_empty()).then(|| texts.join("; "))
+    reads && left_unsaved(name, error)
 }
 
 /// The input of a text setting.

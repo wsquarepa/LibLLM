@@ -69,7 +69,8 @@ pub(crate) use self::rows::RowStatus;
 use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
 pub(crate) use self::text::{
-    also_unsaved, blocking_text, left_unsaved, setting_title, unsaved_report,
+    UnsavedSetting, blocking_text, blocks, left_unsaved, setting_title, unsaved_report,
+    unsaved_settings,
 };
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;

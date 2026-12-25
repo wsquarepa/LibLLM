@@ -11,33 +11,20 @@ use adamantine_protocol::client::ApiClient;
 use adamantine_storage::db::Database;
 use anyhow::anyhow;
 use gpui::{App, AppContext as _, Context, Entity, Window};
+use gpui_component::WindowExt as _;
 
 use super::modals::{Modal, Newcomer};
+use super::settings_failures::{SettingsFailure, SettingsFailures};
 use super::work::{DATABASE_CLOSED, EveryTime, Read};
 use super::{AppView, Screen, feedback};
 use crate::chat_view::ChatView;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
 use crate::settings_modal::{
-    About, Row, Section, SettingsEvent, SettingsModal, also_unsaved, blocking_text, left_unsaved,
-    unsaved_report,
+    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, blocks, left_unsaved,
+    unsaved_settings,
 };
 use crate::{theme, tokio_bridge};
-
-const SETTING_NOT_SAVED: &str = "Setting not saved";
-const SETTINGS_NOT_READ: &str = "Could not read the settings";
-const NOT_STARTED: &str = "Not started";
-
-/// What the toast of [`feedback::settings_failed`] is about, which says when it is out of date.
-/// Opening Settings withdraws it in any case.
-pub(super) enum SettingsFailure {
-    /// The settings called this were not saved. It goes once each of them is.
-    Unsaved(Vec<&'static str>),
-    /// `config.toml` could not be read. It goes once the file is read.
-    Unreadable,
-    /// Something else that Settings asked for, which only Settings can ask for again.
-    Action,
-}
 
 /// Takes from `config` how the composer sends, whether files can be attached, how wide the
 /// messages are and whether reasoning starts expanded. The next prompt is shaped by the file as
@@ -183,8 +170,7 @@ impl AppView {
                     self.settings_load_error = Some(message);
                     self.connect_chat(cx);
                 } else {
-                    let failure = SettingsFailure::Unreadable;
-                    self.show_settings_error(failure, SETTINGS_NOT_READ, message, window, cx);
+                    self.settings_failed([SettingsFailure::Unreadable(message)], window, cx);
                 }
             }
         }
@@ -283,58 +269,50 @@ impl AppView {
         });
     }
 
-    /// Says `message` in the open Settings, or once Settings is closed in the toast about
-    /// `failure`, under `title`.
-    pub(super) fn show_settings_error(
+    /// Says what `failures` are in the open Settings, or once Settings is closed in the toast about
+    /// everything that failed since.
+    pub(super) fn settings_failed(
         &mut self,
-        failure: SettingsFailure,
-        title: &'static str,
-        message: String,
+        failures: impl IntoIterator<Item = SettingsFailure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.settings_modal() {
-            Some(modal) => modal.update(cx, |modal, cx| modal.fail(message, cx)),
-            None => self.raise_settings_failure(failure, title, message, window, cx),
+        let Some(modal) = self.settings_modal() else {
+            self.settings_failures.add(failures);
+            self.show_settings_failures(window, cx);
+            return;
+        };
+        let mut told = SettingsFailures::default();
+        told.add(failures);
+        if let Some((_, report)) = told.told() {
+            modal.update(cx, |modal, cx| modal.fail(report, cx));
         }
     }
 
-    fn raise_settings_failure(
-        &mut self,
-        failure: SettingsFailure,
-        title: &'static str,
-        report: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.settings_failure = Some(failure);
+    /// Raises the toast about the settings failures that hold in place of the one shown, or
+    /// withdraws that when none does.
+    fn show_settings_failures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((title, report)) = self.settings_failures.told() else {
+            feedback::Toast::withdraw(feedback::SETTINGS_FAILED, window, cx);
+            return;
+        };
         feedback::settings_failed(title, report).show(window, cx);
+        self.settings_failures.toast = window.notifications(cx).last().map(Entity::downgrade);
     }
 
-    /// Withdraws the toast about a settings failure if that is over, now that `config.toml` was
-    /// read and holds the settings called `saved`.
+    /// Takes what is over out of the toast about the settings failures, now that `config.toml` was
+    /// read and holds the settings called `saved`. A toast the user closed stays closed.
     fn settings_saved(
         &mut self,
         saved: &[&'static str],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_over = match &mut self.settings_failure {
-            Some(SettingsFailure::Unsaved(names)) => {
-                names.retain(|name| !saved.contains(name));
-                names.is_empty()
-            }
-            Some(SettingsFailure::Unreadable) => true,
-            Some(SettingsFailure::Action) | None => false,
-        };
-        if is_over {
-            self.withdraw_settings_failure(window, cx);
+        let toast = self.settings_failures.toast.as_ref();
+        let is_shown = toast.is_some_and(|toast| toast.upgrade().is_some());
+        if self.settings_failures.settings_saved(saved) && is_shown {
+            self.show_settings_failures(window, cx);
         }
-    }
-
-    fn withdraw_settings_failure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_failure = None;
-        feedback::Toast::withdraw(feedback::SETTINGS_FAILED, window, cx);
     }
 
     /// Applies `change` to the window settings and saves them.
@@ -392,9 +370,12 @@ impl AppView {
         let asked = names(&changes);
         let Some(write) = self.settings_write(changes.clone(), cx) else {
             let error = anyhow!(DATABASE_CLOSED);
-            let report = unsaved_report(&asked, &error);
-            let failure = SettingsFailure::Unsaved(asked);
-            self.show_settings_error(failure, SETTING_NOT_SAVED, report, window, cx);
+            let unsaved = unsaved_settings(&asked, &error);
+            self.settings_failed(
+                unsaved.into_iter().map(SettingsFailure::Unsaved),
+                window,
+                cx,
+            );
             then(self, Err(error), window, cx);
             return;
         };
@@ -454,8 +435,9 @@ impl AppView {
         let unsaved = |name: &str| matches!(&outcome, Err(error) if left_unsaved(name, error));
         self.settings_answered(changes, unsaved, cx);
         let asked = names(changes);
-        let (left, saved): (Vec<_>, Vec<_>) = asked.iter().copied().partition(|name| unsaved(name));
         if is_read {
+            let saved = asked.iter().copied().filter(|name| !unsaved(name));
+            let saved: Vec<_> = saved.collect();
             self.settings_saved(&saved, window, cx);
         }
         if let Some(modal) = self.settings_modal() {
@@ -467,9 +449,8 @@ impl AppView {
         if let Err(error) = &outcome {
             tracing::warn!(error = %error_chain(error.as_ref()), "app_view.settings_write");
             if self.settings_modal().is_none() {
-                let report = unsaved_report(&asked, error);
-                let failure = SettingsFailure::Unsaved(left);
-                self.raise_settings_failure(failure, SETTING_NOT_SAVED, report, window, cx);
+                let left = unsaved_settings(&asked, error);
+                self.settings_failed(left.into_iter().map(SettingsFailure::Unsaved), window, cx);
             }
         }
         outcome
@@ -504,9 +485,8 @@ impl AppView {
                         }
                     }
                     Err(error) => {
-                        let message = error_chain(error.as_ref());
-                        let failure = SettingsFailure::Unreadable;
-                        view.show_settings_error(failure, SETTINGS_NOT_READ, message, window, cx);
+                        let reason = error_chain(error.as_ref());
+                        view.settings_failed([SettingsFailure::Unreadable(reason)], window, cx);
                     }
                 },
                 cx,
@@ -544,7 +524,8 @@ impl AppView {
         );
         let shown = Modal::Settings(modal.clone());
         self.open_modal(shown, &returns_focus, events, window, cx);
-        self.withdraw_settings_failure(window, cx);
+        self.settings_failures = SettingsFailures::default();
+        self.show_settings_failures(window, cx);
         window.focus(&modal.read(cx).search_focus(cx), cx);
         modal.update(cx, |modal, cx| modal.select_section(section, window, cx));
         self.publish_themes(&modal, window, cx);
@@ -632,8 +613,7 @@ impl AppView {
     /// committed its text by being left. Runs `then` once everything is written, along with every
     /// change asked for before. When the file cannot be written, or a setting that the action of
     /// `row` reads is refused, `then` does not run, and `row` says why: the field with the
-    /// reason may be in another section. A closed Settings leaves it to a toast, which takes the
-    /// place of the one about the write and so names what else was not saved.
+    /// reason may be in another section. A closed Settings leaves it to the toast.
     fn commit_typed_inputs(
         &mut self,
         row: Row,
@@ -661,17 +641,14 @@ impl AppView {
                 };
                 match view.settings_modal() {
                     Some(modal) => {
-                        let message = format!("{NOT_STARTED}: {reason}");
+                        let message = format!("Not started: {reason}");
                         modal.update(cx, |modal, cx| modal.refuse_action(row, message, cx));
                     }
                     None => {
-                        let mut report = format!("{}: {reason}", row.title());
-                        if let Some(others) = also_unsaved(&asked, &error, row) {
-                            report.push_str(&format!("\n\nNot saved: {others}"));
-                        }
-                        let left = asked.into_iter().filter(|name| left_unsaved(name, &error));
-                        let failure = SettingsFailure::Unsaved(left.collect());
-                        view.raise_settings_failure(failure, NOT_STARTED, report, window, cx);
+                        let needs = asked.into_iter().filter(|name| blocks(name, &error, row));
+                        let needs = needs.collect();
+                        let failure = SettingsFailure::NotStarted { row, needs };
+                        view.settings_failed([failure], window, cx);
                     }
                 }
             },

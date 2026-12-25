@@ -375,7 +375,7 @@ impl ChatView {
             Err(Blocked::Empty) => self.sending_hint("", cx),
             Err(blocked) => return blocked.hint(),
             Ok(Does::RunMacro(_)) => "to run the macro".into(),
-            Ok(Does::NewChat) => "to start a new session".into(),
+            Ok(Does::NewChat) => "to open the start screen".into(),
             Ok(Does::Retry) => "to retry the reply".into(),
             Ok(Does::Continue) => "to continue the reply".into(),
             Ok(Does::NextRound) => "to start a new round".into(),

@@ -23,7 +23,10 @@ async fn slash_clear_returns_to_the_start_screen_and_clears_the_composer(cx: &mu
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
-    submit(&mut visual, "/clear");
+    type_message(&mut visual, "/clear");
+    assert_eq!(send_hint(&view, &visual), "Enter to open the start screen");
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
 
     let stored = stored_sessions();
     assert_eq!(stored.len(), 1);

@@ -3,17 +3,22 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
+use adamantine_app::characters::picture_thumbnail;
 use adamantine_app::message_header::PortraitOf;
 use adamantine_core::character::CharacterId;
 use adamantine_core::persona::PersonaId;
 use adamantine_core::text::error_chain;
 use adamantine_storage::DbError;
 use gpui::{
-    Div, FontWeight, Image, ImageFormat, ObjectFit, ParentElement, Pixels, Rgba, Styled,
-    StyledImage, div, img, rgb,
+    App, Asset, Div, FontWeight, Image, ImageCacheError, ImageFormat, InteractiveElement as _,
+    IntoElement as _, ObjectFit, ParentElement, Pixels, RenderImage, Rgba, Styled, StyledImage,
+    Window, div, img, rgb,
 };
+use image::Frame;
 use uuid::Uuid;
 
+/// Names the initials that stand in for a picture.
+const MONOGRAM_SELECTOR: &str = "portrait-monogram";
 /// A portrait's height over its width: every portrait is 2:3.
 pub(crate) const PORTRAIT_ASPECT: f32 = 1.5;
 /// The initials' size over the portrait's width, for portraits drawn larger than the type scale.
@@ -65,6 +70,50 @@ impl From<PortraitOf<'_>> for PortraitId {
 /// PNG bytes as the image a portrait shows.
 pub(crate) fn shown_picture(png: Vec<u8>) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Png, png))
+}
+
+/// The width and height in pixels that a portrait's decoded picture covers: the widest portrait,
+/// 80 pixels, on a display scaled 3 times. Larger or denser ones would look soft.
+const THUMBNAIL_WIDTH: u32 = 240;
+const THUMBNAIL_HEIGHT: u32 = 360;
+
+/// A picture decoded in the background at the size portraits need, since gpui keeps every decoded
+/// picture until the app quits. A picture that cannot be decoded, or would take too much memory to
+/// decode, is logged once.
+pub enum Thumbnail {}
+
+impl Asset for Thumbnail {
+    type Source = Arc<Image>;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        picture: Self::Source,
+        _: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        decode_thumbnail(picture)
+    }
+}
+
+async fn decode_thumbnail(picture: Arc<Image>) -> Result<Arc<RenderImage>, ImageCacheError> {
+    let mut pixels = picture_thumbnail(picture.bytes(), THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
+        .inspect_err(|error| {
+            tracing::warn!(error = %error_chain(error), "portrait.picture_undecodable");
+        })
+        .map_err(anyhow::Error::from)?;
+    // gpui draws BGRA.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+}
+
+/// The picture shrunk to the size portraits need, or `None` while it is being decoded.
+pub(crate) fn thumbnail(
+    picture: &Arc<Image>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    window.use_asset::<Thumbnail>(picture, cx)
 }
 
 /// Shares live portrait images across views by the stored picture's content key.
@@ -131,11 +180,11 @@ impl MonogramText {
     }
 }
 
-/// Draws a 2:3 portrait at the requested width. Pictures use a centered cover crop, and missing
-/// pictures use initials and a background color derived from the display name.
+/// Draws a 2:3 portrait at the requested width. Pictures use a centered cover crop, and missing or
+/// undecodable pictures use initials and a background color derived from the display name.
 ///
 /// Construct the image once from the stored PNG bytes with [`Image::from_bytes`] and reuse its
-/// shared handle across renders so GPUI can reuse the decoded asset.
+/// shared handle across renders so GPUI can reuse the decoded thumbnail.
 pub fn portrait(name: &str, picture: Option<Arc<Image>>, width: Pixels) -> Div {
     rounded_portrait(
         name,
@@ -147,7 +196,7 @@ pub fn portrait(name: &str, picture: Option<Arc<Image>>, width: Pixels) -> Div {
 }
 
 /// Draws the 2:3 portrait and clips the picture itself to the requested corner radius. Without a
-/// picture it shows the name's initials in `monogram`'s type.
+/// picture, or with one that cannot be decoded, it shows the name's initials in `monogram`'s type.
 pub(crate) fn rounded_portrait(
     name: &str,
     picture: Option<Arc<Image>>,
@@ -161,23 +210,34 @@ pub(crate) fn rounded_portrait(
         .rounded(radius)
         .flex_shrink_0()
         .overflow_hidden();
+    let initials = initials(name);
+    let color = monogram_color(name);
+    let monogram = move || monogram_tile(initials.clone(), color, radius, monogram);
     match picture {
         Some(picture) => tile.child(
-            img(picture)
+            img(move |window: &mut Window, cx: &mut App| thumbnail(&picture, window, cx))
                 .size_full()
                 .rounded(radius)
-                .object_fit(ObjectFit::Cover),
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || monogram().into_any_element()),
         ),
-        None => tile
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(monogram_color(name))
-            .text_color(rgb(0xffffff))
-            .text_size(monogram.size)
-            .font_weight(monogram.weight)
-            .child(initials(name)),
+        None => tile.child(monogram()),
     }
+}
+
+fn monogram_tile(initials: String, color: Rgba, radius: Pixels, text: MonogramText) -> Div {
+    div()
+        .debug_selector(|| MONOGRAM_SELECTOR.to_owned())
+        .size_full()
+        .rounded(radius)
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(color)
+        .text_color(rgb(0xffffff))
+        .text_size(text.size)
+        .font_weight(text.weight)
+        .child(initials)
 }
 
 fn initials(name: &str) -> String {
@@ -201,7 +261,57 @@ fn monogram_color(name: &str) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{PortraitCache, monogram_color};
+    use std::sync::Arc;
+
+    use gpui::{Context, Image, IntoElement, Render, TestAppContext, Window, px};
+    use image::{Rgba, RgbaImage};
+
+    use super::{
+        MONOGRAM_SELECTOR, PortraitCache, Thumbnail, monogram_color, portrait, shown_picture,
+    };
+
+    struct Tile(Arc<Image>);
+
+    impl Render for Tile {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            portrait("Ada Lovelace", Some(self.0.clone()), px(80.))
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_picture_that_cannot_be_decoded_is_drawn_as_a_monogram(cx: &mut TestAppContext) {
+        let mut readable = std::io::Cursor::new(Vec::new());
+        RgbaImage::new(2, 3)
+            .write_to(&mut readable, image::ImageFormat::Png)
+            .unwrap();
+        for (png, monogram) in [(readable.into_inner(), false), (b"damaged".to_vec(), true)] {
+            let (_, visual) = cx.add_window_view(|_, _| Tile(shown_picture(png)));
+            visual.run_until_parked();
+
+            assert_eq!(visual.debug_bounds(MONOGRAM_SELECTOR).is_some(), monogram);
+        }
+    }
+
+    #[gpui::test]
+    fn a_portrait_is_decoded_small_and_in_the_byte_order_gpui_draws(cx: &mut TestAppContext) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(480, 720, Rgba([10, 20, 30, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let picture = shown_picture(png.into_inner());
+
+        cx.update(|cx| cx.fetch_asset::<Thumbnail>(&picture));
+        cx.run_until_parked();
+
+        let decoded = cx
+            .update(|cx| cx.fetch_asset::<Thumbnail>(&picture))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            decoded.as_bytes(0).unwrap(),
+            [30, 20, 10, 255].repeat(240 * 360)
+        );
+    }
 
     #[test]
     fn portrait_cache_fetches_bytes_only_when_the_picture_key_changes() {

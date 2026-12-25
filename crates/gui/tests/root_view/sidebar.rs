@@ -22,6 +22,7 @@ use adamantine_gui::launch::{self, Target};
 use adamantine_gui::library::LIBRARY_SELECTOR;
 use adamantine_gui::new_chat::NEW_CHAT_WIZARD_SELECTOR;
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
+use adamantine_gui::portrait::Thumbnail;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, EMPTY_NEW_CHAT_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR,
@@ -136,7 +137,7 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
         gpui::ImageFormat::Png,
         png.to_vec(),
     ));
-    assert!(view.read_with(&visual, |_, cx| source.is_asset_cached(cx)));
+    assert!(view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&source)));
 
     // Setting the picture re-encodes the imported PNG without the card metadata.
     let replacement = view.read_with(&visual, |view, _| {
@@ -147,9 +148,9 @@ async fn a_character_session_row_shows_a_two_by_three_portrait(cx: &mut TestAppC
     });
     assert_ne!(replacement, png);
     let new_source = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, replacement));
-    assert!(!view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+    assert!(!view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&new_source)));
     click_row(&mut visual, &id);
-    assert!(view.read_with(&visual, |_, cx| new_source.is_asset_cached(cx)));
+    assert!(view.read_with(&visual, |_, cx| cx.has_asset::<Thumbnail>(&new_source)));
 }
 
 #[gpui::test]

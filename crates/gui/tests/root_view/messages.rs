@@ -1,6 +1,8 @@
 //! A message row: keys, fork, unsaved replies, headers and layout, the action pill and the
 //! message menu.
 
+use std::sync::Arc;
+
 use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
@@ -18,7 +20,8 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_storage::db::Database;
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    Entity, Image, ImageFormat, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use tokio::runtime::Runtime;
 
@@ -769,6 +772,30 @@ async fn a_pictured_portrait_opens_the_whole_picture_and_a_monogram_opens_nothin
     );
     activate_focused(&mut visual);
     assert!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR).is_some());
+}
+
+#[gpui::test]
+async fn a_picture_is_decoded_whole_only_while_its_viewer_is_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = store_cast_session(&["Ada Lovelace"], None, &[(Role::Assistant, None)]);
+    let db = Database::open(&adamantine_config::data_dir().join("data.db"), None)
+        .expect("the database opens");
+    db.set_character_picture(&character_id("Ada Lovelace"), ADA_PICTURE)
+        .expect("the character picture is stored");
+    drop(db);
+    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    // gpui knows a decoded picture by its bytes.
+    let picture = Arc::new(Image::from_bytes(ImageFormat::Png, ADA_PICTURE.to_vec()));
+    let decoded_whole =
+        |visual: &mut VisualTestContext| visual.update(|_, cx| picture.is_asset_cached(cx));
+    assert!(!decoded_whole(&mut visual), "a tile needs only a thumbnail");
+
+    click(&mut visual, leak(header_portrait_selector(0)));
+    assert!(decoded_whole(&mut visual));
+
+    keys(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, PORTRAIT_VIEWER_SELECTOR), None);
+    assert!(!decoded_whole(&mut visual), "closing the viewer drops it");
 }
 
 #[gpui::test]

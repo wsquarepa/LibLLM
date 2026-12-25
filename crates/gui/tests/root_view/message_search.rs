@@ -719,31 +719,39 @@ async fn enter_on_a_hit_on_another_branch_opens_it_focused_and_stores_that_branc
 
 #[gpui::test]
 async fn a_hit_in_a_long_chat_not_open_shows_no_other_part_of_it_first(cx: &mut TestAppContext) {
-    const HIT: usize = 10;
-    let _data_dir = isolated_data_dir();
+    const COUNT: usize = 61;
     let reply = "Some words of a reply that goes on for a while.\n\n".repeat(150);
-    let mut long = [(Role::User, "Go on"), (Role::Assistant, reply.as_str())].repeat(30);
-    long[HIT].1 = "Where is the lighthouse?";
-    let (startup, ids) = seeded(&[("Long", &long), ("Elsewhere", &[(Role::User, "Hello")])]);
-    let (view, mut visual) = open_visual_app_with(cx, startup);
-    click_row(&mut visual, &ids[1]);
-    settle_stored_work(&mut visual);
-    search(&mut visual, "lighthouse");
-    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
-    let hit = leak(message_selector(HIT));
+    for hit in [10, COUNT - 1] {
+        let _data_dir = isolated_data_dir();
+        let mut long: Vec<_> = [(Role::User, "Go on"), (Role::Assistant, reply.as_str())]
+            .into_iter()
+            .cycle()
+            .take(COUNT)
+            .collect();
+        long[hit].1 = "Where is the lighthouse?";
+        let (startup, ids) = seeded(&[("Long", &long), ("Elsewhere", &[(Role::User, "Hello")])]);
+        let (view, mut visual) = open_visual_app_with(cx, startup);
+        click_row(&mut visual, &ids[1]);
+        settle_stored_work(&mut visual);
+        search(&mut visual, "lighthouse");
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let row = leak(message_selector(hit));
 
-    click_without_running_tasks(&mut visual, leak(hit_row_selector(0)));
+        click_without_running_tasks(&mut visual, leak(hit_row_selector(0)));
 
-    let mut frames = 0;
-    wait_until_ticking(&mut visual, |visual, ran| {
-        let is_open = open_id(&view, visual).as_deref() == Some(ids[0].as_str());
-        if is_open && !shown_messages(&view, visual).is_empty() {
-            frames += 1;
-            let top = rendered(visual, hit).map(|hit| hit.top());
-            assert_eq!(top, Some(list.top() + px(2.)), "frame {frames}");
-        }
-        !ran && frames > 0
-    });
+        let mut tops = Vec::new();
+        wait_until_ticking(&mut visual, |visual, ran| {
+            let is_open = open_id(&view, visual).as_deref() == Some(ids[0].as_str());
+            if is_open && !shown_messages(&view, visual).is_empty() {
+                tops.push(rendered(visual, row).map(|row| row.top() - list.top()));
+            }
+            !ran && !tops.is_empty()
+        });
+        tops.dedup();
+        assert_eq!(tops.len(), 1, "message {hit}: {tops:?}");
+        let at_top = tops[0] == Some(px(2.));
+        assert_eq!(at_top, hit != COUNT - 1, "message {hit}: {tops:?}");
+    }
 }
 
 #[gpui::test]

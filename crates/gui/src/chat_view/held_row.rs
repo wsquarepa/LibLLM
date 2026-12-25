@@ -48,7 +48,8 @@ pub(super) struct HeldRow {
 }
 
 /// A row to scroll into view, which the first frame does that has the texts it would show parsed.
-/// A chat not drawn before starts there without waiting, and is scrolled again once they are.
+/// A chat not drawn before starts there without waiting, or at its end if the row will be in view
+/// there, and is scrolled again once they are.
 #[derive(Clone, Copy)]
 pub(super) enum Reveal {
     /// To the top edge of the list.
@@ -279,8 +280,10 @@ impl ChatView {
         let revealed = reveal.flatten().and_then(|(row, edge)| {
             let offset = rows.offset_revealing(row, edge);
             waits_for_text = !rows.are_parsed_at(offset);
-            // A chat not drawn yet has no other place to show until the texts are parsed.
-            (chat_is_new || !waits_for_text).then_some(offset)
+            // A chat not drawn yet has no other place to show until the texts are parsed, except
+            // for its end if that is where the row will be.
+            let goes_ahead = chat_is_new && !rows.shows_end_at(offset);
+            (goes_ahead || !waits_for_text).then_some(offset)
         });
         if revealed.is_some() || matches!(reveal, Some(None)) {
             self.open.place = Place::Scrolled;
@@ -486,6 +489,20 @@ impl Rows<'_, '_> {
             parsed &= !self.view.is_parsing(row, self.cx);
         }
         parsed
+    }
+
+    /// Whether the messages from `offset` on are too low to fill the list, which then shows its
+    /// end. Not while one of them is still parsed, for it may turn out higher.
+    fn shows_end_at(&mut self, offset: ListOffset) -> bool {
+        let view = self.view.list.viewport(self.list).size.height;
+        let mut room = view - self.view.strip_height() + offset.offset_in_item;
+        for row in offset.item_ix..self.view.open.rows.len() {
+            room -= self.item_height(row);
+            if room <= px(0.) || self.view.is_parsing(row, self.cx) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Where the list is scrolled for `held` to stay in place.

@@ -2,12 +2,17 @@
 
 use std::io::Cursor;
 
-use image::imageops::FilterType;
+use image::imageops::{self, FilterType};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgba};
+use image::{
+    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgba, RgbaImage,
+};
 
 /// The longest side in pixels of a picture chosen in the app (ADR-0014).
 const MAX_PICTURE_SIDE: u32 = 2048;
+
+/// Below this alpha, rounding a premultiplied colour to 8 bits shifts it by more than 8 levels.
+const LEAST_ALPHA_KEEPING_COLOUR: u8 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PictureError {
@@ -34,8 +39,10 @@ pub fn encode_picture(bytes: &[u8]) -> Result<Vec<u8>, PictureError> {
     };
     let picture =
         decode_oriented(bytes, format).map_err(|source| PictureError::Decode { format, source })?;
+    let longest_side = picture.width().max(picture.height());
+    let scale = f64::from(MAX_PICTURE_SIDE) / f64::from(longest_side);
     let mut png = Cursor::new(Vec::new());
-    within_max_side(picture)
+    scaled_down(picture, scale, FilterType::CatmullRom)
         .write_to(&mut png, ImageFormat::Png)
         .map_err(PictureError::Encode)?;
     Ok(png.into_inner())
@@ -68,6 +75,24 @@ fn oriented_dimensions(png: &[u8]) -> Result<(u32, u32), ImageError> {
     })
 }
 
+/// Decodes a PNG picture, with its EXIF orientation applied, and shrinks it to the smallest size of
+/// the same shape that still covers `width` by `height`. Nothing is cropped, and a picture that
+/// does not cover that size already keeps its own.
+///
+/// Errors when the bytes are not a readable PNG or its pixels take more than the 512 MiB that
+/// [`Limits`] allows by default.
+pub fn picture_thumbnail(png: &[u8], width: u32, height: u32) -> Result<RgbaImage, PictureError> {
+    let picture =
+        decode_oriented(png, ImageFormat::Png).map_err(|source| PictureError::Decode {
+            format: ImageFormat::Png,
+            source,
+        })?;
+    let scale = (f64::from(width) / f64::from(picture.width()))
+        .max(f64::from(height) / f64::from(picture.height()));
+    let thumbnail = scaled_down(picture, scale, FilterType::Triangle).into_rgba8();
+    Ok(with_colour_around_edges(&thumbnail))
+}
+
 fn decode_oriented(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, ImageError> {
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), format).into_decoder()?;
     // Match ImageReader::decode's buffer limit when taking the decoder directly for EXIF.
@@ -80,23 +105,53 @@ fn decode_oriented(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Im
     Ok(picture)
 }
 
-fn within_max_side(picture: DynamicImage) -> DynamicImage {
-    if picture.width().max(picture.height()) <= MAX_PICTURE_SIDE {
+/// Shrinks `picture` to `scale` of its size, or returns it as it is when `scale` is 1 or more.
+fn scaled_down(picture: DynamicImage, scale: f64, filter: FilterType) -> DynamicImage {
+    if scale >= 1. {
         return picture;
     }
-    let scaled_down = |picture: DynamicImage| {
-        picture.resize(MAX_PICTURE_SIDE, MAX_PICTURE_SIDE, FilterType::CatmullRom)
-    };
+    let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    let (width, height) = (scaled(picture.width()), scaled(picture.height()));
     if !picture.color().has_alpha() {
-        return scaled_down(picture);
+        return picture.resize_exact(width, height, filter);
     }
     // Resizing averages channels without regard to alpha, so the hidden colour of transparent
     // pixels would tint the edges beside them unless each colour is weighted by its alpha first.
     let mut weighted = picture.into_rgba8();
     weighted.pixels_mut().for_each(premultiply);
-    let mut scaled = scaled_down(weighted.into()).into_rgba8();
+    let mut scaled = imageops::resize(&weighted, width, height, filter);
     scaled.pixels_mut().for_each(unpremultiply);
     scaled.into()
+}
+
+/// Gives pixels too faint to hold their own colour that of the visible pixels beside them. The GPU
+/// blends neighbouring pixels without regard to alpha, so an edge beside black, unseen pixels
+/// would get a dark fringe.
+fn with_colour_around_edges(picture: &RgbaImage) -> RgbaImage {
+    let (width, height) = picture.dimensions();
+    RgbaImage::from_fn(width, height, |x, y| {
+        let own = *picture.get_pixel(x, y);
+        if own[3] >= LEAST_ALPHA_KEEPING_COLOUR {
+            return own;
+        }
+        let mut colours = [0_u32; 3];
+        let mut alphas = 0_u32;
+        for beside_y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+            for beside_x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                let Rgba([colour @ .., alpha]) = *picture.get_pixel(beside_x, beside_y);
+                let alpha = u32::from(alpha);
+                alphas += alpha;
+                for (sum, channel) in colours.iter_mut().zip(colour) {
+                    *sum += u32::from(channel) * alpha;
+                }
+            }
+        }
+        if alphas == 0 {
+            return own;
+        }
+        let [red, green, blue] = colours.map(|sum| ((sum + alphas / 2) / alphas) as u8);
+        Rgba([red, green, blue, own[3]])
+    })
 }
 
 fn premultiply(Rgba([colour @ .., alpha]): &mut Rgba<u8>) {
@@ -118,7 +173,7 @@ fn unpremultiply(Rgba([colour @ .., alpha]): &mut Rgba<u8>) {
 #[cfg(test)]
 mod tests {
     use image::codecs::png::PngEncoder;
-    use image::{ExtendedColorType, ImageEncoder, RgbImage, RgbaImage};
+    use image::{ExtendedColorType, ImageEncoder, RgbImage};
 
     use super::*;
 
@@ -138,6 +193,12 @@ mod tests {
             )
             .unwrap();
         png
+    }
+
+    fn png_of(picture: &RgbaImage) -> Vec<u8> {
+        let mut png = Cursor::new(Vec::new());
+        picture.write_to(&mut png, ImageFormat::Png).unwrap();
+        png.into_inner()
     }
 
     #[test]
@@ -185,12 +246,8 @@ mod tests {
                 Rgba([200, 100, 50, 255])
             }
         });
-        let mut input = Cursor::new(Vec::new());
-        half_transparent
-            .write_to(&mut input, ImageFormat::Png)
-            .unwrap();
 
-        let png = encode_picture(&input.into_inner()).unwrap();
+        let png = encode_picture(&png_of(&half_transparent)).unwrap();
 
         let stored = image::load_from_memory(&png).unwrap().into_rgba8();
         assert_eq!(stored.width(), MAX_PICTURE_SIDE);
@@ -200,5 +257,71 @@ mod tests {
                 assert!(pixel[channel].abs_diff(expected) <= 8, "{pixel:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_thumbnail_keeps_the_shape_and_just_covers_the_size_without_enlarging() {
+        for (original, expected) in [
+            ((1024, 1536), (240, 360)),
+            ((900, 600), (540, 360)),
+            ((300, 1200), (240, 960)),
+            ((200, 900), (200, 900)),
+            ((40, 60), (40, 60)),
+        ] {
+            let png = png_of(&RgbaImage::new(original.0, original.1));
+
+            assert_eq!(
+                picture_thumbnail(&png, 240, 360).unwrap().dimensions(),
+                expected,
+                "{original:?}"
+            );
+        }
+        let turned = picture_thumbnail(&png_with_orientation(6, (4, 2)), 1, 2).unwrap();
+        assert_eq!(turned.dimensions(), (1, 2));
+    }
+
+    #[test]
+    fn a_cut_out_drawn_from_its_thumbnail_has_no_dark_fringe() {
+        let white_beside_unseen_black =
+            RgbaImage::from_fn(16, 8, |x, _| Rgba(if x < 6 { [255; 4] } else { [0; 4] }));
+
+        let thumbnail = picture_thumbnail(&png_of(&white_beside_unseen_black), 8, 4).unwrap();
+
+        assert_eq!(thumbnail.width(), 8);
+        let row: Vec<_> = thumbnail.rows().next().unwrap().collect();
+        assert!(row.iter().any(|pixel| pixel[3] == 0));
+        for beside in row.windows(2) {
+            // Halfway between two pixels, as the GPU samples and blends them over white.
+            let halfway = |channel: usize| {
+                f32::midpoint(beside[0][channel].into(), beside[1][channel].into())
+            };
+            let alpha = halfway(3) / 255.;
+            let drawn = halfway(0) * alpha + 255. * (1. - alpha);
+            assert!(drawn > 254., "{drawn} between {beside:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_with_too_many_pixels_is_refused_before_they_are_decoded() {
+        const SIDE: u32 = 20_000;
+        const CHECKSUM: u32 = 0xe370_4639;
+        let mut png = png_of(&RgbaImage::new(1, 1));
+        let header = png.windows(4).position(|tag| tag == b"IHDR").unwrap();
+        for (offset, value) in [(4, SIDE), (8, SIDE), (17, CHECKSUM)] {
+            png[header + offset..][..4].copy_from_slice(&value.to_be_bytes());
+        }
+
+        let refused = picture_thumbnail(&png, 240, 360).unwrap_err();
+
+        assert!(
+            matches!(
+                refused,
+                PictureError::Decode {
+                    source: ImageError::Limits(_),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
     }
 }

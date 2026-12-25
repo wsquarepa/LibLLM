@@ -6,13 +6,14 @@ use std::sync::Arc;
 use adamantine_app::characters::picture_dimensions;
 use adamantine_core::text::error_chain;
 use gpui::{
-    App, Asset, Context, Image, InteractiveElement as _, IntoElement, ObjectFit,
+    App, AppContext as _, Asset, Context, Image, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, Pixels, RenderOnce, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, Window, div, img, px,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::ChatView;
+use crate::portrait::thumbnail;
 use crate::theme::type_scale::{SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT};
 
 /// Names the picture the viewer shows.
@@ -35,6 +36,19 @@ fn fitted(natural: Size<f32>, bound: Size<Pixels>) -> Size<Pixels> {
     Size {
         width: px(natural.width * scale),
         height: px(natural.height * scale),
+    }
+}
+
+/// A picture shown whole. Decoded at full size it takes megabytes that gpui would keep until the
+/// app quits, so the last viewer of it to go, exit transition included, drops them.
+struct WholePicture(Arc<Image>);
+
+impl WholePicture {
+    fn new(picture: Arc<Image>, cx: &mut Context<Self>) -> Self {
+        picture.claim_asset(cx);
+        cx.on_release(|whole, cx| whole.0.clone().release_asset(cx))
+            .detach();
+        Self(picture)
     }
 }
 
@@ -131,7 +145,9 @@ impl ChatView {
         let name = SharedString::from(header.name);
         let radius = cx.theme().radius;
         window.focus(&return_focus, cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let whole = cx.new(|cx| WholePicture::new(picture, cx));
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let picture = whole.read(cx).0.clone();
             let unreadable = picture.clone();
             dialog
                 .title(name.clone())
@@ -145,13 +161,21 @@ impl ChatView {
                         .w(shown.width)
                         .h(shown.height)
                         .child(
-                            img(picture.clone())
-                                .size_full()
-                                .rounded(radius)
-                                .object_fit(ObjectFit::Contain)
-                                .with_fallback(move || {
-                                    UnreadablePicture(unreadable.clone()).into_any_element()
-                                }),
+                            img(move |window: &mut Window, cx: &mut App| {
+                                // The portrait's thumbnail stands in until the whole picture is
+                                // decoded, and its failure once that has failed.
+                                picture
+                                    .clone()
+                                    .use_render_image(window, cx)
+                                    .map(Ok)
+                                    .or_else(|| thumbnail(&picture, window, cx))
+                            })
+                            .size_full()
+                            .rounded(radius)
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback(move || {
+                                UnreadablePicture(unreadable.clone()).into_any_element()
+                            }),
                         ),
                 )
         });

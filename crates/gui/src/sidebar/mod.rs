@@ -421,6 +421,18 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Whether a session listed now is gone from `sessions` or has another name there, so that hits
+    /// in it are out of date.
+    pub(crate) fn lists_otherwise(&self, sessions: &[SessionSummary]) -> bool {
+        let names: HashMap<&str, &str> = sessions
+            .iter()
+            .map(|session| (session.id.as_str(), session.name.as_str()))
+            .collect();
+        self.sessions
+            .iter()
+            .any(|listed| names.get(listed.id.as_str()) != Some(&listed.name.as_str()))
+    }
+
     /// Shows why the last request failed.
     pub fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.show_failure(message.into(), Origin::Request, cx);

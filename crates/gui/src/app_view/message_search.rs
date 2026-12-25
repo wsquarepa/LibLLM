@@ -83,8 +83,9 @@ impl AppView {
     }
 
     /// Searches the messages again for the query the Messages group shows hits for, if it shows
-    /// any, so the group follows what was stored. A search asked for while the database was out
-    /// on loan was dropped; the republish after the loan's return runs this.
+    /// any, so the group follows what was stored, though what a turn stores only once it has ended.
+    /// A search asked for while the database was out on loan was dropped; the republish after the
+    /// loan's return runs this.
     pub(super) fn search_messages_again(&mut self, cx: &mut Context<Self>) {
         let query = self.sidebar.read(cx).message_query().map(str::to_owned);
         if let Some(query) = query {

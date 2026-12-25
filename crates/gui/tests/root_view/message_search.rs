@@ -6,6 +6,7 @@ use std::time::Duration;
 use adamantine_app::data_dir::set_up_plaintext;
 use adamantine_app::sessions_store;
 use adamantine_core::character::CharacterId;
+use adamantine_core::config::Config;
 use adamantine_core::group_chat::CharacterAttachment;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
@@ -1487,6 +1488,93 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
         None,
         "the results searched again once the reply ended replace the line"
     );
+}
+
+/// A group of Ada and Bob in the middle of a round, with Ada's reply "A1" streaming, and a former
+/// reply that names the lighthouse on a Branch not shown.
+fn open_group_mid_round(
+    cx: &mut TestAppContext,
+    runtime: &Runtime,
+) -> (Entity<AppView>, VisualTestContext, ScriptedReplies) {
+    let replies = ScriptedReplies::start(runtime, &["Go east.", "A1", "B1"]);
+    let messages = [
+        (Role::User, None, "Which way?"),
+        (Role::Assistant, Some(ADA), "Follow the lighthouse."),
+    ];
+    let (view, mut visual, _) = open_group_with(
+        cx,
+        Config::default(),
+        &replies.api_url,
+        GroupSetup::default(),
+        &messages,
+        None,
+    );
+    submit(&mut visual, "/retry");
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
+    send(&mut visual, "And then?");
+    wait_for_draft(&view, &mut visual, "A1");
+    settle_stored_work(&mut visual);
+    (view, visual, replies)
+}
+
+#[gpui::test]
+async fn why_a_hit_did_not_open_is_said_until_the_round_ends(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, replies) = open_group_mid_round(cx, &runtime);
+    search(&mut visual, "lighthouse");
+    click(&mut visual, leak(hit_row_selector(0)));
+    let line = Some("Wait for the reply to finish");
+    assert_eq!(unopened_hit_line(&view, &visual), line);
+
+    replies.release();
+    wait_for_draft(&view, &mut visual, "B1");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(unopened_hit_line(&view, &visual), line, "Bob still replies");
+
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
+
+    assert_eq!(unopened_hit_line(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn a_search_and_the_deletion_of_a_hits_session_show_during_a_round(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, replies) = open_group_mid_round(cx, &runtime);
+    let mut other = Session::default();
+    other.tree.push(
+        None,
+        Message::new(Role::User, "A lighthouse on the coast".to_owned()),
+    );
+    let id = generate_session_id();
+    other_connection()
+        .insert_session(&id, &other, None)
+        .expect("session is stored");
+    replies.release();
+    wait_for_draft(&view, &mut visual, "B1");
+    settle_stored_work(&mut visual);
+
+    search(&mut visual, "lighthouse");
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (2)")
+    );
+
+    ask_to_delete(&view, &mut visual, &id);
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    settle_stored_work(&mut visual);
+
+    assert!(is_generating(&view, &visual));
+    assert_eq!(
+        messages_heading(&view, &visual).as_deref(),
+        Some("Messages (1)")
+    );
+    replies.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 /// A session whose question has two replies that both name the harbour, with the first, "Go

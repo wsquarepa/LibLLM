@@ -714,6 +714,9 @@ impl AppView {
                     role_problem: open.role_problem.clone().map(Into::into),
                 })
         });
+        // Asked before the chat shows the session, which may start the next turn.
+        let in_a_turn =
+            left.is_some() && left == self.open_session_id() && self.chat.read(cx).is_generating();
         let lost = self.chat.update(cx, |chat, cx| {
             chat.show(shown, window, cx);
             let listed: Vec<&str> = sessions.iter().map(|it| it.id.as_str()).collect();
@@ -725,8 +728,13 @@ impl AppView {
             let report = format!("It was left {place}, which is no longer there.\n\n{message}");
             feedback::failure(MESSAGE_NOT_SENT, report, window, cx);
         }
+        // A search replaces the hits under the pointer and why one did not open, which no message
+        // stored in a turn may do. The listing after the turn searches for what it stored.
+        let searches_again = !in_a_turn || self.sidebar.read(cx).lists_otherwise(&sessions);
         self.show_in_sidebar(sessions, pictures, cx);
-        self.search_messages_again(cx);
+        if searches_again {
+            self.search_messages_again(cx);
+        }
         self.publish_replacements(cx);
         self.publish_sampling_chip(cx);
         self.publish_prompt_chip(cx);

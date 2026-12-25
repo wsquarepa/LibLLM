@@ -4,8 +4,10 @@
 //! [`AppView`](crate::app_view::AppView) takes the backups and reads the list; this module shows
 //! what it hands over. Whether Back up now can run, and the progress it shows, come from the
 //! app's [`DataOperations`], so a Settings opened while a backup runs shows it too. While the
-//! backup index cannot open, the Backups group says why under its heading, with the steps that
-//! fix it, its actions are disabled and the point list is left out.
+//! backup index cannot open, the actions are disabled and the Backups heading says so, with the
+//! reason and the steps that fix it under Details. That can be found while the page is in view,
+//! so nothing moves for it: the line beside the heading takes no room of its own, and points
+//! already listed stay.
 
 use std::rc::Rc;
 
@@ -26,8 +28,10 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 
+use super::catalog::BACKUPS_HEADING;
 use super::rows::narrow_below;
 use super::{SettingsEvent, SettingsModal};
+use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
 use crate::keyboard::{
     CursorDirection, NextItem, OpenContextMenu, PreviousItem, ROW_MENU_CONTEXT,
     SETTINGS_BACKUPS_CONTEXT, cursor_index,
@@ -195,7 +199,7 @@ impl Backups {
         self.operations.running().is_some() || self.unavailable.is_some()
     }
 
-    /// Why every backup action is disabled, while the backup index cannot open.
+    /// What stands in place of what needs the index, while the backup index cannot open.
     pub(super) fn index_unavailable_note(&self) -> Option<String> {
         self.unavailable
             .as_ref()
@@ -232,6 +236,8 @@ impl Backups {
 
     fn status(&self) -> Option<SharedString> {
         match &self.points {
+            Some(Ok(points)) if !points.is_empty() => None,
+            _ if self.unavailable.is_some() => Some(INDEX_UNAVAILABLE_NOTE.into()),
             // A data operation puts the read off, so that nothing is being read.
             None => Some(
                 self.running()
@@ -244,8 +250,7 @@ impl Backups {
             Some(Err(error)) => {
                 Some(format!("The backup points could not be read: {error}").into())
             }
-            Some(Ok(points)) if points.is_empty() => Some("No backup points yet".into()),
-            Some(Ok(_)) => None,
+            Some(Ok(_)) => Some("No backup points yet".into()),
         }
     }
 }
@@ -268,13 +273,15 @@ impl SettingsModal {
         self.backups.index_notice()
     }
 
-    /// [`Self::backup_index_notice`] as it stands under the "Backups" heading.
-    pub(super) fn index_notice_block(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    /// [`Self::backup_index_notice`] as one line for beside the "Backups" heading.
+    pub(super) fn index_notice_line(&self) -> Option<FeedbackLine> {
         let notice = self.backup_index_notice()?;
-        Some(status_block(
+        Some(summed_up_line(
             BACKUP_INDEX_NOTICE_SELECTOR,
-            &notice,
-            cx.theme().danger,
+            BACKUPS_HEADING,
+            "The backup index cannot open".into(),
+            notice,
+            Tone::Failed,
         ))
     }
 
@@ -299,6 +306,12 @@ impl SettingsModal {
         points: Result<Vec<BackupPoint>, ListBackupPointsError>,
         cx: &mut Context<Self>,
     ) {
+        // Points read before the index stopped opening stay listed, their actions disabled, so
+        // that the page keeps its height.
+        let unopened = matches!(points, Err(ListBackupPointsError::IndexUnavailable(_)));
+        if unopened && !self.backups.listed().is_empty() {
+            return;
+        }
         self.backups.points = Some(points.map_err(|error| error_chain(&error)));
         let count = self.backups.listed().len();
         self.backups.cursor = self
@@ -329,6 +342,11 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Its actions would fail on an index that cannot open, as their buttons say by being
+        // greyed.
+        if self.backups.unavailable.is_some() {
+            return;
+        }
         let Some(point) = self.backups.listed().get(position) else {
             return;
         };

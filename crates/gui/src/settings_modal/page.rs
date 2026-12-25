@@ -69,13 +69,25 @@ impl SettingsModal {
     /// must not be empty.
     fn group(&self, rows: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows_heading = rows[0].heading();
+        // Said once for the rows below that it disables.
+        let notice = (rows_heading == Some(BACKUPS_HEADING))
+            .then(|| self.index_notice_line())
+            .flatten()
+            .map(|notice| div().flex_1().min_w_0().child(notice));
         let heading = rows_heading.map(|heading| {
-            div()
+            let title = div()
+                .flex_shrink_0()
                 .debug_selector(move || format!("settings-heading-{heading}"))
                 .text_base()
                 .line_height(BASE_LINE_HEIGHT)
                 .font_semibold()
-                .child(heading)
+                .child(heading);
+            // As tall as the title, so that a notice beside it moves nothing.
+            h_flex()
+                .h(BASE_LINE_HEIGHT)
+                .gap(HEADER_GAP)
+                .child(title)
+                .children(notice)
         });
         let last = rows.len() - 1;
         let rows = rows
@@ -90,15 +102,7 @@ impl SettingsModal {
                 self.row(row, divider, cx)
             })
             .collect::<Vec<_>>();
-        // Said once for the rows below that it disables.
-        let notice = (rows_heading == Some(BACKUPS_HEADING))
-            .then(|| self.index_notice_block(cx))
-            .flatten();
-        v_flex()
-            .gap(BODY_GAP)
-            .children(heading)
-            .children(notice)
-            .children(rows)
+        v_flex().gap(BODY_GAP).children(heading).children(rows)
     }
 
     pub(super) fn content(&self, cx: &mut Context<Self>) -> Div {

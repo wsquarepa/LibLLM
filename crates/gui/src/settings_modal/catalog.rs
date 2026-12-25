@@ -397,8 +397,6 @@ pub(super) struct Conditions {
     /// Whether the directory has a passkey.
     pub(super) encrypted: bool,
     pub(super) device_remembered: bool,
-    /// Whether the backup index cannot open, which leaves no point to list.
-    pub(super) index_unavailable: bool,
 }
 
 /// The rows of `section`, top to bottom.
@@ -468,9 +466,9 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
                 Row::Number(NumberSetting::KeepWeeklyDays),
                 Row::Number(NumberSetting::RebaseThresholdPercent),
                 Row::Number(NumberSetting::RebaseHardCeiling),
+                // Last, so that a list that grows moves no row.
+                Row::BackupPoints,
             ])
-            // Last, so that a list that grows moves no row.
-            .chain((!conditions.index_unavailable).then_some(Row::BackupPoints))
             .collect(),
         Section::About => vec![Row::Version, Row::UpdateChannel],
     }
@@ -513,7 +511,6 @@ mod tests {
         auth: AuthKind::None,
         encrypted: false,
         device_remembered: false,
-        index_unavailable: false,
     };
 
     #[test]
@@ -611,7 +608,6 @@ mod tests {
             auth: AuthKind::Basic,
             encrypted: true,
             device_remembered: true,
-            index_unavailable: false,
         };
 
         for section in Section::ALL {

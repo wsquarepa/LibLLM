@@ -17,13 +17,13 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUPS_ENABLED_SELECTOR,
     BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
-    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
-    backup_point_date_selector, backup_point_selector, backup_point_status_selector,
-    number_selector, restore_selector, section_selector, settings_row_selector,
-    settings_status_selector,
+    REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, SEARCH_SELECTOR, Section,
+    VERIFY_SELECTOR, backup_point_date_selector, backup_point_selector,
+    backup_point_status_selector, number_selector, restore_selector, section_selector,
+    settings_row_selector, settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, Size, TestAppContext, VisualTestContext, point, px, size};
 use gpui_component::WindowExt as _;
 use tokio::runtime::Runtime;
 
@@ -583,24 +583,22 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
     assert!(steps.contains(&delete), "{steps}");
     let heading = bounds_of(&mut visual, "settings-heading-Backups");
     let notice = bounds_of(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR);
-    let first = bounds_of(
-        &mut visual,
-        leak(settings_row_selector(Row::BackupsEnabled)),
+    assert!(heading.right() <= notice.left(), "{heading:?} {notice:?}");
+    assert!(
+        heading.contains(&point(heading.left(), notice.center().y)),
+        "one line, level with the heading: {heading:?} {notice:?}"
     );
-    assert!(heading.bottom() <= notice.top(), "{heading:?} {notice:?}");
-    assert!(notice.bottom() <= first.top(), "{notice:?} {first:?}");
-    assert_eq!(
-        rendered(&mut visual, leak(settings_row_selector(Row::BackupPoints))),
-        None,
-        "there is no list to head"
-    );
-    // The selector names the last note of that text drawn, so no row below Passkey has one.
-    let note = bounds_of(
-        &mut visual,
-        leak(format!("settings-note-{INDEX_UNAVAILABLE_NOTE}")),
-    );
+    let status = bounds_of(&mut visual, leak(settings_status_selector(Row::Passkey)));
     let passkey = bounds_of(&mut visual, leak(settings_row_selector(Row::Passkey)));
-    assert!(passkey.contains(&note.center()), "{passkey:?} {note:?}");
+    assert!(passkey.contains(&status.center()), "{passkey:?} {status:?}");
+    assert_eq!(
+        rendered(
+            &mut visual,
+            leak(format!("settings-note-{INDEX_UNAVAILABLE_NOTE}"))
+        ),
+        None,
+        "no row adds a line for it"
+    );
 
     // The toast covers part of Settings, so it goes before the actions are clicked. None of
     // them would leave a data operation running that refuses the ones after it.
@@ -1142,4 +1140,90 @@ async fn the_backup_switch_keeps_a_retention_number_still_being_typed(cx: &mut T
 
     assert!(!saved_config().backup.enabled);
     assert_eq!(saved_config().backup.rebase_hard_ceiling, 0);
+}
+
+/// Where each heading and row of Data & security stands.
+fn data_and_security_places(
+    visual: &mut VisualTestContext,
+) -> Vec<(String, Option<Bounds<Pixels>>)> {
+    let rows = [
+        Row::Passkey,
+        Row::BackupsEnabled,
+        Row::BackUpNow,
+        Row::Verify,
+        Row::RebuildIndex,
+        Row::ReplaceDatabase,
+        Row::ExportDatabase,
+        Row::Number(NumberSetting::KeepAllDays),
+        Row::Number(NumberSetting::KeepDailyDays),
+        Row::Number(NumberSetting::KeepWeeklyDays),
+        Row::Number(NumberSetting::RebaseThresholdPercent),
+        Row::Number(NumberSetting::RebaseHardCeiling),
+        Row::BackupPoints,
+    ];
+    ["Backups", "Retention", "Backup points"]
+        .into_iter()
+        .map(|heading| format!("settings-heading-{heading}"))
+        .chain(rows.map(settings_row_selector))
+        .map(|selector| {
+            let place = rendered(visual, leak(selector.clone()));
+            (selector, place)
+        })
+        .collect()
+}
+
+/// Presses Back up now over a journal stranded since Settings opened, which finds the index
+/// unable to open, and checks that nothing on the page moved.
+fn back_up_now_on_a_stranded_journal_moves_nothing(cx: &mut TestAppContext, window: Size<Pixels>) {
+    let (view, mut visual) = unlock_with_a_backup_index_that_opens(cx);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    wait_until(&mut visual, |visual| {
+        listed_point_count(&view, visual).is_some_and(|count| count > 0)
+    });
+    visual.simulate_resize(window);
+    visual.run_until_parked();
+    strand_a_passkey_change();
+    scroll_settings_to(&mut visual, BACK_UP_NOW_SELECTOR);
+    let before = data_and_security_places(&mut visual);
+
+    click(&mut visual, BACK_UP_NOW_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        backup_index_notice(&view, visual).is_some()
+            && view.read_with(visual, |view, _| view.data_operations().running().is_none())
+    });
+
+    assert_eq!(data_and_security_places(&mut visual), before);
+    assert!(rendered(&mut visual, BACKUP_INDEX_NOTICE_SELECTOR).is_some());
+    assert!(rendered(&mut visual, leak(settings_status_selector(Row::Passkey))).is_some());
+}
+
+#[gpui::test]
+async fn an_index_found_unable_to_open_moves_no_row_in_a_large_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    back_up_now_on_a_stranded_journal_moves_nothing(cx, size(px(1200.), px(800.)));
+}
+
+#[gpui::test]
+async fn an_index_found_unable_to_open_moves_no_row_in_a_small_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    back_up_now_on_a_stranded_journal_moves_nothing(cx, size(px(520.), px(400.)));
+}
+
+#[gpui::test]
+async fn a_search_for_restore_finds_the_point_list_while_the_index_cannot_open(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = unlock_with_an_unresolvable_passkey_change(cx);
+    visual.update(|window, cx| window.clear_notifications(cx));
+    visual.run_until_parked();
+    open_settings_at(&mut visual, Section::General);
+
+    click(&mut visual, SEARCH_SELECTOR);
+    type_text(&mut visual, "restore");
+
+    assert!(row_shown(&mut visual, Row::BackupPoints));
+    let status = settings_modal(&view, &visual)
+        .read_with(&visual, |settings, _| settings.backup_points_status());
+    assert_eq!(status.as_deref(), Some(INDEX_UNAVAILABLE_NOTE));
 }

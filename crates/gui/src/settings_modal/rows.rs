@@ -321,9 +321,12 @@ impl SettingsModal {
         // Under "Backups" the heading already says why, with the steps that fix it.
         let said_by_heading = row.heading() == Some(BACKUPS_HEADING)
             && self.backups.index_unavailable_note().is_some();
-        let locked_note = locked
-            .filter(|_| !said_by_heading)
-            .map(|reason| note(reason, cx));
+        // The Passkey row says why in place of its description, so that it keeps its height.
+        let (in_place, below) = match row {
+            Row::Passkey => (locked, None),
+            _ => (None, locked.filter(|_| !said_by_heading)),
+        };
+        let locked_note = below.map(|reason| note(reason, cx));
         let (extra, control) = match row {
             Row::SendWithEnter => (
                 None,
@@ -662,6 +665,7 @@ impl SettingsModal {
         let status = match row {
             // Why OS sign-in is locked is read after Settings opens, so it is said here too.
             Row::OsSignIn => self.os_sign_in_status(),
+            Row::Passkey => in_place.map(RowStatus::quiet),
             // A locked row says why instead, below its description for as long as it is locked.
             _ if disabled => None,
             Row::BackUpNow

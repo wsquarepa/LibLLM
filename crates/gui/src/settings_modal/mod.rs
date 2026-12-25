@@ -1401,7 +1401,6 @@ impl SettingsModal {
             auth: self.auth_kind(cx),
             encrypted: self.encrypted,
             device_remembered: self.device_remembered(cx),
-            index_unavailable: self.backups.index_unavailable_note().is_some(),
         }
     }
 

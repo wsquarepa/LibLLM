@@ -343,6 +343,7 @@ impl ChatView {
             MessageAction::Edit => self.open_editor(index, window, cx),
             MessageAction::Regenerate => {
                 if let Some(node_id) = self.message_node(index) {
+                    self.hold_row(index);
                     self.start_condensing(Wanted::Again(node_id), window, cx);
                 }
             }

@@ -66,6 +66,7 @@ impl ChatView {
         let Some(node_id) = self.message_node(index) else {
             return;
         };
+        self.hold_row(index);
         let expanded = &mut self.look_mut(node_id).expanded;
         *expanded = !*expanded;
         cx.notify();

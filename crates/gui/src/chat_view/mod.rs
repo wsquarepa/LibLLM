@@ -35,8 +35,8 @@ use adamantine_core::text::error_chain;
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, Image, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Enter, Escape, InputContent, InputEvent, TextareaState};
 use gpui_component::text::TextViewState;
@@ -64,6 +64,7 @@ pub use self::drawer_view::{
 use self::enter::{Blocked, Note};
 pub(crate) use self::file_rows::token_count;
 pub use self::file_rows::{AttachedFile, attachment_chip_selector, attachment_chip_size_selector};
+use self::held_row::Place;
 pub(crate) use self::in_flight::InFlight;
 use self::in_flight::InFlightGuard;
 use self::pending_attachments::PendingAttachments;
@@ -874,9 +875,7 @@ struct Open {
     hovered_prompt: Option<usize>,
     /// The Copy button that confirms the last copy, while it does.
     copy_feedback: Option<Confirmation<CopyFeedback>>,
-    /// Whether the user scrolled away from the end, which the list otherwise keeps in view as
-    /// text arrives.
-    scrolled_away: bool,
+    place: Place,
     /// How many messages the last count left out, where the next one starts looking.
     last_drop: usize,
     prompt_tokens: Option<usize>,
@@ -954,6 +953,8 @@ pub struct ChatView {
     /// The open attachment viewer, which is gone once its dialog is.
     viewer: Option<WeakEntity<AttachmentViewer>>,
     scroll: ScrollHandle,
+    /// The size of the window the last frame was drawn in.
+    drawn_in: Option<Size<Pixels>>,
     /// Whether the connection's tokenizer has failed to count since it was reported.
     tokenizer_state: TokenizerState,
     /// The last write the window queued, such as of the open session's sampling preset or persona,
@@ -1057,6 +1058,7 @@ impl ChatView {
             focus_handle: cx.focus_handle(),
             viewer: None,
             scroll: ScrollHandle::new(),
+            drawn_in: None,
             tokenizer_state: TokenizerState::default(),
             last_write: None,
             path_writes: 0,
@@ -1352,19 +1354,6 @@ impl ChatView {
             .rows
             .get(index)
             .map(|row| row.body.state.read(cx).rendered_text().as_str().to_owned())
-    }
-
-    /// Whether the list follows new text.
-    pub fn is_following(&self) -> bool {
-        !self.open.scrolled_away
-    }
-
-    /// Whether the list is scrolled to its end.
-    pub fn is_at_bottom(&self) -> bool {
-        at_bottom(
-            self.scroll.offset().y.as_f32(),
-            self.scroll.max_offset().y.as_f32(),
-        )
     }
 
     /// Where replies are requested from. Without one nothing can be sent.
@@ -1726,7 +1715,7 @@ impl ChatView {
         self.open.who_speaks_room = px(0.);
         self.report_unsaved_reply(window, cx);
         let draft = self.first_draft(&request.ask);
-        self.open.scrolled_away = false;
+        self.open.place = Place::End;
         if self.focus_handle.contains_focused(window, cx) {
             window.focus(&self.composer_focus(cx), cx);
         }
@@ -1990,6 +1979,7 @@ impl ChatView {
             return self.refuse(blocked, cx);
         }
         if let Some(node_id) = self.message_node(index) {
+            self.hold_row(index);
             self.leave_branch(window, cx);
             cx.emit(ChatViewEvent::SwitchBranch { node_id, direction });
         }
@@ -2069,6 +2059,7 @@ impl ChatView {
         let (Some(node_id), stored) = (message.node_id, message.stored_text.clone()) else {
             return;
         };
+        self.hold_row(index);
         let raw = &mut self.look_mut(node_id).raw;
         if raw.take().is_none() {
             *raw = Some(cx.new(|cx| {
@@ -2084,6 +2075,7 @@ impl ChatView {
         let Some(node_id) = self.message_node(index) else {
             return;
         };
+        self.hold_row(index);
         let open = self.is_reasoning_open(index);
         self.look_mut(node_id).reasoning_open = Some(!open);
         cx.notify();
@@ -2099,6 +2091,7 @@ impl ChatView {
     }
 
     fn toggle_draft_reasoning(&mut self, cx: &mut Context<Self>) {
+        self.hold_row(self.messages().len());
         let show_thinking = self.show_thinking;
         if let Some(draft) = self.open.turn.draft_mut() {
             draft.reasoning_open = Some(!draft.reasoning_open.unwrap_or(show_thinking));
@@ -2170,6 +2163,7 @@ impl ChatView {
         if let Some(blocked) = self.changed_edit(cx) {
             return self.refuse(blocked, cx);
         }
+        self.hold_row(index);
         if role == Role::User {
             // Edit is offered only with a connection, which counts the files the edit keeps.
             if let Some(connection) = self.connection.clone() {
@@ -2322,11 +2316,6 @@ impl ChatView {
         }
     }
 
-    /// Re-reads where the list is after the user scrolled it.
-    fn sync_follow(&mut self) {
-        self.open.scrolled_away = !self.is_at_bottom();
-    }
-
     /// Makes the rows as many as the list draws, each with a focus handle for every file it shows.
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let row_count = self.row_count();
@@ -2387,7 +2376,7 @@ impl ChatView {
         }
         self.sync_rows(cx);
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.scrolled_away = true;
+        self.open.place = Place::Scrolled;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(index));
         cx.notify();
@@ -2410,7 +2399,7 @@ impl ChatView {
             return;
         };
         window.focus(&self.open.rows[index].focus, cx);
-        self.open.scrolled_away = true;
+        self.open.place = Place::Scrolled;
         self.scroll.scroll_to_item(self.list_child_index(index));
         cx.notify();
     }
@@ -2458,6 +2447,7 @@ impl Render for ChatView {
         }
         self.sync_rows(cx);
         self.sync_markdown(cx);
+        self.drop_stale_hold(window);
         let held = self.held_row(window, cx);
         let rows = self.messages().iter().enumerate().map(|(index, message)| {
             let row = self.stored_row(index, message, window, cx);
@@ -2474,14 +2464,7 @@ impl Render for ChatView {
             let line = message_row::in_column(Self::not_sent_divider(cx), self.chat_width);
             children.insert(self.unsent_count(), line.into_any_element());
         }
-        let children: Vec<_> = children
-            .into_iter()
-            .enumerate()
-            .map(|(child, row)| match &held {
-                Some(held) if held.child == child => held.track(row),
-                _ => row,
-            })
-            .collect();
+        let children = self.list_children(children, held.as_ref(), window);
         let list = v_flex()
             .id("chat-message-list")
             .role(gpui::Role::Log)
@@ -2506,20 +2489,15 @@ impl Render for ChatView {
             .on_scroll(cx.listener(|_, _: &ScrollEvent, window, cx| {
                 // The list's own handler has or has not moved it yet, depending on dispatch
                 // order, so look after the event is fully handled.
-                cx.defer_in(window, |view, _, _| view.sync_follow());
+                cx.defer_in(window, |view, _, _| view.list_scrolled());
             }))
-            .children(children)
-            // A child, because the list is never less high than its padding.
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(composer::STATUS_HEIGHT + self.open.who_speaks_room),
-            );
+            .children(children);
 
         let (rail_watcher, rail) = self.prompt_rail(cx);
         // The rail lies over the list rather than in it, so that it neither shifts the rows'
         // child indices nor scrolls with them.
         let view = cx.entity();
+        let caret_view = view.clone();
         let list = v_flex()
             .relative()
             .flex_1()
@@ -2537,6 +2515,18 @@ impl Render for ChatView {
                 .size_full(),
             )
             .child(list)
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        caret_view.update(cx, |view, cx| {
+                            view.keep_caret_in_view(bounds, window, cx);
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(rail_watcher)
             .children(rail)
             .when(self.on_start_screen(), |list| {

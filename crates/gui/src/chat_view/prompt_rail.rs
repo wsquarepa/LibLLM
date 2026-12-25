@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 
+use super::held_row::{Place, messages_max_offset};
 use super::message_row::one_line;
 use super::{ChatView, at_bottom};
 
@@ -120,7 +121,7 @@ fn measure(scroll: &ScrollHandle, prompts: &[PromptRow]) -> Option<RailLayout> {
         .iter()
         .map(|prompt| scroll.bounds_for_item(prompt.child))
         .collect::<Option<Vec<_>>>()?;
-    let max_scrolled = scroll.max_offset().y.as_f32();
+    let max_scrolled = messages_max_offset(scroll).as_f32();
     let measure = ListMeasure {
         tops: rows
             .iter()
@@ -176,7 +177,7 @@ impl ChatView {
 
     /// Scrolls the transcript to put message `message` at the top and stops following the end.
     fn jump_to_prompt(&mut self, message: usize, cx: &mut Context<Self>) {
-        self.open.scrolled_away = true;
+        self.open.place = Place::Scrolled;
         self.scroll
             .scroll_to_top_of_item(self.list_child_index(message));
         cx.notify();

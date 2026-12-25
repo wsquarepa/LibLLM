@@ -25,6 +25,7 @@ mod dialog_layout;
 mod enter;
 mod group_branches;
 mod group_chat;
+mod held_message;
 mod import;
 mod late_answers;
 mod library;

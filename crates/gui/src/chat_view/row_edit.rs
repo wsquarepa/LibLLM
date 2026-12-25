@@ -114,14 +114,18 @@ impl ChatView {
 
     /// Closes the editor without storing what it holds, unless that is being stored.
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .open
-            .editing
-            .take_if(|editing| !editing.is_saving())
-            .is_some()
-        {
+        let closed = self.open.editing.take_if(|editing| !editing.is_saving());
+        if let Some(editing) = closed {
+            self.hold_edited(editing.node_id);
             window.focus(&self.composer_focus(cx), cx);
             cx.notify();
+        }
+    }
+
+    /// Holds the row of `node_id`, whose text takes the place of its editor.
+    fn hold_edited(&mut self, node_id: NodeId) {
+        if let Some(row) = self.row_of(node_id) {
+            self.hold_row(row);
         }
     }
 
@@ -158,6 +162,7 @@ impl ChatView {
             self.show_note(reason, cx);
             return;
         }
+        self.hold_edited(edit.node_id);
         if let Some(editing) = self.open.editing.as_mut() {
             editing.progress = Progress::Saving;
         }

@@ -51,7 +51,7 @@ fn open_chat_with(
 }
 
 /// Opens a chat of the characters called `names` with the messages `fill` gives it.
-fn open_tree(
+pub(crate) fn open_tree(
     cx: &mut TestAppContext,
     api_url: &str,
     names: &[&str],

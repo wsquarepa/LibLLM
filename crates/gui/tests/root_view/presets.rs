@@ -51,7 +51,8 @@ use adamantine_gui::library::sampling_editor::{
     EDITOR_RESET_SELECTOR, SamplingEditor, parameter_selector, slider_selector,
 };
 use adamantine_gui::library::turn_prompt_preview::{
-    PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TurnPromptPreviewPane,
+    PreviewSourceKind, TURN_PROMPT_PREVIEW_SELECTOR, TURN_PROMPT_PREVIEW_TEXT_SELECTOR,
+    TurnPromptPreviewPane,
 };
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR, CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR,
@@ -2506,6 +2507,44 @@ async fn an_export_failure_is_reported_and_the_preset_list_stays_usable(cx: &mut
         Some(&FeedbackText::Toast("Could not export the preset".into()))
     );
     assert!(!view.read_with(&visual, |view, _| view.work_busy()));
+}
+
+#[gpui::test]
+async fn the_prompt_of_an_editors_preview_stays_in_place_when_the_first_render_arrives(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    let (view, mut visual, _) = open_chat(
+        cx,
+        &mock_backend_url(&server),
+        &[(adamantine_core::session::Role::User, "Hello")],
+    );
+    allow_library_reads(&visual);
+    press_library_button(&mut visual);
+    click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
+    for window in [(1200., 800.), NARROWEST] {
+        resize(&mut visual, window);
+        click(&mut visual, instruct_row(chatml_id()));
+        click_without_running_tasks(&mut visual, action(Kind::InstructPreset, Act::Edit));
+        draw_again(&mut visual);
+        let preview = instruct_preview(&view, &visual);
+        assert_eq!(
+            preview.read_with(&visual, |preview, _| preview.source()),
+            None,
+            "nothing is rendered yet"
+        );
+        let waiting = bounds_of(&mut visual, TURN_PROMPT_PREVIEW_TEXT_SELECTOR);
+
+        wait_for_turn_prompt_preview(&mut visual, &preview, |source, text| {
+            source == Some(PreviewSourceKind::CurrentChat) && text.contains("user\nHello")
+        });
+
+        let shown = bounds_of(&mut visual, TURN_PROMPT_PREVIEW_TEXT_SELECTOR);
+        assert_eq!(shown.origin, waiting.origin, "{window:?}");
+        keys(&mut visual, "escape");
+    }
 }
 
 #[gpui::test]

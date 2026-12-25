@@ -24,6 +24,7 @@ use crate::settings_modal::choices::{Choice, ChoiceSelect, choice_select, show_c
 
 pub const TURN_PROMPT_PREVIEW_SELECTOR: &str = "turn-prompt-preview";
 pub const TURN_PROMPT_PREVIEW_SOURCE_SELECTOR: &str = "turn-prompt-preview-source";
+pub const TURN_PROMPT_PREVIEW_TEXT_SELECTOR: &str = "turn-prompt-preview-text";
 pub const TURN_PROMPT_PREVIEW_TOKENS_SELECTOR: &str = "turn-prompt-preview-tokens";
 
 const CURRENT_CHAT_LABEL: &str = "Current session";
@@ -219,6 +220,8 @@ impl TurnPromptPreviewPane {
             .preview()
             .map(|preview| token_count(preview.tokens.count));
         h_flex()
+            // The height of the select, which only the first render may bring.
+            .when(self.select.is_some(), |header| header.min_h_8())
             .gap_2()
             .justify_between()
             .child(
@@ -263,7 +266,8 @@ impl TurnPromptPreviewPane {
             }
         };
         div()
-            .id("turn-prompt-preview-text")
+            .id(TURN_PROMPT_PREVIEW_TEXT_SELECTOR)
+            .debug_selector(|| TURN_PROMPT_PREVIEW_TEXT_SELECTOR.to_owned())
             .min_h_0()
             .overflow_y_scroll()
             .p_2()

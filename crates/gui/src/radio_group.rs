@@ -86,10 +86,9 @@ pub(crate) fn radio_group<V: 'static>(
         })
         .collect::<Vec<_>>();
     // Not the toolkit's `RadioGroup`, which takes over its radios' tab stop and arrow keys: it
-    // picks the stop while laying out and asks for a redraw that gpui ignores during a draw, so
-    // until something else redraws, Tab passes over a group that has just appeared. Switch to
-    // it, dropping the focus handles and arrow actions here, once it applies the stop in the
-    // frame that picks it.
+    // picks the stop after the radios are laid out and applies it one frame later, so a group that
+    // has just appeared is no tab stop in its first frame. Switch to it, dropping the focus handles
+    // and arrow actions here, once it applies the stop in the frame that picks it.
     div()
         .id(id)
         .role(Role::RadioGroup)

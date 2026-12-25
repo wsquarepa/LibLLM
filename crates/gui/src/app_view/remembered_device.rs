@@ -15,9 +15,6 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 pub(super) const NO_STORE: &str =
     "This app has no credential store, so no device can be remembered.";
 
-const FORGOTTEN_WITHOUT_STORE: &str = "This device is no longer remembered. This app has no \
-    credential store, so an entry saved earlier could not be deleted.";
-
 const COULD_NOT_FORGET: &str = "Could not forget this device";
 const COULD_NOT_REMEMBER: &str = "Could not remember this device";
 const KEYS_OUT_OF_USE: &str =
@@ -246,17 +243,9 @@ impl AppView {
         }
         self.record_remembered(
             false,
-            |_, recorded, window, cx| match recorded {
-                Ok(()) => feedback::success(FORGOTTEN_WITHOUT_STORE, window, cx),
-                Err(error) => feedback::failure(
-                    COULD_NOT_FORGET,
-                    format!(
-                        "The setting could not be updated. {}",
-                        error_chain(error.as_ref())
-                    ),
-                    window,
-                    cx,
-                ),
+            |_, recorded, window, cx| {
+                unreachable_store_problem("this app has no credential store".to_owned(), recorded)
+                    .show(window, cx);
             },
             cx,
         );

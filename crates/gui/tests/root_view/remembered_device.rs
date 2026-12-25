@@ -711,11 +711,9 @@ async fn forgetting_without_a_credential_store_turns_remembering_off_for_good(
 
     assert!(!saved_config().unlock.remember_device);
     assert_eq!(rendered(&mut visual, FORGET_DEVICE_SELECTOR), None);
-    assert_toast_text(
-        &feedback,
-        "This device is no longer remembered. This app has no credential store, so an entry \
-         saved earlier could not be deleted.",
-    );
+    wait_seconds(&visual, 10);
+    assert!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR).is_some());
+    assert_toast_text(&feedback, "Could not remove the stored key");
     close_app(window, view, visual, cx);
 
     let startup = launch::acquire(&Target::explicit(adamantine_config::data_dir()));

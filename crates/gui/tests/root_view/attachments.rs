@@ -596,7 +596,7 @@ async fn a_file_snapshot_run_with_no_user_message_after_it_is_a_file_row(cx: &mu
     );
     assert_eq!(
         chat_value(&view, &visual, |chat, cx| chat.row_label(2, cx)).as_deref(),
-        Some("File")
+        Some("Attachments")
     );
     assert!(rendered(&mut visual, leak(attachment_chip_selector(2, 1))).is_some());
 }

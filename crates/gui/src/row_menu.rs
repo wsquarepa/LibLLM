@@ -13,7 +13,7 @@ use gpui::{
     Styled as _, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
     px,
 };
-use gpui_base::{POPUP_PRIORITY, layer_priority};
+use gpui_base::{POPUP_PRIORITY, TOP_PRIORITY, layer_priority};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 pub const ROW_MENU_SELECTOR: &str = "row-menu";
@@ -67,6 +67,27 @@ fn export_entry(
 #[derive(Default)]
 pub struct RowMenu {
     open: Option<OpenMenu>,
+    height: Height,
+}
+
+/// What a menu is drawn above.
+#[derive(Clone, Copy, Default)]
+enum Height {
+    /// The dialog the menu is in, if any, as the toolkit draws its own popups.
+    #[default]
+    ItsLayer,
+    /// Every dialog, and beneath the notifications.
+    Dialogs,
+}
+
+impl Height {
+    /// Asked while the menu is laid out.
+    fn priority(self) -> usize {
+        match self {
+            Self::ItsLayer => layer_priority(POPUP_PRIORITY),
+            Self::Dialogs => TOP_PRIORITY - 1,
+        }
+    }
 }
 
 struct OpenMenu {
@@ -77,6 +98,14 @@ struct OpenMenu {
 }
 
 impl RowMenu {
+    /// A menu for the root view of a window, which no dialog covers.
+    pub(crate) fn above_dialogs() -> Self {
+        Self {
+            open: None,
+            height: Height::Dialogs,
+        }
+    }
+
     /// Opens a menu of `items` at `position`, in window coordinates, and focuses it. Dismissing
     /// it gives the focus back to what has it now, unless the chosen item moved it elsewhere.
     pub fn open(
@@ -112,6 +141,19 @@ impl RowMenu {
             };
             build(menu, window, cx)
         });
+        self.show(position, menu, returns_focus_to, window, cx);
+    }
+
+    /// Shows `menu` at `position`, in window coordinates, and focuses it. `returns_focus_to` is
+    /// what the menu gives the focus back to, when the owner may have to know.
+    pub(crate) fn show(
+        &mut self,
+        position: Point<Pixels>,
+        menu: Entity<PopupMenu>,
+        returns_focus_to: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = menu.focus_handle(cx);
         let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| this.close(cx));
         // A shortcut can move the focus away without dismissing the menu, which Escape could
@@ -178,8 +220,7 @@ impl Render for RowMenu {
                                 ),
                             ),
                     )
-                    // Above the dialog the menu is in, if any, as the toolkit draws its own popups.
-                    .with_priority(layer_priority(POPUP_PRIORITY)),
+                    .with_priority(self.height.priority()),
                 )
             })
     }

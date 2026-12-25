@@ -99,6 +99,7 @@ pub use self::title_bar::{TOGGLE_SIDEBAR_SELECTOR, WORDMARK_SELECTOR};
 use self::work::Work;
 use crate::chat_view::{ChatView, ChatViewEvent};
 use crate::composer_chips::ChipEvent;
+use crate::field_menu::FieldMenu;
 use crate::keyboard::{APP_CONTEXT, FocusComposer, FocusMessages, FocusSidebar, Pane, SearchChats};
 use crate::launch::{Startup, Target};
 use crate::library::turn_prompt_preview::TurnPromptPreviewPane;
@@ -249,6 +250,7 @@ pub struct AppView {
     opening_turns: Arc<tokio::sync::Mutex<()>>,
     focus_handle: FocusHandle,
     _beneath_dialogs: Rc<Cell<bool>>,
+    field_menu: Entity<FieldMenu>,
     panes: Entity<ResizableState>,
     open: Option<OpenSession>,
     /// What the reading of the sessions under way opens, if one is.
@@ -439,6 +441,7 @@ impl AppView {
             attempt: None,
             opening_turns: Arc::default(),
             _beneath_dialogs: lies_beneath_dialogs(&focus_handle, window, cx),
+            field_menu: cx.new(|cx| FieldMenu::new(window, cx)),
             focus_handle,
             panes,
             open: None,
@@ -605,7 +608,7 @@ impl Render for AppView {
                 .into_any_element(),
             Screen::Main => self.render_layout(window, cx),
         };
-        div()
+        let main = div()
             .id("app-view")
             .role(gpui::Role::Group)
             .aria_label("Adamantine Chat")
@@ -668,6 +671,7 @@ impl Render for AppView {
                     .child(div().flex_1().min_h_0().child(content))
                     .children(self.close_backup_progress(cx)),
             )
-            .children(drop_overlay)
+            .children(drop_overlay);
+        div().size_full().child(main).child(self.field_menu.clone())
     }
 }

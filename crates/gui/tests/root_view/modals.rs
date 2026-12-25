@@ -16,12 +16,16 @@ use adamantine_gui::composer_chips::{
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
+#[cfg(target_os = "linux")]
+use adamantine_gui::library::FILTER_SELECTOR as LIBRARY_FILTER_SELECTOR;
 use adamantine_gui::library::actions::Act;
 use adamantine_gui::library::editing::EDITOR_BACK_SELECTOR;
 use adamantine_gui::library::{CLOSE_SELECTOR as LIBRARY_CLOSE_SELECTOR, Kind, rail_selector};
 use adamantine_gui::new_chat::{
     WIZARD_CLOSE_SELECTOR, WIZARD_NEW_PRESET_SELECTOR, WIZARD_NEXT_SELECTOR, WIZARD_PRESET_SELECTOR,
 };
+#[cfg(target_os = "linux")]
+use adamantine_gui::settings_modal::SEARCH_SELECTOR as SETTINGS_SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR as SETTINGS_CLOSE_SELECTOR, Field, OPEN_PASSKEY_DIALOG_SELECTOR, Section,
     restore_selector, section_selector,
@@ -31,6 +35,8 @@ use gpui::{
     AnyWeakEntity, Entity, Hsla, Modifiers, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::ActiveTheme as _;
+#[cfg(target_os = "linux")]
+use gpui_component::WindowExt as _;
 
 use crate::composer_chips::{prompt_option, startup_with_prompts, write_note};
 use crate::late_answers::{open_app_with_settings_toast, store_group};
@@ -318,6 +324,66 @@ async fn a_toasts_button_works_over_a_modal_opened_after_others(cx: &mut TestApp
     assert!(view.read_with(&visual, |view, _| {
         view.settings_modal().is_some() && view.library().is_none()
     }));
+}
+
+/// The value of the text field that has the focus and what of it is selected.
+#[cfg(target_os = "linux")]
+fn focused_field(visual: &mut VisualTestContext) -> Option<(String, String)> {
+    visual.update(|window, cx| {
+        let field = window.focused_input(cx)?;
+        let field = field.as_input()?.read(cx);
+        Some((field.value().into(), field.selected_value().into()))
+    })
+}
+
+/// Linux has no menu of its own for text fields, so the toolkit draws one.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn the_menu_of_a_text_field_lies_over_the_dialog_the_field_is_in(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    let all = || Some(("engine".to_owned(), "engine".to_owned()));
+    let none = || Some(("engine".to_owned(), String::new()));
+
+    for search in [LIBRARY_FILTER_SELECTOR, SETTINGS_SEARCH_SELECTOR] {
+        if search == SETTINGS_SEARCH_SELECTOR {
+            click(&mut visual, LIBRARY_CLOSE_SELECTOR);
+            open_settings(&mut visual);
+        }
+        press(&mut visual, filter_shortcut());
+        type_text(&mut visual, "engine");
+        let pointer = bounds_of(&mut visual, search).center().map(|at| at.round());
+
+        right_click_at(&mut visual, pointer);
+        let inside = pointer + point(px(4.), px(4.));
+        let menu = visual.update(|window, _| {
+            let scale = window.scale_factor();
+            let on_top = window.painted_quads().into_iter().rev().find(|quad| {
+                quad.bounds
+                    .contains(&point(inside.x.scale(scale), inside.y.scale(scale)))
+            });
+            on_top
+                .expect("something is painted")
+                .bounds
+                .map(|at| px(at.as_f32() / scale))
+        });
+        assert_eq!(menu.origin, pointer, "{search}: {menu:?}");
+        assert_eq!(focused_field(&mut visual), None);
+        visual.simulate_click(
+            menu.bottom_left() + point(px(20.), px(-16.)),
+            Modifiers::none(),
+        );
+        visual.run_until_parked();
+        assert_eq!(focused_field(&mut visual), all(), "{search}");
+
+        press(&mut visual, "end");
+        right_click_at(&mut visual, pointer);
+        assert_eq!(focused_field(&mut visual), None);
+        press(&mut visual, "escape");
+        assert_eq!(focused_field(&mut visual), none(), "{search}");
+        assert!(dialog_open(&mut visual), "{search}");
+    }
 }
 
 /// Opens one modal, or one over another, from the sidebar row that has the focus.

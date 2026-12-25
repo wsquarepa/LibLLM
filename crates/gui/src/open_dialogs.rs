@@ -138,6 +138,18 @@ pub(crate) fn is_on_top(dialog: DialogId, window: &Window, cx: &mut App) -> bool
     top_dialog(window, cx) == Some(dialog)
 }
 
+/// Whether a dialog is open and `focus`, which the last frame drew, is in none, nor beneath them in
+/// the main content.
+pub(crate) fn lies_outside_open_dialogs(
+    focus: &FocusHandle,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    top_dialog(window, cx).is_some()
+        && !Layers::from_the_top(cx, window.window_handle().window_id())
+            .any(|layer| layer.focus.contains(focus, window))
+}
+
 fn top_dialog(window: &Window, cx: &mut App) -> Option<DialogId> {
     Layers::from_the_top(cx, window.window_handle().window_id())
         .next()?

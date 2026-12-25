@@ -1,15 +1,18 @@
 //! Handing the open database and key set to a worker: a restore or a database replace, which are
 //! lent it to replace the file, and a passkey change, which re-keys it in place.
 //!
-//! While the database is lent the window takes no input: a dialog that cannot be dismissed
-//! covers it and names the work. Before the work runs, the worker waits until the chat's turns and
-//! prompt reads and every [`AppView::read`] have closed their connections, and closes the session's
-//! own. It does not wait for what else the chat opens the database for: condensing outside a turn,
-//! reading an attached file and the attachment viewer. These would each have to hold a guard of the
-//! chat's `InFlight` too. Then the worker reopens the database through the same path the unlock
-//! takes, running any migrations (ADR-0002). The foreground puts the database and keys back on the
-//! session, reloads what shows stored data, and ends the data operation in one update, so nothing
-//! that needs the keys (a waiting close backup, an hourly tick) can start in between.
+//! While the database is lent the window takes no input: a dialog that cannot be dismissed covers
+//! it and names the work, or the passkey form does. Before the work runs, the worker waits until
+//! every [`AppView::read`] and the work of the chat have closed their connections. The one thing it
+//! does not wait for is the file summary the attachment viewer reads or asks for, which has a
+//! connection of its own.
+//!
+//! A passkey change re-keys the database through the session's own connection, which stays open.
+//! For a restore or a replace the worker closes that one too before the file is replaced, and then
+//! reopens the database through the same path the unlock takes, running any migrations (ADR-0002).
+//! The foreground puts the database and keys back on the session, reloads what shows stored data,
+//! and ends the data operation in one update, so nothing that needs the keys (a waiting close
+//! backup, an hourly tick) can start in between.
 
 use std::path::Path;
 
@@ -77,10 +80,10 @@ impl AppView {
     /// `operation` holds, while the window takes no input and shows `progress`. The loan begins
     /// once every write asked for so far is over, and input is blocked before that, so no write is
     /// lost with the file that is replaced. `work` gets the data directory and the keys (`None` for
-    /// a plaintext directory) with no connection to the database open, and cannot be cancelled.
-    /// Afterwards the database is reopened, migrations and all, whether or not `work` succeeded,
-    /// the sidebar and the open session reload, and then `finished` gets the outcome with the
-    /// window taking input again.
+    /// a plaintext directory), and cannot be cancelled. It runs with the session's connection
+    /// closed, and those that [`Self::hand_over_database`] waits for. Afterwards the database is
+    /// reopened, migrations and all, whether or not `work` succeeded, the sidebar and the open
+    /// session reload, and then `finished` gets the outcome with the window taking input again.
     ///
     /// A database that cannot be reopened, or a worker that never returns it, leaves the app
     /// with no database: the error screen says so and `finished` does not run.
@@ -156,10 +159,10 @@ impl AppView {
     }
 
     /// Hands `open`, which was taken off the session, to `work` on a worker thread, as the data
-    /// operation `operation` holds. The chat says `reason` meanwhile. `work` starts once the chat's
-    /// turns and prompt reads and every [`Self::read`] have closed their connections. `done` gets what it returned once
-    /// the operation has ended, in the same update, so that nothing can start before it has put the
-    /// database and its keys back.
+    /// operation `operation` holds. The chat says `reason` meanwhile, and its condensing is
+    /// stopped. `work` starts once the work of the chat and every [`Self::read`] have closed their
+    /// connections. `done` gets what it returned once the operation has ended, in the same update,
+    /// so that nothing can start before it has put the database and its keys back.
     ///
     /// A worker that panics takes the database with it: the error screen says so and `done` does
     /// not run.

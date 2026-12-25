@@ -10,6 +10,8 @@ use adamantine_app::sessions_store::{self, NewChat};
 use adamantine_core::config::Config;
 use adamantine_core::preset::{ContextPreset, InstructPreset, PresetKind, ReasoningPreset};
 use adamantine_core::sampling::DEFAULT_SAMPLING_PRESET_ID;
+#[cfg(unix)]
+use adamantine_gui::app_view::FEEDBACK_CLOSE_SELECTOR;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::COMPOSER_CARD_SELECTOR;
 #[cfg(unix)]
@@ -1494,6 +1496,9 @@ async fn a_replace_aborted_after_the_library_closed_is_a_toast_whose_details_try
 
     std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755))
         .expect("the backups directory is writable");
+    // The toast lies over the Library, and over this button when its text is long enough.
+    click(&mut visual, FEEDBACK_CLOSE_SELECTOR);
+    wait_seconds(&visual, 1);
     click(&mut visual, IMPORT_COMMIT_SELECTOR);
     wait_until(&mut visual, |visual| {
         import_status(&view, visual).is_some_and(|now| now != status)

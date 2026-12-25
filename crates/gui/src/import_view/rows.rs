@@ -10,7 +10,7 @@ use super::{
     Phase, Row, RowState, State, collision_select_selector, kind_select_selector, row_selector,
 };
 use crate::dialog_controls::{CONTROL_SIZE, footer_bar, page};
-use crate::feedback_line::{Tone, cut_line};
+use crate::feedback_line::{Tone, cut_line, summed_up_line};
 use crate::settings_modal::choices::Choice;
 use crate::theme::type_scale::SUPPORTING_SIZE;
 
@@ -78,8 +78,9 @@ impl ImportView {
     /// The kind select of a file that more than one kind reads, or the kind as text. Choices can
     /// change until the commit begins.
     fn kind_control(&self, row: &Row, shown: &ImportRow) -> Div {
+        let damaged = matches!(&row.state, State::Unreadable(unreadable) if unreadable.damaged);
         match &self.files[row.id.file].kind_select {
-            Some(select) if row.id.item == 0 => select_box(
+            Some(select) if row.id.item == 0 && !damaged => select_box(
                 kind_select_selector(row.id.file),
                 Select::new(select)
                     .placeholder("Choose a kind")
@@ -124,7 +125,13 @@ impl ImportView {
         } else {
             ("Preview", Tone::Quiet)
         };
-        let line = cut_line("import-row-line", title, detail, tone);
+        let report = match &row.state {
+            State::Unreadable(unreadable) if unreadable.report != unreadable.said => {
+                unreadable.report.clone().into()
+            }
+            _ => detail.clone(),
+        };
+        let line = summed_up_line("import-row-line", title, detail, report, tone).two_lines();
         h_flex()
             .id(SharedString::from(row_selector(index, item)))
             .debug_selector(move || row_selector(index, item))

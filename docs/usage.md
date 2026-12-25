@@ -34,7 +34,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Left / Right | Previous or next branch |
 | R / C / E / F | Retry (replies only), copy, edit or fork |
 | **New-session wizard** | |
-| Down, in the search field | Go to the cards |
+| Down, in the filter | Go to the cards |
 | Space / Enter | Pick the card at the cursor, or drop a picked character |
 | Ctrl+Enter | Next step, or create the session on the last one |
 | **Library** | |

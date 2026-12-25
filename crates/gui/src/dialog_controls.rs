@@ -147,12 +147,11 @@ pub(crate) fn breadcrumb(
     name: SharedString,
     cx: &App,
 ) -> Stateful<Div> {
-    let leading = format!("{leading} /");
     h_flex()
         .id(selector)
         .debug_selector(|| selector.to_owned())
         .role(Role::Label)
-        .aria_label(format!("{leading} {name}"))
+        .aria_label(format!("{}, {name}", leading.replace(" / ", ", ")))
         .min_w_0()
         .gap(CRUMB_GAP)
         .text_size(HEADING_SIZE)
@@ -161,7 +160,7 @@ pub(crate) fn breadcrumb(
                 .min_w_0()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
-                .child(leading),
+                .child(format!("{leading} /")),
         )
         .child(
             div()
@@ -294,8 +293,8 @@ pub(crate) fn close_button(selector: &'static str, cx: &App) -> Button {
         .accessibility_label("Close")
 }
 
-/// A search field with its icon and a button that clears it, named `label` for a screen reader. The input's state holds the
-/// placeholder.
+/// A search field with its icon and a button that clears it, named `label` for a screen reader. The
+/// input's state holds the placeholder.
 pub(crate) fn search_field<L: Into<SharedString>>(
     state: &Entity<InputState>,
     label: L,

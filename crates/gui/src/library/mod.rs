@@ -489,6 +489,14 @@ impl Focusable for Library {
     }
 }
 
+/// `part` of the details shown as a view of their own, which answers Escape by closing them.
+fn closing_detail<E: InteractiveElement>(part: E, cx: &Context<Library>) -> E {
+    part.key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
+        .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
+            library.close_detail_view(window, cx);
+        }))
+}
+
 impl Library {
     pub(crate) fn new(
         data_operations: DataOperations,
@@ -856,23 +864,14 @@ impl Library {
                 library.close_detail_view(window, cx);
             }));
         let name = self.browser.kind.label().into();
-        self.breadcrumb_header(Some(back), "Library", name, cx)
-            .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
-            .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
-                library.close_detail_view(window, cx);
-            }))
+        closing_detail(self.breadcrumb_header(Some(back), "Library", name, cx), cx)
     }
 
     /// The rail, the filtered cards or rows, and the details of the one at the cursor.
     fn browser(&self, layout: Layout, window: &Window, cx: &Context<Self>) -> AnyElement {
         let corner = inner_corner(cx);
         if layout == Layout::Narrow && self.detail_view {
-            return div()
-                .id("library-detail-view")
-                .key_context(LIBRARY_DETAIL_VIEW_CONTEXT)
-                .on_action(cx.listener(|library, _: &CloseDetail, window, cx| {
-                    library.close_detail_view(window, cx);
-                }))
+            return closing_detail(div().id("library-detail-view"), cx)
                 .size_full()
                 .child(
                     self.details(window, cx)

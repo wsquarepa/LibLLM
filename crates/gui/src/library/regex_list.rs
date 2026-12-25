@@ -58,7 +58,12 @@ fn joined<'a>(labels: impl Iterator<Item = &'a str>, none: &'a str) -> String {
 pub(super) fn scopes_and_targets(rule: &RegexRule) -> String {
     let scopes = joined(rule.scopes.iter().copied().map(scope_label), "No scope");
     let targets = joined(rule.targets.iter().copied().map(target_label), "no target");
-    format!("{scopes} for {targets}")
+    let between = if rule.scopes.is_empty() || rule.targets.is_empty() {
+        ", "
+    } else {
+        " for "
+    };
+    format!("{scopes}{between}{targets}")
 }
 
 /// A stored rule, with whether its pattern compiles, worked out once as it is listed, and the
@@ -371,9 +376,6 @@ mod tests {
             )),
             "Display, Prompt receive, Export for User, Summary"
         );
-        assert_eq!(
-            scopes_and_targets(&rule(&[], &[])),
-            "No scope for no target"
-        );
+        assert_eq!(scopes_and_targets(&rule(&[], &[])), "No scope, no target");
     }
 }

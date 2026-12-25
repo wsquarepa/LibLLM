@@ -174,9 +174,12 @@ async fn choosing_a_character_opens_the_wizard_on_its_filter_and_escape_returns_
         }
     }
 
-    keys(&mut visual, "escape");
+    keys(&mut visual, "escape escape");
 
-    assert!(!dialog_open(&mut visual));
+    assert!(
+        !dialog_open(&mut visual),
+        "the first one empties the filter"
+    );
     assert!(!wizard_is_open(&view, &visual));
     assert!(composer_focused(&view, &mut visual));
     assert_eq!(stored_sessions().len(), 1);

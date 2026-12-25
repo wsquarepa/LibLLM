@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Escape, Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::Slider;
 use gpui_component::{
@@ -336,7 +336,8 @@ pub(crate) fn field_label(text: impl Into<SharedString>) -> Div {
 }
 
 /// A search field with its icon and a button that clears it, named `label` for a screen reader. The
-/// input's state holds the placeholder.
+/// input's state holds the placeholder. Esc in a field that holds text clears it too; an empty
+/// field leaves the key to what is outside it.
 pub(crate) fn search_field<L: Into<SharedString>>(
     state: &Entity<InputState>,
     label: L,
@@ -352,7 +353,17 @@ pub(crate) fn search_field<L: Into<SharedString>>(
                 .with_size(CONTROL_ICON_SIZE)
                 .text_color(cx.theme().muted_foreground),
         );
-    div().w_full().child(Styled::h(search, CONTROL_SIZE))
+    let cleared = state.clone();
+    div()
+        .w_full()
+        .capture_action(move |_: &Escape, window, cx| {
+            if cleared.read(cx).value().is_empty() {
+                return;
+            }
+            cleared.update(cx, |state, cx| state.clean(window, cx));
+            cx.stop_propagation();
+        })
+        .child(Styled::h(search, CONTROL_SIZE))
 }
 
 /// `slider`, which a press of the pointer moves without focusing it. The toolkit rings a focused

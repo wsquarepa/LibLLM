@@ -39,7 +39,6 @@ const SIDEBAR_PADDING: Pixels = px(16.);
 const SECTION_GAP: Pixels = px(8.);
 /// The space between two rows of the list, which a group's heading adds to up to [`SECTION_GAP`].
 const SESSION_ROW_GAP: Pixels = px(2.);
-const CONTROL_SIZE: Pixels = px(32.);
 
 const ERROR_SELECTOR: &str = "sidebar-error";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";

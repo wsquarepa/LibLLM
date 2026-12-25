@@ -15,7 +15,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Cmd+Q (macOS only) | Quit |
 | Tab / Shift+Tab | Move between controls |
 | Enter / Space | Activate the focused control or open the selected session |
-| Escape | Close the drawer, menu, dialog or inline editor, or else stop the streaming reply |
+| Escape | Empty the sidebar search or a filter of the Library or new session; else close the drawer, menu, dialog or inline editor, or stop the streaming reply |
 | Up / Down, then Enter | Choose in the command drawer or an open menu |
 | Shift+F10 / Menu | Open the menu of the focused session, message or Library item |
 | **Composer** | |

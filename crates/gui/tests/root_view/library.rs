@@ -131,8 +131,11 @@ async fn library_opens_on_its_filter_traps_tab_and_returns_focus_on_escape(
         }
     }
 
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
+    keys(&mut visual, "escape escape");
+    assert!(
+        !dialog_open(&mut visual),
+        "the first one empties the filter"
+    );
     assert!(view.read_with(&visual, |view, _| view.library().is_none()));
     let composer = view.read_with(&visual, |view, cx| view.chat().read(cx).composer_focus(cx));
     assert!(visual.update(|window, _| composer.is_focused(window)));
@@ -892,8 +895,11 @@ async fn library_narrow_layout_opens_details_with_enter_and_goes_back(cx: &mut T
         "the filter has focus"
     );
 
-    keys(&mut visual, "escape");
-    assert!(!dialog_open(&mut visual));
+    keys(&mut visual, "escape escape");
+    assert!(
+        !dialog_open(&mut visual),
+        "the first one empties the filter"
+    );
 }
 
 #[gpui::test]

@@ -290,11 +290,11 @@ fn path_to(conn: &Connection, session_id: &str, leaf: NodeId) -> Result<Vec<i64>
              )
              SELECT id FROM path ORDER BY steps DESC",
         )
-        .map_err(&failed)?;
+        .map_err(failed)?;
     let rows = statement
         .query_map(params![session_id, leaf as i64], |row| row.get(0))
-        .map_err(&failed)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(&failed)
+        .map_err(failed)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(failed)
 }
 
 /// Copies the messages of `path` into the session `fork_id` as one branch, numbered from zero
@@ -311,14 +311,14 @@ fn copy_path(conn: &Connection, source_id: &str, fork_id: &str, path: &[i64]) ->
              SELECT ?1, ?2, ?3, ?4, role, content, timestamp, thought_seconds, speaker_id, pre_turn_action_points
              FROM messages WHERE session_id = ?5 AND id = ?6",
         )
-        .map_err(&failed)?;
+        .map_err(failed)?;
     for (position, &source_node) in path.iter().enumerate() {
         let id = position as i64;
         let parent = (position > 0).then(|| id - 1);
         let child = (position + 1 < path.len()).then(|| id + 1);
         statement
             .execute(params![id, fork_id, parent, child, source_id, source_node])
-            .map_err(&failed)?;
+            .map_err(failed)?;
     }
     Ok(())
 }

@@ -1102,7 +1102,7 @@ impl ChatView {
             branch_moved: false,
             opening: false,
             listing_received: false,
-            in_flight: InFlight::new(),
+            in_flight: InFlight::default(),
             file_drag_over_composer: false,
             paste_offer: None,
             running_lookups: Arc::default(),
@@ -2307,7 +2307,7 @@ impl ChatView {
     /// Hands over the prompt reads and turns begun so far, to be waited for. Disconnect first
     /// when no further one may open the database.
     pub(crate) fn take_in_flight(&mut self) -> InFlight {
-        std::mem::replace(&mut self.in_flight, InFlight::new())
+        std::mem::take(&mut self.in_flight)
     }
 
     /// Reads, off the foreground, what the next prompt would be built from.

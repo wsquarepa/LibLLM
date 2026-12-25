@@ -239,6 +239,41 @@ async fn a_restore_waits_for_a_write_so_the_safety_copy_holds_it(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_restore_waits_for_a_reader_to_close_its_connection(cx: &mut TestAppContext) {
+    let data_dir = isolated_data_dir();
+    let startup = startup_after(prepare_database);
+    take_points(1);
+    let point = indexed_points_newest_first().remove(0);
+    store_macro("greet", "Hello {{1}}!");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    paste_into_composer(&mut visual, "/macro greet Ada");
+    let reader = view.update(&mut visual, |view, _| view.hold_macro_lookups());
+    press_enter(&mut visual);
+    show_data_security(&mut visual);
+    show_listed_points(&view, &mut visual, 1);
+    click_unsettled(&mut visual, leak(restore_selector(&point)));
+    let stored = || std::fs::read(data_dir.path().join("data.db")).expect("the database reads");
+    let before = stored();
+
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    run_while_held(&mut visual);
+    let waited = rendered(&mut visual, LOAN_PROGRESS_SELECTOR).is_some();
+    let unchanged = stored() == before;
+    drop(reader);
+    wait_for_restore(&view, &mut visual);
+
+    assert!(waited, "the restore ended while the reader was open");
+    assert!(unchanged, "the database was replaced under the reader");
+    assert_eq!(rendered(&mut visual, LOAN_PROGRESS_SELECTOR), None);
+    assert_eq!(
+        stored_database()
+            .list_macros()
+            .expect("the macros are listed"),
+        []
+    );
+}
+
+#[gpui::test]
 async fn a_close_that_waits_for_a_write_waits_for_a_restore_begun_meanwhile(
     cx: &mut TestAppContext,
 ) {
@@ -495,10 +530,11 @@ async fn a_macro_looked_up_before_a_restore_is_not_run_in_the_restored_database(
     show_listed_points(&view, &mut visual, 1);
     click_unsettled(&mut visual, leak(restore_selector(&point)));
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    assert!(input_blocked(&view, &visual), "the restore is under way");
+    drop(hold);
     wait_until(&mut visual, |visual| {
         !input_blocked(&view, visual) && restore_result(&view, visual).is_some()
     });
-    drop(hold);
     settle_stored_work(&mut visual);
 
     assert_eq!(composer_text(&view, &visual), invocation);

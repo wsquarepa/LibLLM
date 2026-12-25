@@ -2,12 +2,12 @@
 //! lent it to replace the file, and a passkey change, which re-keys it in place.
 //!
 //! While the database is lent the window takes no input: a dialog that cannot be dismissed
-//! covers it and names the work. The worker closes the connection before the work runs, so no
-//! connection is open while the file is replaced, then reopens the database through the same
-//! path the unlock takes, running any migrations (ADR-0002). The foreground puts the database and
-//! keys back on the session, reloads what shows stored data, and ends the data operation in one
-//! update, so nothing that needs the keys (a waiting close backup, an hourly tick) can start in
-//! between.
+//! covers it and names the work. The worker waits until the chat and the window's reads have closed
+//! their connections and closes the session's own before the work runs, so the window has none open
+//! while the file is replaced. Then it reopens the database through the same path the unlock takes,
+//! running any migrations (ADR-0002). The foreground puts the database and keys back on the session,
+//! reloads what shows stored data, and ends the data operation in one update, so nothing that needs
+//! the keys (a waiting close backup, an hourly tick) can start in between.
 
 use std::path::Path;
 
@@ -154,9 +154,10 @@ impl AppView {
     }
 
     /// Hands `open`, which was taken off the session, to `work` on a worker thread, as the data
-    /// operation `operation` holds. `work` starts once the chat, which says `reason` meanwhile,
-    /// no longer reads the database. `done` gets what it returned once the operation has ended, in
-    /// the same update, so that nothing can start before it has put the database and its keys back.
+    /// operation `operation` holds. `work` starts once the chat, which says `reason` meanwhile, and
+    /// the reads asked for so far have closed their connections. `done` gets what it returned once
+    /// the operation has ended, in the same update, so that nothing can start before it has put the
+    /// database and its keys back.
     ///
     /// A worker that panics takes the database with it: the error screen says so and `done` does
     /// not run.
@@ -171,6 +172,7 @@ impl AppView {
     ) {
         // The writes waited for may have asked for reads of their own.
         self.work.forget_stored_reads();
+        let stored_readers = self.work.take_stored_readers();
         // Disconnected first, so that nothing the chat begins from here on is left out.
         let in_flight = self.chat.update(cx, |chat, cx| {
             chat.disconnect(reason.to_owned(), cx);
@@ -180,6 +182,7 @@ impl AppView {
         let lock = open.directory.clone();
         let worker = tokio_bridge::spawn_blocking(cx, move || {
             in_flight.wait();
+            stored_readers.wait();
             work(open)
         });
         let window = self.window;

@@ -1,5 +1,5 @@
-//! Tracks the chat's work on the database in flight, its prompt reads and its turns, so that what
-//! must come after it can wait for it to end.
+//! Tracks work on the database in flight, so that what must come after it can wait for it to end:
+//! the prompt reads and turns of the chat, and the window's other reads.
 
 use std::convert::Infallible;
 
@@ -16,13 +16,15 @@ pub(crate) struct InFlight {
 /// Nothing is ever sent on it: dropping it is what says that a piece of work has ended.
 pub(super) type InFlightGuard = mpsc::Sender<Infallible>;
 
-impl InFlight {
-    pub(super) fn new() -> Self {
+impl Default for InFlight {
+    fn default() -> Self {
         let (guard, ended) = mpsc::channel(1);
         Self { guard, ended }
     }
+}
 
-    pub(super) fn guard(&self) -> InFlightGuard {
+impl InFlight {
+    pub(crate) fn guard(&self) -> InFlightGuard {
         self.guard.clone()
     }
 

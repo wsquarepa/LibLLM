@@ -19,7 +19,9 @@
 //!   the kinds of write, so a new kind is waited for as soon as it is queued. It also waits for a
 //!   read whose outcome is stored next: [`Read::is_stored_next`].
 //!
-//! A read under way when the database is lent shows nothing: [`Work::forget_stored_reads`].
+//! A read under way when the database is lent shows nothing, unless what it read still holds then:
+//! [`Work::forget_stored_reads`]. Either way the loan's work starts only once the read has closed
+//! its connection: [`Work::take_stored_readers`].
 //!
 //! A long operation on the data directory (a restore, an import, a backup, a passkey change) is no
 //! write but a [`DataOperation`], which is refused while another runs. One that must hold what the
@@ -41,7 +43,7 @@ use anyhow::Context as _;
 use gpui::{AnyWindowHandle, App, AppContext, Context, EntityId, Task, WeakEntity, Window};
 
 use super::AppView;
-use crate::chat_view::{PendingWrite, WriteDone};
+use crate::chat_view::{InFlight, PendingWrite, WriteDone};
 use crate::library::PictureRequest;
 use crate::library::request::{ExportRequest, StoredList};
 use crate::portrait::PortraitId;
@@ -163,6 +165,8 @@ pub(super) type Then = Box<dyn FnOnce(&mut AppView, &mut Window, &mut Context<Ap
 #[derive(Default)]
 pub(super) struct Work {
     reads: HashMap<Read, Task<()>>,
+    /// The workers of the reads of the open database, those of forgotten reads included.
+    stored_readers: InFlight,
     /// What each write under way was asked for, oldest first.
     writes: VecDeque<Box<dyn Any>>,
     /// The last write asked for, which the next one and the reads asked for since wait for on
@@ -208,10 +212,17 @@ impl Work {
         self.reads.remove(key).is_some()
     }
 
-    /// Drops every read of the open database under way, before it is lent. What takes the
+    /// Drops every read of the open database under way, before it is lent, so that it shows
+    /// nothing. Its worker goes on until it is done: [`Self::take_stored_readers`]. What takes the
     /// database back reads again what is on screen: [`AppView::reload_after_loan`].
     pub(super) fn forget_stored_reads(&mut self) {
         self.reads.retain(|read, _| read.outlives_the_database());
+    }
+
+    /// Hands over the workers that read the open database, to be waited for until each has closed
+    /// its connection. Take the database off the session first, so that no further one opens it.
+    pub(super) fn take_stored_readers(&mut self) -> InFlight {
+        std::mem::take(&mut self.stored_readers)
     }
 }
 
@@ -261,7 +272,10 @@ impl AppView {
         E: From<DbError> + Into<anyhow::Error> + 'static,
     {
         let location = self.database_location();
+        let reader = self.work.stored_readers.guard();
         let reading = move || -> anyhow::Result<T> {
+            // Declared before the connection, so dropped after it is closed.
+            let _reader = reader;
             let (path, key) = location.context(DATABASE_CLOSED)?;
             let db = Database::open_for_reading(&path, key.as_ref())
                 .map_err(|error| E::from(error).into())?;

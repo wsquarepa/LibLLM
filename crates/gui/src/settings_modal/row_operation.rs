@@ -18,9 +18,9 @@ use gpui_component::{Disableable as _, v_flex};
 
 use super::catalog::BACKUP_POINTS_HEADING;
 use super::rows::{RowStatus, status_line};
-use super::{Row, SettingsEvent, SettingsModal};
+use super::{Row, SettingsEvent, SettingsModal, settings_status_selector};
 use crate::dialog_controls::scroll_to_drawn;
-use crate::feedback_line::FeedbackLine;
+use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
 pub const REBUILD_INDEX_SELECTOR: &str = "settings-rebuild-index";
@@ -160,7 +160,24 @@ impl SettingsModal {
             return None;
         }
         let status = self.result(Row::BackupPoints)?.status.clone();
-        Some(status_line(Row::BackupPoints, status))
+        if !self.backups.is_narrow() {
+            return Some(status_line(Row::BackupPoints, status));
+        }
+        // The heading leaves room for a word, where the sentence would be cut before it says how
+        // the restore ended.
+        let word = match status.tone {
+            Tone::Failed => "Failed",
+            Tone::Quiet | Tone::Warning => "Done",
+        };
+        let sentence = status.text.lines().next().unwrap_or_default().to_owned();
+        let line = summed_up_line(
+            settings_status_selector(Row::BackupPoints),
+            Row::BackupPoints.title(),
+            word.into(),
+            status.text.into(),
+            status.tone,
+        );
+        Some(line.spoken(Some(sentence.into())))
     }
 
     fn result(&self, row: Row) -> Option<&RowResult> {

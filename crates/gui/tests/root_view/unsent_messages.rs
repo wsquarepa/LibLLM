@@ -216,11 +216,12 @@ async fn text_typed_after_the_user_discards_a_message_is_asked_about_before_it_i
 
     // Not a helper's click, which would let the closing backup end before more is typed.
     let discard = bounds_of(&mut visual, CONFIRM_ACCEPT_SELECTOR).center();
-    let composer = bounds_of(&mut visual, COMPOSER_SELECTOR).center();
     dispatch_click(&mut visual, discard);
     wait_for_the_closing_backup_to_begin(&view, &mut visual);
-    dispatch_click(&mut visual, composer);
+    let composer = chat_value(&view, &visual, |chat, cx| chat.composer_focus(cx));
     visual.update(|window, cx| {
+        window.focus(&composer, cx);
+        window.draw(cx).clear(cx);
         window.dispatch_keystroke(Keystroke::parse("!").expect("the key parses"), cx);
     });
     wait_until(&mut visual, |_| !last_question(&feedback).is_empty());

@@ -69,7 +69,7 @@ pub(super) const ICON_SIZE: Pixels = px(14.);
 /// The inset of a section a menu puts below its rows, and the gap inside one.
 pub(super) const SECTION_PADDING: Pixels = px(8.);
 const DIVIDER_HEIGHT: Pixels = px(1.);
-const EMPTY_FILTER_RESULT: &str = "No results found.";
+const EMPTY_FILTER_RESULT: &str = "No matches";
 const CHECKBOX_RADIUS: Pixels = px(3.);
 const ACTION_SIZE: Pixels = px(26.);
 const NEW_ROW_HEIGHT: Pixels = px(35.);

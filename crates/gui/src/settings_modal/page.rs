@@ -101,7 +101,7 @@ impl SettingsModal {
             div()
                 .debug_selector(|| EMPTY_SEARCH_SELECTOR.to_owned())
                 .text_color(cx.theme().muted_foreground)
-                .child("No settings match")
+                .child("No matches")
         });
         let groups = sections
             .into_iter()

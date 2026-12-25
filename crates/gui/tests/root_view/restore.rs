@@ -30,8 +30,8 @@ use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::settings_modal::SEARCH_SELECTOR;
 use adamantine_gui::settings_modal::{
     OPEN_PASSKEY_DIALOG_SELECTOR, REPLACE_DATABASE_SELECTOR, Section, SettingsEvent,
-    backup_point_facts_selector, backup_point_selector, check_with_passkey_selector,
-    number_selector, restore_selector,
+    backup_point_date_selector, backup_point_selector, backup_point_status_selector,
+    check_with_passkey_selector, number_selector, restore_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::sidebar::row_selector;
@@ -429,20 +429,22 @@ async fn a_backup_points_row_shows_its_key_whole_in_every_window(cx: &mut TestAp
     });
 
     for (window, lines) in [
-        (size(px(1200.), px(800.)), 1.),
-        (size(px(480.), px(360.)), 2.),
+        (size(px(1200.), px(800.)), 1),
+        (size(px(480.), px(360.)), 2),
     ] {
         visual.simulate_resize(window);
         visual.run_until_parked();
 
         let row = bounds_of(&mut visual, leak(backup_point_selector(&archived)));
-        let facts = bounds_of(&mut visual, leak(backup_point_facts_selector(&archived)));
+        let date = bounds_of(&mut visual, leak(backup_point_date_selector(&archived)));
+        let status = bounds_of(&mut visual, leak(backup_point_status_selector(&archived)));
 
-        assert_eq!((facts.size.height / px(19.)).round(), lines, "{facts:?}");
         for button in [restore_selector, check_with_passkey_selector] {
             let button = bounds_of(&mut visual, leak(button(&archived)));
             assert!(button.bottom() <= row.bottom(), "{button:?} in {row:?}");
-            assert!(!button.intersects(&facts), "{button:?} on {facts:?}");
+            assert!(!button.intersects(&status), "{button:?} on {status:?}");
+            let below = button.top() >= date.bottom();
+            assert_eq!(below, lines == 2, "{button:?} beside {date:?}");
         }
     }
 }

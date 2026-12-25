@@ -9,7 +9,9 @@
 
 use std::rc::Rc;
 
-use adamantine_app::backup_points::{BackupPoint, IndexUnavailable, ListBackupPointsError};
+use adamantine_app::backup_points::{
+    BackupPoint, IndexUnavailable, ListBackupPointsError, listed_when_label,
+};
 use adamantine_app::data_operation::{DataOperation, DataOperations};
 use adamantine_core::text::error_chain;
 use gpui::{
@@ -31,6 +33,7 @@ use crate::keyboard::{
 };
 use crate::row_menu::RowMenu;
 use crate::theme::{self, type_scale::SECONDARY_SIZE};
+use crate::tooltip::tooltipped;
 
 pub const BACK_UP_NOW_SELECTOR: &str = "settings-back-up-now";
 pub const REPLACE_DATABASE_SELECTOR: &str = "settings-replace-database";
@@ -42,12 +45,14 @@ pub const BACKUP_INDEX_NOTICE_SELECTOR: &str = "settings-backup-index-notice";
 pub const INDEX_UNAVAILABLE_NOTE: &str =
     "Unavailable while the backup index cannot open; Backups has the steps to fix it.";
 
-/// Two lines of text, the first as tall as its buttons, and room between the rows.
-const POINT_ROW_HEIGHT: Pixels = px(48.);
-/// Three lines of text, a line of buttons, and room between the rows.
-const NARROW_POINT_ROW_HEIGHT: Pixels = px(88.);
-/// Below this width of Settings a point's facts take two lines and its buttons a line of their
-/// own.
+/// One line, as tall as its buttons, and room between the rows.
+const POINT_ROW_HEIGHT: Pixels = px(40.);
+/// When the point was taken over a line with its buttons, and room between the rows.
+const NARROW_POINT_ROW_HEIGHT: Pixels = px(56.);
+/// Inside a point's row, on each side. The list reaches this far past the rows above it, so
+/// that its text and buttons line up with theirs.
+const POINT_ROW_PADDING: Pixels = px(4.);
+/// Below this width of Settings a point's buttons take a line of their own.
 const NARROW_BELOW: Pixels = px(640.);
 /// The list grows with its points up to this many rows, then scrolls.
 const VISIBLE_POINTS: usize = 6;
@@ -70,9 +75,9 @@ pub fn check_with_passkey_selector(id: &str) -> String {
     format!("settings-check-with-passkey-{id}")
 }
 
-/// Names what a backup point's row says of it under its date.
-pub fn backup_point_facts_selector(id: &str) -> String {
-    format!("settings-backup-point-facts-{id}")
+/// Names what a backup point's row says sets the point apart, such as "Earlier passkey".
+pub fn backup_point_status_selector(id: &str) -> String {
+    format!("settings-backup-point-status-{id}")
 }
 
 /// Names the date and time in a backup point's row.
@@ -375,7 +380,7 @@ impl SettingsModal {
             .track_focus(&self.backups.focus.clone().tab_stop(count > 0))
             .role(Role::ListBox)
             .aria_label("Backup points")
-            .w_full()
+            .mx(-(POINT_ROW_PADDING + theme::FOCUS_RING_WIDTH))
             .map(|list| theme::focus_ring(list, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .on_action(cx.listener(|view, _: &PreviousItem, _, cx| {
@@ -390,11 +395,9 @@ impl SettingsModal {
                 }
             }));
         if let Some(status) = self.backups.status() {
-            return list.child(status_block(
-                BACKUP_POINTS_STATUS_ID,
-                &status,
-                cx.theme().muted_foreground,
-            ));
+            let color = cx.theme().muted_foreground;
+            let block = status_block(BACKUP_POINTS_STATUS_ID, &status, color);
+            return list.child(block.px(POINT_ROW_PADDING));
         }
         let row_height = self.backups.row_height;
         let sizes = Rc::new(vec![size(px(0.), row_height); count]);
@@ -421,19 +424,49 @@ impl SettingsModal {
         let point = self.backups.listed().get(position)?;
         let selected = self.backups.cursor == Some(position);
         let selector = backup_point_selector(&point.id);
-        let when = point.when_label();
-        let facts = [
+        let when = listed_when_label(self.backups.listed(), position);
+        let age = point.age_label();
+        let label = SharedString::from(format!(
+            "{when}, {age}, {}, {}, {}",
             point.kind_label(),
-            &point.size_label(),
-            &point.key_status_label(),
-        ];
-        let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
-        let shown_facts = facts.join(" \u{b7} ");
-        let buttons = Some(self.point_action_buttons(point, cx));
-        let (beside, below) = if self.backups.is_narrow() {
-            (None, buttons)
+            point.size_label(),
+            point.key_status_label()
+        ));
+        let taken = h_flex()
+            .gap(COLUMN_GAP)
+            .child(
+                div()
+                    .debug_selector({
+                        let date = backup_point_date_selector(&point.id);
+                        move || date
+                    })
+                    .child(when),
+            )
+            .child(div().text_color(cx.theme().muted_foreground).child(age));
+        let exception = point.exception_label(self.encrypted).map(|exception| {
+            let status = backup_point_status_selector(&point.id);
+            div()
+                .debug_selector(move || status)
+                .truncate()
+                .child(exception)
+        });
+        let exception = div().flex_1().min_w_0().children(exception);
+        // On the row's text and not its buttons, which have tooltips of their own.
+        let stored = Some(SharedString::from(point.storage_label()));
+        let storage = format!("{selector}-storage");
+        let buttons = self.point_action_buttons(point, cx);
+        let content = if self.backups.is_narrow() {
+            v_flex()
+                .child(tooltipped(storage, stored, taken))
+                .child(h_flex().gap(COLUMN_GAP).child(exception).child(buttons))
         } else {
-            (buttons, None)
+            let text = h_flex().gap(COLUMN_GAP).child(taken).child(exception);
+            v_flex().child(
+                h_flex()
+                    .gap(COLUMN_GAP)
+                    .child(tooltipped(storage, stored, text).flex_1().min_w_0())
+                    .child(buttons),
+            )
         };
         Some(
             v_flex()
@@ -444,36 +477,12 @@ impl SettingsModal {
                 .aria_selected(selected)
                 .w_full()
                 .h(self.backups.row_height)
-                .px_1()
+                .px(POINT_ROW_PADDING)
                 .justify_center()
                 .rounded(cx.theme().radius)
                 .text_size(SECONDARY_SIZE)
                 .when(selected, |row| row.bg(cx.theme().accent))
-                .child(
-                    h_flex()
-                        .gap(COLUMN_GAP)
-                        .child(
-                            div()
-                                .debug_selector({
-                                    let date = backup_point_date_selector(&point.id);
-                                    move || date
-                                })
-                                .flex_1()
-                                .truncate()
-                                .child(when),
-                        )
-                        .children(beside),
-                )
-                .child(
-                    div()
-                        .debug_selector({
-                            let facts = backup_point_facts_selector(&point.id);
-                            move || facts
-                        })
-                        .text_color(cx.theme().muted_foreground)
-                        .child(shown_facts),
-                )
-                .children(below)
+                .child(content)
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |view, event: &MouseDownEvent, window, cx| {

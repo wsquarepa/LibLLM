@@ -18,8 +18,9 @@ use adamantine_gui::settings_modal::{
     BACK_UP_NOW_SELECTOR, BACKUP_INDEX_NOTICE_SELECTOR, BACKUPS_ENABLED_SELECTOR,
     BREADCRUMB_SELECTOR, EXPORT_DATABASE_SELECTOR, Field, INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR,
     REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR, Row, Section, VERIFY_SELECTOR,
-    backup_point_selector, number_selector, restore_selector, section_selector,
-    settings_row_selector, settings_status_selector,
+    backup_point_date_selector, backup_point_selector, backup_point_status_selector,
+    number_selector, restore_selector, section_selector, settings_row_selector,
+    settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -991,6 +992,38 @@ async fn back_up_now_uses_the_retention_number_still_being_typed(cx: &mut TestAp
         indexed_point_types_newest_first(),
         [BackupType::Base, BackupType::Base]
     );
+}
+
+#[gpui::test]
+async fn a_backup_point_lines_up_with_the_rows_above_and_tells_how_it_is_stored_on_hover(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = data_and_security_with_one_point(cx);
+    show_listed_points(&view, &mut visual, 1);
+    let point = settings_modal(&view, &visual).read_with(&visual, |settings, _| {
+        let points = settings.backup_points().expect("the points are read");
+        points.as_ref().expect("they can be read")[0].clone()
+    });
+
+    let title = bounds_of(&mut visual, "settings-title-Back up now");
+    let button = bounds_of(&mut visual, BACK_UP_NOW_SELECTOR);
+    let date = bounds_of(&mut visual, leak(backup_point_date_selector(&point.id)));
+    let restore = bounds_of(&mut visual, leak(restore_selector(&point.id)));
+    assert_eq!(date.left(), title.left());
+    assert_eq!(restore.right(), button.right());
+    assert_eq!(
+        rendered(&mut visual, leak(backup_point_status_selector(&point.id))),
+        None,
+        "not encrypted is how every point of this directory is"
+    );
+
+    let stored = leak(point.storage_label());
+    assert_eq!(rendered(&mut visual, stored), None);
+    hover(&mut visual, leak(backup_point_date_selector(&point.id)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, stored).is_some(), "{stored}");
 }
 
 #[gpui::test]

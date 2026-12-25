@@ -224,7 +224,6 @@ impl Item {
             }
             Self::SystemPrompt(entry) => {
                 let id = entry.prompt.id;
-                let new = Action::runs(Act::New, Library::new_system_prompt);
                 let duplicate = Action::opens(Act::Duplicate, move |library, window, cx| {
                     let start = SystemPromptEditorStart::Duplicate(id);
                     library
@@ -232,11 +231,10 @@ impl Item {
                         .ok();
                 });
                 if entry.prompt.builtin {
-                    return vec![Action::opens(Act::Edit, edit), new, duplicate];
+                    return vec![Action::opens(Act::Edit, edit), duplicate];
                 }
                 vec![
                     Action::opens(Act::Edit, edit),
-                    new,
                     duplicate,
                     Action::deletes(ItemId::SystemPrompt(id)),
                 ]

@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, Image, Pixels, SharedString,
     Window, div, prelude::*, px,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
@@ -122,6 +123,23 @@ pub(crate) fn footer() -> Div {
         .px(PADDING)
         .pt(GAP)
         .pb(PADDING)
+}
+
+/// The look of a button on the panel. In the dark theme the panel is filled with the secondary
+/// button's own colour, so the button takes the window's background and a border, which stand
+/// apart from the panel in both.
+pub(crate) fn button_look(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    let fill = ButtonCustomVariant::new(cx)
+        .color(theme.background)
+        .foreground(theme.foreground)
+        .hover(theme.secondary_hover)
+        .active(theme.secondary_active);
+    button
+        .custom(fill)
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.input)
 }
 
 /// The panel's line when there is nothing to describe.

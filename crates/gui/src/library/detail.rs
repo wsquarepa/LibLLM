@@ -6,7 +6,7 @@ use adamantine_app::message_header::role_name;
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::session::Role;
 use gpui::{AnyElement, AppContext as _, Context, Div, Entity, Window, div, prelude::*, px};
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
@@ -181,27 +181,16 @@ impl Library {
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
             .child(chat_count_label(entry.chat_count));
-        let theme = cx.theme();
-        // The panel is filled with the secondary button's own colour in the dark theme, so the
-        // button takes the window's background, which stands apart from the panel in both.
-        let fill = ButtonCustomVariant::new(cx)
-            .color(theme.background)
-            .foreground(theme.foreground)
-            .hover(theme.secondary_hover)
-            .active(theme.secondary_active);
+        let change_picture = labelled_button(
+            CHANGE_PICTURE_SELECTOR,
+            Some(IconName::Image),
+            "Change picture\u{2026}",
+            None,
+        );
         let change_picture = h_flex().child(
-            labelled_button(
-                CHANGE_PICTURE_SELECTOR,
-                Some(IconName::Image),
-                "Change picture",
-                None,
-            )
-            .custom(fill)
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.input)
-            .disabled(self.changing_picture)
-            .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
+            detail_panel::button_look(change_picture, cx)
+                .disabled(self.changing_picture)
+                .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
         );
         detail_panel::identity(
             IDENTITY,

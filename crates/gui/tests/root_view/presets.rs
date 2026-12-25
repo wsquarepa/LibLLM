@@ -572,11 +572,6 @@ async fn the_preset_details_icon_buttons_have_tooltips(cx: &mut TestAppContext) 
             action(Kind::SamplingPreset, Act::Delete),
             "Delete",
         ),
-        (
-            DEFAULT_SAMPLING_PRESET_ID,
-            action(Kind::SamplingPreset, Act::Delete),
-            "The Default preset cannot be deleted",
-        ),
     ] {
         click(&mut visual, preset_row(preset));
         assert_eq!(rendered(&mut visual, tooltip), None, "{tooltip}");
@@ -603,8 +598,11 @@ async fn the_default_preset_cannot_be_deleted(cx: &mut TestAppContext) {
         Some("The Default preset cannot be deleted")
     );
     assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
-    click(&mut visual, action(Kind::SamplingPreset, Act::Delete));
-    assert_eq!(rendered(&mut visual, CONFIRM_CANCEL_SELECTOR), None);
+    assert_eq!(
+        rendered(&mut visual, action(Kind::SamplingPreset, Act::Delete)),
+        None,
+        "a refused Delete is left out"
+    );
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
 }
 

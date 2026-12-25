@@ -428,6 +428,58 @@ async fn the_change_picture_button_stands_out_from_the_detail_panel_in_both_them
     }
 }
 
+#[gpui::test]
+async fn every_kind_draws_its_detail_actions_alike_with_delete_at_the_far_right(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    write_theme(serde_json::json!({ "name": "Paper", "mode": "light", "colors": {} }));
+    let (_, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    set_theme(cx, &view, ThemeChoice::Dark);
+
+    for (kind, row, acts) in [
+        (
+            Kind::Character,
+            character_card(BOB_NAME),
+            &[Act::Edit, Act::Duplicate, Act::Delete][..],
+        ),
+        (
+            Kind::Theme,
+            "library-theme-row-Paper",
+            &[
+                Act::Edit,
+                Act::Duplicate,
+                Act::Export,
+                Act::ShowInFolder,
+                Act::Delete,
+            ],
+        ),
+    ] {
+        click(&mut visual, leak(rail_selector(kind)));
+        click(&mut visual, row);
+        draw_again(&mut visual);
+        let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+        let panel_fill = fill_of(&mut visual, panel).expect("the panel is filled");
+        let top = bounds_of(&mut visual, action(kind, Act::Edit)).top();
+
+        for &act in acts {
+            let button = bounds_of(&mut visual, action(kind, act));
+            assert_eq!(button.top(), top, "{kind:?} {act:?} is on the one line");
+            match act {
+                Act::Edit => assert!(button.size.width > px(32.), "{kind:?} {act:?}"),
+                _ => assert_eq!(button.size.width, px(32.), "{kind:?} {act:?}"),
+            }
+            if act == Act::Delete {
+                assert_eq!(button.right(), panel.right() - px(16.), "{kind:?}");
+            } else {
+                let fill = fill_of(&mut visual, button).expect("the button is filled");
+                assert_ne!(fill, panel_fill, "{kind:?} {act:?}");
+            }
+        }
+    }
+}
+
 /// The top-left corner radii of the focus ring drawn around the card of `name`.
 fn ring_corners_around_card(visual: &mut VisualTestContext, name: &str) -> Vec<ScaledPixels> {
     let card = bounds_of(visual, leak(library_card(Kind::Character, name)));
@@ -520,7 +572,15 @@ async fn library_details_offer_preset_actions_only_for_sampling_presets(cx: &mut
 
     show_presets(&mut visual);
     let detail = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
-    for selector in preset_actions {
+    // The cursor is on Default, which cannot be deleted, so no Delete is offered.
+    assert_eq!(
+        rendered(&mut visual, action(Kind::SamplingPreset, Act::Delete)),
+        None
+    );
+    for selector in [
+        action(Kind::SamplingPreset, Act::Edit),
+        action(Kind::SamplingPreset, Act::Duplicate),
+    ] {
         let action = bounds_of(&mut visual, selector);
         assert!(detail.contains(&action.center()), "{selector}");
         assert!(

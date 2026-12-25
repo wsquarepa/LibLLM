@@ -36,6 +36,8 @@ pub(super) struct Hold {
     pub(super) row: usize,
     /// How far under the top edge of the list the row starts.
     top: Pixels,
+    /// How high the list was when the row was first held.
+    list_height: Pixels,
     /// The scroll offset the last frame gave the list for it.
     offset: Option<Pixels>,
     /// Whether the end of the messages stays in view too, which it does once the dock has grown
@@ -53,8 +55,14 @@ impl Hold {
     fn offset_in(&self, list: Bounds<Pixels>, window: &mut Window) -> Option<Pixels> {
         let row = window.layout_bounds(self.row_layout.get()?);
         let out_of_view = self.top + row.size.height < LEAST_SHOWN;
-        let top = if out_of_view { px(0.) } else { self.top };
-        let offset = list.top() + top.min(list.size.height - LEAST_SHOWN) - row.top();
+        let top = if out_of_view {
+            px(0.)
+        } else if list.size.height < self.list_height {
+            self.top.min(list.size.height - LEAST_SHOWN)
+        } else {
+            self.top
+        };
+        let offset = list.top() + top - row.top();
         if !self.follows_end {
             return Some(offset.min(px(0.)));
         }
@@ -148,6 +156,7 @@ impl ChatView {
             self.open.place = Place::Held(Hold {
                 row,
                 top,
+                list_height: self.scroll.bounds().size.height,
                 offset: Some(self.scroll.offset().y),
                 follows_end: false,
                 row_layout: Laid::default(),

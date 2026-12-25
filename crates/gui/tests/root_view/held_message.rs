@@ -814,3 +814,30 @@ async fn up_and_down_leave_the_room_until_the_list_has_to_scroll(cx: &mut TestAp
         show_last_version(&mut visual);
     }
 }
+
+#[gpui::test]
+async fn a_header_at_the_lower_edge_of_the_list_stays_too(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_versions(cx, NO_SERVER);
+    for window in [WIDE, NARROWEST] {
+        resize(&mut visual, window);
+        wheel(&mut visual, -100_000.);
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let row = bounds_of(&mut visual, leak(message_selector(REPLY)));
+        let down = list.bottom() - px(36.) - row.top();
+        wheel(&mut visual, down.as_f32());
+        let header = name(&mut visual, REPLY);
+        let back = button(&mut visual, REPLY, previous_selector(REPLY));
+
+        click_at(&mut visual, back.center());
+
+        assert_eq!(name(&mut visual, REPLY), header, "{window:?}");
+        // It gives way to a list that gets lower.
+        paste_into_composer(&mut visual, "1\n2\n3\n4");
+        let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+        let shown = name(&mut visual, REPLY);
+        assert!(shown.bottom() <= list.bottom(), "{shown:?} {list:?}");
+        press_unsettled(&mut visual, &["backspace"; 7].join(" "));
+        show_last_version(&mut visual);
+    }
+}

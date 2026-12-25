@@ -254,6 +254,25 @@ pub(crate) fn scroll_to_drawn(scroll: &ScrollHandle, bounds: Bounds<Pixels>) {
     scroll_to(scroll, bounds.top() - top..bounds.bottom() - top);
 }
 
+/// `element`, scrolled into view in `scroll` as it is drawn. `done` then has to have it drawn again
+/// at the new position, and without this.
+pub(crate) fn scrolled_into_view(
+    element: impl IntoElement,
+    scroll: &ScrollHandle,
+    done: impl Fn(&mut App) + Clone + 'static,
+) -> Div {
+    let scroll = scroll.clone();
+    v_flex()
+        .on_children_prepainted(move |drawn, window, cx| {
+            if let Some(place) = drawn.first() {
+                scroll_to_drawn(&scroll, *place);
+            }
+            let done = done.clone();
+            window.defer(cx, move |_, cx| done(cx));
+        })
+        .child(element)
+}
+
 /// A square button that holds only `icon`, named `name` for assistive technology. The caller adds
 /// the tooltip, which says the name or why the button is disabled.
 pub(crate) fn icon_button(

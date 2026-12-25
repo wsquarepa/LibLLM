@@ -13,11 +13,11 @@ use super::{
     DraftError, ENTRY_CASE_SELECTOR, ENTRY_CONSTANT_SELECTOR, ENTRY_CONTENT_SELECTOR,
     ENTRY_DEPTH_ERROR_SELECTOR, ENTRY_DEPTH_SELECTOR, ENTRY_ENABLED_SELECTOR,
     ENTRY_EXPAND_SELECTOR, ENTRY_HINT_SELECTOR, ENTRY_ORDER_ERROR_SELECTOR, ENTRY_ORDER_SELECTOR,
-    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorEntry, EntryForm, WorldBookEditor,
-    key_selectors,
+    ENTRY_SELECTIVE_SELECTOR, ENTRY_TITLE_SELECTOR, EditorEntry, EntryForm, Unparsed,
+    WorldBookEditor, key_selectors,
 };
 use crate::chip_field::ChipField;
-use crate::dialog_controls::{field_label, page};
+use crate::dialog_controls::{field_label, page, scrolled_into_view};
 use crate::feedback_line::{Tone, feedback_line, kept_line, kept_two_lines};
 use crate::library::world_book_draft::never_activates_hint;
 use crate::library::{GAP, PADDING};
@@ -102,6 +102,7 @@ impl EntryForm {
             order: cx.new(|cx| InputState::new(window, cx)),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            reveal: None,
         }
     }
 }
@@ -251,22 +252,30 @@ impl WorldBookEditor {
                         feedback_line(ENTRY_HINT_SELECTOR, "Never activates", hint, Tone::Warning)
                             .two_lines()
                     })))
-                    .child(kept_line(unparsed.depth.is_some().then(|| {
-                        feedback_line(
-                            ENTRY_DEPTH_ERROR_SELECTOR,
-                            "Depth",
-                            DraftError::Depth.to_string(),
-                            Tone::Failed,
-                        )
-                    })))
-                    .child(kept_line(unparsed.order.is_some().then(|| {
-                        feedback_line(
-                            ENTRY_ORDER_ERROR_SELECTOR,
-                            "Order",
-                            DraftError::Order.to_string(),
-                            Tone::Failed,
-                        )
-                    }))),
+                    .child(self.number_error(DraftError::Depth, unparsed, cx))
+                    .child(self.number_error(DraftError::Order, unparsed, cx)),
             )
+    }
+
+    /// The room below the numbers for what is wrong with `number`.
+    fn number_error(&self, number: DraftError, unparsed: &Unparsed, cx: &Context<Self>) -> Div {
+        let (selector, label, text) = match number {
+            DraftError::Depth => (ENTRY_DEPTH_ERROR_SELECTOR, "Depth", &unparsed.depth),
+            DraftError::Order => (ENTRY_ORDER_ERROR_SELECTOR, "Order", &unparsed.order),
+        };
+        let line = kept_line(
+            text.is_some()
+                .then(|| feedback_line(selector, label, number.to_string(), Tone::Failed)),
+        );
+        if self.form.reveal != Some(number) {
+            return line;
+        }
+        let editor = cx.entity();
+        scrolled_into_view(line, &self.form.scroll, move |cx| {
+            editor.update(cx, |editor, cx| {
+                editor.form.reveal = None;
+                cx.notify();
+            });
+        })
     }
 }

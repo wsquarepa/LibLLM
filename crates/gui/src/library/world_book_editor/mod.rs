@@ -93,7 +93,7 @@ enum Half {
 }
 
 /// Why a draft cannot be saved: a number the form holds is not one.
-#[derive(Clone, Copy, Debug, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub(super) enum DraftError {
     #[error("Depth must be a whole number, 0 or more")]
     Depth,
@@ -141,6 +141,9 @@ struct EntryForm {
     order: Entity<InputState>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The number whose error is to be scrolled into view as it is drawn, and with it its field,
+    /// which is just above.
+    reveal: Option<DraftError>,
 }
 
 pub struct WorldBookEditor {
@@ -153,8 +156,6 @@ pub struct WorldBookEditor {
     list_focus: FocusHandle,
     /// Scrolls the entry rows, which the ordered list draws.
     list_scroll: ScrollHandle,
-    /// Scrolls the whole column of entries where it is on show alone.
-    list_page: ScrollHandle,
     entries: Vec<EditorEntry>,
     selected: Option<usize>,
     form: EntryForm,
@@ -247,7 +248,6 @@ impl WorldBookEditor {
             list,
             list_focus,
             list_scroll: ScrollHandle::new(),
-            list_page: ScrollHandle::new(),
             entries,
             selected,
             form,
@@ -374,6 +374,7 @@ impl WorldBookEditor {
                 DraftError::Order => &self.form.order,
             };
             field.update(cx, |field, cx| field.focus(window, cx));
+            self.form.reveal = Some(error);
             let entry = &self.entries[index].data;
             let name = entry_name(&entry.title, &entry.keys);
             return Err(format!("{name}: {error}"));
@@ -522,9 +523,13 @@ impl WorldBookEditor {
     fn sync_keys(&mut self, cx: &mut Context<Self>) {
         let keys = self.form.keys.read(cx).texts();
         let secondary = self.form.secondary.read(cx).texts();
-        if let Some(entry) = self.selected_data_mut() {
+        if let Some(entry) = self.selected_data_mut()
+            && (&entry.keys, &entry.secondary_keys) != (&keys, &secondary)
+        {
             entry.keys = keys;
             entry.secondary_keys = secondary;
+            // A refusal names an entry without a title by its keys.
+            self.changed(cx);
         }
         cx.notify();
     }
@@ -649,7 +654,8 @@ impl Render for WorldBookEditor {
                     .child(self.form_column(cx).min_w_0().h_full()),
                 Layout::Narrow => match self.narrow_half(window, cx) {
                     Half::List => {
-                        page("world-book-entries", &self.list_page, self.entry_column(cx))
+                        // Under the head's handle, which shows the Name field when it is refused.
+                        page("world-book-entries", &self.head.page, self.entry_column(cx))
                     }
                     Half::Form => {
                         to_list = Some(self.to_list_button(cx));

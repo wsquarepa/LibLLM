@@ -56,7 +56,7 @@ impl WorldBookEditor {
             if Layout::of(window, cx) == Layout::Narrow
                 && let Some(row) = self.list_scroll.bounds_for_item(at)
             {
-                scroll_to_drawn(&self.list_page, row);
+                scroll_to_drawn(&self.head.page, row);
             }
             self.select(Some(next), window, cx);
             window.focus(&self.entries[next].focus, cx);

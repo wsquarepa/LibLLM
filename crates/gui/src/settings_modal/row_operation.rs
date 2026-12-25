@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use adamantine_app::data_operation::DataOperation;
 use adamantine_app::operation_progress::OperationProgress;
 use gpui::{AnyElement, Context, Pixels, div, prelude::*, px};
+use gpui_component::Disableable as _;
 use gpui_component::button::Button;
-use gpui_component::{Disableable as _, v_flex};
 
 use super::catalog::BACKUP_POINTS_HEADING;
 use super::rows::{RowStatus, status_line};
 use super::{Row, SettingsEvent, SettingsModal, settings_status_selector};
-use crate::dialog_controls::scroll_to_drawn;
+use crate::dialog_controls::scrolled_into_view;
 use crate::feedback_line::{FeedbackLine, Tone, summed_up_line};
 
 pub const CANCEL_OPERATION_SELECTOR: &str = "settings-cancel-operation";
@@ -130,23 +130,13 @@ impl SettingsModal {
             return element.into_any_element();
         }
         let view = cx.entity();
-        let scroll = self.scroll.clone();
-        v_flex()
-            .on_children_prepainted(move |drawn, window, cx| {
-                if let Some(place) = drawn.first() {
-                    scroll_to_drawn(&scroll, *place);
-                }
-                let view = view.clone();
-                // Drawn again at the new position.
-                window.defer(cx, move |_, cx| {
-                    view.update(cx, |view, cx| {
-                        view.reveal = None;
-                        cx.notify();
-                    });
-                });
-            })
-            .child(element)
-            .into_any_element()
+        scrolled_into_view(element, &self.scroll, move |cx| {
+            view.update(cx, |view, cx| {
+                view.reveal = None;
+                cx.notify();
+            });
+        })
+        .into_any_element()
     }
 
     /// How the last operation of `row` ended, as the row says it. `None` before one has ended.

@@ -1713,6 +1713,64 @@ async fn a_narrow_list_of_entries_scrolls_with_the_name_and_follows_the_arrows(
     assert!(last.bottom() <= save, "{last:?} above {save:?}");
 }
 
+/// Whether `selector` is drawn whole between the Library's header and the editor's footer.
+fn on_show_in_the_editor(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    let header = bounds_of(visual, LIBRARY_CLOSE_SELECTOR);
+    let footer = bounds_of(visual, EDITOR_SAVE_SELECTOR);
+    let shown = bounds_of(visual, selector);
+    shown.top() >= header.bottom() && shown.bottom() <= footer.top()
+}
+
+#[gpui::test]
+async fn a_name_refused_from_far_down_a_narrow_list_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = edit_numbered_book(cx, 12);
+    visual.simulate_resize(SMALLEST_CONTENT);
+    visual.run_until_parked();
+    press(&mut visual, SELECT_ALL_KEYS);
+    press(&mut visual, "backspace tab");
+    for _ in 1..12 {
+        press(&mut visual, "down");
+    }
+    assert!(!on_show_in_the_editor(&mut visual, EDITOR_NAME_SELECTOR));
+
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(on_show_in_the_editor(&mut visual, EDITOR_NAME_SELECTOR));
+    assert!(on_show_in_the_editor(
+        &mut visual,
+        EDITOR_NAME_ERROR_SELECTOR
+    ));
+}
+
+#[gpui::test]
+async fn a_number_refused_from_the_top_of_a_narrow_form_is_scrolled_into_view(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = edit_numbered_book(cx, 3);
+    select_entry(&mut visual, 0);
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "deep");
+    click(&mut visual, ENTRY_TITLE_SELECTOR);
+    visual.simulate_resize(SMALLEST_CONTENT);
+    visual.run_until_parked();
+    assert!(!on_show_in_the_editor(&mut visual, ENTRY_DEPTH_SELECTOR));
+
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(on_show_in_the_editor(&mut visual, ENTRY_DEPTH_SELECTOR));
+    assert!(on_show_in_the_editor(
+        &mut visual,
+        ENTRY_DEPTH_ERROR_SELECTOR
+    ));
+
+    press(&mut visual, "escape");
+    assert_eq!(rendered(&mut visual, ENTRY_DEPTH_SELECTOR), None);
+    press(&mut visual, SAVE_DRAFT_KEYS);
+
+    assert!(on_show_in_the_editor(&mut visual, ENTRY_DEPTH_SELECTOR));
+}
+
 #[gpui::test]
 async fn escape_keeps_the_focus_in_the_form_or_takes_it_to_the_list_across_the_width_limit(
     cx: &mut TestAppContext,
@@ -3152,4 +3210,25 @@ async fn filtering_keeps_the_rows_in_place_and_says_when_nothing_matches(cx: &mu
         rendered(&mut visual, ENTRY_TITLE_SELECTOR).is_some(),
         "the form keeps its entry"
     );
+}
+
+#[gpui::test]
+async fn a_change_of_its_keys_withdraws_the_refusal_that_names_an_entry_by_them(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = edit_numbered_book(cx, 1);
+    replace_text(&mut visual, ENTRY_TITLE_SELECTOR, "");
+    type_into(&mut visual, ENTRY_DEPTH_SELECTOR, "deep");
+    press(&mut visual, SAVE_DRAFT_KEYS);
+    assert_eq!(
+        editor_error(&view, &visual).as_deref(),
+        Some("key: Depth must be a whole number, 0 or more")
+    );
+
+    click(&mut visual, ENTRY_KEYS_SELECTOR);
+    type_into_focus(&mut visual, "pier");
+    press(&mut visual, "enter");
+
+    assert_eq!(editor_error(&view, &visual), None);
 }

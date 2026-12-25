@@ -106,7 +106,7 @@ pub struct DraftHead {
     name_error: Option<(BadName, SharedString)>,
     error: Option<SharedString>,
     /// Scrolls the page that the Name field is at the top of, in a form that scrolls.
-    page: ScrollHandle,
+    pub(super) page: ScrollHandle,
     _name_changes: Subscription,
 }
 

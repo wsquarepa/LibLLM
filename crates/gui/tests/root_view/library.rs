@@ -1686,7 +1686,10 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete system prompt",
-            body: "Delete \"Alpha\"? Used by 2 sessions; they move to Assistant or Roleplay".into(),
+            body:
+                "Delete the system prompt \"Alpha\"? Used by 2 sessions; they move to Assistant or \
+                   Roleplay. This cannot be undone."
+                    .into(),
         })
     );
     activate_focused(&mut visual);

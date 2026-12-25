@@ -305,7 +305,7 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete rule",
-            body: "Delete rule 2, broken? This cannot be undone.".into(),
+            body: "Delete rule 2, \"broken\"? This cannot be undone.".into(),
         })
     );
     activate_focused(&mut visual);
@@ -323,7 +323,7 @@ async fn delete_asks_naming_the_rule_and_its_place_with_the_focus_on_cancel(
         shown.borrow().last(),
         Some(&FeedbackText::Question {
             title: "Delete rule",
-            body: "Delete rule 1, american-spelling? This cannot be undone.".into(),
+            body: "Delete rule 1, \"american-spelling\"? This cannot be undone.".into(),
         })
     );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);

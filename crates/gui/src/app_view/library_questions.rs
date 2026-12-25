@@ -13,7 +13,7 @@ use anyhow::Context as _;
 use uuid::Uuid;
 
 use crate::library::request::{ItemId, RowItem, with_preset_kind};
-use crate::library::{session_count, usage_label};
+use crate::library::session_count;
 use crate::portrait::PortraitId;
 
 const NOT_STORED: &str = "It is no longer stored";
@@ -65,7 +65,7 @@ pub(super) fn deletion_question(
             let position = position.context(NOT_STORED)?;
             let name = &rules[position].rule.name;
             format!(
-                "Delete rule {}, {name}? This cannot be undone.",
+                "Delete rule {}, \"{name}\"? This cannot be undone.",
                 position + 1
             )
         }
@@ -73,7 +73,7 @@ pub(super) fn deletion_question(
     })
 }
 
-/// What the confirmation of resetting the built-in preset `id` says: the bundled name it takes back
+/// What the confirmation of resetting the built-in preset `id` says: the original name it takes back
 /// when it was renamed, and that the edits made to it are lost.
 pub(super) fn restoration_question(
     db: &Database,
@@ -83,40 +83,41 @@ pub(super) fn restoration_question(
     with_preset_kind!(kind, T => {
         let name = db.get_preset::<T>(id)?.preset.name().to_owned();
         let built_in = T::built_ins().into_iter().find(|built_in| built_in.id == id);
-        let bundled = built_in.map_or_else(
+        let original = built_in.map_or_else(
             || name.clone(),
             |built_in| built_in.preset.name().to_owned(),
         );
-        Ok(restored_preset_question(kind, &name, &bundled))
+        Ok(restored_preset_question(kind, &name, &original))
     })
 }
 
 fn character_question(usage: &CharacterUsage) -> String {
-    let mut question = format!(
-        "Delete \"{}\"? The card and its picture are removed for good. Sessions that used it \
-         keep their messages.",
+    let effect = match usage.chats {
+        0 => String::new(),
+        1 => " 1 session uses it and keeps its messages.".to_owned(),
+        count => format!(" {count} sessions use it and keep their messages."),
+    };
+    format!(
+        "Delete the character \"{}\" and its picture?{effect} This cannot be undone.",
         usage.name
-    );
-    if usage.chats > 0 {
-        question.push_str(&format!(" {}.", usage_label(usage.chats)));
-    }
-    question
+    )
 }
 
 fn persona_question(usage: &PersonaUsage) -> String {
-    let mut question = format!(
-        "Delete \"{}\"? The persona and its picture are removed for good.",
+    let effect = match usage.chats {
+        0 => String::new(),
+        1 => " 1 session uses it and keeps the name.".to_owned(),
+        count => format!(" {count} sessions use it and keep the name."),
+    };
+    let default = if usage.is_default {
+        " It is also the default persona for new sessions."
+    } else {
+        ""
+    };
+    format!(
+        "Delete the persona \"{}\" and its picture?{effect}{default} This cannot be undone.",
         usage.name
-    );
-    match usage.chats {
-        0 => {}
-        1 => question.push_str(" Used by 1 session; it keeps the name."),
-        count => question.push_str(&format!(" Used by {count} sessions; they keep the name.")),
-    }
-    if usage.is_default {
-        question.push_str(" It is also the default persona for new sessions.");
-    }
-    question
+    )
 }
 
 fn world_book_question(book: &WorldBookSummary) -> String {
@@ -168,22 +169,22 @@ fn global_preset_question(
 
 fn system_prompt_question(name: &str, sessions: usize) -> String {
     let moved = match sessions {
-        0 => return format!("Delete \"{name}\"?"),
-        1 => "; it moves to Assistant or Roleplay",
-        _ => "; they move to Assistant or Roleplay",
+        0 => String::new(),
+        1 => " Used by 1 session; it moves to Assistant or Roleplay.".to_owned(),
+        count => format!(" Used by {count} sessions; they move to Assistant or Roleplay."),
     };
-    format!("Delete \"{name}\"? {}{moved}", usage_label(sessions))
+    format!("Delete the system prompt \"{name}\"?{moved} This cannot be undone.")
 }
 
-fn restored_preset_question(kind: PresetKind, name: &str, bundled: &str) -> String {
-    let bundled_name = if name == bundled {
+fn restored_preset_question(kind: PresetKind, name: &str, original: &str) -> String {
+    let original_name = if name == original {
         "name".to_owned()
     } else {
-        format!("name, \"{bundled}\",")
+        format!("name, \"{original}\",")
     };
     format!(
-        "Reset the {kind} preset \"{name}\" to its bundled {bundled_name} and \
-         content? Your changes to it are lost. This cannot be undone."
+        "Restore the {kind} preset \"{name}\" to its original {original_name} and content? Your \
+         changes are lost. This cannot be undone."
     )
 }
 
@@ -223,32 +224,31 @@ mod tests {
         for (question, expected) in [
             (
                 character(0),
-                "Delete \"Ada\"? The card and its picture are removed for good. Sessions that \
-                 used it keep their messages.",
+                "Delete the character \"Ada\" and its picture? This cannot be undone.",
             ),
             (
                 character(1),
-                "Delete \"Ada\"? The card and its picture are removed for good. Sessions that \
-                 used it keep their messages. Used by 1 session.",
+                "Delete the character \"Ada\" and its picture? 1 session uses it and keeps its \
+                 messages. This cannot be undone.",
             ),
             (
                 character(3),
-                "Delete \"Ada\"? The card and its picture are removed for good. Sessions that \
-                 used it keep their messages. Used by 3 sessions.",
+                "Delete the character \"Ada\" and its picture? 3 sessions use it and keep their \
+                 messages. This cannot be undone.",
             ),
             (
                 persona(0, false),
-                "Delete \"Charles\"? The persona and its picture are removed for good.",
+                "Delete the persona \"Charles\" and its picture? This cannot be undone.",
             ),
             (
                 persona(2, false),
-                "Delete \"Charles\"? The persona and its picture are removed for good. Used by 2 \
-                 sessions; they keep the name.",
+                "Delete the persona \"Charles\" and its picture? 2 sessions use it and keep the \
+                 name. This cannot be undone.",
             ),
             (
                 persona(1, true),
-                "Delete \"Charles\"? The persona and its picture are removed for good. Used by 1 \
-                 session; it keeps the name. It is also the default persona for new sessions.",
+                "Delete the persona \"Charles\" and its picture? 1 session uses it and keeps the \
+                 name. It is also the default persona for new sessions. This cannot be undone.",
             ),
             (
                 world_book(0, false),
@@ -301,24 +301,29 @@ mod tests {
                 "Delete the instruct preset \"Mine\"? It is the default in Settings; the default \
                  becomes \"ChatML\". This cannot be undone.",
             ),
-            (system_prompt_question("Muse", 0), "Delete \"Muse\"?"),
+            (
+                system_prompt_question("Muse", 0),
+                "Delete the system prompt \"Muse\"? This cannot be undone.",
+            ),
             (
                 system_prompt_question("Muse", 1),
-                "Delete \"Muse\"? Used by 1 session; it moves to Assistant or Roleplay",
+                "Delete the system prompt \"Muse\"? Used by 1 session; it moves to Assistant or \
+                 Roleplay. This cannot be undone.",
             ),
             (
                 system_prompt_question("Muse", 2),
-                "Delete \"Muse\"? Used by 2 sessions; they move to Assistant or Roleplay",
+                "Delete the system prompt \"Muse\"? Used by 2 sessions; they move to Assistant or \
+                 Roleplay. This cannot be undone.",
             ),
             (
                 restored_preset_question(instruct, "ChatML", "ChatML"),
-                "Reset the instruct preset \"ChatML\" to its bundled name and content? Your \
-                 changes to it are lost. This cannot be undone.",
+                "Restore the instruct preset \"ChatML\" to its original name and content? Your \
+                 changes are lost. This cannot be undone.",
             ),
             (
                 restored_preset_question(instruct, "Mine", "ChatML"),
-                "Reset the instruct preset \"Mine\" to its bundled name, \"ChatML\", and content? \
-                 Your changes to it are lost. This cannot be undone.",
+                "Restore the instruct preset \"Mine\" to its original name, \"ChatML\", and \
+                 content? Your changes are lost. This cannot be undone.",
             ),
         ] {
             assert_eq!(question, expected);

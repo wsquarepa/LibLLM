@@ -861,7 +861,7 @@ impl Library {
     fn breadcrumb_header(
         &self,
         back: Option<Button>,
-        leading: &str,
+        leading: &[&str],
         name: SharedString,
         cx: &Context<Self>,
     ) -> Div {
@@ -880,7 +880,10 @@ impl Library {
                 library.close_detail_view(window, cx);
             }));
         let name = self.browser.kind.label().into();
-        closing_detail(self.breadcrumb_header(Some(back), "Library", name, cx), cx)
+        closing_detail(
+            self.breadcrumb_header(Some(back), &["Library"], name, cx),
+            cx,
+        )
     }
 
     /// The rail, the filtered cards or rows, and the details of the one at the cursor.

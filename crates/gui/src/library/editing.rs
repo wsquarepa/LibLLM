@@ -12,7 +12,7 @@ use super::sampling_editor::PresetDraft;
 use super::{Kind, Library, LibraryEvent, SaveDraft, ThemeDraftRequest};
 use crate::app_view::{AppView, feedback};
 use crate::confirm::{self, UnsavedChoice};
-use crate::dialog_controls::{back_button, room};
+use crate::dialog_controls::{TRAIL_SEPARATOR, back_button, room};
 use crate::keyboard::LIBRARY_EDITOR_CONTEXT;
 use crate::long_text::ExpandLongText;
 use crate::open_dialogs::is_open;
@@ -124,8 +124,8 @@ impl OpenEditor {
 }
 
 /// What the open editor's breadcrumb reads before the draft's name.
-fn editor_leading(editor: &OpenEditor) -> String {
-    format!("Library / {}", editor.form.kind().label())
+fn editor_leading(editor: &OpenEditor) -> [&'static str; 2] {
+    ["Library", editor.form.kind().label()]
 }
 
 impl Library {
@@ -142,11 +142,9 @@ impl Library {
     /// The open editor's place in the Library, as its breadcrumb reads.
     pub fn breadcrumb(&self, cx: &App) -> Option<String> {
         let editor = self.editor.as_ref()?;
-        Some(format!(
-            "{} / {}",
-            editor_leading(editor),
-            editor.form.head(cx).title()
-        ))
+        let [library, kind] = editor_leading(editor);
+        let title = editor.form.head(cx).title();
+        Some([library, kind, title].join(TRAIL_SEPARATOR))
     }
 
     /// Runs `open`, which a row asked for with [`LibraryEvent::OnceStored`]. An editor or import

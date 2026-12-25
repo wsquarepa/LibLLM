@@ -71,7 +71,7 @@ use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
 pub(crate) use self::text::{blocking_text, unsaved_report};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
-use crate::dialog_controls::{DIALOG_BORDER, dialog_size, room, tab_stop_focus};
+use crate::dialog_controls::{DIALOG_BORDER, TRAIL_SEPARATOR, dialog_size, room, tab_stop_focus};
 use crate::feedback_line;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
@@ -740,13 +740,19 @@ impl SettingsModal {
     /// The trail naming what is on screen: the selected section, the passkey form, or only
     /// Settings over the results of a search, which come from several sections.
     pub fn breadcrumb(&self, cx: &App) -> String {
+        let (leading, name) = self.trail(cx);
+        [leading, vec![name]].concat().join(TRAIL_SEPARATOR)
+    }
+
+    /// The parts of [`Self::breadcrumb`]: what leads to what is on screen, then its own name.
+    fn trail(&self, cx: &App) -> (Vec<&'static str>, &'static str) {
         match self.passkey_form {
-            Some(_) => format!(
-                "Settings / {} / Change passkey",
-                Section::DataSecurity.label()
+            Some(_) => (
+                vec!["Settings", Section::DataSecurity.label()],
+                "Change passkey",
             ),
-            None if self.query(cx).is_empty() => format!("Settings / {}", self.section.label()),
-            None => "Settings".to_owned(),
+            None if self.query(cx).is_empty() => (vec!["Settings"], self.section.label()),
+            None => (Vec::new(), "Settings"),
         }
     }
 

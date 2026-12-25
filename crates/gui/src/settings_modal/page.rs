@@ -22,19 +22,17 @@ const GROUP_GAP: Pixels = px(16.);
 impl SettingsModal {
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement {
         // The trail is cut before the page's own name. Over search results there is no trail.
-        let trail = self.breadcrumb(cx);
-        let title = match trail.rsplit_once(" / ") {
-            Some((leading, name)) => {
-                breadcrumb(BREADCRUMB_SELECTOR, leading, name.to_owned().into(), cx)
-                    .into_any_element()
-            }
-            None => div()
+        let (leading, name) = self.trail(cx);
+        let title = if leading.is_empty() {
+            div()
                 .debug_selector(|| BREADCRUMB_SELECTOR.to_owned())
                 .text_size(HEADING_SIZE)
                 .font_semibold()
                 .truncate()
-                .child(trail)
-                .into_any_element(),
+                .child(name)
+                .into_any_element()
+        } else {
+            breadcrumb(BREADCRUMB_SELECTOR, &leading, name.into(), cx).into_any_element()
         };
         header_bar(title, close_button(CLOSE_SELECTOR, cx), cx)
             .relative()

@@ -158,12 +158,15 @@ pub(crate) fn back_button(selector: &'static str) -> Button {
     labelled_button(selector, Some(IconName::ArrowLeft), "Back", None).ghost()
 }
 
+/// Between the parts of the trail a [`breadcrumb`] shows.
+pub(crate) const TRAIL_SEPARATOR: &str = " / ";
+
 /// A header's title for a view inside a dialog's section: what leads to it, muted and the first
 /// to be cut short, then its own name. Named `selector` for headless tests and read out as one
 /// label.
 pub(crate) fn breadcrumb(
     selector: &'static str,
-    leading: &str,
+    leading: &[&str],
     name: SharedString,
     cx: &App,
 ) -> Stateful<Div> {
@@ -171,7 +174,7 @@ pub(crate) fn breadcrumb(
         .id(selector)
         .debug_selector(|| selector.to_owned())
         .role(Role::Label)
-        .aria_label(format!("{}, {name}", leading.replace(" / ", ", ")))
+        .aria_label(format!("{}, {name}", leading.join(", ")))
         .min_w_0()
         .gap(CRUMB_GAP)
         .text_size(HEADING_SIZE)
@@ -180,7 +183,7 @@ pub(crate) fn breadcrumb(
                 .min_w_0()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("{leading} /")),
+                .child(format!("{} /", leading.join(TRAIL_SEPARATOR))),
         )
         .child(
             div()

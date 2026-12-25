@@ -532,7 +532,7 @@ impl Sidebar {
                 // Without this the click would take the keyboard out of the search field.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         } else {
-            let hovered = cx.theme().sidebar_accent;
+            let fill = cx.theme().sidebar_accent;
             element
                 .key_context(MESSAGE_HIT_CONTEXT)
                 .track_focus(focus)
@@ -547,7 +547,7 @@ impl Sidebar {
                     })
                 })
                 .cursor_pointer()
-                .hover(move |row| row.bg(hovered))
+                .map(|row| theme::selection_fill(row, false, fill))
         };
         element
             .w_full()

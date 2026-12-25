@@ -79,8 +79,7 @@ impl WorldBookEditor {
             .items_center()
             .rounded(cx.theme().radius)
             .cursor_pointer()
-            .when(selected, |row| row.bg(cx.theme().accent))
-            .hover(|row| row.bg(cx.theme().accent))
+            .map(|row| theme::selection_fill(row, selected, cx.theme().accent))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 editor.select(Some(index), window, cx);
                 match Layout::of(window, cx) {

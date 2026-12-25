@@ -5,8 +5,8 @@ use std::ops::Add;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    Role, SharedString, Stateful, Window, div, prelude::*, px, size,
+    AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Role,
+    SharedString, Stateful, Window, div, prelude::*, px, size,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Escape, Input};
@@ -254,7 +254,7 @@ impl Library {
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .map(|row| theme::focus_ring(row, ringed, cx))
-            .map(|row| selection_fill(row, selected, fill))
+            .map(|row| theme::selection_fill(row, selected, fill))
             .on_click(cx.listener(move |library, event: &ClickEvent, window, cx| {
                 library.click_row(&clicked, event.click_count(), layout, window, cx);
             }))
@@ -309,20 +309,6 @@ impl Library {
                     .text_color(cx.theme().muted_foreground)
                     .child(summary)
             }))
-    }
-}
-
-/// `entry` of a list filled with `fill` when it is the selected one, and with half of it under the
-/// pointer otherwise, so that the two stay apart.
-pub(super) fn selection_fill<E: InteractiveElement + Styled>(
-    entry: E,
-    selected: bool,
-    fill: Hsla,
-) -> E {
-    if selected {
-        entry.bg(fill)
-    } else {
-        entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
     }
 }
 

@@ -37,7 +37,7 @@ use adamantine_storage::db::Database;
 use gpui::{
     Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px, size,
 };
-use gpui_component::Theme;
+use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
 use crate::support::*;
@@ -1046,6 +1046,32 @@ async fn delete_chosen_from_the_menu_asks_and_cancelling_returns_to_the_row(
 }
 
 #[gpui::test]
+async fn a_session_under_the_pointer_is_filled_apart_from_the_open_one(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, ids) = open_with_a_focused_row(cx);
+    let hovered_row = leak(row_selector(&ids[1]));
+    let [row, open_row] =
+        [&ids[1], &ids[2]].map(|id| bounds_of(&mut visual, leak(row_selector(id))));
+
+    hover(&mut visual, hovered_row);
+    draw_again(&mut visual);
+
+    let hovered = fill_of(&mut visual, row).expect("the hovered row is filled");
+    let open = fill_of(&mut visual, open_row).expect("the open row is filled");
+    assert_ne!(hovered, open);
+
+    keys(&mut visual, "f2");
+    assert!(is_renaming(&view, &visual));
+    hover(&mut visual, hovered_row);
+    draw_again(&mut visual);
+    assert_ne!(
+        fill_of(&mut visual, row),
+        Some(hovered),
+        "a row being renamed takes no hover"
+    );
+}
+
+#[gpui::test]
 async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
     cx: &mut TestAppContext,
 ) {
@@ -1063,9 +1089,16 @@ async fn right_click_opens_that_rows_menu_at_the_pointer_and_its_entries_click(
     assert_eq!(menu_session(&view, &visual).as_ref(), Some(&ids[0]));
     // The pointer is over the menu now, so no hover fills the row.
     hover(&mut visual, SETTINGS_BUTTON_SELECTOR);
-    let marked = fill_of(&mut visual, row);
-    assert!(marked.is_some(), "the row the menu is for is marked");
-    assert_eq!(marked, fill_of(&mut visual, open_row));
+    let [marked, selected] = visual.update(|_, cx| {
+        let fill = cx.theme().sidebar_accent;
+        [fill.opacity(0.5), fill].map(Background::from)
+    });
+    assert_eq!(
+        fill_of(&mut visual, row),
+        Some(marked),
+        "the row the menu is for is marked"
+    );
+    assert_eq!(fill_of(&mut visual, open_row), Some(selected));
     assert_eq!(
         open_id(&view, &visual),
         open,

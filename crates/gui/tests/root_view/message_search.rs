@@ -1743,7 +1743,7 @@ fn fills_under_the_pointer(visual: &mut VisualTestContext, index: usize) -> bool
     hover(visual, leak(hit_row_selector(index)));
     draw_again(visual);
     let row = bounds_of(visual, leak(hit_row_selector(index)));
-    let hovered = visual.update(|_, cx| Background::from(cx.theme().sidebar_accent));
+    let hovered = visual.update(|_, cx| Background::from(cx.theme().sidebar_accent.opacity(0.5)));
     fill_of(visual, row) == Some(hovered)
 }
 

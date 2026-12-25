@@ -325,12 +325,18 @@ impl Sidebar {
             .flex_shrink_0()
             .p(ROW_PADDING - theme::FOCUS_RING_WIDTH)
             .rounded(cx.theme().radius)
-            .when(is_open || has_menu, |row| row.bg(cx.theme().sidebar_accent))
+            // A row being renamed takes no hover: the pointer is there for its name field.
+            .when(is_open || rename_input.is_none(), |row| {
+                theme::selection_fill(row, is_open, cx.theme().sidebar_accent)
+            })
+            // The row the menu is for stays marked while the pointer is on the menu.
+            .when(has_menu && !is_open, |row| {
+                row.bg(theme::half_fill(cx.theme().sidebar_accent))
+            })
             .map(|element| theme::focus_ring(element, false, cx))
             .focus_visible(|style| theme::focus_ring(style, true, cx))
             .when(rename_input.is_none(), |row| {
                 row.cursor_pointer()
-                    .hover(|row| row.bg(cx.theme().sidebar_accent))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |sidebar, event: &MouseDownEvent, window, cx| {

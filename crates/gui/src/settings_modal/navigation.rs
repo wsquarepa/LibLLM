@@ -69,11 +69,7 @@ impl SettingsModal {
                     .cursor_pointer()
                     .map(|entry| {
                         let fill = cx.theme().sidebar_accent;
-                        if Some(section) == shown {
-                            entry.bg(fill)
-                        } else {
-                            entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
-                        }
+                        theme::selection_fill(entry, Some(section) == shown, fill)
                     })
                     .child(section.label())
                     .on_click(cx.listener(move |view, _, window, cx| {

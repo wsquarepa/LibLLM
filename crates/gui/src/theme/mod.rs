@@ -14,7 +14,7 @@ use adamantine_app::theme_store::{
 };
 use adamantine_core::config::{AppearanceConfig, ThemeChoice};
 use adamantine_core::text::error_chain;
-use gpui::{App, Global, Pixels, Styled, Window, px};
+use gpui::{App, Global, Hsla, InteractiveElement, Pixels, Styled, Window, px};
 use gpui_component::{ActiveTheme as _, ThemeMode as ToolkitThemeMode, ThemeRegistry, ThemeToken};
 use serde_json::{Map, Value};
 
@@ -509,6 +509,25 @@ pub(crate) fn focus_ring<E: Styled>(element: E, focused: bool, cx: &App) -> E {
     })
 }
 
+/// Half of `fill`: what marks an entry as less than the selected one, which wears all of it.
+pub(crate) fn half_fill(fill: Hsla) -> Hsla {
+    fill.opacity(0.5)
+}
+
+/// `entry` of a list filled with `fill` when it is the selected one, and with half of it under the
+/// pointer otherwise, so that the two stay apart.
+pub(crate) fn selection_fill<E: InteractiveElement + Styled>(
+    entry: E,
+    selected: bool,
+    fill: Hsla,
+) -> E {
+    if selected {
+        entry.bg(fill)
+    } else {
+        entry.hover(move |entry| entry.bg(half_fill(fill)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Hsla, Rgba, TestAppContext};
@@ -543,7 +562,7 @@ mod tests {
                 let drawn: [(&str, Hsla, f64, &[Hsla]); 8] = [
                     ("muted text", c.muted_foreground, text, &surfaces),
                     (
-                        "hovered session",
+                        "selected rail entry's count",
                         c.muted_foreground,
                         text,
                         &[c.sidebar_accent],

@@ -3078,6 +3078,25 @@ async fn a_number_that_cannot_be_read_does_not_move_the_hint(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn an_entry_under_the_pointer_is_filled_apart_from_the_selected_one(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = world_books_startup();
+    let atlas = store_atlas(&stored_database());
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    show_world_books(&mut visual);
+    edit_book(&mut visual, atlas);
+    select_entry(&mut visual, 1);
+    let rows = [0, 1].map(|index| bounds_of(&mut visual, leak(entry_row_selector(index))));
+
+    hover(&mut visual, leak(entry_row_selector(0)));
+    draw_again(&mut visual);
+
+    let hovered = fill_of(&mut visual, rows[0]).expect("the hovered entry is filled");
+    let selected = fill_of(&mut visual, rows[1]).expect("the selected entry is filled");
+    assert_ne!(hovered, selected);
+}
+
+#[gpui::test]
 async fn the_x_at_the_end_of_a_row_removes_that_entry_and_leaves_the_selected_one_as_typed(
     cx: &mut TestAppContext,
 ) {

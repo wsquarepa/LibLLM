@@ -3,7 +3,6 @@
 use gpui::{Context, Pixels, Role, Window, div, prelude::*, px};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::row_list::selection_fill;
 use super::{Kind, Library, LibraryEvent, rail_count_selector, rail_selector};
 use crate::detail_panel::section_label;
 use crate::keyboard::{
@@ -172,7 +171,7 @@ impl Library {
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .map(|entry| theme::focus_ring(entry, selected && focused, cx))
-            .map(|entry| selection_fill(entry, selected, fill))
+            .map(|entry| theme::selection_fill(entry, selected, fill))
             .child(
                 div()
                     .text_base()

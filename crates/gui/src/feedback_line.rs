@@ -61,6 +61,7 @@ pub(crate) fn summed_up_line(
         tone,
         two_lines: false,
         action: None,
+        spoken: None,
     }
 }
 
@@ -84,9 +85,17 @@ pub(crate) struct FeedbackLine {
     tone: Tone,
     two_lines: bool,
     action: Option<AnyElement>,
+    spoken: Option<SharedString>,
 }
 
 impl FeedbackLine {
+    /// Reads out `spoken`, if any, in place of what the line shows, which leans on what stands
+    /// beside it.
+    pub(crate) fn spoken(mut self, spoken: Option<SharedString>) -> Self {
+        self.spoken = spoken;
+        self
+    }
+
     /// Puts `action` after the text.
     pub(crate) fn action(mut self, action: Option<AnyElement>) -> Self {
         self.action = action;
@@ -111,6 +120,7 @@ impl RenderOnce for FeedbackLine {
             tone,
             two_lines,
             action,
+            spoken,
         } = self;
         let details = SharedString::from(details_selector(&selector));
         let cut = window.use_keyed_state(details.clone(), cx, |_, _| false);
@@ -132,7 +142,7 @@ impl RenderOnce for FeedbackLine {
             .debug_selector(move || selector.to_string())
             // What the line shows and no more: it is read out as soon as it appears, and Details
             // holds the rest.
-            .aria_label(summary.clone())
+            .aria_label(spoken.unwrap_or_else(|| summary.clone()))
             .min_w_0()
             .gap(DETAILS_GAP)
             .map(|line| match tone {

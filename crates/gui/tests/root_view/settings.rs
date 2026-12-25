@@ -49,6 +49,13 @@ use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
+/// What the row itself says of a refused text.
+fn refusal_in_row(view: &Entity<AppView>, visual: &VisualTestContext, row: Row) -> Option<String> {
+    settings_modal(view, visual).read_with(visual, |settings, _| {
+        settings.refusal_in_row(row).map(str::to_owned)
+    })
+}
+
 fn current_client(view: &Entity<AppView>, visual: &VisualTestContext) -> ApiClient {
     view.read_with(visual, |view, cx| {
         view.client(cx).cloned().expect("a client is built")
@@ -1290,6 +1297,11 @@ async fn an_invalid_url_is_refused_inline_and_not_saved(cx: &mut TestAppContext)
 
     let error = refusal(&view, &visual, Row::ApiUrl).expect("the refusal is shown");
     assert_eq!(error, "API URL must start with http:// or https://");
+    assert_eq!(
+        refusal_in_row(&view, &visual, Row::ApiUrl).as_deref(),
+        Some("Must start with http:// or https://"),
+        "the title stands right above"
+    );
     assert_eq!(settings_error(&view, &visual), None);
     assert_eq!(saved_config().api_url, None);
     let shown = settings.read_with(&visual, |s, cx| s.field(Field::ApiUrl, cx));
@@ -1859,6 +1871,16 @@ async fn max_consecutive_replies_shows_and_saves_the_group_chat_cap_from_1_to_50
         assert_eq!(
             error,
             format!("Max consecutive replies must be a whole number from 1 to 50, not {refused:?}")
+        );
+        assert_eq!(
+            refusal_in_row(
+                &view,
+                &visual,
+                Row::Number(NumberSetting::MaxConsecutiveReplies)
+            )
+            .as_deref(),
+            Some("Must be a whole number from 1 to 50"),
+            "the field shows what was typed"
         );
         assert_eq!(saved_config().group_chat.max_consecutive_turns, 12);
     }
@@ -2857,7 +2879,8 @@ async fn a_refused_text_stays_in_its_field_with_the_reason_beside_it_and_moves_n
         &mut visual,
         leak(settings_status_details_selector(Row::ApiUrl)),
     );
-    assert_report_text(&shown, "API URL", &[&reason]);
+    let in_row = refusal_in_row(&view, &visual, Row::ApiUrl).expect("the row says it");
+    assert_report_text(&shown, "API URL", &[&in_row]);
 }
 
 /// Types `text` into the input at `selector` in place of its text, without committing it and

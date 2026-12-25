@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 
+use super::catalog::sentence_case;
 use super::field::Field;
 use super::rows::CONTROL_HEIGHT;
 use super::{Row, SUMMARY_API_URL_SELECTOR, SettingsModal, number_selector, prompt_selector};
@@ -106,10 +107,36 @@ impl TextSetting {
 
 /// Why a change was refused, naming the setting by the title of its row.
 pub(super) fn refusal_text(refusal: &SettingRefusal) -> String {
+    format!("{} {refusal}", refused_title(refusal))
+}
+
+/// The title of the row of the refused setting.
+fn refused_title(refusal: &SettingRefusal) -> &'static str {
     // Only a setting typed as text is ever refused.
     let setting = TextSetting::all().find(|setting| setting.name() == refusal.field());
-    let title = setting.map_or(refusal.field(), |setting| setting.row().title());
-    format!("{title} {refusal}")
+    setting.map_or(refusal.field(), |setting| setting.row().title())
+}
+
+/// A refused text, as said where the row of its input is in view and where it is not.
+#[derive(Clone)]
+pub(super) struct Refusal {
+    /// With the row's title and the typed text, for where the message stands alone.
+    pub(super) full: SharedString,
+    /// Without either, both of which the row shows beside it.
+    pub(super) in_row: SharedString,
+    /// What the row's line reads out, which does not read the title above it along.
+    pub(super) spoken: SharedString,
+}
+
+impl Refusal {
+    pub(super) fn of(refusal: &SettingRefusal) -> Self {
+        let requirement = refusal.requirement();
+        Self {
+            full: refusal_text(refusal).into(),
+            in_row: sentence_case(&requirement).into(),
+            spoken: format!("{} {requirement}", refused_title(refusal)).into(),
+        }
+    }
 }
 
 /// Why a write of settings left something unsaved, naming each refused setting by its title.
@@ -139,7 +166,7 @@ pub(super) struct TextEntry {
     /// settings.
     pub(super) typed: bool,
     /// Why the text last committed was refused, until text is committed again.
-    pub(super) refusal: Option<SharedString>,
+    pub(super) refusal: Option<Refusal>,
     _events: Subscription,
 }
 

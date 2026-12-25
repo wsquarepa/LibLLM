@@ -265,7 +265,7 @@ impl Row {
             }
             Row::CondensingEnabled => "Summarize older messages as a conversation nears the limit",
             Row::Number(number @ (NumberSetting::TriggerPercent | NumberSetting::KeptMessages)) => {
-                return sentence_case(&number.range()).into();
+                return sentence_case(&number.range().to_string()).into();
             }
             Row::Number(number @ NumberSetting::MaxConsecutiveReplies) => {
                 return format!(

@@ -657,18 +657,21 @@ impl SettingsModal {
             | Row::ReplaceDatabase
             | Row::ExportDatabase => self.operation_status(row),
             Row::TestConnection => self.connection_status(),
-            _ => self.refusal(row).map(|refusal| RowStatus {
-                text: refusal.to_owned(),
-                tone: Tone::Failed,
-            }),
+            _ => self.refusal_in_row(row).map(RowStatus::failed),
         };
         let action = match row {
             Row::OsSignIn => self.polkit_install_control(cx),
             Row::ExportDatabase => self.result_file(row).map(show_in_folder),
             _ => None,
         };
-        let status =
-            status.map(|status| status_line(row, status).action(action).into_any_element());
+        // Only a row with an input has a refusal, and it has no other status.
+        let spoken = self.row_refusal(row).map(|refusal| refusal.spoken.clone());
+        let status = status.map(|status| {
+            status_line(row, status)
+                .spoken(spoken)
+                .action(action)
+                .into_any_element()
+        });
         // A prompt's text area runs under its buttons, which stay put when it grows.
         let area = match row {
             Row::Prompt(kind) => {

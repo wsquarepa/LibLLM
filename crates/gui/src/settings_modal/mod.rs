@@ -66,7 +66,7 @@ pub use self::row_operation::{
 pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 pub(crate) use self::text::write_failure_text;
-use self::text::{TextEntry, TextSetting, refusal_text};
+use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{dialog_size, room, tab_stop_focus};
@@ -1168,7 +1168,7 @@ impl SettingsModal {
             if asked.contains(&name) {
                 let refusal = refusals.iter().find(|refusal| refusal.field() == name);
                 entry.typed = false;
-                entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
+                entry.refusal = refusal.map(Refusal::of);
             }
         }
         cx.notify();
@@ -1204,7 +1204,7 @@ impl SettingsModal {
                 entry.refusal = None;
                 let setting = entry.setting;
                 if setting.is_offered(auth_kind) && entry.text(cx) != setting.saved(settings) {
-                    entry.refusal = refusal.map(|refusal| refusal_text(refusal).into());
+                    entry.refusal = refusal.map(Refusal::of);
                     continue;
                 }
             }
@@ -1219,8 +1219,17 @@ impl SettingsModal {
 
     /// Why the last change of the setting of `row` was refused, until it is written again.
     pub fn refusal(&self, row: Row) -> Option<&str> {
+        Some(&self.row_refusal(row)?.full)
+    }
+
+    /// [`Self::refusal`] as the row itself says it.
+    pub fn refusal_in_row(&self, row: Row) -> Option<&str> {
+        Some(&self.row_refusal(row)?.in_row)
+    }
+
+    fn row_refusal(&self, row: Row) -> Option<&Refusal> {
         let entry = self.texts.iter().find(|entry| entry.setting.row() == row)?;
-        entry.refusal.as_deref()
+        entry.refusal.as_ref()
     }
 
     pub(crate) fn begin_connection_test(&mut self, cx: &mut Context<Self>) {

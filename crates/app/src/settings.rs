@@ -5,6 +5,7 @@
 //! [`write_settings`] the file. Both refuse a setting the environment sets, which
 //! [`Environment::variable_for`] names.
 
+use std::fmt;
 use std::path::Path;
 
 use adamantine_config::ConfigError;
@@ -329,12 +330,9 @@ impl NumberSetting {
     }
 
     /// The values the setting accepts, as in "1 to 100" or "at least 1".
-    pub fn range(self) -> String {
+    pub fn range(self) -> NumberRange {
         let NumberRow { min, max, .. } = self.row();
-        match max {
-            Some(max) => format!("{min} to {max}"),
-            None => format!("at least {min}"),
-        }
+        NumberRange { min, max }
     }
 
     /// The value in effect as Settings shows it: the consecutive replies cap as the turn chain
@@ -344,29 +342,49 @@ impl NumberSetting {
     }
 
     /// Sets the number `text` reads as, ignoring surrounding spaces. Errors with
-    /// [`SettingRefusal::Invalid`] when it is not a whole number the setting accepts.
+    /// [`SettingRefusal::OutOfRange`] when it is not a whole number the setting accepts.
     fn set(self, config: &mut Config, text: &str) -> Result<(), SettingRefusal> {
-        let NumberRow {
-            field,
-            min,
-            max,
-            set,
-            ..
-        } = self.row();
+        let NumberRow { field, set, .. } = self.row();
+        let range @ NumberRange { min, max } = self.range();
         let text = text.trim();
         text.parse()
             .ok()
             .filter(|value| (min..=max.unwrap_or(usize::MAX)).contains(value))
             .and_then(|value| set(config, value))
-            .ok_or_else(|| SettingRefusal::Invalid {
+            .ok_or_else(|| SettingRefusal::OutOfRange {
                 field,
-                reason: match max {
-                    None => format!("must be a whole number of {min} or more, not {text:?}"),
-                    Some(max) => {
-                        format!("must be a whole number from {min} to {max}, not {text:?}")
-                    }
-                },
+                range,
+                text: text.to_owned(),
             })
+    }
+}
+
+/// The whole numbers a setting accepts, both bounds included. `max` is `None` where only what
+/// the config can hold bounds it. Displays as "1 to 100" or "at least 1".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberRange {
+    pub min: usize,
+    pub max: Option<usize>,
+}
+
+impl NumberRange {
+    /// What a refused text must be instead, in words that follow the setting's name.
+    fn requirement(self) -> String {
+        let Self { min, max } = self;
+        match max {
+            Some(max) => format!("must be a whole number from {min} to {max}"),
+            None => format!("must be a whole number of {min} or more"),
+        }
+    }
+}
+
+impl fmt::Display for NumberRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { min, max } = self;
+        match max {
+            Some(max) => write!(f, "{min} to {max}"),
+            None => write!(f, "at least {min}"),
+        }
     }
 }
 
@@ -523,6 +541,13 @@ pub enum SettingRefusal {
     },
     #[error("{reason}")]
     Invalid { field: &'static str, reason: String },
+    /// The text typed for a number is not a whole number in its range.
+    #[error("{}, not {text:?}", range.requirement())]
+    OutOfRange {
+        field: &'static str,
+        range: NumberRange,
+        text: String,
+    },
 }
 
 impl SettingRefusal {
@@ -531,7 +556,19 @@ impl SettingRefusal {
         match self {
             Self::Overridden { field, .. }
             | Self::AuthModeMismatch { field, .. }
-            | Self::Invalid { field, .. } => field,
+            | Self::Invalid { field, .. }
+            | Self::OutOfRange { field, .. } => field,
+        }
+    }
+
+    /// Why the change was not made without what was typed, for where the typed text stands
+    /// beside the message.
+    pub fn requirement(&self) -> String {
+        match self {
+            Self::OutOfRange { range, .. } => range.requirement(),
+            Self::Overridden { .. } | Self::AuthModeMismatch { .. } | Self::Invalid { .. } => {
+                self.to_string()
+            }
         }
     }
 }
@@ -1231,10 +1268,9 @@ mod tests {
                 assert_eq!(key(&saved, number), stored, "{number:?}");
             }
             for text in [over, "-1", "2.5", "many", ""] {
-                assert_eq!(
-                    apply(text).map(drop).unwrap_err().to_string(),
-                    format!("{reason}, not {text:?}")
-                );
+                let refusal = apply(text).map(drop).unwrap_err();
+                assert_eq!(refusal.to_string(), format!("{reason}, not {text:?}"));
+                assert_eq!(refusal.requirement(), reason);
             }
         }
     }

@@ -3,6 +3,7 @@
 //! which wraps every message above it anew.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::panic::Location;
 use std::rc::Rc;
 
@@ -338,18 +339,27 @@ impl ChatView {
         let (Some(caret), Some(top)) = (caret, top) else {
             return;
         };
-        // In a pane too low for the strip and a line, the line goes first.
-        let bottom = (list.bottom() - self.strip_height()).max(list.top() + caret.size.height);
-        let over = list.top() - caret.top();
-        let moved = over.max((bottom - caret.bottom()).min(px(0.)));
+        let moved = into_view(
+            caret.top()..caret.bottom(),
+            list.top()..list.bottom() - self.strip_height(),
+            px(1. / window.scale_factor()),
+        );
         if let Place::Held(hold) = &mut self.open.place
-            && moved != px(0.)
+            && let Some(moved) = moved
         {
             hold.top = top + moved;
             hold.follows_end &= moved < px(0.);
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
+}
+
+/// How far down `line` moves to be in `view`, at its top if it is higher than that. `None` for less
+/// than a `device_pixel`: what is drawn lies on whole ones, so it may never come any closer.
+fn into_view(line: Range<Pixels>, view: Range<Pixels>, device_pixel: Pixels) -> Option<Pixels> {
+    let bottom = view.end.max(view.start + (line.end - line.start));
+    let moved = (view.start - line.start).max((bottom - line.end).min(px(0.)));
+    (moved.abs() >= device_pixel).then_some(moved)
 }
 
 /// `element`, which records in `laid` where each frame lays it out.
@@ -413,5 +423,29 @@ impl Element for Tracked {
         cx: &mut App,
     ) {
         self.element.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_out_of_view_moves_to_the_nearest_edge_by_a_device_pixel_or_more() {
+        let moved = |top: f32, view_height: f32, scale: f32| {
+            let line = px(top)..px(top + 20.);
+            into_view(line, px(0.)..px(view_height), px(1. / scale)).map(Pixels::as_f32)
+        };
+        assert_eq!(moved(50., 100., 1.), None);
+        assert_eq!(moved(-15., 100., 1.), Some(15.));
+        assert_eq!(moved(95., 100., 1.), Some(-15.));
+        assert_eq!(moved(5., 10., 1.), Some(-5.), "in a view lower than it");
+        for scale in [1.25, 1.5, 1.75] {
+            let (less, more) = (0.9 / scale, 1.1 / scale);
+            for (over, under, moves) in [(-less, 80. + less, false), (-more, 80. + more, true)] {
+                assert_eq!(moved(over, 100., scale).is_some(), moves, "{scale}");
+                assert_eq!(moved(under, 100., scale).is_some(), moves, "{scale}");
+            }
+        }
     }
 }

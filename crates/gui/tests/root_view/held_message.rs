@@ -710,3 +710,35 @@ async fn the_caret_stays_in_view_once_the_dock_grew_over_the_end(cx: &mut TestAp
         press(&mut visual, "backspace");
     }
 }
+
+#[gpui::test]
+async fn the_view_comes_to_rest_after_the_caret_moves_at_a_scale_between_whole_ones(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_reply(cx, &lines(4));
+    let frames = count_frames(&view, &mut visual);
+    for scale in [1.25, 1.5, 1.75] {
+        for height in [400., 401., 403.] {
+            let at = format!("{height} high at scale {scale}");
+            frames.set(0);
+            visual.simulate_scale_factor_change(scale);
+            resize(&mut visual, (520., height));
+            frames.set(0);
+            edit_at_the_end(&mut visual);
+            for (key, times) in [("shift-enter", 5), ("up", 14), ("down", 14)] {
+                for _ in 0..times {
+                    frames.set(0);
+                    press(&mut visual, key);
+                }
+                if key == "up" {
+                    assert_first_line_shown(&mut visual, &at);
+                } else {
+                    assert_last_line_shown(&mut visual, &at);
+                }
+            }
+            frames.set(0);
+            press(&mut visual, "escape");
+        }
+    }
+}

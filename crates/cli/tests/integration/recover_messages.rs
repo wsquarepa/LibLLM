@@ -369,6 +369,57 @@ fn unreadable_warning(data_dir: &Path) -> String {
     )
 }
 
+/// Runs `admc` on the default directory below `base`, with `passkey` from an askpass program.
+#[cfg(target_os = "linux")]
+#[expect(clippy::unwrap_used, reason = "the test binary's own program runs")]
+fn admc_in_the_default_directory(base: &Path, passkey: &str, arguments: &[&str]) -> Output {
+    Command::new(client_bin())
+        .args(arguments)
+        .env("HOME", base)
+        .env("XDG_DATA_HOME", base)
+        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
+        .env(
+            "ADAMANTINE_ASKPASS",
+            common::askpass_script(base, &format!("printf '%s' '{passkey}'")),
+        )
+        .env_remove("ADAMANTINE_PASSKEY")
+        .output()
+        .unwrap()
+}
+
+/// A new `.salt` would hide that the old one is lost, and no passkey would fit it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_database_import_without_the_salt_of_encrypted_backups_names_the_salt_and_creates_none() {
+    let base = common::temp_dir();
+    let data_dir = base.path().join(adamantine_config::DATA_DIR_NAME);
+    std::fs::create_dir(&data_dir).unwrap();
+    recover_subcommand::set_up_interrupted_passkey_change(&data_dir, false);
+    finish_the_passkey_change(&data_dir, "old");
+    Damage::Missing.inflict(&data_dir);
+    let salt = data_dir.join(".salt");
+    std::fs::remove_file(&salt).unwrap();
+    let copy = base.path().join("copy.db");
+    drop(Database::open(&copy, None).unwrap());
+
+    let output = admc_in_the_default_directory(
+        base.path(),
+        "old",
+        &["db", "import", "--yes", copy.to_str().unwrap()],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = format!(
+        "{} is missing, and no encrypted backup opens without it, whatever the passkey; put it \
+         back from a copy of the data directory, then try again. If you have no copy of it, import \
+         into an empty directory instead",
+        salt.display()
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&said), "{stderr}");
+    assert!(!salt.exists() && !data_dir.join("data.db").exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_default_directory_with_no_backup_files_takes_an_import() {
@@ -381,18 +432,11 @@ fn a_default_directory_with_no_backup_files_takes_an_import() {
     let persona = base.path().join("persona.txt");
     std::fs::write(&persona, "a keeper").unwrap();
 
-    let output = Command::new(client_bin())
-        .args(["import", "--type", "persona"])
-        .arg(&persona)
-        .env("HOME", base.path())
-        .env("XDG_DATA_HOME", base.path())
-        .env("ADAMANTINE_DEV_DEFAULT_DATA_DIR", "1")
-        .env(
-            "ADAMANTINE_ASKPASS",
-            common::askpass_script(base.path(), "printf '%s' a-passkey"),
-        )
-        .output()
-        .unwrap();
+    let output = admc_in_the_default_directory(
+        base.path(),
+        "a-passkey",
+        &["import", "--type", "persona", persona.to_str().unwrap()],
+    );
 
     assert!(output.status.success(), "{output:?}");
 }

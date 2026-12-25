@@ -59,6 +59,8 @@ pub(crate) fn dispatch(
             let keys = if args.no_encrypt {
                 None
             } else {
+                // Deriving keys creates a missing salt.
+                import::require_salt_of_encrypted_backups(&data_dir)?;
                 Some(validation::resolve_key_set(sources, &data_dir, passkey)?)
             };
             import::run(&data_dir, keys.as_ref(), *yes, path)

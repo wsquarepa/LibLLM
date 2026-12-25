@@ -2,13 +2,14 @@
 //! contents of a plaintext SQLite file at the given path. Always backs up first, with the
 //! user's `[backup]` settings; aborts on schema-version mismatch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adamantine_app::backup_points::backup_points;
 use adamantine_app::data_dir::DatabaseLost;
 use adamantine_app::database_replace::{self, DatabaseReplaceError};
 use adamantine_backup::crypto::{compute_kek_fingerprint, unwrap_dek};
-use adamantine_backup::index::{BackupIndex, KeyStatus, open_index};
+use adamantine_backup::error::BackupError;
+use adamantine_backup::index::{BackupIndex, KeyStatus, load_index, open_index};
 use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::crypto::KeySet;
 use anyhow::{Context, Result};
@@ -66,6 +67,31 @@ pub fn run(data_dir: &Path, keys: Option<&KeySet>, yes: bool, path: &Path) -> Re
     Ok(())
 }
 
+/// Refuses `data_dir` when its `.salt` is missing and its backup index lists an encrypted backup,
+/// which opens only with that salt. Errors also when the index cannot be read, as [`load_index`] and
+/// [`require_listed_backups`] do. Call it before any key is derived.
+pub(crate) fn require_salt_of_encrypted_backups(data_dir: &Path) -> Result<()> {
+    let salt = data_dir.join(".salt");
+    let has_salt = salt
+        .try_exists()
+        .with_context(|| format!("failed to inspect {}", salt.display()))?;
+    if has_salt {
+        return Ok(());
+    }
+    let index = require_listed_backups(data_dir, load_index(&index_path(data_dir)))?;
+    if index.entries.iter().any(|entry| entry.encrypted) {
+        anyhow::bail!(
+            "{}. If you have no copy of it, import into an empty directory instead",
+            BackupError::SaltMissing { path: salt }
+        );
+    }
+    Ok(())
+}
+
+fn index_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("backups/index.json")
+}
+
 /// Refuses `keys` when the database of `data_dir` is lost and there are encrypted backups of which
 /// they open none. No database is there to refuse a mistyped passkey, and one stored under it could
 /// not be opened with the right one. Unencrypted backups, and those whose base is missing, cannot
@@ -79,7 +105,7 @@ fn require_passkey_of_a_lost_database(data_dir: &Path, keys: &KeySet) -> Result<
     if lost.is_none() {
         return Ok(());
     }
-    let opened = open_index(&data_dir.join("backups/index.json"), Some(keys));
+    let opened = open_index(&index_path(data_dir), Some(keys));
     let index = require_listed_backups(data_dir, opened)?;
     if is_refused_by_every_backup(&index, keys.backup_key()) {
         anyhow::bail!(

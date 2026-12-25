@@ -406,6 +406,11 @@ impl ComposerChips {
     /// What the chip tells: the choice's name, or for World books how many apply and how many
     /// entries are active, or why there is nothing to tell. The chip may draw less of it.
     pub fn label(&self, kind: ChipKind) -> SharedString {
+        if self.session_open
+            && let Some(unread) = self.unread_reason(kind)
+        {
+            return unread.into();
+        }
         match kind {
             ChipKind::Sampling => self
                 .sampling()
@@ -414,11 +419,9 @@ impl ComposerChips {
                     || NO_SAMPLING_PRESET.into(),
                     |preset| preset.name.clone().into(),
                 ),
-            ChipKind::WorldBooks if self.is_loading(kind) => WORLD_BOOKS_LOADING.into(),
             ChipKind::WorldBooks => {
                 world_books::label(self.applying_world_books(), self.active.len()).into()
             }
-            ChipKind::Prompt if self.is_loading(kind) => PROMPTS_LOADING.into(),
             ChipKind::Prompt => self
                 .prompt()
                 .and_then(|choices| {
@@ -716,6 +719,11 @@ impl ComposerChips {
         if !self.session_open {
             return Some(NO_OPEN_CHAT);
         }
+        self.unread_reason(kind)
+    }
+
+    /// Why the choices of the chip are not known, in an open session.
+    fn unread_reason(&self, kind: ChipKind) -> Option<&'static str> {
         match kind {
             ChipKind::Sampling => self.sampling.is_err().then_some(PRESETS_UNLISTED),
             ChipKind::WorldBooks => self

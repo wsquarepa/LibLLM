@@ -26,9 +26,9 @@ sampling-chip-chevron-down | 1124,741 10x10 | 444,341 10x10
 prompt-chip | 1145,732 39x28 | 465,332 39x28
 prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
 composer-chips-error | 1013,761 166x18 | 333,361 166x18
-Button "World books: 0 in this session" expanded=false
-Button "Sampling preset: No preset" expanded=false
-Button "Prompt: No prompt" expanded=false
+Button "World books: The World books cannot be listed" expanded=false
+Button "Sampling preset: The sampling presets cannot be listed" expanded=false
+Button "Prompt: The system prompts cannot be listed" expanded=false
 # sampling
 chip-menu | 819,546 320x177 | 139,146 320x177
 Sampling preset | 824,551 310x27 | 144,151 310x27

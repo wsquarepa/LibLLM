@@ -118,16 +118,18 @@ Each file is counted with the server's tokenizer, so a server with no tokenize e
 
 ## Reading And Changing Messages
 
-The controls under a message are visible while the pointer is over it or the keyboard focus is in it: the previous and next branch, **Retry**, **Copy**, **Edit**, **Fork** and **Raw**. Its menu holds the same actions, **Copy code** for its code blocks and **Export as**. A reply that is still streaming offers Copy, which takes what has arrived.
+The controls under a message are visible while the pointer is over it or the keyboard focus is in it: the previous and next branch, **Retry**, **Copy**, **Edit**, **Fork** and **Show stored text**. Its menu holds the same actions, **Copy code** for its code blocks and **Export up to here as**. While a reply is streaming its controls are already there, but only Copy, which takes what has arrived, works before it ends, and its menu holds Copy alone.
 
 - **Retry** asks for another version of a reply, as a new branch.
 - **Edit** stores the changed message as a new branch. Your own message opens in the composer, where you can also add and remove its files; what you were writing is set aside until you send or cancel the edit. A reply is edited in its row. The message being edited is marked.
 - **Fork** creates a new session from the conversation up to and including that message, with the same character, persona, presets and other settings, and opens it. The original stays as it is, except that forking while a reply streams stops that reply.
-- **Export as** writes the conversation as HTML or Markdown to read, or as JSONL in SillyTavern's chat-log shape. From a message it ends at that message.
+- **Export up to here as** writes the conversation up to and including that message as HTML or Markdown to read, or as JSONL in SillyTavern's chat-log shape. **Export as** in a session's menu in the sidebar writes the whole conversation.
 
-A reply's reasoning is folded under a "Thought for Ns" label. "Show thinking by default" in Settings › General sets whether it starts expanded.
+A reply's reasoning is folded under a label that says how long it took, such as "Thought for 8s" or "Thought for 2m 5s". "Show thinking by default" in Settings › General sets whether it starts expanded.
 
 When a reply breaks off, because the server reports an error or the connection is lost, what arrived of it is kept, as it is after Stop or when the window closes while the reply streams. The line over the composer says what happened, and **Details** shows the error as it came. `/continue` goes on from where the reply stops. Retry asks for another version, or continues again when it was a `/continue` that failed.
+
+When your message is the last one and nothing is answering it, for instance after Stop before anything arrived, the line over the composer says so and offers **Retry**. When a reply cannot be saved, the line offers **Save**, and the reply offers only Copy until it is stored.
 
 ## Steering A Session
 

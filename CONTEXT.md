@@ -271,5 +271,5 @@ A theme colour the theme leaves unset, which the toolkit computes from the theme
 _Avoid_: inherited colour
 
 **Code block**:
-A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language, or "Code" without one, and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
+A fenced block of code in a message, shown syntax-highlighted for the language named on its fence, under a header with that language, if the fence names one, and a Copy action that copies exactly the code shown. Inline code spans are not code blocks.
 _Avoid_: snippet

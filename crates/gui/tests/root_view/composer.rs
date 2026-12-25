@@ -495,6 +495,20 @@ async fn the_empty_composer_has_the_designs_measurements(cx: &mut TestAppContext
 async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take(
     cx: &mut TestAppContext,
 ) {
+    a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(cx, NARROWEST);
+}
+
+fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(
         &runtime,
@@ -513,6 +527,7 @@ async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_t
     adamantine_config::save(&config).expect("config is saved");
     let (startup, _) = startup_with_chosen_roles(&[], Some("Ada Lovelace"), None);
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
+    resize(&mut visual, window);
     type_message(&mut visual, "Why?");
     press_enter(&mut visual);
     let drawn = |view: &Entity<AppView>, visual: &VisualTestContext| {
@@ -552,6 +567,20 @@ async fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_t
 
 #[gpui::test]
 async fn a_message_left_without_a_reply_offers_retry_over_the_composer(cx: &mut TestAppContext) {
+    a_message_left_without_a_reply_offers_retry_over_the_composer_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_message_left_without_a_reply_offers_retry_over_the_composer_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_message_left_without_a_reply_offers_retry_over_the_composer_at(cx, NARROWEST);
+}
+
+fn a_message_left_without_a_reply_offers_retry_over_the_composer_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
     cx.executor().allow_parking();
@@ -559,8 +588,7 @@ async fn a_message_left_without_a_reply_offers_retry_over_the_composer(cx: &mut 
     // As a session opened after a restart is.
     let long = "Words that fill the list. ".repeat(60);
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[(Role::User, &long)]);
-    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    draw_again(&mut visual);
+    resize(&mut visual, window);
     draw_again(&mut visual);
 
     let line = bounds_of(&mut visual, UNANSWERED_SELECTOR);

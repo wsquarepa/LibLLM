@@ -809,11 +809,26 @@ async fn each_speaker_of_a_group_chat_is_named_over_their_messages_and_an_unsign
 
 #[gpui::test]
 async fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so(cx: &mut TestAppContext) {
+    a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(cx, NARROWEST);
+}
+
+fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    resize(&mut visual, window);
     type_message(&mut visual, "Go");
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Partial");

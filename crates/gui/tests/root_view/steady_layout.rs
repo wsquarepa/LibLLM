@@ -22,26 +22,18 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::panes::{CHAT_SELECTOR, SIDEBAR_SELECTOR};
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SESSION_LIST_SELECTOR, row_selector};
-use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Bounds, Entity, Keystroke, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    point, px, size,
+    point, px,
 };
 use tokio::runtime::Runtime;
 
 use crate::support::*;
 
-const NARROWEST: (f32, f32) = (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
-const WIDE: (f32, f32) = (1200., 800.);
 const LONG_NAME: &str = "Bartholomew Ansel-Whittington the Younger";
 
 /// What a test does to the app before it measures.
 type Step = fn(&mut VisualTestContext);
-
-fn resize(visual: &mut VisualTestContext, (width, height): (f32, f32)) {
-    visual.simulate_resize(size(px(width), px(height)));
-    draw_again(visual);
-}
 
 /// Opens a chat of the characters called `names`, the first of whom has answered twice.
 fn open_chat_with(

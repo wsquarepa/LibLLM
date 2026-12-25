@@ -26,10 +26,9 @@ use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::settings_modal::{
     SHOW_THINKING_SELECTOR, Section, number_selector, prompt_selector, restore_selector,
 };
-use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Keystroke, Modifiers, Point,
-    TestAppContext, VisualTestContext, point, px, size,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -1163,13 +1162,26 @@ async fn an_unsummarized_stored_file_offers_summarize_now_and_shows_the_summary_
 
 #[gpui::test]
 async fn the_viewers_summary_comes_under_the_text_and_moves_nothing(cx: &mut TestAppContext) {
+    the_viewers_summary_comes_under_the_text_and_moves_nothing_at(cx, WIDE);
+}
+
+#[gpui::test]
+async fn the_viewers_summary_comes_under_the_text_and_moves_nothing_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    the_viewers_summary_comes_under_the_text_and_moves_nothing_at(cx, NARROWEST);
+}
+
+fn the_viewers_summary_comes_under_the_text_and_moves_nothing_at(
+    cx: &mut TestAppContext,
+    window: (f32, f32),
+) {
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let held = HeldSummaries::start(&runtime);
     let (view, mut visual, _, _server) =
         open_chat_over_stored_file(cx, &runtime, summarizing_at(&held));
-    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    draw_again(&mut visual);
+    resize(&mut visual, window);
     open_stored_viewer(&view, &mut visual);
     let placed = |visual: &mut VisualTestContext| {
         [
@@ -1186,7 +1198,7 @@ async fn the_viewers_summary_comes_under_the_text_and_moves_nothing(cx: &mut Tes
     let summarize = bounds_of(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     assert_eq!(summarize.center().y, copy.center().y, "in the footer row");
     assert!(summarize.right() <= copy.left(), "{summarize:?} {copy:?}");
-    assert!(copy.bottom() <= px(MIN_WINDOW_HEIGHT), "{copy:?}");
+    assert!(copy.bottom() <= px(window.1), "{copy:?}");
 
     click(&mut visual, ATTACHMENT_VIEWER_SUMMARIZE_SELECTOR);
     held.release();

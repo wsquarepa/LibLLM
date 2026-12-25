@@ -87,7 +87,9 @@ use adamantine_gui::settings_modal::{
 use adamantine_gui::sidebar::{
     LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SidebarEvent, row_selector,
 };
-use adamantine_gui::startup::{ProcessInputs, init, open_main_window};
+use adamantine_gui::startup::{
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, ProcessInputs, init, open_main_window,
+};
 use adamantine_storage::db::Database;
 use gpui::{
     App, AppContext as _, Background, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
@@ -113,6 +115,16 @@ pub(crate) fn isolated_data_dir() -> TempDir {
     let dir = tempfile::tempdir().expect("temp data dir");
     adamantine_config::set_data_dir(dir.path().to_path_buf()).expect("data dir override is set");
     dir
+}
+
+/// The smallest window the app allows, and one of a usual size: the two that a test of what stays
+/// put is run at.
+pub(crate) const NARROWEST: (f32, f32) = (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+pub(crate) const WIDE: (f32, f32) = (1200., 800.);
+
+pub(crate) fn resize(visual: &mut VisualTestContext, (width, height): (f32, f32)) {
+    visual.simulate_resize(size(px(width), px(height)));
+    draw_again(visual);
 }
 
 /// A start-up whose directory is plaintext, so the view goes straight to the layout.

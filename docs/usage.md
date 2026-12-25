@@ -167,7 +167,7 @@ A word that was not given expands to nothing. `{{char}}` and `{{user}}` are sent
 
 ## Library
 
-The Library, opened from the sidebar, holds your characters, personas, World books, system prompts, presets, regex rules, macros and themes. Create, edit, duplicate, rename and delete them there. World books, macros, themes and instruct, context and reasoning presets can be exported to a file, and characters and personas can have a picture. Names are free text, and no two items of a kind share one.
+The Library, opened from the sidebar, holds your characters, personas, World books, system prompts, presets, regex rules, macros and themes. Create, edit, duplicate, rename and delete them there. World books, macros, themes and instruct, context and reasoning presets can be exported to a file, and characters and personas can have a picture. A picture you choose is scaled down if a side is longer than 2048 pixels; the file you chose is not changed. Names are free text, and no two items of a kind share one.
 
 Cancel returns to where you opened the editor. When you open an editor from a session chip or Settings, Back takes you to the Library list. Leaving an editor with changes that are not saved asks whether to save or discard them, including when you close the window.
 

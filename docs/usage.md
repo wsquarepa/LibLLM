@@ -47,7 +47,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Ctrl+S | Save the open editor |
 | Ctrl+Shift+E | Expand or collapse a long text field |
 
-In a chip's menu, Enter picks the highlighted row; in the World books menu it turns the book on or off, as Space does, and the menu stays open. F2 edits the highlighted character, sampling preset or World book. Ctrl+D duplicates a sampling preset. Ctrl+N creates a sampling preset, a World book or, in the menu that replaces a deleted character, a character.
+In a chip's menu, Enter picks the highlighted row; in the World books menu it turns the book on or off, as Space does, and the menu stays open. F2 edits the highlighted character, sampling preset, system prompt or World book. Ctrl+D duplicates a sampling preset or system prompt. Ctrl+N creates a sampling preset, a system prompt, a World book or, in the menu that replaces a deleted character, a character.
 
 With "Send with Enter" switched off in Settings › General, Enter inserts a newline in the composer, and Ctrl+Enter or Shift+Enter sends. The editor in a message's row keeps the keys above.
 

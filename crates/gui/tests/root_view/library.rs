@@ -1182,6 +1182,24 @@ async fn the_library_filter_keeps_its_room_in_the_smallest_window(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn the_second_click_of_a_double_click_on_a_card_does_not_change_its_picture(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = library_startup();
+    let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
+    resize(&mut visual, NARROWEST);
+    click(&mut visual, character_card(ADA_NAME));
+    let button = bounds_of(&mut visual, LIBRARY_CHANGE_PICTURE_SELECTOR).center();
+
+    click_at(&mut visual, button, 2);
+    assert!(!visual.did_prompt_for_paths());
+
+    click_at(&mut visual, button, 1);
+    assert!(visual.did_prompt_for_paths());
+}
+
+#[gpui::test]
 async fn a_picture_dialog_that_fails_says_so_in_the_library(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();

@@ -5,7 +5,9 @@ use adamantine_app::characters::LibraryEntry;
 use adamantine_app::message_header::role_name;
 use adamantine_app::prompt::RoleNames;
 use adamantine_core::session::Role;
-use gpui::{AnyElement, AppContext as _, Context, Div, Entity, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, Window, div, prelude::*, px,
+};
 use gpui_component::text::TextViewState;
 use gpui_component::{ActiveTheme as _, Disableable as _, h_flex};
 use gpui_kit_assets::IconName;
@@ -174,7 +176,12 @@ impl Library {
         let change_picture = h_flex().child(
             detail_panel::button_look(change_picture, cx)
                 .disabled(self.changing_picture)
-                .on_click(cx.listener(|library, _, _, cx| library.change_picture(cx))),
+                // The second click of a double click on a card can land here.
+                .on_click(cx.listener(|library, click: &ClickEvent, _, cx| {
+                    if click.click_count() <= 1 {
+                        library.change_picture(cx);
+                    }
+                })),
         );
         detail_panel::identity(
             IDENTITY,
